@@ -1,0 +1,185 @@
+# cx.toml reference
+
+Every section and key cx understands. cx warns about unknown keys and fails on
+keys with the wrong type, so a typo shows up as `warning: unused manifest key`.
+
+## Contents
+
+- [package](#package)
+- [dependencies and dev-dependencies](#dependencies)
+- [features](#features)
+- [build](#build)
+- [lib, bin, example, bench](#targets)
+- [profile](#profiles)
+- [toolchain and target](#toolchains)
+- [generate and build.cmake](#generated-code)
+- [workspace](#workspaces)
+
+## package
+
+```toml
+[package]
+name = "hello"            # required: letters, digits, - and _, starting with a letter
+version = "0.1.0"         # semver; default 0.1.0
+language = "c++"          # "c" or "c++"; default "c++"
+standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)
+description = "..."       # required by `cx publish`
+license = "MIT"           # required by `cx publish`
+authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # as in uv; name and/or email
+default-run = "tool"      # the binary `cx run` runs when there are several
+import-std = false        # `import std;` (C++23; needs CMake support, see the modules notes below)
+include = ["data/**"]     # extra files for `cx package`
+exclude = ["tests/big/**"] # files `cx package` leaves out
+```
+
+`standard` also accepts strings like `"c++20"` or `"c17"`.
+
+## dependencies
+
+`[dependencies]` are linked into the library and binaries; `[dev-dependencies]`
+only into tests, examples and benches (and can't be optional).
+
+```toml
+[dependencies]
+fmt    = "^11"                                                   # registry
+spdlog = { version = "^1.14", registry = "internal" }            # another registry
+json   = { git = "https://github.com/nlohmann/json", tag = "v3.11.3", targets = ["nlohmann_json::nlohmann_json"] }
+mylib  = { path = "../mylib" }                                   # relative to this cx.toml
+zlib   = { system = "ZLIB", version = "1.2" }                    # find_package(ZLIB 1.2)
+boost  = { system = true, package = "Boost", components = ["filesystem"] }
+plain  = { path = "third_party/plain", options = ["PLAIN_TESTS=OFF"] }
+opt    = { version = "^2", optional = true, features = ["x"], default-features = false }
+shared = { workspace = true, features = ["extra"] }              # from [workspace.dependencies]
+```
+
+| Key | Applies to | Meaning |
+| --- | --- | --- |
+| `version` | registry | requirement, Cargo syntax: `"1.2"` = `"^1.2"` = `>=1.2.0, <2.0.0`; also `~`, `=`, `>=`, `*` |
+| `registry` | registry | a registry other than the default |
+| `git`, `tag` / `branch` / `rev` | git | at most one ref; default is the remote's default branch |
+| `path` | path | directory relative to this cx.toml |
+| `version` | git, path | the exact version a *plain CMake* source provides (not allowed for cx packages) |
+| `system`, `package`, `version`, `components` | system | `find_package()` name (`true` = the dependency name), minimum version, components |
+| `targets` | all | CMake targets to link; default guess: `<name>::<name>`, then `<name>` |
+| `options` | plain CMake | `KEY=VALUE` cache variables set before `add_subdirectory` |
+| `optional` | all but dev | only included when a feature enables it |
+| `features`, `default-features` | registry, git, path | features of the dependency |
+| `workspace` | members | `true`: the declaration from `[workspace.dependencies]` |
+
+A git or path dependency with a `cx.toml` is a cx package (its dependencies are
+resolved too, and the dependency name must match its package name). One with
+only a `CMakeLists.txt` is added with `add_subdirectory`.
+
+## features
+
+```toml
+[features]
+default = ["std"]          # on unless --no-default-features
+std = []
+json = ["dep:json"]        # an optional dependency ("json" alone works too)
+pretty = ["fmt/color"]     # a feature of a dependency (turns an optional fmt on)
+serde = ["fmt?/serde"]     # only if fmt is enabled anyway
+fast = ["plain/PLAIN_FAST=ON"]  # a CMake option of a plain CMake dependency
+```
+
+Code sees `CX_FEATURE_<PACKAGE>_<FEATURE>=1` (upper case, `-`/`+` → `_`).
+`cx.lock` covers all features, so `--features` never changes it.
+
+## build
+
+```toml
+[build]
+defines = ["MY_FLAG=1"]
+flags = ["-fno-exceptions"]          # compiler flags (careful: not portable to MSVC)
+link-flags = ["-Wl,--as-needed"]
+link-libraries = ["m", "pthread"]
+include-dirs = ["third_party"]       # relative to the package
+warnings = true                      # -Wall -Wextra -Wpedantic (/W4 on MSVC), this package only
+```
+
+## targets
+
+```toml
+[lib]
+kind = "static"            # "static" (default), "shared" or "both"
+
+[[bin]]                    # also [[example]] and [[bench]]
+name = "tool"
+path = "tools/tool.cpp"    # optional for targets found by convention
+required-features = ["cli"]
+```
+
+A `[[bin]]` without `path` adds settings to a binary found in `src/bin/`.
+Duplicate names are an error.
+
+## profiles
+
+```toml
+[profile.release]          # changes a built-in profile
+lto = true
+
+[profile.asan]
+inherits = "debug"         # required for custom profiles
+sanitizers = ["address", "undefined"]   # also "thread", "memory", "leak"
+opt-level = 1              # 0..3, "s", "z"
+debug = true               # debug info
+defines = ["ASAN=1"]
+flags = []
+link-flags = []
+```
+
+`opt-level`, `debug`, `defines`, `flags`, `link-flags` apply to your own
+package; `sanitizers` and `lto` to every package. Output: `target/<profile>/`.
+
+## toolchains
+
+```toml
+[toolchain]                # also allowed in .cx/config.toml, which wins per field
+cc = "clang-19"
+cxx = "clang++-19"
+min-version = "18"
+
+[target.aarch64-linux-gnu]
+cmake-toolchain-file = "cmake/aarch64.cmake"
+sysroot = "/opt/sysroots/aarch64"
+runner = "qemu-aarch64 -L /opt/sysroots/aarch64"   # used by cx run, cx test, cx bench
+cxx = "aarch64-linux-gnu-g++"
+```
+
+`CC`/`CXX` in the environment win. `--target <triple>` builds into
+`target/<triple>/<profile>/`.
+
+## generated code
+
+```toml
+[[generate]]
+command = ["protoc", "--cpp_out={out}", "proto/api.proto"]  # {out}, {root}; runs in the package dir
+inputs = ["proto/*.proto"]          # globs; changes re-run it
+outputs = ["api.pb.h", "api.pb.cc"] # relative to {out}; .c/.cc/.cpp become library sources
+```
+
+Outputs go to `target/cx/gen/<package>/`, which is on the include path. A
+`build.cmake` next to cx.toml is included after the package's targets with
+`CX_PACKAGE_NAME`, `CX_PACKAGE_DIR`, `CX_LIB_TARGET`, `CX_GEN_DIR`,
+`CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those.
+
+## Modules
+
+`.cppm`, `.ixx`, `.mpp`, `.cxxm`, `.c++m` in `src/` are module units of the
+library (C++20+, Ninja generator). `import-std = true` needs a CMake where
+`import std` isn't experimental; otherwise cx explains how to pass CMake's
+experimental gate through `CX_CMAKE_IMPORT_STD_GATE`.
+
+## workspaces
+
+```toml
+[workspace]
+members = ["core", "cli", "plugins/*"]   # globs: * one level, ** any
+exclude = ["plugins/experimental"]
+
+[workspace.dependencies]
+fmt = "^11.1"                 # can't be optional here
+```
+
+A root without `[package]` is a virtual workspace (only `[workspace]`,
+`[profile.*]`, `[toolchain]`, `[target.*]`). Profiles count only at the root.

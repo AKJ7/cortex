@@ -1,0 +1,172 @@
+#pragma once
+
+// A registry index: one TOML file per package listing every published version.
+// Indexes are local directories (file:// or a path) or HTTP(S) servers.
+
+#include "cx/fetch/http.hpp"
+#include "cx/formats/signing.hpp"
+#include "cx/resolve/semver.hpp"
+#include "cx/support/error.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cx::registry {
+
+struct IndexDependency {
+    std::string name;
+    std::string requirement;
+    bool optional = false;              // only used when a feature enables it
+    std::vector<std::string> features = {}; // features requested on the dependency
+    bool default_features = true;
+    /// `target = "cfg(windows)"`: only used on platforms the condition (or triple)
+    /// applies to (roadmap 18). The solver considers it on every platform.
+    std::optional<std::string> platform = std::nullopt;
+    /// `build = true`: a build-dependency (roadmap 25), whose binaries the build runs.
+    bool build = false;
+};
+
+struct IndexVersion {
+    Version version;
+    std::string upstream_version; // the project's own version string, for display
+    std::string checksum;         // "sha256:<hex>" of the archive
+    bool yanked = false;
+    bool cx_package = false;      // the archive contains a cx.toml (else: a plain CMake project)
+    bool build_script = false;    // building it runs its own code ([[generate]] or build.cmake)
+    /// The language standard the package's cx.toml asks for (roadmap 24): `language`
+    /// and `standard` in the index. Unset in older entries and plain CMake packages.
+    std::optional<std::string> language = std::nullopt; // "c" or "c++"
+    std::optional<int> standard = std::nullopt;
+    std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
+    std::vector<IndexDependency> dependencies;
+    std::map<std::string, std::vector<std::string>> features; // feature -> what it enables
+};
+
+/// Parses the text of a package's index file (oldest version first). `source`
+/// names the file in errors.
+Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const std::string& name,
+                                                   std::string_view source);
+
+/// Writes one version as the `[[version]]` block that publishing appends to a
+/// package's index file. parse_index_file() reads it back unchanged.
+std::string serialize_index_version(const IndexVersion& version);
+
+/// The index URL of a registry (nullopt: the default one): `$CX_REGISTRY` /
+/// `$CX_REGISTRY_<NAME>`, else `registries.<name>` in the configuration files.
+Result<std::string> registry_url(const std::optional<std::string>& name);
+
+/// A package archive to make available locally.
+struct ArchiveRequest {
+    std::string name;
+    const IndexVersion* version;
+};
+
+/// Returns a registry's token when a request first needs one (see config::token_source).
+using TokenSource = std::function<Result<std::optional<std::string>>()>;
+
+class Index {
+public:
+    /// Opens the index at `url`. `name` is the registry's configured name (nullopt:
+    /// the default registry), used in messages; `token` is sent as a bearer token to
+    /// the index's own host, never to other hosts.
+    /// With `keys`, every index file must carry a valid `<file>.sig` by one of them.
+    static Result<Index> open(const std::string& url, std::optional<std::string> name = std::nullopt,
+                              TokenSource token = {}, std::vector<signing::PublicKey> keys = {});
+
+    /// The index of a vendor directory (see vendor.hpp) that stands in for the
+    /// registry at `url`: same source id, no network, sources already unpacked.
+    static Result<Index> open_vendored(const std::string& url, const std::filesystem::path& vendor_dir);
+
+    [[nodiscard]] const std::string& url() const { return url_; }
+    [[nodiscard]] bool vendored() const { return !vendor_.empty(); }
+    /// A local index (a directory or file://): its directory. Empty for HTTP.
+    [[nodiscard]] const std::filesystem::path& local_root() const { return root_; }
+    /// The `dl` archive URL template from config.toml.
+    [[nodiscard]] const std::string& download_template() const { return download_; }
+    /// The `api` URL from config.toml: where `cx publish` uploads (API registries only).
+    [[nodiscard]] const std::optional<std::string>& api() const { return api_; }
+    /// The archive URL of a version (the `dl` template filled in).
+    [[nodiscard]] std::string archive_url(const std::string& name, const Version& version) const;
+    /// A request for `url`, with the token when `url` is on the index's host. Fails when
+    /// the registry's credential provider does.
+    [[nodiscard]] Result<http::Request> request(std::string url) const;
+    /// A request to the registry's `api`, with the token when `url` is on the api's host.
+    [[nodiscard]] Result<http::Request> api_request(std::string url) const;
+    /// The error for an HTTP status that is not success, 304 or 404.
+    [[nodiscard]] Error status_error(long status, const std::string& url) const;
+    [[nodiscard]] std::string source_id() const { return "registry+" + url_; }
+
+    /// All versions of a package, oldest first. A package that is not in the index has none.
+    /// With `allow_cached`, an HTTP index answers from its disk cache without asking the
+    /// server (used for locked packages, so a fully locked build needs no network).
+    Result<const std::vector<IndexVersion>*> versions(const std::string& name, bool allow_cached = false);
+
+    /// Re-reads a package from the server even if it was answered from the cache before.
+    Result<const std::vector<IndexVersion>*> refresh(const std::string& name);
+
+    /// Fetches the index files of several packages in parallel, so later versions()
+    /// calls are answered from memory. Failures are left for versions() to report.
+    void prefetch(const std::vector<std::pair<std::string, bool>>& names_and_allow_cached);
+
+    /// Makes archives available (downloading in parallel), verifies their checksums and
+    /// returns the directories they were extracted to, in request order.
+    Result<std::vector<std::filesystem::path>> fetch_all(const std::vector<ArchiveRequest>& requests);
+
+    /// The archive of a version read again from the registry, ignoring every cache
+    /// (for `cx verify`).
+    Result<std::string> download_uncached(const std::string& name, const IndexVersion& version);
+
+    Result<std::filesystem::path> fetch(const std::string& name, const IndexVersion& version) {
+        return fetch_all({{name, &version}}).transform([](std::vector<std::filesystem::path> dirs) {
+            return std::move(dirs.front());
+        });
+    }
+
+private:
+    Index() = default;
+
+    [[nodiscard]] bool is_http() const { return !base_.empty(); }
+    [[nodiscard]] std::filesystem::path cached_index_file(const std::string& name) const;
+    [[nodiscard]] std::filesystem::path extracted_dir(const std::string& name, const Version& version) const;
+    [[nodiscard]] std::filesystem::path cached_archive(const std::string& name, const Version& version) const;
+
+    /// Loads (and caches in memory) the text of one index file: from disk for a local
+    /// index; for HTTP from the server with conditional requests, or from the disk cache.
+    Result<std::optional<std::string>> load_text(const std::string& relative, bool allow_cached);
+    /// load_text() without signature checks (for the `.sig` files themselves).
+    Result<std::optional<std::string>> load_unverified(const std::string& relative, bool allow_cached);
+    Result<void> load_config(bool allow_cached);
+    Result<const std::vector<IndexVersion>*> parse_and_store(const std::string& name,
+                                                             const std::optional<std::string>& text);
+
+    std::string url_;
+    std::optional<std::string> name_;  // configured registry name
+    /// The token for the index host, asked for when the first request needs it.
+    [[nodiscard]] Result<std::optional<std::string>> token() const;
+    TokenSource token_source_;
+    mutable std::optional<std::optional<std::string>> token_; // once asked
+    std::vector<signing::PublicKey> keys_; // trusted signing keys (empty: unsigned index)
+    std::filesystem::path root_;  // local indexes
+    std::filesystem::path vendor_; // vendored: the vendor directory
+    std::string base_;            // HTTP indexes: the URL without a trailing slash
+    std::filesystem::path cache_; // <cache>/registry/<hash of url>
+    std::string download_;        // the `dl` template from config.toml
+    std::optional<std::string> api_; // the `api` URL from config.toml
+    std::map<std::string, std::vector<IndexVersion>, std::less<>> packages_;
+    std::set<std::string> fresh_; // index files confirmed with the server during this run
+};
+
+/// The local path of a file:// URL ("file:///C:/x" is "C:/x" on Windows); nullopt for
+/// anything else.
+std::optional<std::filesystem::path> file_url_path(std::string_view url);
+
+/// Path of a package file inside the index ("fm/t/fmt" style, like crates.io).
+std::string index_path(std::string_view name);
+
+} // namespace cx::registry

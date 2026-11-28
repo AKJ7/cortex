@@ -1,0 +1,20 @@
+# Features: named switches that turn on optional code and optional dependencies.
+# Each enabled feature becomes CX_FEATURE_<PACKAGE>_<FEATURE>=1 in the code.
+#
+#   cx run                          # Hello, world!   (the default feature `exclaim`)
+#   cx run --no-default-features    # Hello, world
+#   cx run --features shout         # HELLO, WORLD!   (`shout` pulls in the optional `caps`)
+#   cx tree --features shout        # shows which features are on
+[package]
+name = "greeter"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+caps = { path = "deps/caps", optional = true }
+
+[features]
+default = ["exclaim"]
+exclaim = []
+shout = ["dep:caps"]    # enables the optional dependency

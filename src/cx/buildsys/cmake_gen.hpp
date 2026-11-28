@@ -1,0 +1,50 @@
+#pragma once
+
+#include "cx/project/layout.hpp"
+#include "cx/resolve/resolver.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cx {
+
+/// The macro defined for an enabled feature: ("my-lib", "std") -> CX_FEATURE_MY_LIB_STD.
+std::string feature_macro(std::string_view package, std::string_view feature);
+
+/// Name of the CMake target cx generates for a package's library.
+std::string library_target(std::string_view package_name);
+/// Name of the CMake target cx generates for the root package's binary.
+std::string binary_target(std::string_view package_name);
+
+/// The CMake target of an executable: `cx_<id>_bin` for src/main.*, else
+/// `cx_<id>_<kind>_<name>`; tests are `cx_test_<stem>` (with `qualify_tests`, as in a
+/// workspace with several members, `cx_test_<id>_<stem>`).
+std::string executable_target(std::string_view package, const Target& target, bool qualify_tests = false);
+
+/// Targets that build every test, example and benchmark (none are in the default build).
+inline constexpr std::string_view kTestsTarget = "cx_tests";
+inline constexpr std::string_view kExamplesTarget = "cx_examples";
+inline constexpr std::string_view kBenchesTarget = "cx_benches";
+/// What `cx check` builds before checking sources (roadmap 23): generated files and
+/// module interfaces, never objects of ordinary sources.
+inline constexpr std::string_view kCheckTarget = "cx_check_prepare";
+
+/// Generates the CMakeLists.txt that builds the root package and all its dependencies.
+Result<std::string> generate_cmake(const Resolution& resolution);
+
+/// For a cross build (roadmap 25): a CMakeLists.txt with only the build-dependencies
+/// (and what they need), so their binaries can be built for the host first.
+Result<std::string> generate_host_cmake(const Resolution& resolution);
+
+/// The CMake cache variable a host build passes a build-dependency's binary in.
+std::string host_bin_variable(std::string_view package, std::string_view binary);
+
+/// Where a build-dependency's binary is built: `<build dir>/cx_tools/<package>/`.
+inline constexpr std::string_view kToolsDir = "cx_tools";
+
+/// Every build-dependency of the resolution (root's and packages'), sorted.
+std::vector<std::string> build_tools(const Resolution& resolution);
+
+} // namespace cx

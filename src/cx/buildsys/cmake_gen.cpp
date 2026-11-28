@@ -1,0 +1,1754 @@
+#include "cx/buildsys/cmake_gen.hpp"
+
+#include "cx/buildsys/foreign.hpp"
+#include "cx/buildsys/visibility.hpp"
+#include "cx/formats/sha256.hpp"
+#include "cx/support/fs.hpp"
+#include "cx/support/term.hpp"
+#include "cx/support/version.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <concepts>
+#include <map>
+#include <optional>
+#include <set>
+
+namespace cx {
+namespace {
+
+std::string upper(std::string_view s) {
+    std::string out{s};
+    std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return out;
+}
+
+/// Quotes a value for use inside a CMake bracket-free quoted argument.
+std::string q(std::string_view s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\' || c == '$' || c == ';') {
+            out += '\\';
+        }
+        out += c;
+    }
+    out += '"';
+    return out;
+}
+
+template <typename P>
+    requires std::same_as<P, std::filesystem::path>
+std::string q(const P& p) {
+    return q(std::string_view{p.generic_string()});
+}
+
+/// A public include directory: used from its place in the build, and from
+/// <prefix>/include once installed (so exported targets are relocatable).
+std::string build_interface(const std::filesystem::path& dir) {
+    auto quoted = q(dir);
+    return "\"$<BUILD_INTERFACE:" + quoted.substr(1, quoted.size() - 2) + ">\" \"$<INSTALL_INTERFACE:include>\"";
+}
+
+/// A CMake bracket argument: the text exactly, without escapes.
+std::string cmake_bracket(std::string_view text) {
+    std::string equals;
+    while (text.find("]" + equals + "]") != std::string_view::npos) {
+        equals += '=';
+    }
+    return std::format("[{0}[{1}]{0}]", equals, text);
+}
+
+std::string join_quoted(const std::vector<std::string>& items) {
+    std::string out;
+    for (const auto& item : items) {
+        out += ' ';
+        out += q(item);
+    }
+    return out;
+}
+
+std::string compile_feature(Language language, int standard) {
+    return language == Language::Cxx ? std::format("cxx_std_{}", standard) : std::format("c_std_{}", standard);
+}
+
+/// Candidate CMake targets for a non-native dependency when the manifest lists none.
+std::vector<std::string> guessed_targets(const ResolvedPackage& pkg) {
+    std::vector<std::string> candidates;
+    const auto add = [&](std::string name) {
+        if (!std::ranges::contains(candidates, name)) {
+            candidates.push_back(std::move(name));
+        }
+    };
+    std::vector<std::string> bases{pkg.name};
+    if (pkg.is_external()) {
+        bases.insert(bases.begin(), pkg.declaration.system.package);
+    }
+    for (const auto& base : bases) {
+        add(base + "::" + base);
+        add(base);
+    }
+    return candidates;
+}
+
+std::string cmake_version(const std::string& version) {
+    // CMake only accepts numeric dotted versions: strip "-alpha" style suffixes.
+    std::string out;
+    for (char c : version) {
+        if ((c >= '0' && c <= '9') || c == '.') {
+            out += c;
+        } else {
+            break;
+        }
+    }
+    while (!out.empty() && out.back() == '.') {
+        out.pop_back();
+    }
+    return out.empty() ? "0.0.0" : out;
+}
+
+// Raw text: contains braces, so it must not go through std::format.
+constexpr std::string_view kHelpers = R"cmake(# target_link_libraries, plus the scope LINK_ONLY: users of `target` link `item`
+# but don't get its headers (a private dependency of an imported static library).
+function(cx_link_item target scope item)
+  if(scope STREQUAL "LINK_ONLY")
+    target_link_libraries("${target}" INTERFACE "$<LINK_ONLY:${item}>")
+  else()
+    target_link_libraries("${target}" ${scope} "${item}")
+  endif()
+endfunction()
+
+# Links `target` against the first existing library target among the candidates.
+function(cx_link target scope dep)
+  foreach(candidate IN LISTS ARGN)
+    if(TARGET "${candidate}")
+      get_target_property(_cx_type "${candidate}" TYPE)
+      if(_cx_type MATCHES "LIBRARY$")
+        cx_link_item("${target}" ${scope} "${candidate}")
+        return()
+      endif()
+    endif()
+  endforeach()
+  # Old-style find modules only set <Package>_LIBRARIES / <Package>_INCLUDE_DIRS.
+  foreach(candidate IN LISTS ARGN)
+    if(DEFINED ${candidate}_LIBRARIES)
+      foreach(_cx_library IN LISTS ${candidate}_LIBRARIES)
+        cx_link_item("${target}" ${scope} "${_cx_library}")
+      endforeach()
+      if(DEFINED ${candidate}_INCLUDE_DIRS AND NOT scope STREQUAL "LINK_ONLY")
+        target_include_directories("${target}" ${scope} ${${candidate}_INCLUDE_DIRS})
+      endif()
+      return()
+    endif()
+  endforeach()
+  string(REPLACE ";" ", " _cx_tried "${ARGN}")
+  message(FATAL_ERROR "cx: no CMake library target found for dependency '${dep}' (tried: ${_cx_tried}).\n"
+                      "Set `targets = [\"...\"]` for it in cx.toml.")
+endfunction()
+
+# Links a list of explicitly named targets, with a helpful error if one is missing.
+function(cx_link_exact target scope dep)
+  foreach(candidate IN LISTS ARGN)
+    if(NOT TARGET "${candidate}")
+      message(FATAL_ERROR "cx: dependency '${dep}' does not define the CMake target '${candidate}' listed in cx.toml.")
+    endif()
+    cx_link_item("${target}" ${scope} "${candidate}")
+  endforeach()
+endfunction()
+
+)cmake";
+
+// Dependencies with their own build systems (roadmap 43, see foreign.hpp). Raw text, as kHelpers.
+constexpr std::string_view kForeignHelpers = R"cmake(# --- dependencies built with configure or SCons
+include(ExternalProject)
+cmake_host_system_information(RESULT _cx_foreign_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+
+# Builds a project with its own build system (`kind` "configure" or "scons") at build
+# time, in a copy of its sources under `root`, and wraps its static libraries in the
+# INTERFACE target `<name>::<name>`. With `always` (path dependencies, which can change
+# unseen), changed sources are copied and the build step runs again every time.
+function(cx_foreign name id kind source root always)
+  cmake_parse_arguments(PARSE_ARGV 6 _cx "AUTORECONF" "" "LIBS;INCLUDE_DIRS;OPTIONS")
+  set(_cx_src "${root}/src")
+  set(_cx_prefix "${root}/install")
+  # The compilers CMake found, so the project is built with the same toolchain.
+  set(_cx_env "")
+  foreach(_cx_var IN ITEMS CC:CMAKE_C_COMPILER CXX:CMAKE_CXX_COMPILER AR:CMAKE_AR RANLIB:CMAKE_RANLIB)
+    string(REPLACE ":" ";" _cx_pair "${_cx_var}")
+    list(GET _cx_pair 0 _cx_env_name)
+    list(GET _cx_pair 1 _cx_cmake_name)
+    if(${_cx_cmake_name})
+      list(APPEND _cx_env "${_cx_env_name}=${${_cx_cmake_name}}")
+    endif()
+  endforeach()
+  # The steps run through CMake scripts (for their logs), outside any job server of the
+  # outer build: give make its own job count, and not the outer make's flags.
+  set(_cx_make "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS ${_cx_env} "${CX_TOOL_MAKE}"
+      "-j${_cx_foreign_jobs}")
+  if(kind STREQUAL "configure")
+    if(NOT CX_TOOL_MAKE)
+      message(FATAL_ERROR "cx: dependency '${name}' is built with configure and make, but CX_TOOL_MAKE is not set. "
+                          "Build with cx, which finds make (`tools.make`).")
+    endif()
+    set(_cx_configure "")
+    if(_cx_AUTORECONF)
+      list(APPEND _cx_configure "${CMAKE_COMMAND}" -E chdir "${_cx_src}" "${CX_TOOL_AUTORECONF}" --install --force
+           COMMAND)
+    endif()
+    set(_cx_host "")
+    if(CX_TARGET_TRIPLE)
+      set(_cx_host "--host=${CX_TARGET_TRIPLE}")
+    endif()
+    list(APPEND _cx_configure "${CMAKE_COMMAND}" -E env ${_cx_env} sh "${_cx_src}/configure"
+         "--prefix=${_cx_prefix}" "--libdir=${_cx_prefix}/lib" "--includedir=${_cx_prefix}/include"
+         --disable-shared --enable-static --with-pic ${_cx_host} ${_cx_OPTIONS})
+    set(_cx_build ${_cx_make} COMMAND ${_cx_make} install)
+    set(_cx_lib_base "${_cx_prefix}/lib")
+    set(_cx_include_base "${_cx_prefix}")
+  else()
+    if(NOT CX_TOOL_SCONS)
+      message(FATAL_ERROR "cx: dependency '${name}' is built with SCons, but CX_TOOL_SCONS is not set. Build with "
+                          "cx, which finds SCons (`tools.scons`).")
+    endif()
+    set(_cx_configure "${CMAKE_COMMAND}" -E true)
+    set(_cx_build "${CMAKE_COMMAND}" -E env ${_cx_env} ${CX_TOOL_SCONS} "-j${_cx_foreign_jobs}" ${_cx_OPTIONS})
+    set(_cx_lib_base "${_cx_src}")
+    set(_cx_include_base "${_cx_src}")
+  endif()
+  # `[<dir>/]<name>`: lib<name>.a (<name>.lib with MSVC), or a file name as it is.
+  set(_cx_files "")
+  foreach(_cx_lib IN LISTS _cx_LIBS)
+    get_filename_component(_cx_dir "${_cx_lib}" DIRECTORY)
+    get_filename_component(_cx_file "${_cx_lib}" NAME)
+    if(NOT _cx_file MATCHES "\.(a|lib)$")
+      set(_cx_file "${CMAKE_STATIC_LIBRARY_PREFIX}${_cx_file}${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    endif()
+    if(_cx_dir)
+      list(APPEND _cx_files "${_cx_lib_base}/${_cx_dir}/${_cx_file}")
+    else()
+      list(APPEND _cx_files "${_cx_lib_base}/${_cx_file}")
+    endif()
+  endforeach()
+  set(_cx_copy "${CMAKE_COMMAND}" -E copy_directory "${source}" "${_cx_src}")
+  if(always)
+    # Copy changed sources as part of the build step, so that configure doesn't run
+    # again every time (a changed configure script needs `cx clean`).
+    if(CMAKE_VERSION VERSION_LESS 3.26)
+      set(_cx_build ${_cx_copy} COMMAND ${_cx_build})
+    else()
+      set(_cx_build "${CMAKE_COMMAND}" -E copy_directory_if_different "${source}" "${_cx_src}" COMMAND ${_cx_build})
+    endif()
+  endif()
+  set(_cx_target "cx_foreign_${id}")
+  ExternalProject_Add(${_cx_target}_build
+    PREFIX "${root}"
+    SOURCE_DIR "${_cx_src}"
+    DOWNLOAD_COMMAND ${_cx_copy}
+    CONFIGURE_COMMAND ${_cx_configure}
+    BUILD_COMMAND ${_cx_build}
+    INSTALL_COMMAND ""
+    BUILD_IN_SOURCE TRUE
+    BUILD_ALWAYS ${always}
+    BUILD_BYPRODUCTS ${_cx_files}
+    LOG_CONFIGURE TRUE
+    LOG_BUILD TRUE
+    LOG_OUTPUT_ON_FAILURE TRUE
+    EXCLUDE_FROM_ALL TRUE)
+  set(_cx_includes "")
+  foreach(_cx_dir IN LISTS _cx_INCLUDE_DIRS)
+    list(APPEND _cx_includes "${_cx_include_base}/${_cx_dir}")
+  endforeach()
+  file(MAKE_DIRECTORY ${_cx_includes})
+  add_library(${_cx_target} INTERFACE)
+  target_include_directories(${_cx_target} SYSTEM INTERFACE ${_cx_includes})
+  set(_cx_index 0)
+  foreach(_cx_file IN LISTS _cx_files)
+    add_library(${_cx_target}_${_cx_index} STATIC IMPORTED GLOBAL)
+    set_target_properties(${_cx_target}_${_cx_index} PROPERTIES IMPORTED_LOCATION "${_cx_file}")
+    target_link_libraries(${_cx_target} INTERFACE ${_cx_target}_${_cx_index})
+    math(EXPR _cx_index "${_cx_index} + 1")
+  endforeach()
+  add_dependencies(${_cx_target} ${_cx_target}_build)
+  # `cx check` compiles sources that include its installed headers.
+  if(TARGET cx_check_prepare)
+    add_dependencies(cx_check_prepare ${_cx_target}_build)
+  endif()
+  add_library(${name}::${name} ALIAS ${_cx_target})
+endfunction()
+
+)cmake";
+
+// vcpkg ports, installed by cx before configuring (foreign::prepare).
+constexpr std::string_view kVcpkgPrelude = R"cmake(# --- vcpkg: the ports cx installed before configuring
+if(NOT CX_VCPKG_PREFIX)
+  message(FATAL_ERROR "cx: this project has vcpkg dependencies, but CX_VCPKG_PREFIX is not set. Build with cx, "
+                      "which installs them first.")
+endif()
+list(PREPEND CMAKE_PREFIX_PATH "${CX_VCPKG_PREFIX}")
+list(APPEND CMAKE_FIND_ROOT_PATH "${CX_VCPKG_PREFIX}")
+
+)cmake";
+
+// The profile's root-only settings, from the cache variables cx passes at configure
+// time (see build.cpp). Later options win, so -O<n> here overrides the build type's.
+constexpr std::string_view kProfileHelpers = R"cmake(# Applies the profile's opt-level, debug info, defines and flags to a root target.
+function(cx_profile_settings target)
+  if(NOT "${CX_OPT_LEVEL}" STREQUAL "")
+    if(MSVC)
+      set(_cx_msvc_opt_0 /Od)
+      set(_cx_msvc_opt_1 /O1)
+      set(_cx_msvc_opt_2 /O2)
+      set(_cx_msvc_opt_3 /O2)
+      set(_cx_msvc_opt_s /O1)
+      set(_cx_msvc_opt_z /O1)
+      target_compile_options("${target}" PRIVATE ${_cx_msvc_opt_${CX_OPT_LEVEL}})
+    else()
+      target_compile_options("${target}" PRIVATE "-O${CX_OPT_LEVEL}")
+    endif()
+  endif()
+  if(CX_DEBUG_INFO STREQUAL "ON")
+    target_compile_options("${target}" PRIVATE $<IF:$<BOOL:${MSVC}>,/Zi,-g>)
+    if(MSVC)
+      target_link_options("${target}" PRIVATE /DEBUG)
+    endif()
+  elseif(CX_DEBUG_INFO STREQUAL "OFF" AND NOT MSVC)
+    target_compile_options("${target}" PRIVATE -g0)
+  endif()
+  if(CX_PROFILE_DEFINES)
+    target_compile_definitions("${target}" PRIVATE ${CX_PROFILE_DEFINES})
+  endif()
+  if(CX_PROFILE_FLAGS)
+    target_compile_options("${target}" PRIVATE ${CX_PROFILE_FLAGS})
+  endif()
+  if(CX_PROFILE_LINK_FLAGS)
+    target_link_options("${target}" PRIVATE ${CX_PROFILE_LINK_FLAGS})
+  endif()
+endfunction()
+
+)cmake";
+
+/// Sanitizers and LTO apply to every package, including plain CMake ones, so they are
+/// set as directory-wide defaults before anything is added. `check_lang` is the
+/// language used to test the compiler ("CXX" or "C").
+std::string profile_globals(std::string_view check_lang) {
+    std::string out = R"cmake(# --- toolchain: `toolchain.min-version`
+if(CX_MIN_COMPILER_VERSION)
+  if(CMAKE_CXX_COMPILER_LOADED)
+    set(_cx_compiler "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${CMAKE_CXX_COMPILER})")
+    set(_cx_compiler_version "${CMAKE_CXX_COMPILER_VERSION}")
+  else()
+    set(_cx_compiler "${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION} (${CMAKE_C_COMPILER})")
+    set(_cx_compiler_version "${CMAKE_C_COMPILER_VERSION}")
+  endif()
+  if(_cx_compiler_version VERSION_LESS CX_MIN_COMPILER_VERSION)
+    message(FATAL_ERROR "cx: the compiler is ${_cx_compiler}, but `toolchain.min-version` asks for "
+                        "${CX_MIN_COMPILER_VERSION} or newer. Choose another one with `toolchain.cxx` "
+                        "(or `toolchain.cc`), or with the CXX/CC environment variables.")
+  endif()
+endif()
+
+# --- profile: sanitizers and LTO apply to every package
+message(VERBOSE "cx: profile '${CX_PROFILE}'")
+if(CX_SANITIZE)
+  if(MSVC)
+    set(_cx_sanitize_flags "")
+    foreach(_cx_sanitizer IN LISTS CX_SANITIZE)
+      if(NOT _cx_sanitizer STREQUAL "address")
+        message(FATAL_ERROR "cx: profile '${CX_PROFILE}' enables the '${_cx_sanitizer}' sanitizer, "
+                            "which MSVC does not support (only 'address').")
+      endif()
+      list(APPEND _cx_sanitize_flags /fsanitize=address)
+    endforeach()
+  else()
+    list(JOIN CX_SANITIZE "," _cx_sanitizers)
+    set(_cx_sanitize_flags "-fsanitize=${_cx_sanitizers}" -fno-omit-frame-pointer)
+  endif()
+)cmake";
+    out += std::format("  include(Check{}SourceCompiles)\n", check_lang == "C" ? "C" : "CXX");
+    out += R"cmake(  set(CMAKE_REQUIRED_FLAGS "${_cx_sanitize_flags}")
+  string(REPLACE ";" " " CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS}")
+  set(CMAKE_REQUIRED_LINK_OPTIONS ${_cx_sanitize_flags})
+  # The result is cached per flag set, so changing the sanitizers checks again.
+  string(MAKE_C_IDENTIFIER "CX_SANITIZE_OK_${CX_SANITIZE}" _cx_sanitize_check)
+)cmake";
+    out += std::format("  check_{}_source_compiles(\"int main(void) {{ return 0; }}\" ${{_cx_sanitize_check}})\n",
+                       check_lang == "C" ? "c" : "cxx");
+    out += R"cmake(  unset(CMAKE_REQUIRED_FLAGS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(NOT ${_cx_sanitize_check})
+    message(FATAL_ERROR "cx: the compiler (${CMAKE_CXX_COMPILER_ID}${CMAKE_C_COMPILER_ID}) cannot build with "
+                        "${_cx_sanitize_flags}, which profile '${CX_PROFILE}' enables. Install the sanitizer "
+                        "runtime, or change `sanitizers` in [profile.${CX_PROFILE}].")
+  endif()
+  add_compile_options(${_cx_sanitize_flags})
+  add_link_options(${_cx_sanitize_flags})
+endif()
+if(CX_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT _cx_ipo OUTPUT _cx_ipo_output)
+  if(NOT _cx_ipo)
+    message(FATAL_ERROR "cx: profile '${CX_PROFILE}' sets `lto = true`, but this compiler does not support "
+                        "it: ${_cx_ipo_output}")
+  endif()
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
+
+)cmake";
+    return out;
+}
+
+// The toolchain part of artifact cache keys: everything that changes compiled code
+// but isn't known before CMake configures. Multi-config generators have no single
+// build type, so they never use the cache; neither does `cx install --lib`, which
+// installs every library it bundles (imported targets can't be installed).
+constexpr std::string_view kArtifactPrelude = R"cmake(# --- the artifact cache (build.artifact-cache)
+set(_cx_use_artifacts OFF)
+if(CX_ARTIFACT_CACHE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CX_INSTALL_LIB)
+  set(_cx_use_artifacts ON)
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" _cx_build_type)
+  set(_cx_toolchain_file_hash "")
+  if(CMAKE_TOOLCHAIN_FILE AND EXISTS "${CMAKE_TOOLCHAIN_FILE}")
+    file(SHA256 "${CMAKE_TOOLCHAIN_FILE}" _cx_toolchain_file_hash)
+  endif()
+  # CMake only sets CMAKE_CXX_STANDARD_LIBRARY while detecting the compiler (the first
+  # configure), so keep the first value; otherwise every later configure changed the key.
+  if(NOT DEFINED CACHE{_CX_CXX_STANDARD_LIBRARY})
+    set(_CX_CXX_STANDARD_LIBRARY "${CMAKE_CXX_STANDARD_LIBRARY}" CACHE INTERNAL "")
+  endif()
+  set(_cx_toolchain_parts
+    "${CMAKE_CXX_COMPILER_ID}" "${CMAKE_CXX_COMPILER_VERSION}" "${CMAKE_CXX_COMPILER}"
+    "${CMAKE_C_COMPILER_ID}" "${CMAKE_C_COMPILER_VERSION}" "${CMAKE_C_COMPILER}"
+    "${CMAKE_BUILD_TYPE}" "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_${_cx_build_type}}"
+    "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}"
+    "${CMAKE_SYSROOT}" "${_cx_toolchain_file_hash}" "${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
+    "${_CX_CXX_STANDARD_LIBRARY}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_C_COMPILER_TARGET}"
+    "${CMAKE_CXX_LIBRARY_ARCHITECTURE}")
+  list(JOIN _cx_toolchain_parts "|" _cx_toolchain_identity)
+endif()
+# The artifact directories of this build, for cx's remote artifact store (roadmap 26).
+set(_cx_artifact_dirs "")
+
+)cmake";
+
+class Generator {
+public:
+    Generator(const Resolution& resolution, std::map<std::string, PackageLayout> layouts, bool host = false)
+        : res_(resolution), layouts_(std::move(layouts)),
+          members_(host                                     ? std::vector<std::string>{}
+                   : resolution.root.is_workspace_resolution() ? resolution.root.workspace_members
+                                                               : std::vector<std::string>{resolution.root.name}),
+          host_(host) {
+        compute_identities();
+        // Build-dependencies (roadmap 25), and in host mode everything they need.
+        for (const auto& name : build_tools(res_)) {
+            tools_.insert(name);
+        }
+        std::vector<std::string> todo{tools_.begin(), tools_.end()};
+        while (!todo.empty()) {
+            const auto name = todo.back();
+            todo.pop_back();
+            if (!host_closure_.insert(name).second) {
+                continue;
+            }
+            if (const auto* pkg = res_.find(name)) {
+                todo.insert(todo.end(), pkg->dependencies.begin(), pkg->dependencies.end());
+                todo.insert(todo.end(), pkg->build_dependencies.begin(), pkg->build_dependencies.end());
+            }
+        }
+    }
+
+    Result<std::string> run() {
+        // A workspace's synthetic root has no sources; its members decide the languages.
+        const bool workspace = res_.root.is_workspace_resolution();
+        bool use_c = false;
+        bool use_cxx = false;
+        if (!workspace && !host_) {
+            const auto& root_layout = layout_of(res_.root.name);
+            use_c = res_.root.language == Language::C || root_layout.uses_c;
+            use_cxx = res_.root.language == Language::Cxx || root_layout.uses_cxx;
+        }
+        if (auto unique = check_output_names(); !unique) {
+            return forward_error(unique);
+        }
+        for (const auto& pkg : res_.packages) {
+            if (pkg.kind == ResolvedPackage::Kind::Native) {
+                const auto& layout = layout_of(pkg.name);
+                use_c = use_c || pkg.manifest->language == Language::C || layout.uses_c;
+                use_cxx = use_cxx || pkg.manifest->language == Language::Cxx || layout.uses_cxx;
+            }
+            // configure and SCons projects get the C compiler CMake finds (most are C).
+            use_c = use_c || pkg.is_foreign_build();
+        }
+
+        line("# Generated by cx from {}. Do not edit: changes are overwritten on every build.",
+             res_.root.manifest_path().generic_string());
+        // Modules need CMake 3.28 (and `import std` 3.30); everything else keeps 3.25.
+        const bool modules = std::ranges::any_of(layouts_, [](const auto& entry) {
+            return !entry.second.module_units.empty();
+        });
+        const bool import_std = res_.root.import_std ||
+                                std::ranges::any_of(res_.packages, [](const ResolvedPackage& p) {
+                                    return p.manifest && p.manifest->import_std;
+                                });
+        line("cmake_minimum_required(VERSION {})", import_std ? "3.30" : modules ? "3.28" : "3.25");
+        line("project({} VERSION {} LANGUAGES{}{})", q(res_.root.name), cmake_version(res_.root.version),
+             use_c ? " C" : "", use_cxx ? " CXX" : "");
+        line("");
+        if (modules) {
+            line("# C++20 modules need a generator that understands them.");
+            line("if(NOT CMAKE_GENERATOR MATCHES \"Ninja|Visual Studio\")");
+            line("  message(FATAL_ERROR \"cx: this project uses C++20 modules, which need the Ninja generator (or \"");
+            line("    \"Visual Studio), but the build directory uses '${{CMAKE_GENERATOR}}'. Install Ninja (cx uses it \"");
+            line("    \"when it is in PATH), then run `cx clean`.\")");
+            line("endif()");
+            // With Ninja, CMake asks the compiler which modules each source imports. Where it can't,
+            // CMake's error (or a "...-NOTFOUND: not found" from the build) doesn't say what to do.
+            line("if(CMAKE_GENERATOR MATCHES \"Ninja\")");
+            line("  if(CMAKE_CXX_COMPILER_ID STREQUAL \"Clang\" AND CMAKE_CXX_SCANDEP_SOURCE AND "
+                 "NOT CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS)");
+            line("    message(FATAL_ERROR \"cx: this project uses C++20 modules, which Clang builds with \"");
+            line("      \"`clang-scan-deps`, but there is none for ${{CMAKE_CXX_COMPILER}}. Install it (on Debian and \"");
+            line("      \"Ubuntu: the clang-tools-<version> package), then run `cx clean`.\")");
+            line("  elseif(NOT CMAKE_CXX_SCANDEP_SOURCE)");
+            line("    message(FATAL_ERROR \"cx: this project uses C++20 modules, which CMake can't build with \"");
+            line("      \"${{CMAKE_CXX_COMPILER_ID}} ${{CMAKE_CXX_COMPILER_VERSION}}: it needs GCC 14 or newer, Clang 16 or \"");
+            line("      \"newer, or MSVC 19.34 or newer (not AppleClang). Set CXX to one of them.\")");
+            line("  endif()");
+            line("endif()");
+        }
+        if (import_std) {
+            // CMAKE_CXX_COMPILER_IMPORT_STD lists the standards `import std` works with
+            // for this CMake and compiler (empty while CMake treats it as experimental).
+            line("if(NOT \"23\" IN_LIST CMAKE_CXX_COMPILER_IMPORT_STD)");
+            line("  message(FATAL_ERROR \"cx: `import-std = true` needs a CMake and compiler that support `import \"");
+            line("    \"std` (CMake ${{CMAKE_VERSION}} with ${{CMAKE_CXX_COMPILER_ID}} ${{CMAKE_CXX_COMPILER_VERSION}} \"");
+            line("    \"doesn't, or treats it as experimental). To use CMake's experimental support anyway, set \"");
+            line("    \"CX_CMAKE_IMPORT_STD_GATE to the CMAKE_EXPERIMENTAL_CXX_IMPORT_STD value of your CMake version.\")");
+            line("endif()");
+            line("set(CMAKE_CXX_MODULE_STD ON)");
+        }
+        line("set(CMAKE_EXPORT_COMPILE_COMMANDS ON)");
+        line("set(CMAKE_CXX_EXTENSIONS OFF)");
+        line("set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)");
+        line("set(BUILD_TESTING OFF)");
+        line("if(NOT DEFINED CX_OUTPUT_DIR)");
+        line("  set(CX_OUTPUT_DIR \"${{CMAKE_BINARY_DIR}}\")");
+        line("endif()");
+        line("enable_testing()");
+        line("include(GenerateExportHeader)");
+        line("# Executables find shared libraries of their package next to themselves.");
+        line("if(APPLE)");
+        line("  set(CX_ORIGIN \"@loader_path\")");
+        line("else()");
+        line("  set(CX_ORIGIN \"$ORIGIN\")");
+        line("endif()");
+        line("add_custom_target({})", kTestsTarget);
+        line("add_custom_target({})", kExamplesTarget);
+        line("add_custom_target({})", kBenchesTarget);
+        line("add_custom_target({})", kCheckTarget);
+        line("");
+        out_ += kHelpers;
+        out_ += kProfileHelpers;
+        out_ += profile_globals(use_cxx ? "CXX" : "C");
+        out_ += kArtifactPrelude;
+        const auto emitted_here = [&](const ResolvedPackage& pkg) {
+            return !host_ || host_closure_.contains(pkg.name);
+        };
+        if (std::ranges::any_of(res_.packages, [&](const ResolvedPackage& p) {
+                return emitted_here(p) && p.is_foreign_build();
+            })) {
+            out_ += kForeignHelpers;
+        }
+        if (std::ranges::any_of(res_.packages, [&](const ResolvedPackage& p) {
+                return emitted_here(p) && p.kind == ResolvedPackage::Kind::Vcpkg;
+            })) {
+            out_ += kVcpkgPrelude;
+        }
+
+        for (const auto& pkg : res_.packages) {
+            if (!emitted_here(pkg)) {
+                continue;
+            }
+            if (auto emitted = emit_package(pkg); !emitted) {
+                return forward_error(emitted);
+            }
+        }
+        if (host_) {
+            return std::move(out_); // only the tools: no root, no artifact store bookkeeping
+        }
+        line("if(_cx_use_artifacts)");
+        line("  list(JOIN _cx_artifact_dirs \"\\n\" _cx_artifact_lines)");
+        line("  file(CONFIGURE OUTPUT \"${{CMAKE_BINARY_DIR}}/cx-artifacts.txt\" CONTENT \"${{_cx_artifact_lines}}\\n\")");
+        line("endif()");
+        if (workspace) {
+            // Tests, examples and benches last: they may link any package's dev-dependencies.
+            for (const auto& pkg : res_.packages) {
+                if (!is_member(pkg.name)) {
+                    continue;
+                }
+                std::vector<std::string> dev;
+                for (const auto& d : pkg.manifest->dev_dependencies) {
+                    if (res_.find(d.name) != nullptr) {
+                        dev.push_back(d.name);
+                    }
+                }
+                if (auto emitted = emit_extras(pkg.name, *pkg.manifest, pkg.dependencies, dev, pkg.features);
+                    !emitted) {
+                    return forward_error(emitted);
+                }
+            }
+            for (const auto& pkg : res_.packages) {
+                if (is_member(pkg.name)) {
+                    emit_install(pkg.name, *pkg.manifest, pkg.dependencies, pkg.features);
+                }
+            }
+            return std::move(out_);
+        }
+        return emit_native(res_.root.name, res_.root, res_.root_dependencies, res_.root_features, true)
+            .and_then([&] {
+                return emit_extras(res_.root.name, res_.root, res_.root_dependencies, res_.root_dev_dependencies,
+                                   res_.root_features);
+            })
+            .transform([&] {
+                emit_install(res_.root.name, res_.root, res_.root_dependencies, res_.root_features);
+                return std::move(out_);
+            });
+    }
+
+private:
+    const Resolution& res_;
+    std::map<std::string, PackageLayout> layouts_; // keyed by package name, the root included
+    std::vector<std::string> members_;             // packages built like the root (warnings, binaries, tests)
+    /// Artifact cache identities: set for compiled cx dependencies whose whole
+    /// dependency graph comes from registries or git (see compute_identities()).
+    std::map<std::string, std::optional<std::string>> identities_;
+    std::string out_;
+    bool host_ = false;
+    std::set<std::string> tools_;        // build-dependencies, whose binaries generators run
+    std::set<std::string> host_closure_; // the tools and everything they need
+    std::set<std::string> bin_vars_;     // `{bin:...}` variables already defined
+
+    [[nodiscard]] bool is_member(std::string_view name) const { return std::ranges::contains(members_, name); }
+
+    /// What a package's compiled output depends on, apart from the toolchain: its
+    /// source (checksum or commit), its cx.toml, its features, cx's version, and the
+    /// identities of its dependencies. Path and system packages have none (their
+    /// contents can change unseen), and neither does anything that depends on them.
+    void compute_identities() {
+        // res_.packages is in dependency order, so dependencies come first.
+        for (const auto& pkg : res_.packages) {
+            const auto* locked = res_.lockfile.find(pkg.name);
+            const bool stable_source = pkg.declaration.kind == Dependency::Kind::Registry ||
+                                       pkg.declaration.kind == Dependency::Kind::Git;
+            if (pkg.is_external() || !stable_source || locked == nullptr || is_member(pkg.name)) {
+                identities_.emplace(pkg.name, std::nullopt);
+                continue;
+            }
+            std::string text = std::format("cx {}\n{}\n{}\n{}\n{}\n", kVersion, pkg.name, locked->version,
+                                           locked->source, locked->checksum.value_or(locked->commit.value_or("")));
+            for (const auto& f : pkg.features) {
+                text += "feature " + f + "\n";
+            }
+            for (const auto& o : pkg.declaration.options) {
+                text += "option " + o + "\n";
+            }
+            for (const auto& o : pkg.feature_options) {
+                text += "option " + o + "\n";
+            }
+            if (auto layout = layouts_.find(pkg.name);
+                layout != layouts_.end() && !layout->second.module_units.empty()) {
+                identities_.emplace(pkg.name, std::nullopt); // module interfaces are compiled by each consumer
+                continue;
+            }
+            if (pkg.manifest && pkg.manifest->has_build_scripts()) {
+                identities_.emplace(pkg.name, std::nullopt); // generated code: not something cx can vouch for
+                continue;
+            }
+            if (pkg.manifest) {
+                auto manifest_text = fs::read_file(pkg.manifest->manifest_path());
+                if (!manifest_text) {
+                    identities_.emplace(pkg.name, std::nullopt);
+                    continue;
+                }
+                text += *manifest_text;
+            }
+            bool known = true;
+            for (const auto& dep : pkg.dependencies) {
+                auto it = identities_.find(dep);
+                if (it == identities_.end() || !it->second) {
+                    known = false;
+                    break;
+                }
+                text += "dependency " + dep + " " + *it->second + "\n";
+            }
+            identities_.emplace(pkg.name, known ? std::optional{sha256_hex(text)} : std::nullopt);
+        }
+    }
+
+    /// Members' executables share target/<profile>/, so their names must be unique.
+    Result<void> check_output_names() const {
+        std::map<std::string, std::string> seen; // "<kind>/<name>" -> member
+        for (const auto& member : members_) {
+            for (const auto& t : layout_of(member).targets) {
+                if (t.kind == Target::Kind::Test) {
+                    continue;
+                }
+                auto [it, inserted] = seen.try_emplace(std::format("{}/{}", to_string(t.kind), t.name), member);
+                if (!inserted) {
+                    return fail("the workspace members `{}` and `{}` both have a {} called `{}`, but they would be "
+                                "written to the same file in target/; rename one of them",
+                                it->second, member, to_string(t.kind), t.name);
+                }
+            }
+        }
+        return {};
+    }
+
+    /// scan_all() recorded a layout for the root and every native package.
+    [[nodiscard]] const PackageLayout& layout_of(const std::string& name) const { return layouts_.find(name)->second; }
+
+    template <typename... Args>
+    void line(std::format_string<Args...> fmt, Args&&... args) {
+        out_ += std::format(fmt, std::forward<Args>(args)...);
+        out_ += '\n';
+    }
+
+    Result<void> emit_package(const ResolvedPackage& pkg) {
+        switch (pkg.kind) {
+        case ResolvedPackage::Kind::System:
+        case ResolvedPackage::Kind::Vcpkg: emit_system(pkg); return {};
+        case ResolvedPackage::Kind::CMake: return emit_cmake_subdir(pkg);
+        case ResolvedPackage::Kind::Configure:
+        case ResolvedPackage::Kind::SCons: emit_foreign(pkg); return {};
+        case ResolvedPackage::Kind::Native:
+            return emit_native(pkg.name, *pkg.manifest, pkg.dependencies, pkg.features, is_member(pkg.name));
+        }
+        return {};
+    }
+
+    void emit_system(const ResolvedPackage& pkg) {
+        const auto& sys = pkg.declaration.system;
+        if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
+            line("# --- {} (vcpkg port {})", pkg.name, pkg.declaration.vcpkg.port);
+        } else {
+            line("# --- {} (system)", pkg.name);
+        }
+        std::string args = q(sys.package);
+        if (sys.version) {
+            args += " " + *sys.version;
+        }
+        args += " REQUIRED";
+        if (!sys.components.empty()) {
+            args += " COMPONENTS" + join_quoted(sys.components);
+        }
+        line("find_package({})", args);
+        line("");
+    }
+
+    /// A configure or SCons project: an ExternalProject through cx_foreign() (kForeignHelpers).
+    void emit_foreign(const ResolvedPackage& pkg) {
+        const bool configure = pkg.kind == ResolvedPackage::Kind::Configure;
+        line("# --- {} ({}{})", pkg.name, configure ? "configure" : "SCons",
+             pkg.commit ? " @ " + pkg.commit->substr(0, 12) : "");
+        auto options = pkg.declaration.options;
+        options.insert(options.end(), pkg.feature_options.begin(), pkg.feature_options.end());
+        const auto libs = foreign::libraries(pkg);
+        const auto includes = foreign::include_dirs(pkg);
+        // Its own directory per source and settings: ExternalProject runs its copy step
+        // only once, so other sources or options must not reuse an old tree.
+        std::string key = std::format("{}\n{}\n", pkg.source_dir.generic_string(), configure ? "configure" : "scons");
+        for (const auto* list : std::array<const std::vector<std::string>*, 3>{&options, &libs, &includes}) {
+            for (const auto& item : *list) {
+                key += item + "\n";
+            }
+            key += "\n";
+        }
+        // Package names need no escaping; q() would escape the `$`.
+        const auto root = std::format("\"${{CMAKE_BINARY_DIR}}/cx_foreign/{}-{}\"", pkg.name,
+                                      fs::hex(fs::fnv1a(key)).substr(0, 12));
+        // Path dependencies can change without cx knowing; the others are fixed sources.
+        const bool always = pkg.declaration.kind == Dependency::Kind::Path;
+        line("cx_foreign({} {} {} {} {} {}{}", q(pkg.name), to_identifier(pkg.name), configure ? "configure" : "scons",
+             q(pkg.source_dir), root, always ? "TRUE" : "FALSE", foreign::needs_autoreconf(pkg) ? " AUTORECONF" : "");
+        line("  LIBS{}", join_quoted(libs));
+        line("  INCLUDE_DIRS{}", join_quoted(includes));
+        if (!options.empty()) {
+            line("  OPTIONS{}", join_quoted(options));
+        }
+        line(")");
+        line("");
+    }
+
+    Result<void> emit_cmake_subdir(const ResolvedPackage& pkg) {
+        line("# --- {} (CMake project{})", pkg.name, pkg.commit ? " @ " + pkg.commit->substr(0, 12) : "");
+        auto options = pkg.declaration.options;
+        options.insert(options.end(), pkg.feature_options.begin(), pkg.feature_options.end());
+        for (const auto& option : options) {
+            const auto eq = option.find('=');
+            if (eq == std::string::npos || eq == 0) {
+                return fail("option `{}` of dependency `{}` must have the form KEY=VALUE", option, pkg.name);
+            }
+            line("set({} {} CACHE INTERNAL \"\" FORCE)", option.substr(0, eq), q(option.substr(eq + 1)));
+        }
+        line("add_subdirectory({} \"${{CMAKE_BINARY_DIR}}/_deps/{}\" EXCLUDE_FROM_ALL SYSTEM)", q(pkg.source_dir),
+             pkg.name);
+        line("");
+        return {};
+    }
+
+    /// Emits link commands from `target` to each named dependency, with `scope`; with
+    /// `private_scope`, dependencies not in `public_deps` get that one instead (roadmap 17).
+    Result<void> emit_links(const std::string& target, std::string_view scope, const std::vector<std::string>& deps,
+                            std::optional<std::string_view> private_scope = std::nullopt,
+                            const std::set<std::string>& public_deps = {}) {
+        for (const auto& dep_name : deps) {
+            const auto* dep = res_.find(dep_name);
+            if (dep == nullptr) {
+                return fail("internal error: unresolved dependency `{}`", dep_name);
+            }
+            const auto chosen = private_scope && !public_deps.contains(dep_name) ? *private_scope : scope;
+            if (dep->kind == ResolvedPackage::Kind::Native || dep->is_foreign_build()) {
+                // A scope in a variable may be the helper's LINK_ONLY.
+                line("{}({} {} {}::{})", chosen.starts_with('$') ? "cx_link_item" : "target_link_libraries", target,
+                     chosen, dep->name, dep->name);
+            } else if (!dep->declaration.targets.empty()) {
+                line("cx_link_exact({} {} {}{})", target, chosen, q(dep->name), join_quoted(dep->declaration.targets));
+            } else {
+                line("cx_link({} {} {}{})", target, chosen, q(dep->name), join_quoted(guessed_targets(*dep)));
+            }
+        }
+        return {};
+    }
+
+    void emit_settings(const std::string& target, std::string_view scope, std::string_view public_scope,
+                       const Manifest& m, bool is_root) {
+        const auto& b = m.build;
+        if (!b.defines.empty()) {
+            line("target_compile_definitions({} {}{})", target, scope, join_quoted(b.defines));
+        }
+        if (!b.flags.empty()) {
+            line("target_compile_options({} {}{})", target, scope, join_quoted(b.flags));
+        }
+        if (!b.include_dirs.empty()) {
+            std::string dirs;
+            for (const auto& d : b.include_dirs) {
+                dirs += " " + build_interface(m.root / d);
+            }
+            line("target_include_directories({} {}{})", target, public_scope, dirs);
+        }
+        if (!b.link_libraries.empty()) {
+            line("target_link_libraries({} {}{})", target, public_scope, join_quoted(b.link_libraries));
+        }
+        if (!b.link_flags.empty()) {
+            line("target_link_options({} {}{})", target, public_scope, join_quoted(b.link_flags));
+        }
+        if (is_root && b.warnings && scope != "INTERFACE") {
+            line("if(MSVC)");
+            line("  target_compile_options({} PRIVATE /W4)", target);
+            line("else()");
+            line("  target_compile_options({} PRIVATE -Wall -Wextra -Wpedantic)", target);
+            line("endif()");
+        }
+    }
+
+    /// C++20 module interface units, published through the CXX_MODULES file set so
+    /// dependents can `import` them.
+    void emit_modules(const std::string& lib, const Manifest& m, const PackageLayout& layout) {
+        if (layout.module_units.empty()) {
+            return;
+        }
+        line("target_sources({} PUBLIC FILE_SET cx_modules TYPE CXX_MODULES BASE_DIRS {} FILES{})", lib,
+             q(m.root / "src"), join_quoted([&] {
+                 std::vector<std::string> files;
+                 for (const auto& f : layout.module_units) {
+                     files.push_back(f.generic_string());
+                 }
+                 return files;
+             }()));
+        if (m.import_std) {
+            line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
+        }
+        // Importers need the module's interface compiled first, even for `cx check`.
+        line("add_dependencies({} {})", kCheckTarget, lib);
+    }
+
+    /// The dependencies of a package's library that are part of its interface (roadmap 17):
+    /// `public = true`, or, when `public` isn't stated, one whose headers the package's
+    /// public headers include. Members are told to say so in cx.toml.
+    Result<std::set<std::string>> public_dependencies(const std::string& name, const Manifest& m,
+                                                      const PackageLayout& layout,
+                                                      const std::vector<std::string>& deps) {
+        std::set<std::string> out;
+        std::optional<std::vector<visibility::Include>> includes;
+        for (const auto& dep_name : deps) {
+            const auto declared = std::ranges::find(m.dependencies, dep_name, &Dependency::name);
+            if (declared != m.dependencies.end() && declared->is_public) {
+                if (*declared->is_public) {
+                    out.insert(dep_name);
+                }
+                continue;
+            }
+            const auto* dep = res_.find(dep_name);
+            if (dep == nullptr || !layout.has_include_dir) {
+                continue;
+            }
+            if (!includes) {
+                auto scanned = visibility::public_includes(m.root / "include");
+                if (!scanned) {
+                    return forward_error(scanned);
+                }
+                includes = std::move(*scanned);
+            }
+            visibility::DependencyHeaders headers{.name = dep_name, .include_dirs = {}, .aliases = {}};
+            if (dep->kind == ResolvedPackage::Kind::Native && dep->manifest) {
+                headers.include_dirs.push_back(dep->manifest->root / "include");
+                for (const auto& d : dep->manifest->build.include_dirs) {
+                    headers.include_dirs.push_back(dep->manifest->root / d);
+                }
+            } else if (dep->kind == ResolvedPackage::Kind::CMake) {
+                headers.include_dirs.push_back(dep->source_dir / "include");
+            } else if (dep->kind == ResolvedPackage::Kind::SCons) {
+                for (const auto& d : foreign::include_dirs(*dep)) {
+                    headers.include_dirs.push_back(dep->source_dir / d);
+                }
+            } else if (dep->kind == ResolvedPackage::Kind::Configure) {
+                // Its headers are installed at build time; in the sources, they are usually
+                // at the top or in include/.
+                headers.include_dirs.push_back(dep->source_dir);
+                headers.include_dirs.push_back(dep->source_dir / "include");
+            } else if (dep->is_external()) {
+                headers.aliases.push_back(dep->declaration.system.package);
+            }
+            for (const auto& target : dep->declaration.targets) {
+                // "GTest::gtest" -> "GTest" and "gtest".
+                if (const auto colons = target.find("::"); colons != std::string::npos) {
+                    headers.aliases.push_back(target.substr(0, colons));
+                    headers.aliases.push_back(target.substr(colons + 2));
+                }
+            }
+            const auto used = std::ranges::find_if(
+                *includes, [&](const visibility::Include& inc) { return visibility::belongs_to(inc.path, headers); });
+            if (used == includes->end()) {
+                continue;
+            }
+            out.insert(dep_name);
+            if (is_member(name)) {
+                term::warn(std::format("`include/{}` includes `<{}>` from `{}`, so `{}` is linked as a public "
+                                       "dependency; say so in `{}`: `{} = {{ ..., public = true }}`",
+                                       used->header, used->path, dep_name, dep_name, m.manifest_path().string(),
+                                       dep_name));
+            }
+        }
+        return out;
+    }
+
+    /// One library target of a package: STATIC (the default, and always for
+    /// dependencies) or SHARED (`[lib] kind` of a member).
+    Result<void> emit_library_target(const std::string& lib, bool shared, const std::string& name, const Manifest& m,
+                                     const PackageLayout& layout, const std::vector<std::string>& deps,
+                                     bool is_member) {
+        const auto id = to_identifier(name);
+        line("add_library({} {}{}", lib, shared ? "SHARED" : "STATIC", is_member ? "" : " EXCLUDE_FROM_ALL");
+        for (const auto& src : layout.library_sources) {
+            line("  {}", q(src));
+        }
+        line(")");
+        line("set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ON)", lib, q(id));
+        emit_modules(lib, m, layout);
+        if (is_member) {
+            // The import library of a DLL and a static library would both be <id>.lib.
+            if (!shared && m.library_kind == LibraryKind::Both) {
+                line("if(WIN32)");
+                line("  set_target_properties({} PROPERTIES OUTPUT_NAME {})", lib, q(id + "_static"));
+                line("endif()");
+            }
+            line("set_target_properties({} PROPERTIES ARCHIVE_OUTPUT_DIRECTORY \"$<1:${{CX_OUTPUT_DIR}}>\"", lib);
+            line("  LIBRARY_OUTPUT_DIRECTORY \"$<1:${{CX_OUTPUT_DIR}}>\" RUNTIME_OUTPUT_DIRECTORY "
+                 "\"$<1:${{CX_OUTPUT_DIR}}>\")");
+        }
+        if (shared) {
+            // Only what the export header marks is visible outside the library.
+            line("set_target_properties({} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden "
+                 "VISIBILITY_INLINES_HIDDEN ON)",
+                 lib);
+        } else {
+            line("target_compile_definitions({} PUBLIC {}_STATIC_DEFINE)", lib, upper(id));
+        }
+        line("target_compile_features({} PUBLIC {})", lib, compile_feature(m.language, m.standard));
+        if (layout.has_include_dir) {
+            line("target_include_directories({}{} PUBLIC {})", lib, is_member ? "" : " SYSTEM",
+                 build_interface(m.root / "include"));
+        }
+        line("target_include_directories({}{} PUBLIC \"$<BUILD_INTERFACE:${{CMAKE_BINARY_DIR}}/cx_export/{}>\")", lib,
+             is_member ? "" : " SYSTEM", id);
+        if (layout.has_src_dir) {
+            line("target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
+        }
+        return public_dependencies(name, m, layout, deps)
+            .and_then([&](const std::set<std::string>& public_deps) {
+                return emit_links(lib, "PUBLIC", deps, "PRIVATE", public_deps);
+            })
+            .transform([&] {
+            emit_settings(lib, "PRIVATE", "PUBLIC", m, is_member);
+            if (is_member) {
+                line("cx_profile_settings({})", lib);
+            }
+        });
+    }
+
+    Result<void> emit_library(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                              const std::vector<std::string>& deps, const std::vector<std::string>& features,
+                              bool is_member) {
+        const auto lib = library_target(name);
+        const auto kind = is_member ? m.library_kind : LibraryKind::Static;
+        if (!layout.compiles_library()) {
+            if (kind != LibraryKind::Static) {
+                return fail("package `{}` sets `lib.kind = \"{}\"`, but its library has no sources in `src/` (a "
+                            "header-only library is never compiled)",
+                            name, to_string(kind));
+            }
+            line("add_library({} INTERFACE)", lib);
+            line("add_library({}::{} ALIAS {})", name, name, lib);
+            line("target_compile_features({} INTERFACE {})", lib, compile_feature(m.language, m.standard));
+            if (layout.has_include_dir) {
+                line("target_include_directories({}{} INTERFACE {})", lib, is_member ? "" : " SYSTEM",
+                     build_interface(m.root / "include"));
+            }
+            return emit_links(lib, "INTERFACE", deps).transform([&] {
+                emit_settings(lib, "INTERFACE", "INTERFACE", m, is_member);
+                emit_features(name, lib, "INTERFACE", features);
+            });
+        }
+
+        if (!is_member) {
+            if (auto identity = identities_.find(name); identity != identities_.end() && identity->second) {
+                return emit_cached_library(name, m, layout, deps, features, *identity->second);
+            }
+        }
+        // Every compiled library gets <name>/export.h(pp), so its headers can use
+        // <ID>_EXPORT whether it is built static or shared.
+        const auto id = to_identifier(name);
+        const auto export_header = std::format("${{CMAKE_BINARY_DIR}}/cx_export/{}/{}/export.{}", id, name,
+                                               m.language == Language::C ? "h" : "hpp");
+        const bool shared_only = kind == LibraryKind::Shared;
+        auto emitted = emit_library_target(lib, shared_only, name, m, layout, deps, is_member).and_then([&] {
+            return kind == LibraryKind::Both
+                       ? emit_library_target(lib + "_shared", true, name, m, layout, deps, is_member)
+                       : Result<void>{};
+        });
+        return std::move(emitted).transform([&] {
+            line("add_library({}::{} ALIAS {})", name, name, lib);
+            line("generate_export_header({} BASE_NAME {} EXPORT_FILE_NAME \"{}\")",
+                 kind == LibraryKind::Both ? lib + "_shared" : lib, id, export_header);
+            // Public, so code that includes the library's headers sees the same features.
+            emit_features(name, lib, "PUBLIC", features);
+            if (kind == LibraryKind::Both) {
+                emit_features(name, lib + "_shared", "PUBLIC", features);
+            }
+        });
+    }
+
+    /// A dependency's static library that can come from the artifact cache (roadmap 08):
+    /// imported from `<cache>/artifacts/<name>-<key>/` when it is there, built (and then
+    /// stored) otherwise. The key is computed by CMake, from `identity` and the toolchain.
+    Result<void> emit_cached_library(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                                     const std::vector<std::string>& deps, const std::vector<std::string>& features,
+                                     const std::string& identity) {
+        const auto lib = library_target(name);
+        const auto id = to_identifier(name);
+        const auto header = std::format("{}/export.{}", name, m.language == Language::C ? "h" : "hpp");
+        const auto dir = std::format("${{_cx_artifact_{}}}", id);
+        line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}\")", id, identity);
+        line("set(_cx_artifact_{} \"${{CX_ARTIFACT_CACHE}}/{}-${{_cx_key_{}}}\")", id, name, id);
+        line("list(APPEND _cx_artifact_dirs \"{}\")", dir);
+        line("if(_cx_use_artifacts AND EXISTS \"{}/cx-artifact.ok\")", dir);
+        line("  message(STATUS \"cx: {} comes from the artifact cache\")", name);
+        line("  file(TOUCH \"{}/cx-artifact.used\")", dir); // for `cx cache gc`
+        line("  add_library({} STATIC IMPORTED GLOBAL)", lib);
+        line("  set_target_properties({} PROPERTIES IMPORTED_LOCATION \"{}/library${{CMAKE_STATIC_LIBRARY_SUFFIX}}\")",
+             lib, dir);
+        line("  file(COPY \"{}/export/\" DESTINATION \"${{CMAKE_BINARY_DIR}}/cx_export/{}\")", dir, id);
+        line("  set(_cx_scope INTERFACE)");
+        line("  set(_cx_private_scope LINK_ONLY)");
+        line("else()");
+        line("  add_library({} STATIC EXCLUDE_FROM_ALL", lib);
+        for (const auto& src : layout.library_sources) {
+            line("    {}", q(src));
+        }
+        line("  )");
+        line("  set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ON)", lib, q(id));
+        if (layout.has_src_dir) {
+            line("  target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
+        }
+        if (!m.build.defines.empty()) {
+            line("  target_compile_definitions({} PRIVATE{})", lib, join_quoted(m.build.defines));
+        }
+        if (!m.build.flags.empty()) {
+            line("  target_compile_options({} PRIVATE{})", lib, join_quoted(m.build.flags));
+        }
+        line("  generate_export_header({} BASE_NAME {} EXPORT_FILE_NAME \"${{CMAKE_BINARY_DIR}}/cx_export/{}/{}\")",
+             lib, id, id, header);
+        // Stored after a successful build, atomically: a half-written artifact is never used.
+        line("  if(_cx_use_artifacts)");
+        line("    add_custom_command(TARGET {} POST_BUILD", lib);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E rm -rf \"{}.tmp\"", dir);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{}.tmp/export/{}\"", dir, name);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E copy \"$<TARGET_FILE:{}>\" "
+             "\"{}.tmp/library${{CMAKE_STATIC_LIBRARY_SUFFIX}}\"",
+             lib, dir);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E copy \"${{CMAKE_BINARY_DIR}}/cx_export/{}/{}\" "
+             "\"{}.tmp/export/{}/\"",
+             id, header, dir, name);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E touch \"{}.tmp/cx-artifact.ok\"", dir);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E rm -rf \"{}\"", dir);
+        line("      COMMAND \"${{CMAKE_COMMAND}}\" -E rename \"{}.tmp\" \"{}\"", dir, dir);
+        line("      VERBATIM)");
+        line("  endif()");
+        line("  set(_cx_scope PUBLIC)");
+        line("  set(_cx_private_scope PRIVATE)");
+        line("endif()");
+        // What users of the library see is the same either way.
+        line("add_library({}::{} ALIAS {})", name, name, lib);
+        line("target_compile_definitions({} ${{_cx_scope}} {}_STATIC_DEFINE)", lib, upper(id));
+        line("target_compile_features({} ${{_cx_scope}} {})", lib, compile_feature(m.language, m.standard));
+        if (layout.has_include_dir) {
+            line("target_include_directories({} SYSTEM ${{_cx_scope}} {})", lib, build_interface(m.root / "include"));
+        }
+        line("target_include_directories({} SYSTEM ${{_cx_scope}} "
+             "\"$<BUILD_INTERFACE:${{CMAKE_BINARY_DIR}}/cx_export/{}>\")",
+             lib, id);
+        return public_dependencies(name, m, layout, deps)
+            .and_then([&](const std::set<std::string>& public_deps) {
+                return emit_links(lib, "${_cx_scope}", deps, "${_cx_private_scope}", public_deps);
+            })
+            .transform([&] {
+            const auto& b = m.build;
+            if (!b.include_dirs.empty()) {
+                std::string dirs;
+                for (const auto& d : b.include_dirs) {
+                    dirs += " " + build_interface(m.root / d);
+                }
+                line("target_include_directories({} ${{_cx_scope}}{})", lib, dirs);
+            }
+            if (!b.link_libraries.empty()) {
+                line("target_link_libraries({} ${{_cx_scope}}{})", lib, join_quoted(b.link_libraries));
+            }
+            if (!b.link_flags.empty()) {
+                line("target_link_options({} ${{_cx_scope}}{})", lib, join_quoted(b.link_flags));
+            }
+            emit_features(name, lib, "${_cx_scope}", features);
+        });
+    }
+
+    /// Install rules for `cx install` (roadmap 09). Binaries are always installable
+    /// (component `bin`). The library, its headers, the native dependencies it
+    /// bundles and a CMake package config (component `lib`) only exist when cx
+    /// configures with CX_INSTALL_LIB=<this package>, as `cx install --lib` does.
+    void emit_install(const std::string& name, const Manifest& m, const std::vector<std::string>& deps,
+                      const std::vector<std::string>& features) {
+        const auto& layout = layout_of(name);
+        const bool compiled = layout.compiles_library();
+        const bool shared = compiled && m.library_kind != LibraryKind::Static;
+        line("# --- {}: install rules (cx install)", name);
+        line("include(GNUInstallDirs)");
+        for (const auto* t : layout.of(Target::Kind::Bin)) {
+            if (!features_enabled(*t, features)) {
+                continue;
+            }
+            const auto target = executable_target(name, *t);
+            line("install(TARGETS {} RUNTIME DESTINATION \"${{CMAKE_INSTALL_BINDIR}}\" COMPONENT bin)", target);
+            if (shared) {
+                line("set_target_properties({} PROPERTIES INSTALL_RPATH "
+                     "\"${{CX_ORIGIN}}/../${{CMAKE_INSTALL_LIBDIR}}\")",
+                     target);
+            }
+        }
+        if (shared) {
+            // Installed binaries need their package's shared library.
+            // COMPONENT binds to the artifact kind before it, so each kind names it.
+            line("install(TARGETS {}{} LIBRARY DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}\" COMPONENT bin RUNTIME "
+                 "DESTINATION \"${{CMAKE_INSTALL_BINDIR}}\" COMPONENT bin)",
+                 library_target(name),
+                 m.library_kind == LibraryKind::Both ? " " + library_target(name) + "_shared" : "");
+        }
+        if (!layout.has_library()) {
+            line("");
+            return;
+        }
+        // Everything the library links that cx built: native dependencies are bundled,
+        // system ones become find_dependency(), plain CMake projects can't be exported.
+        std::vector<const ResolvedPackage*> bundled;
+        std::vector<const ResolvedPackage*> systems;
+        std::vector<std::string> plain;
+        std::vector<std::string> queue = deps;
+        std::set<std::string> seen;
+        while (!queue.empty()) {
+            const auto dep = queue.back();
+            queue.pop_back();
+            const auto* pkg = res_.find(dep);
+            if (pkg == nullptr || !seen.insert(dep).second) {
+                continue;
+            }
+            switch (pkg->kind) {
+            case ResolvedPackage::Kind::Native:
+                bundled.push_back(pkg);
+                queue.insert(queue.end(), pkg->dependencies.begin(), pkg->dependencies.end());
+                break;
+            case ResolvedPackage::Kind::System:
+            case ResolvedPackage::Kind::Vcpkg: systems.push_back(pkg); break;
+            case ResolvedPackage::Kind::CMake:
+            case ResolvedPackage::Kind::Configure:
+            case ResolvedPackage::Kind::SCons: plain.push_back(pkg->name); break;
+            }
+        }
+        std::ranges::sort(bundled, {}, &ResolvedPackage::name);
+        line("if(CX_INSTALL_LIB STREQUAL {})", q(name));
+        if (!plain.empty()) {
+            std::string names;
+            for (const auto& p : plain) {
+                names += (names.empty() ? "" : ", ") + p;
+            }
+            line("  message(FATAL_ERROR \"cx: the library of '{}' can't be installed with its CMake package config, "
+                 "because it links projects with their own build systems ({}) that cx can't bundle.\")",
+                 name, names);
+        }
+        std::string targets = library_target(name);
+        if (m.library_kind == LibraryKind::Both) {
+            targets += " " + library_target(name) + "_shared";
+        }
+        line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(name), q(name));
+        for (const auto* dep : bundled) {
+            targets += " " + library_target(dep->name);
+            line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(dep->name), q(dep->name));
+        }
+        const bool any_modules = !layout.module_units.empty() ||
+                                 std::ranges::any_of(bundled, [&](const ResolvedPackage* dep) {
+                                     return !layout_of(dep->name).module_units.empty();
+                                 });
+        line("  install(TARGETS {} EXPORT {} ARCHIVE DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}\" COMPONENT lib "
+             "LIBRARY DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}\" COMPONENT lib RUNTIME DESTINATION "
+             "\"${{CMAKE_INSTALL_BINDIR}}\" COMPONENT lib{})",
+             targets, q(name + "-targets"),
+             any_modules ? " FILE_SET cx_modules DESTINATION \"${CMAKE_INSTALL_INCLUDEDIR}/modules\" COMPONENT lib"
+                         : "");
+        const auto install_headers = [&](const std::string& pkg_name, const Manifest& pm) {
+            const auto& pl = layout_of(pkg_name);
+            if (pl.has_include_dir) {
+                line("  install(DIRECTORY {} DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}\" COMPONENT lib)",
+                     q(pm.root.generic_string() + "/include/"));
+            }
+            if (pl.compiles_library()) {
+                line("  install(FILES \"${{CMAKE_BINARY_DIR}}/cx_export/{}/{}/export.{}\" DESTINATION "
+                     "\"${{CMAKE_INSTALL_INCLUDEDIR}}/{}\" COMPONENT lib)",
+                     to_identifier(pkg_name), pkg_name, pm.language == Language::C ? "h" : "hpp", pkg_name);
+            }
+        };
+        install_headers(name, m);
+        for (const auto* dep : bundled) {
+            install_headers(dep->name, *dep->manifest);
+        }
+        const auto config_dir = std::format("${{CMAKE_INSTALL_LIBDIR}}/cmake/{}", name);
+        line("  install(EXPORT {} NAMESPACE {}:: DESTINATION \"{}\" COMPONENT lib)", q(name + "-targets"), name,
+             config_dir);
+        std::string config = "include(CMakeFindDependencyMacro)\n";
+        for (const auto* sys : systems) {
+            config += std::format("find_dependency({}{}{})\n", sys->declaration.system.package,
+                                  sys->declaration.system.version ? " " + *sys->declaration.system.version : "",
+                                  sys->declaration.system.components.empty()
+                                      ? std::string{}
+                                      : " COMPONENTS" + join_quoted(sys->declaration.system.components));
+        }
+        config += std::format("include(\"${{CMAKE_CURRENT_LIST_DIR}}/{}-targets.cmake\")\n", name);
+        const auto build_config = std::format("${{CMAKE_BINARY_DIR}}/cx_install/{}", name);
+        line("  file(WRITE \"{}/{}Config.cmake\" {})", build_config, name, cmake_bracket(config));
+        line("  include(CMakePackageConfigHelpers)");
+        line("  write_basic_package_version_file(\"{}/{}ConfigVersion.cmake\" VERSION {} COMPATIBILITY "
+             "SameMajorVersion)",
+             build_config, name, cmake_version(m.version));
+        line("  install(FILES \"{0}/{1}Config.cmake\" \"{0}/{1}ConfigVersion.cmake\" DESTINATION \"{2}\" COMPONENT "
+             "lib)",
+             build_config, name, config_dir);
+        line("endif()");
+        line("");
+    }
+
+    /// One executable of a member: a binary, example, bench or test.
+    Result<void> emit_executable(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                                 const Target& t, const std::vector<std::string>& deps,
+                                 const std::vector<std::string>& dev_deps, const std::vector<std::string>& features) {
+        const auto target = executable_target(name, t);
+        if (!features_enabled(t, features)) {
+            line("# {} `{}` is skipped: it requires the features{}", to_string(t.kind), t.name,
+                 join_quoted(t.required_features));
+            return {};
+        }
+        const bool in_all = t.kind == Target::Kind::Bin;
+        line("add_executable({}{}", target, in_all ? "" : " EXCLUDE_FROM_ALL");
+        for (const auto& src : t.sources) {
+            line("  {}", q(src));
+        }
+        line(")");
+        const std::string_view subdir = t.kind == Target::Kind::Example ? "/examples"
+                                        : t.kind == Target::Kind::Bench ? "/benches"
+                                                                        : "";
+        if (t.kind != Target::Kind::Test) {
+            line("set_target_properties({} PROPERTIES OUTPUT_NAME {} RUNTIME_OUTPUT_DIRECTORY "
+                 "\"$<1:${{CX_OUTPUT_DIR}}{}>\")",
+                 target, q(t.name), subdir);
+            if (m.library_kind != LibraryKind::Static && layout.compiles_library()) {
+                // Find the package's shared library next to the executable, wherever target/ is moved.
+                line("set_target_properties({} PROPERTIES BUILD_RPATH \"${{CX_ORIGIN}}{}\")", target,
+                     subdir.empty() ? "" : "/..");
+                if (!subdir.empty()) {
+                    // Windows has no RPATH and looks for DLLs next to the program, so examples and
+                    // benches, one directory below the DLL, get a copy of it.
+                    line("if(WIN32)");
+                    line("  add_custom_command(TARGET {} POST_BUILD COMMAND \"${{CMAKE_COMMAND}}\" -E copy_if_different "
+                         "\"$<TARGET_RUNTIME_DLLS:{}>\" \"$<TARGET_FILE_DIR:{}>\" COMMAND_EXPAND_LISTS)",
+                         target, target, target);
+                    line("endif()");
+                }
+            }
+        }
+        line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+        if (layout.has_src_dir) {
+            line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
+        }
+        const bool has_lib = layout.has_library();
+        if (!m.generators.empty() && !has_lib) {
+            line("target_include_directories({} PRIVATE {})", target, q(gen_dir(name)));
+            line("add_dependencies({} cx_gen_{})", target, to_identifier(name));
+        }
+        Result<void> linked;
+        if (has_lib) {
+            // With `both`, executables use the shared library, as a program installed with it would.
+            const bool use_shared = m.library_kind == LibraryKind::Both && layout.compiles_library();
+            line("target_link_libraries({} PRIVATE {}{})", target, library_target(name), use_shared ? "_shared" : "");
+        }
+        // The package's own programs use its private dependencies too, which the library
+        // doesn't pass on (roadmap 17).
+        linked = emit_links(target, "PRIVATE", deps);
+        // Examples, benches and tests may use dev-dependencies.
+        if (t.kind != Target::Kind::Bin) {
+            linked = std::move(linked).and_then([&] { return emit_links(target, "PRIVATE", dev_deps); });
+        }
+        return std::move(linked).transform([&] {
+            emit_settings(target, "PRIVATE", "PRIVATE", m, true);
+            line("cx_profile_settings({})", target);
+            if (!has_lib) {
+                emit_features(name, target, "PRIVATE", features);
+            }
+            switch (t.kind) {
+            case Target::Kind::Example: line("add_dependencies({} {})", kExamplesTarget, target); break;
+            case Target::Kind::Bench: line("add_dependencies({} {})", kBenchesTarget, target); break;
+            case Target::Kind::Test:
+                line("add_dependencies({} {})", kTestsTarget, target);
+                line("add_test(NAME {} COMMAND {} WORKING_DIRECTORY {})", q(test_name(name, t)), target, q(m.root));
+                if (m.library_kind != LibraryKind::Static && layout.compiles_library()) {
+                    // Tests stay in the build tree, and Windows has no RPATH: the DLL in the
+                    // output directory is found through PATH.
+                    line("if(WIN32)");
+                    line("  set_tests_properties({} PROPERTIES ENVIRONMENT_MODIFICATION "
+                         "\"PATH=path_list_prepend:${{CX_OUTPUT_DIR}}\")",
+                         q(test_name(name, t)));
+                    line("endif()");
+                }
+                break;
+            case Target::Kind::Bin: break;
+            }
+        });
+    }
+
+    /// CX_FEATURE_<PACKAGE>_<FEATURE> definitions for the enabled features of a package.
+    /// The package name is part of the macro because preprocessor names are global:
+    /// two packages may both have a feature called `std`.
+    void emit_features(const std::string& package, const std::string& target, std::string_view scope,
+                       const std::vector<std::string>& features) {
+        if (features.empty()) {
+            return;
+        }
+        std::vector<std::string> defines;
+        for (const auto& feature : features) {
+            defines.push_back(feature_macro(package, feature) + "=1");
+        }
+        line("target_compile_definitions({} {}{})", target, scope, join_quoted(defines));
+    }
+
+    Result<void> emit_native(const std::string& name, const Manifest& m, const std::vector<std::string>& deps,
+                             const std::vector<std::string>& features, bool is_member) {
+        const auto& layout = layout_of(name);
+        if (!is_member && !layout.has_library() && !tools_.contains(name)) {
+            return fail("dependency `{}` is not a library: it has no `include/` directory and no library sources in "
+                        "`src/`",
+                        name);
+        }
+        if (!layout.module_units.empty() && (m.language != Language::Cxx || m.standard < 20)) {
+            return fail("package `{}` has C++20 module units (`{}`), but its `package.standard` is {}; set it to 20 "
+                        "or newer",
+                        name, layout.module_units.front().filename().string(), m.standard);
+        }
+        if (m.import_std && (m.language != Language::Cxx || m.standard < 23)) {
+            return fail("package `{}` sets `import-std = true`, which needs `package.standard = 23` or newer", name);
+        }
+        line("# --- {} v{}{}", name, m.version, is_member ? (members_.size() > 1 ? " (member)" : " (root)") : "");
+        auto emitted = emit_generators(name, m).and_then([&] {
+            return layout.has_library() ? emit_library(name, m, layout, deps, features, is_member) : Result<void>{};
+        });
+        if (!is_member && tools_.contains(name)) {
+            emitted = std::move(emitted).and_then([&] { return emit_tool_binaries(name, m, layout, deps, features); });
+        }
+        if (is_member) {
+            for (const auto* t : layout.of(Target::Kind::Bin)) {
+                emitted = std::move(emitted).and_then([&] {
+                    return emit_executable(name, m, layout, *t, deps, {}, features);
+                });
+            }
+        }
+        return std::move(emitted).transform([&] {
+            if (!m.generators.empty() && layout.has_library()) {
+                // Generated headers belong to the library's interface.
+                const auto lib = library_target(name);
+                line("target_include_directories({}{} {} {})", lib, is_member ? "" : " SYSTEM",
+                     layout.compiles_library() ? "PUBLIC" : "INTERFACE", build_interface(gen_dir(name)));
+                line("add_dependencies({} cx_gen_{})", lib, to_identifier(name));
+            }
+            emit_build_script(name, m, layout, features);
+            line("");
+        });
+    }
+
+    [[nodiscard]] std::filesystem::path gen_dir(const std::string& name) const {
+        return generated_dir(res_.root.target_dir(), name);
+    }
+
+    /// `[[generate]]` (roadmap 16): one custom command each. Its tool must be in PATH
+    /// (or a file of the package), checked when CMake configures.
+    /// A build-dependency's binaries (roadmap 25), outside the default build: generators
+    /// that run them depend on them, so they are built when needed.
+    Result<void> emit_tool_binaries(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                                    const std::vector<std::string>& deps, const std::vector<std::string>& features) {
+        const auto bins = layout.of(Target::Kind::Bin);
+        if (bins.empty()) {
+            return fail("`{}` is a build-dependency, but it has no binaries (`src/main.*`, `src/bin/` or `[[bin]]`)",
+                        name);
+        }
+        for (const auto* t : bins) {
+            const auto target = executable_target(name, *t);
+            line("add_executable({} EXCLUDE_FROM_ALL", target);
+            for (const auto& src : t->sources) {
+                line("  {}", q(src));
+            }
+            line(")");
+            line("set_target_properties({} PROPERTIES OUTPUT_NAME {} RUNTIME_OUTPUT_DIRECTORY "
+                 "\"$<1:${{CMAKE_BINARY_DIR}}/{}/{}>\")",
+                 target, q(t->name), kToolsDir, name);
+            line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+            if (layout.has_src_dir) {
+                line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
+            }
+            if (layout.has_library()) {
+                line("target_link_libraries({} PRIVATE {})", target, library_target(name));
+            }
+            if (auto linked = emit_links(target, "PRIVATE", deps); !linked) {
+                return linked;
+            }
+            emit_features(name, target, "PRIVATE", features);
+        }
+        return {};
+    }
+
+    /// Defines `_cx_bin_<pkg>_<bin>` (the program) and `_cx_bin_dep_<pkg>_<bin>` (the target
+    /// to depend on) for `{bin:<pkg>/<bin>}`: a host build's binary when one was passed
+    /// (cross builds), else the target built here.
+    Result<std::string> bin_variable(const std::string& consumer, const std::string& package,
+                                     const std::string& binary) {
+        const auto var = std::format("_cx_bin_{}_{}", to_identifier(package), to_identifier(binary));
+        if (bin_vars_.contains(var)) {
+            return var;
+        }
+        const auto* pkg = res_.find(package);
+        if (pkg == nullptr || pkg->kind != ResolvedPackage::Kind::Native) {
+            return fail("`{}` runs `{{bin:{}/{}}}`, but `{}` is not a cx package with binaries", consumer, package,
+                        binary, package);
+        }
+        const auto bins = layout_of(package).of(Target::Kind::Bin);
+        const auto found = std::ranges::find_if(bins, [&](const Target* t) { return t->name == binary; });
+        if (found == bins.end()) {
+            std::string names;
+            for (const auto* t : bins) {
+                names += (names.empty() ? "" : ", ") + t->name;
+            }
+            return fail("`{}` runs `{{bin:{}/{}}}`, but `{}` has no binary `{}` (it has: {})", consumer, package,
+                        binary, package, binary, names.empty() ? std::string{"none"} : names);
+        }
+        const auto host = host_bin_variable(package, binary);
+        line("if(DEFINED {})", host);
+        line("  set({} \"${{{}}}\")", var, host);
+        line("  set(_cx_bin_dep_{}_{} \"\")", to_identifier(package), to_identifier(binary));
+        line("else()");
+        line("  set({} \"$<TARGET_FILE:{}>\")", var, executable_target(package, **found));
+        line("  set(_cx_bin_dep_{}_{} {})", to_identifier(package), to_identifier(binary),
+             executable_target(package, **found));
+        line("endif()");
+        bin_vars_.insert(var);
+        return var;
+    }
+
+    Result<void> emit_generators(const std::string& name, const Manifest& m) {
+        if (m.generators.empty()) {
+            return {};
+        }
+        const auto id = to_identifier(name);
+        const auto out = gen_dir(name);
+        const auto expand = [&](std::string text) {
+            for (const auto& [key, value] : {std::pair{std::string{"{out}"}, out.generic_string()},
+                                             std::pair{std::string{"{root}"}, m.root.generic_string()}}) {
+                for (std::size_t pos = 0; (pos = text.find(key, pos)) != std::string::npos; pos += value.size()) {
+                    text.replace(pos, key.size(), value);
+                }
+            }
+            return text;
+        };
+        line("file(MAKE_DIRECTORY {})", q(out));
+        std::vector<std::string> all_outputs;
+        // `{bin:pkg/bin}` becomes a variable reference; the generator then depends on the binary.
+        std::string bin_depends;
+        const auto expand_bins = [&](std::string text) -> Result<std::string> {
+            for (const auto& [package, binary] : bin_placeholders(text)) {
+                auto var = bin_variable(name, package, binary);
+                if (!var) {
+                    return forward_error(var);
+                }
+                const auto placeholder = std::format("{{bin:{}/{}}}", package, binary);
+                for (std::size_t pos = 0; (pos = text.find(placeholder, pos)) != std::string::npos;) {
+                    const auto ref = std::format("${{{}}}", *var);
+                    text.replace(pos, placeholder.size(), ref);
+                    pos += ref.size();
+                }
+                bin_depends += std::format(" ${{_cx_bin_dep_{}_{}}}", to_identifier(package), to_identifier(binary));
+            }
+            return text;
+        };
+        for (std::size_t i = 0; i < m.generators.size(); ++i) {
+            const auto& g = m.generators[i];
+            bin_depends.clear();
+            const auto tool = expand(g.command.front());
+            const auto tool_var = std::format("_cx_gen_tool_{}_{}", id, i);
+            if (!bin_placeholders(tool).empty()) {
+                auto program = expand_bins(tool);
+                if (!program) {
+                    return forward_error(program);
+                }
+                line("set({} \"{}\")", tool_var, *program);
+                line("if(FALSE)"); // the binary is built here or passed in: nothing to look for
+            } else if (tool.find('/') != std::string::npos || tool.find('\\') != std::string::npos) {
+                const std::filesystem::path given{tool};
+                const auto file = given.is_absolute() ? given : m.root / given;
+                line("set({} {})", tool_var, q(file));
+                line("if(NOT EXISTS \"${{{}}}\")", tool_var);
+            } else {
+                line("find_program({} NAMES {} NO_CACHE)", tool_var, q(tool));
+                line("if(NOT {})", tool_var);
+            }
+            line("  message(FATAL_ERROR \"cx: the generator `{}` of package '{}' needs `{}`, which was not found. "
+                 "Install it (it must be in PATH), or change [[generate]] in {}.\")",
+                 tool, name, tool, m.manifest_path().generic_string());
+            line("endif()");
+            std::string outputs;
+            for (const auto& o : g.outputs) {
+                const auto file = (out / o).lexically_normal();
+                outputs += " " + q(file);
+                all_outputs.push_back(file.generic_string());
+            }
+            std::string args;
+            for (std::size_t k = 1; k < g.command.size(); ++k) {
+                auto arg = expand_bins(expand(g.command[k]));
+                if (!arg) {
+                    return forward_error(arg);
+                }
+                // Variable references stay unescaped, so CMake expands them.
+                args += bin_placeholders(g.command[k]).empty() ? " " + q(*arg) : " \"" + *arg + "\"";
+            }
+            std::string depends;
+            for (const auto& input : expand_inputs(m, g.inputs)) {
+                depends += " " + q(input);
+            }
+            const auto comment = std::format("Generating {} for {}", g.outputs.front(), name);
+            line("add_custom_command(OUTPUT{} COMMAND \"${{{}}}\"{} DEPENDS{}{} WORKING_DIRECTORY {} COMMENT {} VERBATIM)",
+                 outputs, tool_var, args, depends, bin_depends, q(m.root), q(comment));
+        }
+        line("add_custom_target(cx_gen_{} DEPENDS{})", id, join_quoted(all_outputs));
+        line("add_dependencies({} cx_gen_{})", kCheckTarget, id);
+        return {};
+    }
+
+    /// The files `inputs` (globs relative to the package root) name today.
+    static std::vector<std::filesystem::path> expand_inputs(const Manifest& m, const std::vector<std::string>& inputs) {
+        std::vector<std::filesystem::path> out;
+        if (inputs.empty()) {
+            return out;
+        }
+        auto files = fs::list_files(m.root, true);
+        if (!files) {
+            return out;
+        }
+        for (const auto& file : *files) {
+            const auto relative = file.lexically_relative(m.root).generic_string();
+            if (relative.starts_with("target/") || relative.starts_with(".git/")) {
+                continue;
+            }
+            if (std::ranges::any_of(inputs, [&](const std::string& p) { return fs::glob_match(p, relative); })) {
+                out.push_back(file);
+            }
+        }
+        return out;
+    }
+
+    /// `build.cmake` (roadmap 16): included after the package's targets, with a small,
+    /// documented set of variables. Anything else it uses is unsupported.
+    void emit_build_script(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                           const std::vector<std::string>& features) {
+        const auto script = m.root / "build.cmake";
+        if (!fs::is_regular_file(script)) {
+            return;
+        }
+        line("# build.cmake of {}", name);
+        line("set(CX_PACKAGE_NAME {})", q(name));
+        line("set(CX_PACKAGE_DIR {})", q(m.root));
+        line("set(CX_LIB_TARGET {})", layout.has_library() ? library_target(name) : std::string{"\"\""});
+        line("set(CX_GEN_DIR {})", q(gen_dir(name)));
+        line("file(MAKE_DIRECTORY \"${{CX_GEN_DIR}}\")");
+        line("set(CX_FEATURES{})", join_quoted(features));
+        std::vector<std::string> feature_vars;
+        for (const auto& f : features) {
+            auto var = "CX_FEATURE_" + upper(f);
+            std::ranges::replace(var, '-', '_');
+            std::ranges::replace(var, '+', '_');
+            feature_vars.push_back(var);
+            line("set({} ON)", var);
+        }
+        line("include({})", q(script));
+        for (std::string_view v : {"CX_PACKAGE_NAME", "CX_PACKAGE_DIR", "CX_LIB_TARGET", "CX_GEN_DIR", "CX_FEATURES"}) {
+            line("unset({})", v);
+        }
+        for (const auto& v : feature_vars) {
+            line("unset({})", v);
+        }
+    }
+
+    /// Examples, benches and tests of a member, which may also use its dev-dependencies.
+    Result<void> emit_extras(const std::string& name, const Manifest& m, const std::vector<std::string>& deps,
+                             const std::vector<std::string>& dev_deps, const std::vector<std::string>& features) {
+        const auto& layout = layout_of(name);
+        Result<void> emitted;
+        bool any = false;
+        for (const auto& t : layout.targets) {
+            if (t.kind == Target::Kind::Bin) {
+                continue;
+            }
+            if (!any) {
+                line("# --- {}: examples, benches and tests", name);
+                any = true;
+            }
+            emitted = std::move(emitted).and_then([&] {
+                return emit_executable(name, m, layout, t, deps, dev_deps, features);
+            });
+        }
+        return std::move(emitted).transform([&] {
+            if (any) {
+                line("");
+            }
+        });
+    }
+
+    /// The ctest name of a test: its file stem, prefixed with the member in a workspace.
+    [[nodiscard]] std::string test_name(const std::string& package, const Target& t) const {
+        return members_.size() > 1 ? package + "/" + t.name : t.name;
+    }
+
+    [[nodiscard]] std::string executable_target(const std::string& package, const Target& t) const {
+        return cx::executable_target(package, t, members_.size() > 1);
+    }
+};
+
+/// Scans the layout of the members and every native dependency.
+Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resolution) {
+    std::map<std::string, PackageLayout> layouts;
+    const auto add = [&](const std::string& name, const Manifest& manifest) -> Result<void> {
+        return scan_layout(manifest).transform([&](PackageLayout layout) {
+            add_generated_sources(layout, manifest, generated_dir(resolution.root.target_dir(), name));
+            layouts.emplace(name, std::move(layout));
+        });
+    };
+    // A workspace's synthetic root has no sources of its own.
+    auto result =
+        resolution.root.is_workspace_resolution() ? Result<void>{} : add(resolution.root.name, resolution.root);
+    for (const auto& pkg : resolution.packages) {
+        if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
+            result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest); });
+        }
+    }
+    return std::move(result).transform([&] { return std::move(layouts); });
+}
+
+} // namespace
+
+std::string feature_macro(std::string_view package, std::string_view feature) {
+    std::string id = "CX_FEATURE_";
+    const auto append = [&](std::string_view text) {
+        for (char c : text) {
+            id += (c == '-' || c == '+') ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+    };
+    append(package);
+    id += '_';
+    append(feature);
+    return id;
+}
+
+std::string library_target(std::string_view package_name) {
+    return "cx_" + to_identifier(package_name);
+}
+
+std::string binary_target(std::string_view package_name) {
+    return "cx_" + to_identifier(package_name) + "_bin";
+}
+
+std::string executable_target(std::string_view package, const Target& t, bool qualify_tests) {
+    const auto id = to_identifier(package);
+    const auto tid = to_identifier(t.name);
+    switch (t.kind) {
+    case Target::Kind::Bin: return t.is_main ? binary_target(package) : std::format("cx_{}_bin_{}", id, tid);
+    case Target::Kind::Example: return std::format("cx_{}_example_{}", id, tid);
+    case Target::Kind::Bench: return std::format("cx_{}_bench_{}", id, tid);
+    case Target::Kind::Test:
+        return qualify_tests ? std::format("cx_test_{}_{}", id, tid) : std::format("cx_test_{}", tid);
+    }
+    return {};
+}
+
+Result<std::string> generate_cmake(const Resolution& resolution) {
+    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+        return Generator{resolution, std::move(layouts)}.run();
+    });
+}
+
+Result<std::string> generate_host_cmake(const Resolution& resolution) {
+    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+        return Generator{resolution, std::move(layouts), true}.run();
+    });
+}
+
+std::string host_bin_variable(std::string_view package, std::string_view binary) {
+    return std::format("CX_HOST_BIN_{}_{}", upper(to_identifier(package)), upper(to_identifier(binary)));
+}
+
+std::vector<std::string> build_tools(const Resolution& resolution) {
+    std::set<std::string> out{resolution.root_build_dependencies.begin(), resolution.root_build_dependencies.end()};
+    for (const auto& pkg : resolution.packages) {
+        out.insert(pkg.build_dependencies.begin(), pkg.build_dependencies.end());
+    }
+    return {out.begin(), out.end()};
+}
+
+} // namespace cx

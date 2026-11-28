@@ -1,0 +1,21 @@
+# Using code that isn't a cx package:
+#   - `greet` is a plain CMake project (no cx.toml): cx adds it with add_subdirectory
+#     and links the target named in `targets`. `options` set its CMake cache variables,
+#     and a feature can set one too ("greet/KEY=VALUE").
+#   - `Threads` comes from the system, through find_package(Threads).
+# A git dependency works the same way: greet = { git = "https://...", tag = "v1.0" }.
+#
+#   cx run                      # hello from greet, on 4 threads
+#   cx run --features loud      # HELLO FROM GREET, on 4 threads
+[package]
+name = "interop"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+greet = { path = "third_party/greet", targets = ["greet::greet"], options = ["GREET_LOUD=OFF"] }
+Threads = { system = true }
+
+[features]
+loud = ["greet/GREET_LOUD=ON"]

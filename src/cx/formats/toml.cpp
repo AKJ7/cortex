@@ -1,0 +1,647 @@
+#include "cx/formats/toml.hpp"
+
+#include "cx/support/fs.hpp"
+#include "cx/support/number.hpp"
+
+#include <charconv>
+#include <cstddef>
+#include <limits>
+#include <set>
+#include <span>
+
+namespace cx::toml {
+
+const Value* Value::find(std::string_view key) const {
+    if (!is_table()) {
+        return nullptr;
+    }
+    const auto& table = as_table();
+    if (auto it = table.find(key); it != table.end()) {
+        return &it->second;
+    }
+    return nullptr;
+}
+
+std::string_view Value::type_name() const {
+    switch (data_.index()) {
+    case 0: return "string";
+    case 1: return "integer";
+    case 2: return "float";
+    case 3: return "boolean";
+    case 4: return "array";
+    case 5: return "table";
+    default: return "unknown";
+    }
+}
+
+const Value* find(const Table& table, std::string_view key) {
+    auto it = table.find(key);
+    return it == table.end() ? nullptr : &it->second;
+}
+
+namespace {
+
+bool is_bare_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+void append_utf8(std::string& out, std::uint32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+Value to_value(std::string s) { return Value{std::move(s)}; }
+
+class Parser {
+public:
+    Parser(std::string_view text, std::string_view source) : text_(text), source_(source) {}
+
+    Result<Table> parse() {
+        Table root;
+        Table* current = &root;
+        while (true) {
+            skip_whitespace_and_newlines();
+            if (eof()) {
+                return root;
+            }
+            auto line = peek() == '['
+                            ? parse_header(root).transform([&](Table* table) { current = table; })
+                            : parse_key_value(*current);
+            auto done = std::move(line).and_then([&] { return expect_line_end(); });
+            if (!done) {
+                return forward_error(done);
+            }
+        }
+    }
+
+private:
+    std::string_view text_;
+    std::string_view source_;
+    std::size_t pos_ = 0;
+    std::size_t line_ = 1;
+    std::size_t line_start_ = 0;
+    // Tables created by an explicit [header] (to reject duplicate headers).
+    std::set<const Table*> explicit_tables_;
+    // Inline tables and static arrays may not be extended later. Tables and arrays
+    // live in Box allocations, so these addresses stay valid when Values move.
+    std::set<const void*> frozen_;
+
+    [[nodiscard]] std::unexpected<Error> error(std::string_view message) const {
+        return fail("{}:{}:{}: {}", source_, line_, pos_ - line_start_ + 1, message);
+    }
+
+    [[nodiscard]] bool eof() const { return pos_ >= text_.size(); }
+    [[nodiscard]] char peek(std::size_t ahead = 0) const {
+        return pos_ + ahead < text_.size() ? text_[pos_ + ahead] : '\0';
+    }
+    char advance() {
+        const char c = text_[pos_++];
+        if (c == '\n') {
+            ++line_;
+            line_start_ = pos_;
+        }
+        return c;
+    }
+    [[nodiscard]] bool starts_with(std::string_view s) const { return text_.substr(pos_).starts_with(s); }
+
+    void skip_whitespace() {
+        while (!eof() && (peek() == ' ' || peek() == '\t')) {
+            advance();
+        }
+    }
+
+    void skip_comment() {
+        if (peek() == '#') {
+            while (!eof() && peek() != '\n') {
+                advance();
+            }
+        }
+    }
+
+    bool skip_newline() {
+        if (peek() == '\n') {
+            advance();
+            return true;
+        }
+        if (peek() == '\r' && peek(1) == '\n') {
+            advance();
+            advance();
+            return true;
+        }
+        return false;
+    }
+
+    void skip_whitespace_and_newlines() {
+        while (!eof()) {
+            skip_whitespace();
+            skip_comment();
+            if (!skip_newline()) {
+                break;
+            }
+        }
+    }
+
+    Result<void> expect_line_end() {
+        skip_whitespace();
+        skip_comment();
+        if (eof() || skip_newline()) {
+            return {};
+        }
+        return error(std::format("expected newline, found '{}'", peek()));
+    }
+
+    // --- keys -------------------------------------------------------------
+
+    Result<std::string> parse_simple_key() {
+        if (peek() == '"') {
+            return parse_basic_string();
+        }
+        if (peek() == '\'') {
+            return parse_literal_string();
+        }
+        const std::size_t start = pos_;
+        while (!eof() && is_bare_char(peek())) {
+            advance();
+        }
+        if (start == pos_) {
+            return error("expected a key");
+        }
+        return std::string{text_.substr(start, pos_ - start)};
+    }
+
+    Result<std::vector<std::string>> parse_dotted_key() {
+        std::vector<std::string> parts;
+        while (true) {
+            skip_whitespace();
+            auto part = parse_simple_key();
+            if (!part) {
+                return forward_error(part);
+            }
+            parts.push_back(std::move(*part));
+            skip_whitespace();
+            if (peek() != '.') {
+                return parts;
+            }
+            advance();
+        }
+    }
+
+    // --- tables -----------------------------------------------------------
+
+    Result<Table*> descend(Table& table, const std::string& key, bool for_header) {
+        auto it = table.find(key);
+        if (it == table.end()) {
+            it = table.emplace(key, Value{Table{}}).first;
+        }
+        Value& v = it->second;
+        if (v.is_table()) {
+            if (frozen_.contains(&v.as_table())) {
+                return error(std::format("cannot extend inline table '{}'", key));
+            }
+            return &v.as_table();
+        }
+        if (for_header && v.is_array() && !frozen_.contains(&v.as_array()) && !v.as_array().empty() &&
+            v.as_array().back().is_table()) {
+            return &v.as_array().back().as_table();
+        }
+        return error(std::format("key '{}' is already defined as a {}", key, v.type_name()));
+    }
+
+    /// Walks all but the last key of a dotted path, creating tables as needed.
+    Result<Table*> descend_path(Table& table, std::span<const std::string> path, bool for_header) {
+        Result<Table*> current = &table;
+        for (const auto& key : path.first(path.size() - 1)) {
+            current = current.and_then([&](Table* t) { return descend(*t, key, for_header); });
+        }
+        return current;
+    }
+
+    Result<void> expect_char(char c, std::string_view message) {
+        if (peek() != c) {
+            return error(message);
+        }
+        advance();
+        return {};
+    }
+
+    Result<Table*> parse_header(Table& root) {
+        advance(); // '['
+        const bool array_of_tables = peek() == '[';
+        if (array_of_tables) {
+            advance();
+        }
+        return parse_dotted_key().and_then([&](std::vector<std::string> path) -> Result<Table*> {
+            skip_whitespace();
+            auto closed = expect_char(']', "expected ']' to close table header").and_then([&]() -> Result<void> {
+                return array_of_tables ? expect_char(']', "expected ']]' to close array-of-tables header")
+                                       : Result<void>{};
+            });
+            if (!closed) {
+                return forward_error(closed);
+            }
+            return descend_path(root, path, true).and_then([&](Table* parent) {
+                return array_of_tables ? append_table(*parent, path.back()) : open_table(*parent, path.back());
+            });
+        });
+    }
+
+    Result<Table*> append_table(Table& parent, const std::string& key) {
+        auto it = parent.find(key);
+        if (it == parent.end()) {
+            it = parent.emplace(key, Value{Array{}}).first;
+        }
+        if (!it->second.is_array() || frozen_.contains(&it->second.as_array())) {
+            return error(std::format("key '{}' is not an array of tables", key));
+        }
+        auto& array = it->second.as_array();
+        array.emplace_back(Table{});
+        return &array.back().as_table();
+    }
+
+    Result<Table*> open_table(Table& parent, const std::string& key) {
+        if (auto it = parent.find(key); it != parent.end() && it->second.is_table()) {
+            Table* existing = &it->second.as_table();
+            if (explicit_tables_.contains(existing) || frozen_.contains(existing)) {
+                return error(std::format("table '{}' is defined more than once", key));
+            }
+            explicit_tables_.insert(existing);
+            return existing;
+        }
+        return descend(parent, key, true).transform([&](Table* table) {
+            explicit_tables_.insert(table);
+            return table;
+        });
+    }
+
+    Result<void> parse_key_value(Table& table) {
+        return parse_dotted_key().and_then([&](std::vector<std::string> path) -> Result<void> {
+            skip_whitespace();
+            auto target = expect_char('=', "expected '=' after key").and_then([&] {
+                skip_whitespace();
+                return descend_path(table, path, false);
+            });
+            return std::move(target).and_then([&](Table* t) -> Result<void> {
+                if (t->contains(path.back())) {
+                    return error(std::format("duplicate key '{}'", path.back()));
+                }
+                return parse_value().transform([&](Value value) {
+                    auto [it, _] = t->emplace(path.back(), std::move(value));
+                    freeze_inline(it->second);
+                });
+            });
+        });
+    }
+
+    // Values defined inline (inline tables, arrays) are immutable after definition.
+    void freeze_inline(Value& v) {
+        if (v.is_table()) {
+            frozen_.insert(&v.as_table());
+            for (auto& [_, child] : v.as_table()) {
+                freeze_inline(child);
+            }
+        } else if (v.is_array()) {
+            frozen_.insert(&v.as_array());
+            for (auto& child : v.as_array()) {
+                freeze_inline(child);
+            }
+        }
+    }
+
+    // --- values -----------------------------------------------------------
+
+    Result<Value> parse_value() {
+        const char c = peek();
+        if (c == '"') {
+            return parse_basic_string().transform(to_value);
+        }
+        if (c == '\'') {
+            return parse_literal_string().transform(to_value);
+        }
+        if (c == '[') {
+            return parse_array();
+        }
+        if (c == '{') {
+            return parse_inline_table();
+        }
+        if (starts_with("true")) {
+            pos_ += 4;
+            return Value{true};
+        }
+        if (starts_with("false")) {
+            pos_ += 5;
+            return Value{false};
+        }
+        return parse_number();
+    }
+
+    Result<Value> parse_array() {
+        advance(); // '['
+        Array array;
+        while (true) {
+            skip_whitespace_and_newlines();
+            if (peek() == ']') {
+                advance();
+                return Value{std::move(array)};
+            }
+            auto item = parse_value();
+            if (!item) {
+                return forward_error(item);
+            }
+            array.push_back(std::move(*item));
+            skip_whitespace_and_newlines();
+            if (peek() == ',') {
+                advance();
+            } else if (peek() == ']') {
+                advance();
+                return Value{std::move(array)};
+            } else {
+                return error("expected ',' or ']' in array");
+            }
+        }
+    }
+
+    Result<Value> parse_inline_table() {
+        advance(); // '{'
+        Table table;
+        skip_whitespace();
+        if (peek() == '}') {
+            advance();
+            return Value{std::move(table)};
+        }
+        while (true) {
+            skip_whitespace();
+            auto entry = parse_key_value(table);
+            if (!entry) {
+                return forward_error(entry);
+            }
+            skip_whitespace();
+            if (peek() == ',') {
+                advance();
+            } else if (peek() == '}') {
+                advance();
+                return Value{std::move(table)};
+            } else {
+                return error("expected ',' or '}' in inline table");
+            }
+        }
+    }
+
+    Result<Value> parse_number() {
+        const std::size_t start = pos_;
+        while (!eof() && (is_bare_char(peek()) || peek() == '+' || peek() == '.')) {
+            advance();
+        }
+        std::string token;
+        for (char c : text_.substr(start, pos_ - start)) {
+            if (c != '_') {
+                token += c;
+            }
+        }
+        if (token.empty()) {
+            return error("expected a value");
+        }
+        if (token == "inf" || token == "+inf") {
+            return Value{std::numeric_limits<double>::infinity()};
+        }
+        if (token == "-inf") {
+            return Value{-std::numeric_limits<double>::infinity()};
+        }
+        if (token == "nan" || token == "+nan" || token == "-nan") {
+            return Value{std::numeric_limits<double>::quiet_NaN()};
+        }
+
+        std::string_view digits = token;
+        bool negative = false;
+        if (digits.front() == '+' || digits.front() == '-') {
+            negative = digits.front() == '-';
+            digits.remove_prefix(1);
+        }
+        int base = 10;
+        if (digits.size() > 2 && digits[0] == '0') {
+            switch (digits[1]) {
+            case 'x': base = 16; break;
+            case 'o': base = 8; break;
+            case 'b': base = 2; break;
+            default: break;
+            }
+            if (base != 10) {
+                digits.remove_prefix(2);
+            }
+        }
+        if (base == 10 && digits.find_first_of(".eE") != std::string_view::npos) {
+            const auto d = number::parse_double(digits);
+            if (!d) {
+                return error(std::format("invalid float '{}'", token));
+            }
+            return Value{negative ? -*d : *d};
+        }
+        std::int64_t i = 0;
+        auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), i, base);
+        if (ec != std::errc{} || ptr != digits.data() + digits.size()) {
+            return error(std::format("invalid value '{}'", token));
+        }
+        return Value{negative ? -i : i};
+    }
+
+    Result<std::uint32_t> parse_hex(int count) {
+        std::uint32_t cp = 0;
+        for (int i = 0; i < count; ++i) {
+            if (eof()) {
+                return error("unterminated unicode escape");
+            }
+            const char c = advance();
+            cp <<= 4;
+            if (c >= '0' && c <= '9') {
+                cp |= static_cast<std::uint32_t>(c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                cp |= static_cast<std::uint32_t>(c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                cp |= static_cast<std::uint32_t>(c - 'A' + 10);
+            } else {
+                return error("invalid unicode escape");
+            }
+        }
+        return cp;
+    }
+
+    Result<void> parse_escape(std::string& out) {
+        advance(); // backslash
+        if (eof()) {
+            return error("unterminated escape sequence");
+        }
+        const auto push = [&](char c) -> Result<void> {
+            out += c;
+            return {};
+        };
+        const auto push_codepoint = [&](std::uint32_t cp) { append_utf8(out, cp); };
+        const char c = advance();
+        switch (c) {
+        case 'b': return push('\b');
+        case 't': return push('\t');
+        case 'n': return push('\n');
+        case 'f': return push('\f');
+        case 'r': return push('\r');
+        case 'e': return push('\x1b');
+        case '"': return push('"');
+        case '\\': return push('\\');
+        case 'u': return parse_hex(4).transform(push_codepoint);
+        case 'U': return parse_hex(8).transform(push_codepoint);
+        default: return error(std::format("invalid escape sequence '\\{}'", c));
+        }
+    }
+
+    Result<std::string> parse_basic_string() {
+        if (starts_with(R"(""")")) {
+            return parse_multiline_basic_string();
+        }
+        advance(); // '"'
+        std::string out;
+        while (true) {
+            if (eof() || peek() == '\n') {
+                return error("unterminated string");
+            }
+            if (peek() == '"') {
+                advance();
+                return out;
+            }
+            if (peek() == '\\') {
+                if (auto escaped = parse_escape(out); !escaped) {
+                    return forward_error(escaped);
+                }
+            } else {
+                out += advance();
+            }
+        }
+    }
+
+    Result<std::string> parse_multiline_basic_string() {
+        pos_ += 3;
+        skip_newline(); // a newline right after the opening quotes is trimmed
+        std::string out;
+        while (true) {
+            if (eof()) {
+                return error("unterminated multi-line string");
+            }
+            if (starts_with(R"(""")")) {
+                pos_ += 3;
+                // Up to two additional quotes belong to the content.
+                for (int i = 0; i < 2 && peek() == '"'; ++i) {
+                    out += advance();
+                }
+                return out;
+            }
+            if (peek() != '\\') {
+                out += advance();
+                continue;
+            }
+            // A line-ending backslash trims all following whitespace and newlines.
+            std::size_t look = pos_ + 1;
+            while (look < text_.size() && (text_[look] == ' ' || text_[look] == '\t')) {
+                ++look;
+            }
+            if (look < text_.size() && (text_[look] == '\n' || text_[look] == '\r')) {
+                advance();
+                while (!eof() && (peek() == ' ' || peek() == '\t' || peek() == '\n' || peek() == '\r')) {
+                    advance();
+                }
+            } else if (auto escaped = parse_escape(out); !escaped) {
+                return forward_error(escaped);
+            }
+        }
+    }
+
+    Result<std::string> parse_literal_string() {
+        if (starts_with("'''")) {
+            pos_ += 3;
+            skip_newline();
+            std::string out;
+            while (true) {
+                if (eof()) {
+                    return error("unterminated multi-line literal string");
+                }
+                if (starts_with("'''")) {
+                    pos_ += 3;
+                    for (int i = 0; i < 2 && peek() == '\''; ++i) {
+                        out += advance();
+                    }
+                    return out;
+                }
+                out += advance();
+            }
+        }
+        advance(); // '\''
+        std::string out;
+        while (true) {
+            if (eof() || peek() == '\n') {
+                return error("unterminated literal string");
+            }
+            const char c = advance();
+            if (c == '\'') {
+                return out;
+            }
+            out += c;
+        }
+    }
+};
+
+} // namespace
+
+Result<Table> parse(std::string_view text, std::string_view source_name) {
+    return Parser{text, source_name}.parse();
+}
+
+Result<Table> parse_file(const std::filesystem::path& path) {
+    return fs::read_file(path).and_then([&](const std::string& text) { return parse(text, path.string()); });
+}
+
+std::string quote(std::string_view s) {
+    std::string out = "\"";
+    for (char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\t': out += "\\t"; break;
+        case '\r': out += "\\r"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                out += std::format("\\u{:04X}", static_cast<unsigned>(c));
+            } else {
+                out += c;
+            }
+        }
+    }
+    out += '"';
+    return out;
+}
+
+bool is_bare_key(std::string_view key) {
+    if (key.empty()) {
+        return false;
+    }
+    for (char c : key) {
+        if (!is_bare_char(c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string format_key(std::string_view key) {
+    return is_bare_key(key) ? std::string{key} : quote(key);
+}
+
+} // namespace cx::toml

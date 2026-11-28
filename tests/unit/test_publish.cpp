@@ -1,0 +1,263 @@
+#include "test.hpp"
+
+#include "cx/formats/archive.hpp"
+#include "cx/formats/deflate.hpp"
+#include "cx/formats/sha256.hpp"
+#include "cx/formats/zip.hpp"
+#include "cx/project/manifest.hpp"
+#include "cx/registry/index.hpp"
+#include "cx/registry/publish.hpp"
+#include "cx/support/fs.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <random>
+
+using namespace cx;
+
+namespace {
+
+struct TempDir {
+    std::filesystem::path path;
+    TempDir() {
+        std::random_device rd;
+        std::error_code ec;
+        path = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec) /
+               std::format("cx-test-{:x}", rd());
+        (void)fs::create_directories(path);
+    }
+    ~TempDir() { (void)fs::remove_all(path); }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+Result<Manifest> package(const TempDir& dir, std::string_view extra = "") {
+    for (const auto* file : {"include/p/p.hpp", "src/p.cpp", "tests/t.cpp", "README.md", "LICENSE-MIT", "notes.txt",
+                             "data/big.bin", "data/small.txt", "target/debug/junk", ".git/HEAD", "tools/gen/main.cpp",
+                             "tools/gen/util.cpp", "src/generated/skip.cpp"}) {
+        (void)fs::write_file(dir.path / file, std::string{file} + "\n");
+    }
+    return fs::write_file(dir.path / "cx.toml",
+                          std::format("[package]\nname = \"p\"\nversion = \"1.2.0\"\n{}\n[[bin]]\nname = \"gen\"\n"
+                                      "path = \"tools/gen/main.cpp\"\n",
+                                      extra))
+        .and_then([&] { return load_manifest(dir.path); });
+}
+
+} // namespace
+
+TEST_CASE("archive: crc32 and gzip framing") {
+    CHECK_EQ(archive::crc32("123456789"), 0xCBF43926U);
+    CHECK_EQ(archive::crc32(""), 0U);
+    const std::string big(200000, 'x');
+    const auto gz = archive::gzip(big);
+    CHECK_EQ(static_cast<unsigned char>(gz[0]), 0x1fU);
+    CHECK_EQ(static_cast<unsigned char>(gz[1]), 0x8bU);
+    CHECK(gz.size() < 2000u); // compressed now (roadmap 22)
+    const auto body = zip::inflate(std::string_view{gz}.substr(10, gz.size() - 18));
+    REQUIRE_OK(body);
+    CHECK(*body == big);
+}
+
+TEST_CASE("deflate: round trips through the inflater") {
+    std::mt19937 random{42}; // fixed seed: the same inputs every run
+    std::vector<std::string> inputs{"", "a", "abcabcabcabcabc", std::string(70000, '\0')};
+    std::string text;
+    for (int i = 0; i < 4000; ++i) {
+        text += std::format("line {} of a source file with some repetition {}\n", i % 97, i % 13);
+    }
+    inputs.push_back(text);
+    std::string noise;
+    for (int i = 0; i < 100000; ++i) {
+        noise += static_cast<char>(random() & 0xFFU);
+    }
+    inputs.push_back(noise);
+    std::string mixed = noise.substr(0, 40000) + text + noise.substr(0, 40000); // matches far back
+    inputs.push_back(mixed);
+    for (const auto& input : inputs) {
+        const auto compressed = deflate::compress(input);
+        const auto back = zip::inflate(compressed);
+        REQUIRE_OK(back);
+        CHECK(*back == input);
+        CHECK_EQ(deflate::compress(input), compressed); // deterministic
+    }
+    CHECK(deflate::compress(text).size() * 5 < text.size());
+    CHECK(deflate::compress(noise).size() < noise.size() + noise.size() / 100); // stored, barely larger
+    // A golden checksum, so output changes are deliberate (they change package checksums).
+    CHECK_EQ(sha256_hex(deflate::compress(text)), "200cb0f2ab5c69036c7c684dd921539d4451538a4430f44bff2e4da928e93a82");
+}
+
+TEST_CASE("archive: tar headers") {
+    const auto tarball = archive::tar({{.path = "b/file.txt", .content = "hello"}, {.path = "a.txt", .content = ""}});
+    REQUIRE_OK(tarball);
+    CHECK_EQ(tarball->size(), 512u * 2 + 512u + 512u * 2); // two headers, one data block, end marker
+    CHECK_EQ(tarball->substr(0, 5), "a.txt");               // sorted
+    CHECK_EQ(tarball->substr(257, 5), "ustar");
+    const std::string long_name = std::string(120, 'd') + "/" + std::string(90, 'f');
+    const auto split = archive::tar({{.path = long_name, .content = "x"}});
+    REQUIRE_OK(split);
+    CHECK_EQ(split->substr(345, 120), std::string(120, 'd')); // prefix field
+    CHECK_ERR(archive::tar({{.path = std::string(300, 'x'), .content = ""}}));
+}
+
+TEST_CASE("publish: globs") {
+    using fs::glob_match;
+    CHECK(glob_match("*.txt", "a.txt"));
+    CHECK(!glob_match("*.txt", "dir/a.txt"));
+    CHECK(glob_match("**/*.txt", "dir/sub/a.txt"));
+    CHECK(glob_match("**/*.txt", "a.txt"));
+    CHECK(glob_match("data/**", "data/x/y.bin"));
+    CHECK(glob_match("data", "data/x/y.bin"));
+    CHECK(glob_match("data/", "data/x"));
+    CHECK(!glob_match("data", "database/x"));
+    CHECK(glob_match("src/?.cpp", "src/a.cpp"));
+    CHECK(!glob_match("src/?.cpp", "src/ab.cpp"));
+    CHECK(glob_match("a/**/b", "a/b"));
+    CHECK(glob_match("a/**/b", "a/x/y/b"));
+    CHECK(!glob_match("a/**/b", "a/xb"));
+}
+
+TEST_CASE("publish: which files are packaged") {
+    TempDir dir;
+    const auto m = package(dir, "include = [\"data/small.txt\"]\nexclude = [\"src/generated\"]\n");
+    REQUIRE_OK(m);
+    const auto files = registry::package_files(*m);
+    REQUIRE_OK(files);
+    CHECK(*files == std::vector<std::string>{"LICENSE-MIT", "README.md", "cx.toml", "data/small.txt",
+                                             "include/p/p.hpp", "src/p.cpp", "tests/t.cpp", "tools/gen/main.cpp",
+                                             "tools/gen/util.cpp"});
+}
+
+TEST_CASE("publish: archives are reproducible") {
+    TempDir dir;
+    const auto m = package(dir);
+    REQUIRE_OK(m);
+    const auto first = registry::build_archive(*m, m->target_dir());
+    REQUIRE_OK(first);
+    // Touching files (new mtimes) must not change the bytes.
+    (void)fs::write_file(dir.path / "src/p.cpp", "src/p.cpp\n");
+    const auto second = registry::build_archive(*m, m->target_dir());
+    REQUIRE_OK(second);
+    CHECK(first->bytes == second->bytes);
+    CHECK_EQ(first->checksum, second->checksum);
+    CHECK(first->checksum.starts_with("sha256:"));
+    CHECK_EQ(first->path, dir.path / "target" / "package" / "p-1.2.0.tar.gz");
+}
+
+TEST_CASE("publish: index entries round-trip through the reader") {
+    TempDir dir;
+    const auto m = package(dir, R"(description = "d"
+license = "MIT"
+
+[dependencies]
+fmt = "^11"
+opt = { version = "^2", optional = true, features = ["x"], default-features = false }
+zlib = { system = true }
+
+[features]
+default = ["std"]
+std = []
+)");
+    REQUIRE_OK(m);
+    CHECK_OK(registry::check_publishable(*m));
+    const auto url_of = [](const std::optional<std::string>&) -> Result<std::string> { return std::string{"R"}; };
+    const auto entry = registry::make_index_entry(*m, "sha256:abc", "R", url_of);
+    REQUIRE_OK(entry);
+    CHECK_EQ(entry->dependencies.size(), 2u); // system dependencies stay out of the index
+    const auto text = registry::serialize_index_version(*entry);
+    const auto parsed = registry::parse_index_file(text, "p", "test");
+    REQUIRE_OK(parsed);
+    REQUIRE(parsed->size() == 1u);
+    const auto& v = parsed->front();
+    CHECK_EQ(v.version.to_string(), "1.2.0");
+    CHECK_EQ(v.checksum, "sha256:abc");
+    CHECK(v.cx_package);
+    CHECK_EQ(v.language, std::optional<std::string>{"c++"}); // roadmap 24
+    CHECK_EQ(v.standard, std::optional<int>{23});
+    CHECK(v.features == entry->features);
+    REQUIRE(v.dependencies.size() == 2u);
+    CHECK_EQ(v.dependencies[1].name, "opt");
+    CHECK(v.dependencies[1].optional);
+    CHECK(!v.dependencies[1].default_features);
+    CHECK(v.dependencies[1].features == std::vector<std::string>{"x"});
+    CHECK_EQ(registry::serialize_index_version(v), text);
+    // Packages that run their own code while building say so in the index.
+    auto with_script = *entry;
+    with_script.build_script = true;
+    const auto reparsed = registry::parse_index_file(registry::serialize_index_version(with_script), "p", "test");
+    REQUIRE_OK(reparsed);
+    CHECK(reparsed->front().build_script);
+    CHECK(!v.build_script);
+}
+
+TEST_CASE("publish: what a registry package may not have") {
+    TempDir dir;
+    const auto url_of = [](const std::optional<std::string>& name) -> Result<std::string> {
+        return name ? std::string{"OTHER"} : std::string{"R"};
+    };
+    const auto no_license = package(dir);
+    REQUIRE_OK(no_license);
+    CHECK_ERR(registry::check_publishable(*no_license));
+    (void)fs::create_directories(dir.path / "dep");
+    const auto path_dep = package(dir, "[dependencies]\ndep = { path = \"dep\" }\n");
+    REQUIRE_OK(path_dep);
+    const auto e = registry::make_index_entry(*path_dep, "", "R", url_of);
+    REQUIRE(!e);
+    CHECK(e.error().message().find("is a path dependency") != std::string::npos);
+    const auto other = package(dir, "[dependencies]\ndep = { version = \"1\", registry = \"o\" }\n");
+    REQUIRE_OK(other);
+    CHECK_ERR(registry::make_index_entry(*other, "", "R", url_of));
+}
+
+TEST_CASE("publish: yanking edits one line") {
+    const std::string text = "[[version]]\nversion = \"1.0.0\"\nchecksum = \"a\"\n\n"
+                             "[[version]]\nversion = \"1.1.0\"\nchecksum = \"b\"\n\n[version.dependencies]\nx = \"1\"\n";
+    const auto yanked = registry::set_yanked(text, *Version::parse("1.1.0"), true);
+    REQUIRE_OK(yanked);
+    CHECK(yanked->find("version = \"1.1.0\"\nyanked = true\nchecksum") != std::string::npos);
+    CHECK(yanked->find("version = \"1.0.0\"\nchecksum") != std::string::npos);
+    const auto undone = registry::set_yanked(*yanked, *Version::parse("1.1.0"), false);
+    REQUIRE_OK(undone);
+    CHECK(undone->find("yanked = false") != std::string::npos);
+    const auto parsed = registry::parse_index_file(*yanked, "x", "test");
+    REQUIRE_OK(parsed);
+    CHECK(parsed->back().yanked);
+    CHECK_ERR(registry::set_yanked(text, *Version::parse("2.0.0"), true));
+}
+
+TEST_CASE("publish: platform-specific and public dependencies") {
+    TempDir dir;
+    const auto m = package(dir, R"(description = "d"
+license = "MIT"
+
+[dependencies]
+fmt = { version = "^11", public = true }
+
+[target.'cfg(windows)'.dependencies]
+wil = "^1"
+
+[build-dependencies]
+protoc = "^29"
+)");
+    REQUIRE_OK(m);
+    const auto url_of = [](const std::optional<std::string>&) -> Result<std::string> { return std::string{"R"}; };
+    const auto entry = registry::make_index_entry(*m, "sha256:abc", "R", url_of);
+    REQUIRE_OK(entry);
+    const auto text = registry::serialize_index_version(*entry);
+    CHECK(text.find("wil = { version = \"^1\", target = \"cfg(windows)\" }") != std::string::npos);
+    CHECK(text.find("fmt = \"^11\"") != std::string::npos);
+    CHECK(text.find("protoc = { version = \"^29\", build = true }") != std::string::npos);
+    const auto parsed = registry::parse_index_file(text, "p", "test");
+    REQUIRE_OK(parsed);
+    const auto& deps = parsed->front().dependencies;
+    REQUIRE(deps.size() == 3u);
+    CHECK(deps[1].build);
+    CHECK(!deps[0].build);
+    CHECK_EQ(deps[2].platform, std::optional<std::string>{"cfg(windows)"});
+    CHECK(!deps[0].platform);
+
+    const auto fmt = std::ranges::find(m->dependencies, "fmt", &Dependency::name);
+    const auto inline_fmt = registry::inline_dependency(*fmt);
+    REQUIRE_OK(inline_fmt);
+    CHECK_EQ(*inline_fmt, "{ version = \"^11\", public = true }");
+}

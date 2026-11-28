@@ -1,0 +1,127 @@
+---
+name: cx-ci
+description: Set up continuous integration and quality checks for a cx (cx.toml) C/C++ project - GitHub Actions or other CI pipelines with locked builds, tests, sanitizers, formatting and lint checks, security audits, caching, cross-compilation and machine-readable output. Use this whenever the user wants a CI workflow for a cx project, wants builds to be reproducible in CI, asks how to run ASan/UBSan, clang-format or clang-tidy checks, wants faster CI builds with ccache/sccache or cached dependencies, needs JSON build output for annotations, or wants to audit dependencies for vulnerabilities.
+---
+
+# CI for cx projects
+
+A good cx pipeline is short because cx already does the bootstrapping: it
+finds or downloads CMake, Ninja, clang-format and clang-tidy itself (see
+`cx tools list`), so a runner needs only a C/C++ compiler and git.
+
+## The core job
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cx
+        run: |
+          # a pinned release (checked against its SHA-256); or build cx from source with CMake
+          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.0.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: cx build --locked --all-targets
+      - run: cx test --locked
+      - run: cx fmt --check
+      - run: cx lint --locked
+```
+
+Why each flag matters:
+
+- **`--locked`** fails when `cx.lock` would change, so CI tests exactly what
+  was committed (and catches a dependency moving to another source). Commit
+  `cx.lock`.
+- **`--all-targets`** also compiles examples and benchmarks, which otherwise
+  rot unnoticed.
+- **`cx fmt --check`** lists unformatted files and exits non-zero; `cx lint`
+  builds first and fails on any clang-tidy finding. Both use the project's
+  `.clang-format` / `.clang-tidy` when present.
+
+## A matrix
+
+```yaml
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cxx: g++-14 }
+          - { os: ubuntu-24.04, cxx: clang++-20 }   # `sudo apt-get install -y clang-20` first
+          - { os: macos-latest }
+          - { os: windows-latest }      # run in a VS developer shell (e.g. ilammy/msvc-dev-cmd)
+    env:
+      CXX: ${{ matrix.cxx }}            # CC/CXX win over [toolchain] in cx.toml
+```
+
+C++23 code that uses `std::expected` needs Clang 19 or newer on Linux: with
+Clang 18 (Ubuntu 24.04's default), libstdc++ hides it ("no template named
+'expected' in namespace 'std'").
+
+## Sanitizers
+
+```toml
+[profile.asan]
+inherits = "debug"
+sanitizers = ["address", "undefined"]
+[profile.tsan]
+inherits = "debug"
+sanitizers = ["thread"]
+```
+
+`cx test --profile asan --locked`. Sanitizers apply to every dependency too,
+so reports are trustworthy. `address` can't be combined with `thread` or
+`memory`.
+
+## Speed
+
+- **Compiler cache:** `build.compiler-cache = "auto"` (the default) uses
+  sccache or ccache when installed; install one on the runner and cache its
+  directory (`~/.cache/ccache`, or sccache's remote backend).
+- **cx's own cache:** cache `~/.cache/cx` (or set `CX_HOME`) keyed on
+  `cx.lock`; a fully locked build with a warm cache makes no network requests.
+- **Artifact cache:** `CX_ARTIFACT_CACHE=1` stores compiled registry/git
+  dependencies in `$CX_HOME/artifacts/` and reuses them when sources,
+  features, compiler and flags match exactly. Cache that directory too.
+- **Offline runners:** `cx vendor` + `[source] vendor = "vendor"`, or
+  `--offline` with a pre-filled cache.
+
+## Supply chain
+
+```yaml
+      - run: cx audit --db https://github.com/your-org/advisory-db --deny warnings
+      - run: cx verify            # re-downloads locked archives and re-checks commits/tags
+```
+
+For private registries: `CX_TOKEN_<NAME>` from CI secrets, never in config
+files. Signed indexes (`keys = [...]` in the registry config) make tampered
+index files a hard error.
+
+## Machine-readable output
+
+`cx build --message-format json` prints one JSON object per line on stdout:
+`compiler-message` (file, line, column, level, message), `artifact`,
+`resolved`, `build-finished`. Turn diagnostics into annotations:
+
+```yaml
+      - run: |
+          cx build --locked --message-format json \
+            | jq -r 'select(.reason=="compiler-message" and (.level=="warning" or .level=="error"))
+                     | "::\(.level) file=\(.file),line=\(.line),col=\(.column)::\(.message)"'
+```
+
+`cx metadata` gives the resolved graph and the `compile_commands.json` path
+for other tools.
+
+## Cross-compilation
+
+Define `[target.<triple>]` (toolchain file, sysroot, `runner = "qemu-..."`),
+install the cross compiler and qemu-user on the runner, then
+`cx test --target <triple> --locked`; tests run through the runner.
+
+## Releases
+
+On a tag: `cx publish --dry-run` in PRs, `cx publish` (with `CX_TOKEN`) on
+tags; or `cx install --root dist/` to collect binaries for an archive.

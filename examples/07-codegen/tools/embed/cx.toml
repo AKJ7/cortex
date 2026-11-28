@@ -1,0 +1,7 @@
+# The generator's tool: an ordinary cx package with a binary. cx builds it before
+# the generator runs, and never links it into the program.
+[package]
+name = "embed"
+version = "0.1.0"
+language = "c++"
+standard = 23

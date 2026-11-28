@@ -1,0 +1,35 @@
+# Popular C++ libraries, each from where it is usually found:
+#
+#   fmt, spdlog, nlohmann/json   git tags of plain CMake projects (they have no cx.toml)
+#   Catch2                       the same, as a dev-dependency for `cx test`
+#   Asio                         a vcpkg port: standalone Asio has no CMake build to add
+#   Qt                           an installed Qt 6, found with find_package: too big to fetch
+#
+# Asio and Qt are optional, behind features, so the default build needs only git and the
+# network (on the first build; cx.lock then records each tag's commit).
+#
+#   cx run                       # spdlog logs a JSON document, formatted with fmt
+#   cx test                      # fetches Catch2 and runs tests/
+#   cx run --features net        # + an echo over TCP with Asio (needs vcpkg)
+#   cx run --features gui        # + Qt's version (needs Qt 6 installed)
+#   cx tree --all-features       # every dependency and where it comes from
+[package]
+name = "popular_libs"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[features]
+net = ["dep:asio"]
+gui = ["dep:qt"]
+
+[dependencies]
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.2.0", targets = ["fmt::fmt"], options = ["FMT_TEST=OFF", "FMT_DOC=OFF", "FMT_INSTALL=OFF"] }
+# SPDLOG_FMT_EXTERNAL: spdlog uses the fmt above instead of its bundled copy.
+spdlog = { git = "https://github.com/gabime/spdlog", tag = "v1.15.3", targets = ["spdlog::spdlog"], options = ["SPDLOG_FMT_EXTERNAL=ON", "SPDLOG_BUILD_EXAMPLE=OFF", "SPDLOG_INSTALL=OFF"] }
+nlohmann_json = { git = "https://github.com/nlohmann/json", tag = "v3.12.0", targets = ["nlohmann_json::nlohmann_json"], options = ["JSON_BuildTests=OFF", "JSON_Install=OFF"] }
+asio = { vcpkg = true, targets = ["asio::asio"], optional = true }                                # find_package(asio)
+qt = { system = "Qt6", components = ["Core"], targets = ["Qt6::Core"], optional = true }          # find_package(Qt6 COMPONENTS Core)
+
+[dev-dependencies]
+catch2 = { git = "https://github.com/catchorg/Catch2", tag = "v3.9.0", targets = ["Catch2::Catch2WithMain"], options = ["CATCH_INSTALL_DOCS=OFF", "CATCH_INSTALL_EXTRAS=OFF"] }

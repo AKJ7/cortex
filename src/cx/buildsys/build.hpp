@@ -1,0 +1,63 @@
+#pragma once
+
+#include "cx/buildsys/toolchain.hpp"
+#include "cx/project/layout.hpp"
+#include "cx/project/manifest.hpp"
+#include "cx/project/profile.hpp"
+#include "cx/resolve/resolver.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <vector>
+
+namespace cx {
+
+struct BuildOptions {
+    /// `--profile` (`--release` is `release`); resolved against the root's [profile.*].
+    std::string profile = "debug";
+    std::optional<unsigned> jobs;
+    ResolveOptions resolve;
+    bool build_tests = false;
+    bool build_examples = false;
+    bool build_benches = false;
+    /// Extra CMake targets to build, e.g. one example for `cx run --example`.
+    std::vector<std::string> targets = {};
+    /// `--target <triple>`: cross-compile with `[target.<triple>]`.
+    std::optional<std::string> platform = std::nullopt;
+    /// `cx install --lib`: also generate the install rules of this package's library.
+    std::optional<std::string> install_lib = std::nullopt;
+    /// In a workspace (`-p`): build only this member and what it needs.
+    std::optional<std::string> package = std::nullopt;
+    /// `cx check`: configure, then build only generated files and module interfaces.
+    bool check_only = false;
+};
+
+/// A package whose targets cx builds: the root package, or a workspace member.
+struct BuiltPackage {
+    Manifest manifest;
+    PackageLayout layout;
+    std::vector<std::string> features; // enabled features
+};
+
+struct BuildResult {
+    Resolution resolution;
+    Profile profile;
+    Toolchain toolchain;
+    std::filesystem::path build_dir;  // CMake binary directory
+    std::filesystem::path output_dir; // target/<profile>
+    /// The root package, or the workspace members that were built (all, or the `-p` one).
+    std::vector<BuiltPackage> packages;
+};
+
+/// Resolves dependencies, generates the CMake project, configures it if needed and builds it.
+/// `manifest` is the root package, or a workspace's root from workspace_root_manifest().
+Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options);
+
+/// The CMake targets of one member's library and binaries (what `-p` builds), plus its
+/// tests, examples or benches when requested.
+std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace);
+
+/// Writes the generated CMake project for a resolution; returns its directory.
+Result<std::filesystem::path> generate(const Resolution &resolution);
+
+} // namespace cx

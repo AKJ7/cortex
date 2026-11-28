@@ -1,0 +1,10 @@
+# A C package: `language = "c"` (standard 17 by default). The library is in src/,
+# the binary in src/main.c, and the tests in tests/, as for C++.
+#
+#   cx run -- 3 4 + 2 '*'   # 14
+#   cx test
+[package]
+name = "rpn"
+version = "0.1.0"
+language = "c"
+standard = 17

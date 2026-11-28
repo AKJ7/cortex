@@ -1,0 +1,13 @@
+# A library with its public headers in include/, tests, an example and a benchmark.
+# Everything in src/ is the library; there is no src/main.cpp, so no binary.
+#
+#   cx test                                     # builds and runs tests/*.cpp
+#   cx run --example wc < cx.toml               # an example program using the library
+#   cx bench                                    # benches/, built with the release profile
+[package]
+name = "textstats"
+version = "0.1.0"
+description = "Counts lines, words and characters"
+license = "MIT"
+language = "c++"
+standard = 23

@@ -1,0 +1,22 @@
+# A dependency built with Autotools: third_party/wordcount has a configure.ac and a
+# Makefile.am, but no CMakeLists.txt and no cx.toml. cx runs `autoreconf --install`,
+# `configure --prefix=...`, `make` and `make install` in a copy of the sources under
+# target/, with the compilers CMake found, then wraps the installed `libs` in the
+# target wordcount::wordcount. Needs Autoconf, Automake and make (Libtool too, for
+# projects that use it); a project with a ready-made `configure` script needs only make.
+#
+# A git dependency works the same way, e.g.:
+#   yaml = { git = "https://github.com/yaml/libyaml", tag = "0.2.5", libs = ["yaml"] }
+#
+#   cx run -- the                # "the" occurs 4 times
+#   cx tree                      # wordcount, marked [configure]
+[package]
+name = "configure_deps"
+version = "0.1.0"
+language = "c"
+standard = 17
+
+[dependencies]
+# libs: the static libraries it installs, relative to the prefix's lib/ (`wordcount`
+# is libwordcount.a); include-dirs: relative to the prefix (default `include`).
+wordcount = { path = "third_party/wordcount", build-system = "configure", libs = ["wordcount"] }

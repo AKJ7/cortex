@@ -1,0 +1,206 @@
+#include "cx/project/scaffold.hpp"
+
+#include "cx/fetch/git.hpp"
+#include "cx/formats/toml.hpp"
+#include "cx/support/fs.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <utility>
+
+namespace cx {
+namespace {
+
+using Files = std::vector<std::pair<std::filesystem::path, std::string>>;
+
+/// Writes each file that does not exist yet.
+Result<void> write_new(const Files& files) {
+    for (const auto& [path, content] : files) {
+        if (fs::exists(path)) {
+            continue;
+        }
+        if (auto written = fs::write_file(path, content); !written) {
+            return written;
+        }
+    }
+    return {};
+}
+
+std::string upper(std::string s) {
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return s;
+}
+
+std::string manifest_text(const ScaffoldOptions& o, int standard) {
+    const auto authors = o.author ? std::format("authors = [{}]\n", author_toml(*o.author)) : std::string{};
+    return std::format(R"([package]
+name = {}
+version = "0.1.0"
+{}language = "{}"
+standard = {}
+
+[dependencies]
+# fmt = {{ git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }}
+# mylib = {{ path = "../mylib" }}
+# zlib = {{ system = "ZLIB" }}
+)",
+                       toml::quote(o.name), authors, to_string(o.language), standard);
+}
+
+Files cxx_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
+    const auto id = to_identifier(o.name);
+    if (!o.library) {
+        return {{dir / "src" / "main.cpp", R"(#include <print>
+
+int main() {
+    std::println("Hello, world!");
+}
+)"}};
+    }
+    return {
+        {dir / "include" / o.name / (id + ".hpp"), std::format(R"(#pragma once
+
+namespace {0} {{
+
+int add(int a, int b);
+
+}} // namespace {0}
+)",
+                                                                id)},
+        {dir / "src" / (id + ".cpp"), std::format(R"(#include <{0}/{1}.hpp>
+
+namespace {1} {{
+
+int add(int a, int b) {{
+    return a + b;
+}}
+
+}} // namespace {1}
+)",
+                                                   o.name, id)},
+        {dir / "tests" / ("test_" + id + ".cpp"), std::format(R"(#include <{0}/{1}.hpp>
+
+#include <cstdlib>
+#include <print>
+
+int main() {{
+    if ({1}::add(2, 2) != 4) {{
+        std::println(stderr, "add(2, 2) != 4");
+        return EXIT_FAILURE;
+    }}
+    return EXIT_SUCCESS;
+}}
+)",
+                                                              o.name, id)},
+    };
+}
+
+Files c_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
+    const auto id = to_identifier(o.name);
+    if (!o.library) {
+        return {{dir / "src" / "main.c", R"(#include <stdio.h>
+
+int main(void) {
+    printf("Hello, world!\n");
+    return 0;
+}
+)"}};
+    }
+    const auto guard = upper(id) + "_H";
+    return {
+        {dir / "include" / o.name / (id + ".h"), std::format(R"(#ifndef {0}
+#define {0}
+
+#ifdef __cplusplus
+extern "C" {{
+#endif
+
+int {1}_add(int a, int b);
+
+#ifdef __cplusplus
+}}
+#endif
+
+#endif /* {0} */
+)",
+                                                              guard, id)},
+        {dir / "src" / (id + ".c"), std::format(R"(#include <{0}/{1}.h>
+
+int {1}_add(int a, int b) {{
+    return a + b;
+}}
+)",
+                                                 o.name, id)},
+        {dir / "tests" / ("test_" + id + ".c"), std::format(R"(#include <{0}/{1}.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {{
+    if ({1}_add(2, 2) != 4) {{
+        fprintf(stderr, "{1}_add(2, 2) != 4\n");
+        return EXIT_FAILURE;
+    }}
+    return EXIT_SUCCESS;
+}}
+)",
+                                                            o.name, id)},
+    };
+}
+
+/// Makes sure `.gitignore` ignores build output, appending to an existing file.
+Result<void> ensure_gitignore(const std::filesystem::path& dir) {
+    const auto gitignore = dir / ".gitignore";
+    if (!fs::exists(gitignore)) {
+        return fs::write_file(gitignore, "/target\n");
+    }
+    return fs::read_file(gitignore).and_then([&](std::string content) -> Result<void> {
+        if (content.find("target") != std::string::npos) {
+            return {};
+        }
+        if (!content.empty() && content.back() != '\n') {
+            content += '\n';
+        }
+        content += "/target\n";
+        return fs::write_file(gitignore, content);
+    });
+}
+
+} // namespace
+
+Result<void> scaffold(const std::filesystem::path& dir, const ScaffoldOptions& options) {
+    if (!is_valid_package_name(options.name)) {
+        return fail("invalid package name `{}`: use letters, digits, `-` and `_`, starting with a letter",
+                    options.name);
+    }
+    if (fs::exists(dir / kManifestName)) {
+        return fail("`{}` already exists in `{}`", kManifestName, dir.string());
+    }
+    const int standard = options.standard.value_or(options.language == Language::Cxx ? 23 : 17);
+
+    return fs::create_directories(dir)
+        .and_then([&] {
+            // Decide before writing files: `git init` is skipped inside an existing repository.
+            const bool create_repo = options.init_git && !git::inside_work_tree(dir);
+            return write_new(options.language == Language::Cxx ? cxx_files(dir, options) : c_files(dir, options))
+                .transform([&] {
+                    if (create_repo) {
+                        git::init_repository(dir);
+                    }
+                });
+        })
+        .and_then([&] { return ensure_gitignore(dir); })
+        .and_then([&] { return fs::write_file(dir / kManifestName, manifest_text(options, standard)); });
+}
+
+Result<void> scaffold_manifest(const std::filesystem::path& dir, std::string_view manifest, bool init_git) {
+    if (fs::exists(dir / kManifestName)) {
+        return fail("`{}` already exists in `{}`", kManifestName, dir.string());
+    }
+    if (init_git && !git::inside_work_tree(dir)) {
+        git::init_repository(dir);
+    }
+    return ensure_gitignore(dir).and_then([&] { return fs::write_file(dir / kManifestName, manifest); });
+}
+
+} // namespace cx

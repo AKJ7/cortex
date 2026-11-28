@@ -1,0 +1,28 @@
+# Moving a CMake project to cx. CMakeLists.txt is the project as it was; this file
+# is what `cx init --from CMakeLists.txt` drafted from it (everything below the
+# `[package]` line, the note at the end included). Both builds work side by side:
+#   - `project()` gave the name, version and description, CMAKE_CXX_STANDARD the standard.
+#   - add_subdirectory(third_party/textpad) became a path dependency on a plain CMake
+#     project, and the target the binary links (`textpad::textpad`) its `targets`.
+#   - target_compile_definitions became `[build] defines`.
+#   - The library, src/main.cpp and tests/ already follow cx's layout, so they need no keys.
+#
+#   cx init --from CMakeLists.txt --dry-run   # (in a copy without this file) the same draft
+#   cx run -- 100C -40F 300K                  # each temperature in C, F and K
+#   cx test                                   # tests/test_convert.cpp
+#   cmake -B build && cmake --build build     # the CMake build still works
+[package]
+name = "tempconv"
+version = "2.1.0"
+description = "Converts temperatures between Celsius, Fahrenheit and Kelvin"
+language = "c++"
+standard = 20
+
+[dependencies]
+textpad = { path = "third_party/textpad", targets = ["textpad::textpad"] }
+
+[build]
+defines = ["TEMPCONV_DECIMALS=1"]
+
+# Not imported (cx init --from printed these as well):
+# - CMakeLists.txt:4: version `2.1` became `2.1.0` (cx versions are semver)

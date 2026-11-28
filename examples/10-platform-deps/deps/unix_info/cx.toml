@@ -1,0 +1,5 @@
+[package]
+name = "unix_info"
+version = "0.1.0"
+language = "c++"
+standard = 23

@@ -1,0 +1,67 @@
+#pragma once
+
+// Minimal JSON: the writer for `--message-format json` and `cx metadata` (roadmap 14),
+// and a reader for files cx imports (`cx init --from vcpkg.json`, roadmap 28). Objects
+// keep their insertion order, so output is deterministic.
+
+#include "cx/support/error.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace cx::json {
+
+class Value;
+using Array = std::vector<Value>;
+using Object = std::vector<std::pair<std::string, Value>>;
+
+class Value {
+public:
+    Value() : data_(nullptr) {}
+    Value(std::nullptr_t) : data_(nullptr) {}
+    Value(bool v) : data_(v) {}
+    Value(int v) : data_(static_cast<std::int64_t>(v)) {}
+    Value(std::int64_t v) : data_(v) {}
+    Value(double v) : data_(v) {}
+    Value(std::size_t v) : data_(static_cast<std::int64_t>(v)) {}
+    Value(const char* v) : data_(std::string{v}) {}
+    Value(std::string v) : data_(std::move(v)) {}
+    Value(std::string_view v) : data_(std::string{v}) {}
+    Value(Array v) : data_(std::move(v)) {}
+    Value(Object v) : data_(std::move(v)) {}
+
+    /// Compact JSON on one line.
+    [[nodiscard]] std::string dump() const;
+
+    /// For objects: appends a member (keys are not checked for duplicates).
+    Value& set(std::string key, Value value);
+
+    [[nodiscard]] bool is_null() const { return std::holds_alternative<std::nullptr_t>(data_); }
+    /// The value if it has that type, else nullptr (or nothing).
+    [[nodiscard]] const std::string* as_string() const { return std::get_if<std::string>(&data_); }
+    [[nodiscard]] const Array* as_array() const { return std::get_if<Array>(&data_); }
+    [[nodiscard]] const Object* as_object() const { return std::get_if<Object>(&data_); }
+    [[nodiscard]] std::optional<bool> as_bool() const;
+    /// For objects: the last member named `key` (as JSON parsers usually do), or nullptr.
+    [[nodiscard]] const Value* find(std::string_view key) const;
+
+private:
+    std::variant<std::nullptr_t, bool, std::int64_t, double, std::string, Array, Object> data_;
+};
+
+/// Parses a JSON document (RFC 8259). Errors name the line and column.
+Result<Value> parse(std::string_view text);
+
+/// `text` as a JSON string literal, with quotes. Invalid UTF-8 is passed through.
+std::string quote(std::string_view text);
+
+/// An array of strings.
+Value strings(const std::vector<std::string>& items);
+
+} // namespace cx::json

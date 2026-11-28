@@ -1,0 +1,54 @@
+# The cx book: the Markdown pages in docs/src/ and the resolver design, built with
+# Doxygen (1.10 or newer). Three ways to build it, all with this file:
+#
+#   cx doc --open                               # target/doc/cx/index.html
+#   cmake --build build --target docs           # build/docs/html/index.html
+#   doxygen Doxyfile                            # docs/book/html/index.html
+#
+# `cx doc` and the CMake target include this file, then set where the output goes
+# (CMake also PROJECT_NUMBER; `cx doc` its tag file and defines, as for every
+# package). .github/workflows/docs.yml publishes the CMake target's output. Paths are
+# relative to the repository root, where Doxygen runs.
+
+PROJECT_NAME           = "The cx Book"
+PROJECT_BRIEF          = "cx: a package manager and build tool for C and C++"
+OUTPUT_DIRECTORY       = docs/book
+
+# --- input: the book's pages, not cortex's C++ sources ---------------------------
+INPUT                  = docs/src
+RECURSIVE              = YES
+FILE_PATTERNS          = *.md
+USE_MDFILE_AS_MAINPAGE = docs/src/introduction.md
+# Pages link to each other as `[text](page.md#section)`; GitHub-style heading ids make
+# the `#section` anchors resolve (Doxygen 1.10+).
+MARKDOWN_SUPPORT       = YES
+MARKDOWN_ID_STYLE      = GITHUB
+TOC_INCLUDE_HEADINGS   = 3
+AUTOLINK_SUPPORT       = NO
+FULL_PATH_NAMES        = NO
+# The pages are prose: no source browsing, no file or directory pages.
+SHOW_FILES             = NO
+SHOW_USED_FILES        = NO
+SHOW_NAMESPACES        = NO
+SOURCE_BROWSER         = NO
+
+# --- output: HTML only ----------------------------------------------------------
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+DISABLE_INDEX          = YES
+FULL_SIDEBAR           = YES
+HTML_COLORSTYLE        = AUTO_LIGHT
+# The book's style (docs/theme/): cx.css restyles Doxygen's pages for reading and for
+# phones; the footer loads cx.js, the phone layout's menu.
+HTML_EXTRA_STYLESHEET  = docs/theme/cx.css
+HTML_EXTRA_FILES       = docs/theme/cx.js
+HTML_FOOTER            = docs/theme/footer.html
+SEARCHENGINE           = YES
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+# A link to a missing page or section, or a stray `@word`/`\word` (a Doxygen command),
+# fails the build instead of publishing a broken page.
+WARN_AS_ERROR          = FAIL_ON_WARNINGS

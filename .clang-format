@@ -1,0 +1,59 @@
+# The style of cortex's own sources (src/, tests/). It starts from cx's default for
+# new projects (tools::kDefaultStyle: LLVM, 4-space indent, 120 columns) and adds
+# what the code base does beyond that. `cx fmt` uses this file for cortex; projects
+# made with `cx new` keep kDefaultStyle unless they add their own .clang-format.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: Latest
+
+# Layout
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 120
+UseTab: Never
+AccessModifierOffset: -4          # `public:` at the class's own indentation
+NamespaceIndentation: None
+FixNamespaceComments: true        # `} // namespace cx::process`
+IndentCaseLabels: false
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+
+# `const std::string& name`, `char** argv`
+DerivePointerAlignment: false
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+
+# Braces: attached, and always present (also for one-line if/for/while bodies)
+BreakBeforeBraces: Attach
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+
+# One-liners the code base uses: `case Tool::CMake: return "cmake";`, short
+# functions and accessors, and `[] { return 0; }`.
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: All
+AllowShortLambdasOnASingleLine: All
+AllowShortEnumsOnASingleLine: true
+
+# Long calls and declarations: align with the open bracket, pack arguments
+AlignAfterOpenBracket: Align
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: BinPack
+AlwaysBreakTemplateDeclarations: Yes   # `template <typename T>` on its own line
+SpaceAfterTemplateKeyword: true
+Cpp11BracedListStyle: true             # designated initializers: `{.cwd = dir, .input = text}`
+AlignTrailingComments: true
+SpacesBeforeTrailingComments: 1
+
+# Includes: keep the groups as written (the file's own header, "cx/..." headers, the
+# standard library, system headers, each separated by a blank line) and sort each.
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+...

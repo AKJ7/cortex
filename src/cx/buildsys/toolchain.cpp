@@ -1,0 +1,132 @@
+#include "cx/buildsys/toolchain.hpp"
+
+#include "cx/support/fs.hpp"
+#include "cx/support/process.hpp"
+
+#include <cstdlib>
+
+namespace cx {
+namespace {
+
+Result<std::filesystem::path> find_compiler(const std::string& name, std::string_view key) {
+    if (auto found = process::find_program(name)) {
+        return *found;
+    }
+    return fail("the compiler `{}` (`{}`) was not found in PATH; install it, or change `{}` in cx.toml or "
+                "`.cx/config.toml`",
+                name, key, key);
+}
+
+} // namespace
+
+std::vector<std::string> Toolchain::cmake_args() const {
+    std::vector<std::string> out;
+    if (cc) {
+        out.push_back("-DCMAKE_C_COMPILER=" + cc->generic_string());
+    }
+    if (cxx) {
+        out.push_back("-DCMAKE_CXX_COMPILER=" + cxx->generic_string());
+    }
+    if (toolchain_file) {
+        out.push_back("-DCMAKE_TOOLCHAIN_FILE=" + toolchain_file->generic_string());
+    }
+    if (sysroot) {
+        out.push_back("-DCMAKE_SYSROOT=" + sysroot->generic_string());
+    }
+    // ctest runs test programs through it; `cx run` prepends it itself.
+    std::string emulator;
+    for (const auto& arg : runner) {
+        emulator += (emulator.empty() ? "" : ";") + arg;
+    }
+    out.push_back("-DCMAKE_CROSSCOMPILING_EMULATOR=" + emulator);
+    out.push_back("-DCX_MIN_COMPILER_VERSION=" + min_version.value_or(""));
+    return out;
+}
+
+std::filesystem::path Toolchain::output_dir(const std::filesystem::path& target_dir, std::string_view profile) const {
+    return triple ? target_dir / *triple / profile : target_dir / profile;
+}
+
+Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& config,
+                                    const std::optional<std::string>& triple) {
+    Toolchain out;
+    // cx.toml first, then the configuration files on top, field by field.
+    auto cc = root.toolchain.cc;
+    auto cxx = root.toolchain.cxx;
+    out.min_version = config.toolchain.min_version ? config.toolchain.min_version : root.toolchain.min_version;
+    if (config.toolchain.cc) {
+        cc = config.toolchain.cc;
+    }
+    if (config.toolchain.cxx) {
+        cxx = config.toolchain.cxx;
+    }
+    std::string cc_key = "toolchain.cc";
+    std::string cxx_key = "toolchain.cxx";
+    if (triple) {
+        const auto in_manifest = root.platforms.find(*triple);
+        const auto in_config = config.platforms.find(*triple);
+        if (in_manifest == root.platforms.end() && in_config == config.platforms.end()) {
+            std::string known;
+            for (const auto& [t, _] : root.platforms) {
+                known += (known.empty() ? "" : ", ") + t;
+            }
+            for (const auto& [t, _] : config.platforms) {
+                known += (known.empty() ? "" : ", ") + t;
+            }
+            return fail("unknown target `{0}`: add a `[target.{0}]` section with `cmake-toolchain-file` to cx.toml "
+                        "or `.cx/config.toml`{1}",
+                        *triple, known.empty() ? std::string{} : std::format(" (known targets: {})", known));
+        }
+        PlatformSpec merged = in_manifest != root.platforms.end() ? in_manifest->second : PlatformSpec{};
+        if (in_config != config.platforms.end()) {
+            const auto& c = in_config->second;
+            merged.toolchain_file = c.toolchain_file ? c.toolchain_file : merged.toolchain_file;
+            merged.sysroot = c.sysroot ? c.sysroot : merged.sysroot;
+            merged.runner = c.runner ? c.runner : merged.runner;
+            merged.cc = c.cc ? c.cc : merged.cc;
+            merged.cxx = c.cxx ? c.cxx : merged.cxx;
+        }
+        out.triple = triple;
+        out.toolchain_file = merged.toolchain_file;
+        out.sysroot = merged.sysroot;
+        out.runner = merged.runner.value_or(std::vector<std::string>{});
+        if (merged.cc) {
+            cc = merged.cc;
+            cc_key = std::format("target.{}.cc", *triple);
+        }
+        if (merged.cxx) {
+            cxx = merged.cxx;
+            cxx_key = std::format("target.{}.cxx", *triple);
+        }
+        if (out.toolchain_file && !fs::exists(*out.toolchain_file)) {
+            return fail("`target.{}.cmake-toolchain-file` doesn't exist: `{}`", *triple, out.toolchain_file->string());
+        }
+    }
+    // CC and CXX in the environment win. They are passed explicitly too, because CMake
+    // ignores them once a build directory has a compiler.
+    if (const char* env = std::getenv("CC"); env != nullptr && *env != '\0') {
+        cc = env;
+        cc_key = "CC";
+    }
+    if (const char* env = std::getenv("CXX"); env != nullptr && *env != '\0') {
+        cxx = env;
+        cxx_key = "CXX";
+    }
+    if (cc) {
+        auto found = find_compiler(*cc, cc_key);
+        if (!found) {
+            return forward_error(found);
+        }
+        out.cc = std::move(*found);
+    }
+    if (cxx) {
+        auto found = find_compiler(*cxx, cxx_key);
+        if (!found) {
+            return forward_error(found);
+        }
+        out.cxx = std::move(*found);
+    }
+    return out;
+}
+
+} // namespace cx

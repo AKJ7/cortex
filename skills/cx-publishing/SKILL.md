@@ -1,0 +1,113 @@
+---
+name: cx-publishing
+description: Package and publish cx (cx.toml) C/C++ libraries to a registry, host a static or API registry, sign registry indexes, yank versions, and manage registry tokens. Use this whenever the user wants to release or share a cx package, run `cx package` or `cx publish`, set up a company or private package registry for C/C++, publish into a git-hosted index, sign an index with Ed25519, yank a bad release, or fix errors like "already in the registry", "needs a description and a license" or "is a path dependency".
+---
+
+# Publishing cx packages
+
+A registry is an index of TOML files (one per package, listing every version)
+plus `.tar.gz` archives with SHA-256 checksums. cx can write to it directly
+(static registry: a directory you push with git/rsync/CI) or upload to a
+server (API registry).
+
+## Before publishing: what a registry requires
+
+- `description` and `license` in `[package]`.
+- Only registry dependencies, all from the same registry. A `path` or `git`
+  dependency must be published first and replaced with `name = "^x.y"`.
+  Dev-dependencies don't matter (they're not published).
+- A new `package.version`: published versions can never be replaced. Bump it
+  (semver: breaking changes → major).
+
+## The workflow
+
+```console
+$ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, LICENSE*, README*)
+$ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
+$ cx publish --dry-run       # all checks, no upload
+$ cx publish                 # to the default registry (or --registry NAME)
+```
+
+- Adjust files with `[package] include = ["data/**"]` / `exclude = [...]`.
+  Generator inputs and `build.cmake` are included automatically.
+- The verification build catches headers or sources that only existed in the
+  working tree; fix those rather than reaching for `--no-verify`.
+- Archives are reproducible (sorted, zeroed timestamps and owners): the same
+  sources always give the same checksum.
+
+## Static registries
+
+```console
+$ mkdir my-index && echo 'dl = "archives/{name}-{version}.tar.gz"' > my-index/config.toml
+$ cx publish --index ./my-index            # appends the [[version]] block and copies the archive
+$ cd my-index && git add -A && git commit -m "mylib 1.2.0" && git push
+```
+
+Consumers point at it with `[registries] default = "https://.../my-index"` (any
+static web host works: GitHub Pages, S3, nginx), `file:///path`, or a plain
+directory. When the configured registry itself is a directory, `--index` isn't
+needed.
+
+## API registries
+
+`config.toml` of the index gains `api = "https://registry.example.com/api"`.
+`cx publish` then sends `PUT <api>/v1/packages/<name>/<version>` with the index
+entry and the archive (each length-prefixed) and the token as
+`Authorization: Bearer`. Store tokens with `echo "$TOKEN" | cx login
+--registry NAME`, or set `CX_TOKEN` / `CX_TOKEN_<NAME>` in CI. Tokens are only
+sent to the registry's own host and never printed. To keep tokens out of
+files, set `[registries.NAME] credential-provider = "cx:keychain"` (or
+`["cx:token-from-stdout", "op", "read", "..."]`) in `~/.config/cx/config.toml`.
+
+To run a private API registry, use `cx-registry` (installed next to cx):
+`cx-registry init DIR`, `cx-registry token add DIR --name ci --scope publish`
+(prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`, behind
+an HTTPS reverse proxy. It checks every upload against its cx.toml.
+
+## Yanking
+
+```console
+$ cx yank mylib@1.2.0 [--index ./my-index]     # new resolutions skip it; existing cx.lock files keep working
+$ cx yank mylib@1.2.0 --undo
+```
+
+Yank instead of deleting: deleting an archive breaks everyone who locked it.
+
+## Signing a static index
+
+```console
+$ cx index keygen --out index.key              # prints the public key; keep index.key secret (mode 0600)
+$ cx index sign --key index.key ./my-index     # writes <file>.sig for every index file
+$ cx publish --index ./my-index --sign-key index.key
+$ cx yank mylib@1.0.0 --index ./my-index --sign-key index.key
+```
+
+Consumers who trust it:
+
+```toml
+[registries.default]
+index = "https://example.com/my-index"
+keys = ["ed25519:..."]          # the output of keygen / `cx index pubkey --key index.key`
+```
+
+With keys configured, any unsigned or tampered index file is an error. To
+rotate, add the next key to the index's `config.toml` (`keys = [...]`), sign
+with the old key, and switch later.
+
+## Installing instead of publishing
+
+For tools, `cx install` (current package, `--git`, `--path` or `name@^1` from a
+registry) puts binaries in `~/.local/bin`; `--lib` also installs the library
+with a CMake config so plain CMake projects can `find_package()` it.
+
+## Common errors
+
+| Error | Fix |
+| --- | --- |
+| `needs a description and a license` | add both to `[package]` |
+| `is a path dependency` / `git dependency` | publish that dependency first, then depend on its version |
+| `comes from the registry at ..., but the package is published to ...` | all dependencies must come from the target registry |
+| `already in the registry` | bump `package.version` |
+| `HTTP 401` / `403` | `cx login --registry NAME` or set `CX_TOKEN_<NAME>` |
+| `does not build on its own` | a file is missing from the archive: `package.include`, or move it under `src/`/`include/` |
+| `is static (its config.toml has no api)` | publish into a checkout with `--index <dir>` |

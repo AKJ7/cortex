@@ -1,0 +1,162 @@
+---
+name: cx-dependencies
+description: Add, remove, update and debug dependencies of a cx (cx.toml) C/C++ project - registry packages, git repositories, local paths and system libraries found with find_package - plus cx.lock, version requirements, registries and tokens, vendoring and offline builds. Use this whenever the user wants to pull a library like fmt, spdlog, zlib, Boost or a GitHub repo into a cx project, asks why a version was chosen or a resolution failed ("failed to resolve dependencies", "version solving failed"), wants to pin or upgrade versions, use a private registry, build without network, or link a CMake target from a dependency.
+---
+
+# Dependencies in cx
+
+cx resolves dependencies with PubGrub (one version per package), records the
+result in `cx.lock`, fetches sources into its cache (`~/.cache/cx`, or
+`$CX_HOME`) and builds everything in one generated CMake project.
+
+**Use `cx add` / `cx remove` rather than editing `cx.toml` by hand** when you
+can: they keep the file's comments and formatting, re-resolve right away, and
+restore the original `cx.toml` if resolution fails, so a bad edit never sticks.
+
+## Adding
+
+```console
+$ cx add fmt                                 # registry; writes fmt = "^<newest>"
+$ cx add fmt@^11                             # explicit requirement
+$ cx add json --git https://github.com/nlohmann/json --tag v3.11.3
+$ cx add mylib --path ../mylib
+$ cx add ZLIB --system                       # find_package(ZLIB)
+$ cx add boost --system --package Boost --component filesystem --component system
+$ cx add catch2 --dev                        # only tests, examples, benches
+$ cx add fmt --features color --no-default-features
+$ cx add json --optional                     # only when a feature enables it
+$ cx add plain --path ../plain --target plain::core --option PLAIN_TESTS=OFF
+```
+
+Which source to choose:
+
+| The library is... | Use |
+| --- | --- |
+| in the configured registry | `cx add <name>` |
+| on GitHub or another git host | `--git <url>` with `--tag` (reproducible) rather than `--branch` |
+| next to your project / a local fork | `--path` |
+| installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile) |
+| a vcpkg port | `--vcpkg` (cx runs `vcpkg install`; never in the lockfile) |
+
+A git or path dependency with a `cx.toml` is a cx package; one with only a
+`CMakeLists.txt` is added with `add_subdirectory`. Without either, cx builds a
+`configure` script (or `configure.ac`, through `autoreconf`) with make, or a
+`SConstruct` with SCons, and links the static libraries they build:
+
+```console
+$ cx add zlib --git https://github.com/madler/zlib --tag v1.3.1 --build-system configure --lib z
+$ cx add shout --path ../shout --lib build/shout    # SConstruct: libs are relative to its tree
+$ cx add fmt --vcpkg --features color               # needs vcpkg: set VCPKG_ROOT
+```
+
+- `libs` default to the dependency name without `lib`; with configure they are
+  in the install prefix's `lib/`, with SCons in its source tree (`build/shout`
+  is `build/libshout.a`). `include-dirs` default to `include` (SCons: `.` when
+  there is no `include/`).
+- `options` are passed to `configure` (`--without-x`, `VAR=value`) or to
+  SCons (`KEY=VALUE`).
+- cx finds `make`, `autoreconf` and vcpkg (`VCPKG_ROOT`, then PATH) but never
+  downloads them; for SCons it uses `scons` from PATH, else downloads SCons, and
+  Python too if there is none (`tools.python`, `tools.scons`).
+- vcpkg's triplet follows the target (`x64-linux`, `arm64-osx`,
+  `x64-windows-static-md`); `VCPKG_DEFAULT_TRIPLET` overrides it.
+
+## Linking the right target
+
+For cx packages and configure/SCons projects, cx links `<name>::<name>`
+automatically. For plain CMake, system and vcpkg packages, cx guesses `<name>::<name>`, then `<name>`, then old-style
+`<Name>_LIBRARIES`. If that fails, the error says so; set the target
+explicitly: `--target nlohmann_json::nlohmann_json` (or `targets = [...]` in
+cx.toml). Look for the right name in the dependency's CMakeLists.txt
+(`add_library(...)` / `ALIAS`) or its `*Config.cmake`.
+
+## Public, private and platform-specific dependencies
+
+A library's dependencies are private: its users don't get their headers. If a
+dependency's types or headers appear in the library's `include/` headers, mark
+it `public = true` (`cx add NAME --public`); cx also treats it as public when
+`include/` includes it, and warns to say so. "fatal error: <dep/x.h> not found"
+in a *consumer* usually means a dependency should be public, or the consumer
+should declare the dependency itself.
+
+Dependencies for some platforms only go in `[target.'cfg(windows)'.dependencies]`
+(`cx add NAME --platform 'cfg(windows)'`; also `cfg(unix)`, `target_os = "..."`,
+`all/any/not`, or a triple). cx.lock covers every platform; `cx tree --target
+<TRIPLE>` shows what a platform uses.
+
+## The lockfile
+
+- `cx.lock` pins every version, git commit and archive checksum. Commit it.
+- Locked versions are reused until you run `cx update` (everything) or
+  `cx update fmt spdlog` (just those). `--resolution=lowest` picks the oldest
+  allowed versions, useful to test your minimum requirements.
+- `--locked` (CI) fails if `cx.lock` would change, including when a locked
+  package would now come from another registry or repository.
+- `cx tree` shows what was chosen and why it's there; `(*)` marks repeats.
+
+## When resolution fails
+
+cx explains the conflict PubGrub-style, for example:
+
+```
+Because every version of newapi depends on mathx ^2.0.0 and app depends on mathx ^1.0.0,
+every version of newapi is incompatible with app.
+So, because app depends on newapi, version solving failed.
+```
+
+Read it from the bottom up: the last line names your direct requirement that
+can't be met; the lines above give the chain. Typical fixes, in order of
+preference:
+
+1. Widen your own requirement (`mathx = ">=1.0, <3"`) if your code works with
+   both majors.
+2. Pick a different version of the other package (`cx add newapi@^0.9`).
+3. Override with a local or git copy: a `path` or `git` dependency in the
+   *root* cx.toml overrides that package everywhere in the graph (registry
+   ranges must still contain its version).
+
+"there are no versions of X" plus "is not in the registry" means the name is
+wrong or the registry isn't configured; "no versions of X[feat]" means no
+version has that feature.
+
+## Registries
+
+```toml
+# .cx/config.toml (commit it) or ~/.config/cx/config.toml
+[registries]
+default = "https://registry.example.com/index"
+internal = "https://cx.corp.example/index"
+```
+
+`$CX_REGISTRY` / `$CX_REGISTRY_<NAME>` override the files. Use
+`registry = "internal"` on a dependency (or `cx add x --registry internal`). A
+name is only ever looked up in its own registry. Private registries need a
+token: `echo "$TOKEN" | cx login --registry internal`, or `CX_TOKEN_INTERNAL`
+in CI. `cx config list` shows every setting and where it came from.
+
+## Offline and air-gapped builds
+
+- `--offline` (or `net.offline = true`) never touches the network; cached
+  registry data and git clones are used, and anything missing is an error.
+- A fully locked build with a warm cache makes no requests anyway.
+- For machines with no network at all, vendor:
+  ```console
+  $ cx vendor                     # copies every locked dependency into vendor/
+  $ mkdir -p .cx && printf '[source]\nvendor = "vendor"\n' >> .cx/config.toml
+  ```
+  Then builds need no network, cache or registry config. Edited vendored files
+  are detected; to patch a dependency, use a `path` override instead.
+
+## Features of dependencies
+
+`features = [...]` and `default-features = false` on the dependency, or in
+your own `[features]`: `"fmt/color"` (turns on optional fmt), `"fmt?/color"`
+(only if fmt is on anyway), `"plain/KEY=VALUE"` (CMake option of a plain CMake
+dependency).
+
+## Security checks
+
+`cx audit --db <git url or dir>` checks `cx.lock` against advisories;
+`cx verify` re-downloads locked packages and re-checks checksums and commits.
+Signed registries: `[registries.default] index = "..."` plus
+`keys = ["ed25519:..."]`.

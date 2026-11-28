@@ -1,0 +1,15 @@
+# A shared library. cx generates <vecmath/export.hpp> with VECMATH_EXPORT, hides
+# every other symbol, and gives the binary an rpath, so it finds the library next
+# to itself.
+#
+#   cx run                     # |(3, 4)| = 5
+#   cx test
+#   ls target/debug            # libvecmath.so / .dylib / vecmath.dll, and the binary
+[package]
+name = "vecmath"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[lib]
+kind = "shared"     # or "both" for a static library too

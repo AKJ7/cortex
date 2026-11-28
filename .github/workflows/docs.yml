@@ -1,0 +1,84 @@
+# Builds the cx book (docs/src/) with Doxygen, through the
+# CMake `docs` target and the Doxyfile at the root, and publishes it to GitHub Pages.
+# One-time setup: Settings → Pages → Build and deployment → Source: "GitHub Actions".
+name: docs
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/**"
+      - "Doxyfile"
+      - "CMakeLists.txt"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "Doxyfile"
+      - "CMakeLists.txt"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deployments at once; let an in-progress one finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+# The release `cx doc` downloads (provision.cpp pins the same URL and SHA-256).
+env:
+  DOXYGEN_VERSION: 1.18.0
+  DOXYGEN_URL: https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.linux.bin.tar.gz
+  DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Doxygen
+        id: cache-doxygen
+        uses: actions/cache@v4
+        with:
+          path: ~/doxygen
+          key: doxygen-${{ env.DOXYGEN_VERSION }}-${{ runner.os }}
+
+      # Checked against its pinned SHA-256; only the program is unpacked (the archive
+      # also holds doxywizard, the search tools and the manual).
+      - name: Install Doxygen
+        if: steps.cache-doxygen.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o doxygen.tar.gz "$DOXYGEN_URL"
+          echo "$DOXYGEN_SHA256  doxygen.tar.gz" | sha256sum -c -
+          mkdir -p ~/doxygen
+          tar -xzf doxygen.tar.gz -C ~/doxygen --strip-components=2 "doxygen-$DOXYGEN_VERSION/bin/doxygen"
+
+      - name: Configure
+        run: cmake -S . -B build -DCX_BUILD_TESTS=OFF -DDOXYGEN_EXECUTABLE="$HOME/doxygen/doxygen"
+
+      - name: Build the book
+        run: cmake --build build --target docs
+
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/docs/html
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

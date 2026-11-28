@@ -1,0 +1,123 @@
+#pragma once
+
+#include "cx/project/manifest.hpp"
+#include "cx/registry/index.hpp"
+#include "cx/resolve/lockfile.hpp"
+#include "cx/resolve/resolver.hpp"
+#include "cx/solver/pubgrub.hpp"
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace cx::registry {
+
+/// Feeds the solver from cx's dependency sources: registry indexes, git repositories
+/// and local paths, preferring the versions pinned in cx.lock.
+///
+/// Every dependency name has exactly one source in a resolution. A git or path
+/// dependency declared by the root manifest overrides every other declaration of
+/// that name; otherwise all declarations must agree (see the design doc §4.2).
+///
+/// Features are modeled as extra solver packages: "fmt[color]" has the same versions
+/// as fmt, and fmt[color] v depends on fmt =v plus whatever `color` enables (§10).
+/// Version solving considers every feature of the root, so cx.lock does not depend
+/// on --features; materialize() then activates only the requested ones.
+class Provider final : public solver::DependencyProvider {
+public:
+    Provider(const Manifest& root, Lockfile lock, ResolveOptions options);
+
+    Result<std::vector<Version>> versions(solver::PackageId package) override;
+    Result<std::vector<solver::Requirement>> dependencies(solver::PackageId package, const Version& version) override;
+    std::optional<Version> preferred(solver::PackageId package) override;
+    std::optional<Version> choose(solver::PackageId package, const std::vector<Version>& allowed) override;
+    [[nodiscard]] bool prefer_lowest() const override { return options_.lowest; }
+    [[nodiscard]] std::string name(solver::PackageId package) const override;
+    [[nodiscard]] std::optional<std::string> note(solver::PackageId package) const override;
+
+    /// Activates the requested features, fetches the sources of the active packages and
+    /// builds the Resolution and its lockfile (which covers every selected package).
+    Result<Resolution> materialize(const solver::Solution& solution);
+
+private:
+    /// The dependency information of one version of a package.
+    struct Meta {
+        std::vector<Dependency> dependencies;
+        std::vector<Dependency> dev_dependencies; // root only
+        std::map<std::string, std::vector<std::string>> features;
+        bool has_features = true; // plain CMake projects have none
+        std::vector<Dependency> build_dependencies = {}; // roadmap 25
+
+        [[nodiscard]] const Dependency* find(std::string_view dep) const;
+        [[nodiscard]] bool defines(std::string_view feature) const;
+        [[nodiscard]] std::vector<std::string> items(std::string_view feature) const;
+    };
+
+    struct Package {
+        std::string name;
+
+        // Feature packages ("fmt[color]") point at their base package.
+        std::optional<solver::PackageId> base;
+        std::string feature;
+
+        // Base packages.
+        std::optional<Dependency> declaration; // the declaration that decides the source
+        std::string source;                    // lockfile source id
+        solver::PackageId declared_by = solver::kRoot;
+        bool root_override = false;            // git/path declared by the root manifest
+        bool allow_prerelease = false;         // the root asked for a pre-release of it
+        Index* index = nullptr;                // registry packages
+        bool missing_from_registry = false;    // the index has no entry for it
+        bool standard_filtered = false;        // `deny` left out versions that need a newer standard
+
+        // Git and path packages have exactly one candidate.
+        bool located = false;
+        std::filesystem::path dir;
+        std::optional<Manifest> manifest; // the source has a cx.toml
+        BuildSystem build_system = BuildSystem::CMake; // without a cx.toml: how it is built
+        std::optional<std::string> commit;
+        Version single_version;
+
+        std::map<std::string, std::vector<solver::Requirement>> dependency_cache; // by version
+        std::map<std::string, Meta> meta_cache;                                    // by version
+    };
+
+    const Manifest& root_;
+    Lockfile lock_;
+    ResolveOptions options_;
+    std::vector<Package> packages_;        // index = PackageId; [0] is the root
+    std::map<std::string, Index> indexes_; // by URL
+
+    solver::PackageId intern(const std::string& name);
+    solver::PackageId feature_package(solver::PackageId base, const std::string& feature);
+    Result<Index*> index_for(const std::optional<std::string>& registry);
+    Result<std::string> source_id(const Dependency& dep);
+    Result<solver::PackageId> declare(const Dependency& dep, solver::PackageId by);
+    Result<void> locate(solver::PackageId package);
+    Result<const IndexVersion*> index_entry(solver::PackageId package, const Version& version);
+    Result<const std::vector<IndexVersion>*> index_versions(solver::PackageId package);
+    Result<std::vector<Version>> base_versions(solver::PackageId package);
+    Result<Meta> meta(solver::PackageId package, const Version& version);
+    Result<bool> has_default_feature(solver::PackageId package);
+
+    /// Declares `deps` (fetching their index files in parallel) and appends the
+    /// requirements they imply, including their requested and default features.
+    Result<void> require(std::vector<solver::Requirement>& out, const std::vector<const Dependency*>& deps,
+                         solver::PackageId by);
+    Result<std::vector<solver::Requirement>> compute_dependencies(solver::PackageId package,
+                                                                  const Version& version);
+    void prefetch(const std::vector<solver::PackageId>& packages);
+    void lookahead(const std::vector<solver::PackageId>& ids, const std::vector<const Dependency*>& deps);
+
+    [[nodiscard]] const LockedPackage* locked(const Package& pkg) const;
+    /// Whether a version needs a newer language standard than the root allows (roadmap 24).
+    [[nodiscard]] bool too_new(std::optional<std::string_view> language, std::optional<int> standard) const;
+    /// "C++17": the newest standard dependencies may need.
+    [[nodiscard]] std::string ceiling_name() const;
+    [[nodiscard]] static VersionSet range_of(const Dependency& dep);
+};
+
+} // namespace cx::registry

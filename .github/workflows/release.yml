@@ -1,0 +1,190 @@
+# Builds cx and cx-registry for every platform cx has releases for, and publishes a
+# GitHub release with the archives, cx-release.toml (read by `cx self update` and the
+# install scripts), its signature and the install scripts.
+#
+# To release:
+#   1. Set `package.version` (and `CX_VERSION` in `[build] defines`) in cx.toml.
+#   2. Move CHANGELOG.md's [Unreleased] entries under `## [<version>] - <date>`.
+#   3. Commit, then `git tag v<version> && git push origin v<version>`.
+# Running the workflow by hand (workflow_dispatch) builds and tests everything, and
+# publishes nothing.
+#
+# Signing: with the repository secret CX_RELEASE_SIGNING_KEY (a secret key from
+# `cx index keygen`), cx-release.toml gets a cx-release.toml.sig. Releases of a cx
+# whose `self_update::kReleaseKeys` lists the public key must be signed.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version, tag and changelog
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' cx.toml | head -n 1)"
+          [[ -n "$version" ]] || { echo "::error::no package.version in cx.toml"; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME doesn't match package.version $version in cx.toml"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            .github/scripts/release-notes.sh "$version" > /dev/null
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Only the platforms ci.yml tests. Before enabling another one here, add it to
+          # ci.yml's matrix, so a release never ships a build CI has never run.
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+          # - platform: linux-aarch64
+          #   os: ubuntu-24.04-arm
+          # - platform: macos-x86_64
+          #   os: macos-15-intel
+          - platform: macos-aarch64
+            os: macos-15
+          - platform: windows-x86_64
+            os: windows-2025
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Linux: one static binary (musl, in Alpine) that runs on any distribution.
+      # TLS certificates are found at run time (http.cpp's fallback_ca_bundle).
+      # Warnings aren't errors here: ci.yml checks them, and GCC's -O2 analysis adds
+      # false positives (-Wmaybe-uninitialized) that a Debug build doesn't have.
+      - name: Build and test (Linux, static)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.22 sh -euxc '
+            apk add --no-cache build-base cmake samurai linux-headers ca-certificates
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static -s"
+            cmake --build build
+            ctest --test-dir build --output-on-failure -R unit
+            chown -R "$(stat -c %u:%g /src)" build
+          '
+          file build/cx
+          ./build/cx --version
+
+      # macOS 13.3 is the oldest whose libc++ has everything cx uses (std::format, <print>).
+      - name: Build and test (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.3"
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure -R unit
+          strip build/cx build/cx-registry
+          ./build/cx --version
+
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # The static MSVC runtime, so cx.exe needs no Visual C++ redistributable.
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build --config Release --parallel 4
+          ctest --test-dir build -C Release --output-on-failure -R unit
+          ./build/Release/cx.exe --version
+
+      - name: Package
+        shell: bash
+        run: |
+          bin=build
+          [[ "$RUNNER_OS" == Windows ]] && bin=build/Release
+          .github/scripts/package.sh "${{ matrix.platform }}" "$VERSION" "$bin" dist
+
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "cx-$env:VERSION-${{ matrix.platform }}"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cx-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write     # create the release
+      id-token: write     # build provenance
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: cx-*
+          merge-multiple: true
+
+      - name: Write cx-release.toml and SHA256SUMS
+        run: |
+          .github/scripts/release-manifest.sh "$VERSION" dist
+          (cd dist && sha256sum cx-"$VERSION"-* | LC_ALL=C sort -k2 > SHA256SUMS)
+          cp scripts/install.sh scripts/install.ps1 dist/
+
+      # Signed with the release's own Linux cx, so signing uses exactly the code that verifies.
+      - name: Sign cx-release.toml
+        env:
+          CX_RELEASE_SIGNING_KEY: ${{ secrets.CX_RELEASE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$CX_RELEASE_SIGNING_KEY" ]]; then
+            echo "::warning::CX_RELEASE_SIGNING_KEY is not set; cx-release.toml is not signed"
+            exit 0
+          fi
+          tools="$(mktemp -d)"
+          tar -xzf "dist/cx-$VERSION-linux-x86_64.tar.gz" -C "$tools"
+          (umask 077 && printf '%s\n' "$CX_RELEASE_SIGNING_KEY" > "$tools/release.key")
+          "$tools/cx-$VERSION-linux-x86_64/cx" index sign --key "$tools/release.key" dist/cx-release.toml
+          rm -rf "$tools"
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/cx-${{ env.VERSION }}-*
+
+      - name: Publish the release
+        run: |
+          .github/scripts/release-notes.sh "$VERSION" > notes.md
+          flags=()
+          [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+          gh release create "v$VERSION" dist/* --title "cx $VERSION" --notes-file notes.md --verify-tag "${flags[@]}"

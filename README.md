@@ -1,0 +1,345 @@
+# cortex
+
+![cx new, cx add nlohmann_json and cx run, from an empty cache](docs/assets/demo.gif)
+
+<sub>A real recording with an empty cache: nlohmann/json is fetched from GitHub and built in seconds
+(`scripts/record-demo.py`).</sub>
+
+`cx` is a package manager and build tool for C and C++ projects, in the spirit of
+Cargo and uv. You describe a package in `cx.toml`. `cx` fetches and pins its
+dependencies, generates a CMake project and drives the build.
+
+```console
+$ cx new hello
+     Created binary (application) `hello` package
+$ cd hello
+$ cx run
+   Compiling hello v0.1.0 (/home/me/hello)
+    Finished `debug` profile [unoptimized + debuginfo] in 1.08s
+     Running `target/debug/hello`
+Hello, world!
+```
+
+**Documentation:** [The cx Book](https://akj7.github.io/cortex/) (sources in
+[docs/](docs/src/introduction.md), built with Doxygen: `cx doc --open`, or
+`cmake --build build --target docs`).
+
+## Feature overview
+
+**Projects and builds**
+
+- Packages described by one `cx.toml`; sources found by convention, no build
+  scripts to write. cx generates the CMake project and drives CMake.
+- C and C++ (C++98 to C++26, C90 to C23), mixed in one package.
+- Binaries (`src/main.cpp`, `src/bin/`), static, shared or both kinds of
+  libraries with generated export headers, examples, benchmarks and tests.
+- Build profiles: `debug`, `release` and your own, with optimization level,
+  debug info, LTO and sanitizers (ASan, UBSan, TSan, MSan, LSan).
+- Workspaces: several packages with one lockfile and one `target/`.
+- Toolchains: choose compilers, require a minimum version, cross-compile with
+  `--target` and run through an emulator.
+- C++20 modules (`.cppm`, `.ixx`) and, where CMake supports it, `import std`.
+- Code generation with `[[generate]]` commands or a `build.cmake` script.
+- Cargo-style features, including optional dependencies, `dep/feature`,
+  `dep?/feature` and CMake options of plain CMake dependencies.
+
+**Dependencies**
+
+- Registry, git, local path, system (`find_package`) and vcpkg dependencies;
+  any CMake, Autotools (`configure`) or SCons project works as a git or path
+  dependency.
+- Private dependencies by default (`public = true` for those in a library's
+  interface), and platform-specific ones with `[target.'cfg(windows)'.dependencies]`.
+- Version solving with PubGrub, one version per package, and failure reports
+  that explain the conflict.
+- `cx.lock` with versions, git commits and SHA-256 checksums; `--locked` for
+  CI; `cx update` for some or all packages.
+- Registries over HTTPS, HTTP or a directory, with caching, conditional
+  requests, retries and `--offline`. Tokens with `cx login`, from the OS
+  keychain, or from a credential helper.
+- Vendoring for builds with no network at all.
+
+**Sharing**
+
+- `cx package` (reproducible archives, verified by a build) and `cx publish`
+  to static or API registries; `cx yank`.
+- `cx-registry`, a small self-hosted registry server with publish tokens.
+- Ed25519-signed registry indexes, dependency-confusion protection,
+  `cx audit` against advisory databases, and `cx verify`.
+- `cx install` / `cx uninstall` for binaries; `cx install --lib` exports a
+  CMake package so plain CMake projects can `find_package()` a cx library.
+
+**Day to day**
+
+- `cx fmt` and `cx lint` (clang-format, clang-tidy) on your own files, and
+  `cx doc`, which documents your package and its dependencies with Doxygen,
+  linked to each other, like `cargo doc`.
+- Compiler caches (sccache, ccache) by default, and an opt-in cache of
+  compiled dependencies shared between projects, and between machines
+  through an artifact store.
+- `cx check` for fast error checking, `cx cache gc` to keep the cache small.
+- Tools from packages (`[build-dependencies]`) for code generators, built for
+  the host when cross-compiling; resolution that avoids versions needing a
+  newer language standard.
+- A progress display, `--message-format json` for editors and CI, and
+  `cx metadata` for IDEs; `cx generate` for any CMake-aware IDE.
+- Configuration files for team and personal settings (`cx config`).
+- cx finds CMake, Ninja, clang-format and clang-tidy, or downloads pinned
+  releases when they're missing (`cx tools`).
+- Linux and macOS; Windows (MSVC) support is new and so far only tested in
+  CI.
+- [Agent skills](skills/README.md) that teach Claude Code to use cx.
+
+## Examples
+
+[examples/](examples) has small, complete cx projects, one feature each
+(libraries and tests, C, workspaces, features, CMake and system dependencies,
+code generation, profiles, shared libraries, platform-specific dependencies,
+modules, and dependencies from git, vcpkg and configure scripts). Each
+`cx.toml` starts with the commands to try.
+
+## Installing cx
+
+```sh
+curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | sh   # Linux, macOS
+cx self update                                                                     # later: update in place
+```
+
+On Windows: `powershell -ExecutionPolicy Bypass -c "irm https://github.com/AKJ7/cortex/releases/latest/download/install.ps1 | iex"`.
+See [Installation](docs/src/installation.md) for the options and what's checked.
+
+## Building cx
+
+You need CMake 3.28 or newer and a C++23 compiler (GCC 14+, Clang 19+, or
+MSVC from Visual Studio 2022 on Windows). Clang 18 works only with libc++:
+with libstdc++ it gets no `std::expected`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure   # unit + end-to-end tests
+cmake --install build                        # installs `cx`
+```
+
+The first configure downloads and builds cx's dependencies: libcurl, and on
+Linux and macOS mbedTLS, for HTTPS registries (Windows uses its own TLS). Both are pinned by SHA-256 in
+[cmake/Dependencies.cmake](cmake/Dependencies.cmake). That needs network
+access once, and takes a minute or two.
+
+At runtime, `cx` needs:
+
+- `cmake` 3.25 or newer
+- `git`, for git dependencies
+
+It unpacks archives itself, so it doesn't need `tar`.
+
+It uses Ninja when Ninja is installed.
+
+cortex is also a cx package ([cx.toml](cx.toml)), so a built `cx` can build and
+test itself: `cx build`, then `cx test`. The CMake build above stays the way to
+build cx from scratch; both use the same sources, the same pinned
+dependencies, and the version in `cx.toml`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `cx new <path> [--lib] [--c]` | Create a package in a new directory |
+| `cx init [path] [--lib] [--c]` | Create a package in an existing directory |
+| `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more) |
+| `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
+| `cx test [-r] [-- ctest args]` | Build, then run every file in `tests/` as a test |
+| `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them |
+| `cx add <name>[@req]` | Add a registry dependency (pins `^<newest>` if no requirement is given) |
+| `cx add <name> --git URL [--tag T]` | Add a git dependency |
+| `cx add <name> --path ../dir` | Add a local dependency |
+| `cx add <name> --system [--package P]` | Add an installed package (found with `find_package`) |
+| `cx add <name> --vcpkg [--package P]` | Add a vcpkg port (cx runs `vcpkg install`) |
+| `cx add <name> --features a,b [--optional]` | Enable features of the dependency, or make it optional |
+| `cx remove <name>` | Remove a dependency |
+| `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest) |
+| `cx tree` | Show the dependency tree |
+| `cx generate` | Write the generated CMake project, for IDEs |
+| `cx clean` | Delete `target/` |
+| `cx package` | Build a reproducible `.tar.gz` of the package and check that it builds |
+| `cx publish [--registry R \| --index DIR]` | Publish to a registry (static directory or HTTP API) |
+| `cx yank <name>@<version> [--undo]` | Hide a published version from new resolutions |
+| `cx login [--registry R]` / `cx logout` | Store or remove a registry token |
+| `cx config get/set/unset/list` | Show or change settings in the configuration files |
+| `cx vendor` | Copy every locked dependency's sources into `vendor/`, for offline builds |
+| `cx audit` / `cx verify` | Check `cx.lock` against advisories / re-download and re-check every locked package |
+| `cx index keygen/sign` | Sign a static registry index (Ed25519) |
+| `cx fmt [--check]` / `cx lint` | clang-format and clang-tidy over the package's own files |
+| `cx doc [--open] [--no-deps]` | API reference of the package and its dependencies (Doxygen), in `target/doc/` |
+| `cx metadata` | The resolved graph, targets and build paths as JSON, for IDEs |
+| `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
+
+Common options:
+
+- **`-r`/`--release`:** builds with optimizations. `--profile <name>` picks a
+  custom profile from `[profile.<name>]` (sanitizers, LTO, ...).
+- **`-p <member>`, `--workspace`:** in a workspace, work on one member or on
+  all of them.
+- **`--message-format json`:** JSON lines on stdout (diagnostics, artifacts,
+  the resolved graph) for editors and CI. On a terminal, builds show a
+  progress bar instead of the build tool's output.
+- **`--locked`:** makes the command fail if `cx.lock` would change, which is
+  useful in CI.
+- **`--offline`:** never uses the network. Cached registry data and existing
+  git clones are used instead.
+- **Features:** `-F/--features a,b`, `--no-default-features` and
+  `--all-features` choose which of your package's features to build.
+
+Output is colored when it goes to a terminal. Use `--color=always|never|auto`
+to override that. cx also honors `NO_COLOR`, `CLICOLOR_FORCE`/`FORCE_COLOR`
+and `TERM=dumb`, and passes the setting on to compiler diagnostics.
+
+## Package layout
+
+```
+cx.toml
+include/<name>/...       public headers (makes the package usable as a library)
+src/main.cpp             the binary named after the package
+src/bin/<name>.cpp       more binaries (or src/bin/<name>/main.cpp)
+src/**.cpp               library sources
+examples/<name>.cpp      examples (`cx run --example <name>`)
+benches/<name>.cpp       benchmarks (`cx bench`)
+tests/*.cpp              one test executable per file (or tests/<name>/main.cpp)
+```
+
+Build output goes to `target/<profile>/` (`debug`, `release`, or a custom
+profile). `[lib] kind = "shared"` builds the library as a shared library.
+
+## cx.toml
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+language = "c++"      # "c" or "c++"
+standard = 23         # C++: 11..26, C: 90..23
+
+[dependencies]
+spdlog = "^1.14"                                                  # from the registry
+fmt    = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }
+mylib  = { path = "../mylib" }
+zlib   = { system = "ZLIB", version = "1.2" }
+
+[dev-dependencies]     # only linked into tests
+# ...
+
+[features]
+default = ["logging"]  # enabled unless --no-default-features
+logging = ["spdlog/color"]
+
+[build]
+defines = ["MY_FLAG=1"]
+flags = ["-fno-exceptions"]
+link-libraries = ["m"]
+include-dirs = ["third_party"]
+warnings = true        # -Wall -Wextra -Wpedantic (/W4 on MSVC)
+
+[profile.asan]         # cx test --profile asan
+inherits = "debug"
+sanitizers = ["address", "undefined"]
+```
+
+Several packages can share one `cx.lock` and `target/` as a
+[workspace](docs/src/workspaces.md): a root `cx.toml` with
+`[workspace] members = ["core", "apps/*"]`.
+
+Dependency keys:
+
+- **`version`** (or a plain string): a registry requirement, written Cargo
+  style: `"1.2"` and `"^1.2"` mean `>=1.2.0, <2.0.0`. `~`, `=`, comparisons
+  and `*` also work. Add `registry = "name"` to use a registry other than the
+  default.
+- **`git`**, optionally with one of `tag`, `branch` or `rev`. `cx.lock` records
+  the exact commit. Repositories are cached in `~/.cache/cx`; set `CX_HOME` to
+  use another location.
+- **`path`**: a directory relative to the manifest.
+- **`system`**: `true`, or a `find_package()` name. You can add `version` and
+  `components`.
+- **`vcpkg`**: `true`, or a vcpkg port name; cx installs it with vcpkg and
+  finds it like a system package (`package`, `version`, `components`).
+- **`build-system`**, **`libs`**, **`include-dirs`**: for git and path
+  sources built with `configure` or SCons, which libraries to link.
+- **`targets`**: the CMake targets to link. Without it, cx tries
+  `<name>::<name>` and then `<name>`.
+- **`options`**: `["KEY=VALUE"]` cache settings applied before a plain CMake
+  dependency is added.
+- **`features`**, **`default-features`**, **`optional`**: which of the
+  dependency's features to enable, whether to enable its `default` feature,
+  and whether it's only included when one of your features enables it.
+
+A git or path dependency can be another cx package (one with a `cx.toml`). In
+that case, its own dependencies are resolved too. It can also be any CMake
+project, which is added with `add_subdirectory`.
+
+## Version resolution and registries
+
+cx picks one version of every package with
+[PubGrub](https://nex3.medium.com/pubgrub-2fb6470504f), the algorithm uv and Dart's pub
+use. When no combination of versions works, it explains why:
+
+```
+error: failed to resolve dependencies
+
+  Because every version of newapi depends on mathx ^2.0.0 and app depends on mathx ^1.0.0, every version of newapi is incompatible with app.
+  So, because app depends on newapi, version solving failed.
+```
+
+- **Lockfile:** `cx.lock` records every resolved version, git commit and
+  archive checksum. Later builds reuse the locked versions until you run
+  `cx update`.
+- **Overrides:** a `path` or `git` dependency in your own `cx.toml` overrides
+  the registry version of that package everywhere in the graph. Use it to test
+  a local fork.
+- **Registries:** name them in `.cx/config.toml` (`[registries] default =
+  "https://..."`) or with `CX_REGISTRY` and `CX_REGISTRY_<NAME>`. URLs can be
+  `https://`, `http://`, `file://` or a plain path. Tokens for private
+  registries are stored with `cx login`. The index layout is described in
+  [Registries](docs/src/registries.md#hosting-a-registry).
+- **Caching:** index files are cached and revalidated with conditional
+  requests. A build whose dependencies are all locked doesn't touch the
+  network. If the registry is unreachable, cx uses its cache and warns.
+- **TLS:** certificates are always verified. Set `SSL_CERT_FILE` to use a
+  different CA bundle.
+
+## Package features
+
+Features work like Cargo's. A feature can enable:
+
+- other features (`"std"`)
+- optional dependencies (`"dep:json"`, or just `"json"`)
+- features of dependencies (`"fmt/color"`)
+
+Every enabled feature is visible to C and C++ code as a macro that includes the
+package name:
+
+```cpp
+#ifdef CX_FEATURE_MYLIB_LOGGING   // feature `logging` of package `mylib`
+```
+
+The lockfile covers all features, so building with different `--features`
+never changes `cx.lock`.
+
+## Agent skills
+
+[skills/](skills/README.md) contains Claude Code skills for working with cx:
+setting up packages, managing dependencies, migrating from CMake, publishing,
+CI, and troubleshooting. Copy them into `~/.claude/skills/` (or a project's
+`.claude/skills/`) to use them.
+
+## Status
+
+Not there yet:
+
+- a public registry (`cx-registry` is for small teams), and a public
+  advisory database for `cx audit`.
+- Windows support is new: it is built and tested in CI, but hasn't seen much
+  use yet.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

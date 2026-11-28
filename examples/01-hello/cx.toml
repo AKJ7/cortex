@@ -1,0 +1,10 @@
+# The smallest cx package: one binary, no dependencies.
+#
+#   cx run             # Hello, world!
+#   cx run -- Ada      # Hello, Ada!
+#   cx build --release # target/release/hello
+[package]
+name = "hello"
+version = "0.1.0"
+language = "c++"
+standard = 23

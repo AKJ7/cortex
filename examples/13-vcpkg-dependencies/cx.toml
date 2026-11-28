@@ -1,0 +1,17 @@
+# vcpkg ports: cx writes a vcpkg.json for them, runs `vcpkg install` (into
+# target/vcpkg/<triplet>/) before configuring, and finds them with find_package.
+# Needs vcpkg ($VCPKG_ROOT/vcpkg or `vcpkg` in PATH; see https://vcpkg.io) and the
+# network on the first build. vcpkg ports are never in cx.lock: their versions
+# are those of your vcpkg checkout.
+#
+#   cx run                  # vcpkg installs fmt and zlib, then: 1000 bytes -> <n> bytes with zlib <version>
+#   cx tree                 # both, as `(vcpkg: <port>)`
+[package]
+name = "vcpkg_deps"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+fmt = { vcpkg = true }                                                # find_package(fmt), links fmt::fmt
+zlib = { vcpkg = true, package = "ZLIB", targets = ["ZLIB::ZLIB"] }   # find_package(ZLIB)

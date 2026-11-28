@@ -1,0 +1,309 @@
+#pragma once
+
+#include "cx/formats/toml.hpp"
+#include "cx/resolve/semver.hpp"
+#include "cx/resolve/version_set.hpp"
+#include "cx/support/error.hpp"
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace cx {
+
+inline constexpr std::string_view kManifestName = "cx.toml";
+inline constexpr std::string_view kLockfileName = "cx.lock";
+
+enum class Language { C, Cxx };
+
+std::string_view to_string(Language language);
+
+/// Where a dependency comes from.
+struct GitSource {
+    std::string url;
+    // At most one of these is set; none means the remote's default branch (HEAD).
+    std::optional<std::string> tag;
+    std::optional<std::string> branch;
+    std::optional<std::string> rev;
+
+    /// The ref to resolve in the repository (tag, branch, rev or HEAD).
+    [[nodiscard]] std::string ref() const;
+    /// Stable identifier used in the lockfile: "git+<url>?tag=<tag>".
+    [[nodiscard]] std::string source_id() const;
+};
+
+struct PathSource {
+    std::filesystem::path path; // absolute, resolved relative to the manifest
+};
+
+/// A versioned package from a registry index.
+struct RegistrySource {
+    std::string requirement;             // as written, e.g. "^1.2"
+    VersionSet versions;                 // parsed requirement
+    std::optional<std::string> registry; // registry name; nullopt = the default registry
+};
+
+/// A package found on the system through CMake's find_package().
+struct SystemSource {
+    std::string package;                  // find_package name, defaults to the dependency name
+    std::optional<std::string> version;   // minimum version passed to find_package
+    std::vector<std::string> components;  // find_package COMPONENTS
+};
+
+/// A port installed by vcpkg (`{ vcpkg = true }`), then found with find_package()
+/// like a system package (its `package`, `version` and `components` are in `system`).
+struct VcpkgSource {
+    std::string port; // the vcpkg port, defaults to the dependency name
+};
+
+/// How a git or path dependency without a cx.toml is built (`build-system`).
+/// `Auto` looks for CMakeLists.txt, then configure (or configure.ac), then SConstruct.
+enum class BuildSystem { Auto, CMake, Configure, SCons };
+
+std::string_view to_string(BuildSystem build_system);
+
+struct Dependency {
+    std::string name;
+    enum class Kind { Registry, Git, Path, System, Vcpkg } kind = Kind::Path;
+    RegistrySource registry;
+    GitSource git;
+    PathSource path;
+    SystemSource system; // System, and the find_package() part of Vcpkg
+    VcpkgSource vcpkg;
+    BuildSystem build_system = BuildSystem::Auto; // git/path sources without a cx.toml
+    /// Libraries a `configure` or SCons project builds, as `[<dir>/]<name>`: with
+    /// configure relative to its install prefix's `lib/`, with SCons to its source
+    /// tree. Empty means the dependency name without a `lib` prefix.
+    std::vector<std::string> libs;
+    /// Include directories of a configure (relative to the install prefix, default
+    /// `include`) or SCons project (relative to its source tree, default `include`,
+    /// else the top directory).
+    std::vector<std::string> include_dirs;
+    /// For git/path dependencies on plain CMake projects (no cx.toml): the version
+    /// the source provides, so registry requirements on it can be checked. A cx
+    /// package's version always comes from its own cx.toml.
+    std::optional<Version> provided_version;
+    /// Only included when one of the package's features enables it.
+    bool optional = false;
+    /// Features of the dependency to enable, and whether to enable its `default` feature.
+    std::vector<std::string> features;
+    bool default_features = true;
+    /// CMake targets to link. Empty means "guess": <name>::<name>, then <name>.
+    std::vector<std::string> targets;
+    /// Extra -D options passed when configuring a plain CMake dependency.
+    std::vector<std::string> options;
+    /// Declared as `{ workspace = true }`: the source came from [workspace.dependencies].
+    bool inherited = false;
+    /// `public = true`: part of the library's interface, so its users get its headers too
+    /// (roadmap 17). nullopt: not stated; public only if the package's own public headers
+    /// include it.
+    std::optional<bool> is_public;
+    /// Declared in `[target.<platform>.dependencies]`: only used when building for a
+    /// platform that `<platform>` (a `cfg(...)` or a triple) applies to (roadmap 18).
+    std::optional<std::string> platform;
+
+    /// System and vcpkg packages are found by find_package(): they never enter the
+    /// solver or cx.lock.
+    [[nodiscard]] bool is_external() const { return kind == Kind::System || kind == Kind::Vcpkg; }
+};
+
+/// `[workspace]` in a workspace's root cx.toml (roadmap 06).
+struct WorkspaceSpec {
+    std::vector<std::string> members; // directories or globs, relative to the root
+    std::vector<std::string> exclude;
+    /// [workspace.dependencies]: what `{ workspace = true }` in a member refers to.
+    std::vector<Dependency> dependencies;
+};
+
+struct BuildSettings {
+    std::vector<std::string> defines;       // target_compile_definitions
+    std::vector<std::string> flags;         // target_compile_options
+    std::vector<std::string> link_flags;    // target_link_options
+    std::vector<std::string> link_libraries; // extra libraries (e.g. "m", "pthread")
+    std::vector<std::string> include_dirs;  // extra include directories (relative to package root)
+    bool warnings = true;                   // enable a sensible warning set
+};
+
+/// A `[[bin]]`, `[[example]]` or `[[bench]]` entry: a target the layout conventions
+/// can't express, or extra settings for one they found.
+struct TargetSpec {
+    std::string name;
+    std::optional<std::string> path; // relative to the package root
+    std::vector<std::string> required_features;
+};
+
+/// `[lib] kind`: what the root package's library is built as.
+enum class LibraryKind { Static, Shared, Both };
+
+std::string_view to_string(LibraryKind kind);
+
+/// One `[[generate]]` entry: a command that writes files at build time (roadmap 16).
+struct GeneratorSpec {
+    std::vector<std::string> command; // `{out}`, `{root}` and `{bin:<package>/<binary>}` are replaced
+    std::vector<std::string> inputs;  // globs relative to the package root; changes re-run it
+    std::vector<std::string> outputs; // relative to `{out}`; .c/.cc/.cpp become library sources
+};
+
+/// `[toolchain]`: which compilers to use (roadmap 07). Also in the config files.
+struct ToolchainSpec {
+    std::optional<std::string> cc;
+    std::optional<std::string> cxx;
+    std::optional<std::string> min_version; // of the C++ (else C) compiler
+};
+
+/// `[target.<triple>]`: how to build for another platform with `--target <triple>`.
+struct PlatformSpec {
+    std::optional<std::filesystem::path> toolchain_file; // CMAKE_TOOLCHAIN_FILE, absolute
+    std::optional<std::filesystem::path> sysroot;        // CMAKE_SYSROOT
+    std::optional<std::vector<std::string>> runner;      // runs target programs, e.g. qemu
+    std::optional<std::string> cc;
+    std::optional<std::string> cxx;
+};
+
+/// `[resolver]` in the root manifest (roadmap 24).
+struct ResolverSpec {
+    /// What to do with dependency versions that need a newer language standard than
+    /// the root uses: prefer older versions that fit (`fallback`, the default), never
+    /// pick them (`deny`), or ignore standards (`allow`).
+    enum class Standards { Fallback, Deny, Allow } incompatible_standards = Standards::Fallback;
+    /// The newest standard dependencies may need, for the root's language (default:
+    /// the root's own `package.standard`).
+    std::optional<int> max_standard;
+};
+
+/// Orders language standards: C++98 < C++11 < ... and C90 < C99 < C11 ...
+int standard_year(Language language, int standard);
+
+/// One `[profile.<name>]` section as written. Unset fields are inherited.
+struct ProfileSpec {
+    std::optional<std::string> inherits;
+    std::optional<std::string> opt_level; // "0".."3", "s" or "z"
+    std::optional<bool> debug;            // debug info
+    std::optional<bool> lto;
+    std::optional<std::vector<std::string>> sanitizers;
+    // Added to [build]'s, after the inherited profile's.
+    std::vector<std::string> defines;
+    std::vector<std::string> flags;
+    std::vector<std::string> link_flags;
+};
+
+/// An entry of `[package] authors`, written as in uv (PEP 621):
+/// `{ name = "Ada Lovelace", email = "ada@example.com" }`. At least one is set.
+struct Author {
+    std::optional<std::string> name;
+    std::optional<std::string> email;
+
+    bool operator==(const Author&) const = default;
+};
+
+/// "Ada Lovelace <ada@example.com>", "Ada Lovelace" or "<ada@example.com>".
+std::string to_string(const Author& author);
+/// Parses the string form: "Name <email>", "Name" or "<email>" (also what
+/// `git var GIT_AUTHOR_IDENT` prints, without its timestamp).
+Result<Author> parse_author(std::string_view text);
+/// Checks a name and an email: no `<`, `>` or `,` in the name; `local@domain` email.
+Result<void> check_author(const Author& author);
+/// The TOML inline table for an author: `{ name = "...", email = "..." }`.
+std::string author_toml(const Author& author);
+
+struct Manifest {
+    std::filesystem::path root; // directory containing cx.toml
+
+    std::string name;
+    std::string version = "0.1.0";
+    std::optional<std::string> description;
+    std::vector<Author> authors;
+    std::optional<std::string> license;
+    /// Globs that adjust which files `cx package` puts in the archive.
+    std::vector<std::string> include;
+    std::vector<std::string> exclude;
+    /// `import std;` for this package's modules and sources (C++23, CMake 3.30+).
+    bool import_std = false;
+    /// The binary `cx run` runs when there are several.
+    std::optional<std::string> default_run;
+    Language language = Language::Cxx;
+    int standard = 23; // C++ standard, or C standard when language == C
+
+    std::vector<Dependency> dependencies;
+    std::vector<Dependency> dev_dependencies; // only used for tests
+    /// [build-dependencies] (roadmap 25): cx packages whose binaries `[[generate]]`
+    /// commands run as `{bin:<package>/<binary>}`. Built for the host, never linked.
+    std::vector<Dependency> build_dependencies;
+    /// [features]: feature -> what it enables. Items are "other-feature",
+    /// "dep:optional-dep", "dep/feature" or the name of an optional dependency.
+    std::map<std::string, std::vector<std::string>> features;
+    BuildSettings build;
+    LibraryKind library_kind = LibraryKind::Static;
+    std::vector<TargetSpec> bins;
+    std::vector<TargetSpec> examples;
+    std::vector<TargetSpec> benches;
+    /// [profile.<name>]: only the root package's count.
+    std::map<std::string, ProfileSpec> profiles;
+    ToolchainSpec toolchain;
+    std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
+    std::vector<GeneratorSpec> generators;          // [[generate]]
+    ResolverSpec resolver;                          // [resolver]
+
+    /// Whether building the package runs its own code: generators or a build.cmake.
+    [[nodiscard]] bool has_build_scripts() const;
+    /// [workspace], when this is a workspace's root manifest.
+    std::optional<WorkspaceSpec> workspace;
+    /// A workspace root without [package]: it only lists members.
+    bool is_virtual = false;
+    /// Set only on the manifest cx builds to resolve a whole workspace (see
+    /// workspace.hpp): the names of its members, which are its dependencies.
+    std::vector<std::string> workspace_members;
+
+    [[nodiscard]] bool is_workspace_resolution() const { return !workspace_members.empty(); }
+
+    [[nodiscard]] std::filesystem::path manifest_path() const { return root / kManifestName; }
+    [[nodiscard]] std::filesystem::path lockfile_path() const { return root / kLockfileName; }
+    [[nodiscard]] std::filesystem::path target_dir() const { return root / "target"; }
+};
+
+/// Parses `<dir>/cx.toml`.
+Result<Manifest> load_manifest(const std::filesystem::path& dir);
+
+/// Parses manifest text as if it were `<root>/cx.toml` (`cx init --from --dry-run`).
+Result<Manifest> parse_manifest(std::string_view text, const std::filesystem::path& root);
+
+/// Parses `[toolchain]` (shared by cx.toml and the config files). `where` names the file.
+Result<ToolchainSpec> parse_toolchain(const toml::Table& table, std::string_view where);
+
+/// Parses one `[target.<triple>]`; relative paths are relative to `base`. With
+/// `in_manifest`, the table may also have `dependencies` and `dev-dependencies`
+/// (parsed separately).
+Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view triple,
+                                    const std::filesystem::path& base, std::string_view where,
+                                    bool in_manifest = false);
+
+/// The `[dependencies]`-style section a dependency is declared in, for messages and
+/// edits: "dependencies", "dev-dependencies", or "target.'cfg(unix)'.dependencies".
+std::string dependency_section(const Dependency& dep, bool dev);
+
+/// The `{bin:<package>/<binary>}` placeholders in a generator argument, as (package, binary).
+std::vector<std::pair<std::string, std::string>> bin_placeholders(std::string_view text);
+
+/// Valid target triples: letters, digits, `-`, `_` and `.`.
+bool is_valid_triple(std::string_view triple);
+
+/// Walks up from `start` (inclusive) to the nearest directory whose cx.toml has [workspace].
+std::optional<std::filesystem::path> find_workspace_root(const std::filesystem::path& start);
+
+/// Walks up from `start` to find the nearest directory containing cx.toml.
+std::optional<std::filesystem::path> find_project_root(const std::filesystem::path& start);
+
+/// Valid feature names: letters, digits, `-`, `_` and `+`, starting with a letter or digit.
+bool is_valid_feature_name(std::string_view name);
+
+/// Validates a package name (letters, digits, '-', '_'; must start with a letter).
+bool is_valid_package_name(std::string_view name);
+
+/// A package name turned into a valid C/CMake identifier ("my-lib" -> "my_lib").
+std::string to_identifier(std::string_view name);
+
+} // namespace cx

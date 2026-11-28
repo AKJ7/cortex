@@ -1,0 +1,20 @@
+# Code generation: a [[generate]] step runs `embed`, a tool built from a cx package
+# (a build-dependency), to turn assets/banner.txt into a header. Generated files go
+# to target/cx/gen/banner/, which is on the include path. The generator runs again
+# only when one of its `inputs` changes.
+#
+#   cx run                      # prints the banner
+#   edit assets/banner.txt; cx run
+[package]
+name = "banner"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[build-dependencies]
+embed = { path = "tools/embed" }
+
+[[generate]]
+command = ["{bin:embed/embed}", "assets/banner.txt", "{out}/banner_text.hpp", "banner_text"]
+inputs = ["assets/banner.txt"]
+outputs = ["banner_text.hpp"]

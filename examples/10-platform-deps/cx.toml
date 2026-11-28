@@ -1,0 +1,18 @@
+# Platform-specific dependencies: each section applies only where its cfg(...)
+# condition (or target triple) matches. cx.lock lists both, so it's the same on
+# every platform; only the matching one is built.
+#
+#   cx run                                         # Running on Linux (or macOS, Windows)
+#   cx tree                                        # this platform's dependencies
+#   cx tree --target x86_64-pc-windows-msvc        # another platform's
+[package]
+name = "platform"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[target.'cfg(unix)'.dependencies]
+unix_info = { path = "deps/unix_info" }
+
+[target.'cfg(windows)'.dependencies]
+windows_info = { path = "deps/windows_info" }

@@ -1,0 +1,81 @@
+---
+name: cx-troubleshooting
+description: Diagnose and fix failing cx builds, runs and tests for C/C++ projects using cx.toml - CMake configure errors, compiler and linker errors, missing CMake targets, dependency resolution conflicts, lockfile and network problems, cache issues, and confusing output. Use this whenever a `cx` command prints `error:` or fails, a cx build behaves differently than expected (wrong compiler, stale output, a feature not applied, a test not found), or the user pastes cx output and asks what's wrong, even if they don't mention cx by name but the project has a cx.toml.
+---
+
+# Troubleshooting cx
+
+Work from evidence: get the full message, find which stage failed, then fix
+the cause in `cx.toml`, the sources or the environment. Don't edit files in
+`target/` (they're regenerated on every build) and don't delete `cx.lock` to
+"make it work" (that silently changes versions; use `cx update <name>`).
+
+## Step 1: which stage failed?
+
+cx runs: read `cx.toml` → resolve dependencies (writes `cx.lock`) → fetch
+sources → generate `target/cx/CMakeLists.txt` → CMake configure → build →
+run/test. The first line of the error usually says which:
+
+| Message starts with / contains | Stage | Look at |
+| --- | --- | --- |
+| `failed to parse ...cx.toml` / `unused manifest key` | manifest | the key and line it names; `unused` means a typo |
+| `failed to resolve dependencies` | resolution | the explanation below it (Step 3) |
+| `could not fetch`, `HTTP 401`, `offline` | network/registry | registry URL, token, `--offline` |
+| `checksum mismatch`, `signature ... doesn't match` | integrity | the archive or index was changed; don't bypass it |
+| `CMake configure failed` | configure | the `CMake Error` text above it; often a missing tool, target or sanitizer |
+| `cx: ...` inside CMake output | cx's generated checks | the message says what to set |
+| compiler/linker errors | build | normal C/C++ debugging; see Step 4 |
+| ctest output with `Failed` | tests | the test's own output (`--output-on-failure` is on) |
+
+## Step 2: get more information
+
+- **`-v`** (`cx -v build`) prints every command cx runs and the full CMake
+  output, which shows the progress bar's hidden lines.
+- **`cx tree`** shows the resolved graph; **`cx metadata`** shows targets,
+  sources, features and the build and `compile_commands.json` paths.
+- **`cx config list`** shows every setting and where it came from (user file,
+  project `.cx/config.toml`, environment). Surprising behavior is often a
+  setting from another file or an exported `CX_*` variable.
+- **`cx tools list`** shows which CMake, Ninja, clang-format and clang-tidy cx
+  uses, and where they come from.
+- **`--message-format json`** gives diagnostics as structured data.
+
+## Step 3: resolution failures
+
+The report reads like a proof; the last line is your requirement that can't be
+met. Fixes, best first: widen your requirement if your code allows it; choose
+another version of the conflicting package (`cx add other@^0.9`); override
+with a `path`/`git` dependency in the root `cx.toml`; `cx update <name>` if the
+lock pins something that no longer fits. "no versions of X[feature]" means no
+version defines that feature. "is not in the registry" means a wrong name or
+registry (`cx config get registries.default`).
+
+## Step 4: build failures that are really configuration
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| `no CMake library target found for dependency 'x'` | set `targets = ["x::x"]` on the dependency (look for `add_library`/`ALIAS` in its CMake) |
+| header not found from a dependency | cx packages export `include/`; plain CMake ones whatever their targets say. Check the target name, and that the header path matches (`<name/header.hpp>`) |
+| undefined symbols with `kind = "shared"` | mark the API with `<NAME>_EXPORT` from `<name>/export.hpp` |
+| feature code not compiled | the macro is `CX_FEATURE_<PACKAGE>_<FEATURE>` (upper case, `-` → `_`); pass `--features`, check `cx tree` |
+| `requires the features` | a target with `required-features`; add `--features ...` |
+| `could not determine which binary to run` | `--bin <name>` or `package.default-run` |
+| wrong compiler | `CC`/`CXX` win over `[toolchain]`; cx resets the build dir when the compiler changes, so check `cx config list` and the environment |
+| `toolchain.min-version` | the compiler found is older; set `toolchain.cxx` or `CXX` |
+| sanitizer can't be used | install the runtime (e.g. `libasan`), or drop it from the profile |
+| `C++20 modules, which need the Ninja generator` | install Ninja (or let cx manage it: `cx tools install ninja`), then `cx clean` |
+| `import-std = true needs ...` | CMake's `import std` is experimental; see `CX_CMAKE_IMPORT_STD_GATE` in the book, or don't use `import std` |
+| generator tool `was not found` | install the tool named in `[[generate]]`, or fix its path |
+| vendored file `was modified` | don't patch `vendor/`; use a `path` override, or re-run `cx vendor` |
+| inside a workspace: `doesn't list it` | add the package to `workspace.members` (or `exclude`) |
+
+## Step 5: when something looks stale
+
+- `cx clean` (or `cx clean --profile x`) removes build output; safe at any
+  time.
+- Deleting `~/.cache/cx` (`$CX_HOME`) is safe too; cx downloads what's
+  needed again (not possible with `--offline`).
+- `cx verify` checks whether locked packages still match their sources.
+
+Explain the cause to the user along with the fix, so the same mistake doesn't
+come back.

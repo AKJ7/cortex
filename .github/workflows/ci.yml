@@ -1,0 +1,95 @@
+# Builds cx and runs the unit and end-to-end tests on Linux (GCC and Clang), macOS
+# and Windows (MSVC). Warnings are errors on Linux, where CLAUDE.md requires a
+# warning-free build with both compilers.
+name: ci
+
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+            werror: "ON"
+          # Clang 19 or newer: with Clang 18 (the runner's default), libstdc++'s
+          # <expected> sees __cpp_concepts < 202002L and declares no std::expected.
+          - name: linux-clang
+            os: ubuntu-24.04
+            cc: clang-20
+            cxx: clang++-20
+            # llvm-20 has llvm-ar-20/llvm-ranlib-20, which CMake needs for Clang's LTO (the e2e profiles test),
+            # and clang-tools-20 has clang-scan-deps-20, which it needs for C++20 modules (the e2e modules
+            # test); --no-install-recommends would leave them out.
+            apt: clang-20 llvm-20 clang-tools-20
+            werror: "ON"
+          - name: macos
+            os: macos-latest
+            werror: "OFF"
+          - name: windows-msvc
+            os: windows-latest
+            werror: "OFF"
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # cl.exe, the Windows SDK and their environment, for CMake and for the
+      # projects cx builds during the end-to-end tests.
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # Compilers the runner image doesn't have, from Ubuntu's own archive (noble-updates).
+      - name: Install the compiler
+        if: matrix.apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCX_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+
+      - name: Build
+        run: cmake --build build --config Debug --parallel 4
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Debug --output-on-failure -R unit
+
+      - name: End-to-end tests
+        if: runner.os != 'Windows'
+        run: bash tests/e2e.sh build/cx
+
+      # cortex is also a cx package (cx.toml): cx builds and tests itself.
+      - name: Self-hosted build
+        if: runner.os != 'Windows'
+        run: |
+          ./build/cx build
+          ./build/cx test
+          ./target/debug/cx --version
+
+      # Under Git Bash. The Windows port is new; until this job has passed on
+      # master, its failures don't fail the workflow.
+      - name: End-to-end tests (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: bash tests/e2e.sh build/Debug/cx.exe

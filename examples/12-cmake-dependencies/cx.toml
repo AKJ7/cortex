@@ -1,0 +1,21 @@
+# Plain CMake projects straight from git: neither fmt nor doctest has a cx.toml,
+# so cx adds them with add_subdirectory and links their CMake targets. cx.lock
+# records the exact commit of each tag. Needs the network on the first build.
+#
+#   cx run                  # fetches fmt, then: fmt 11.1.4 says hello to Ada
+#   cx test                 # fetches doctest (a dev-dependency) and runs tests/
+#   cx tree                 # both, marked [cmake]
+[package]
+name = "cmake_deps"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+# `options` are CMake cache variables, set before the project is added.
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4", targets = ["fmt::fmt"], options = ["FMT_TEST=OFF", "FMT_DOC=OFF", "FMT_INSTALL=OFF"] }
+
+[dev-dependencies]
+# doctest's CMakeLists.txt asks for CMake 3.0, which CMake 4 no longer accepts;
+# CMAKE_POLICY_VERSION_MINIMUM lets it configure anyway.
+doctest = { git = "https://github.com/doctest/doctest", tag = "v2.4.11", targets = ["doctest::doctest"], options = ["DOCTEST_WITH_TESTS=OFF", "DOCTEST_NO_INSTALL=ON", "CMAKE_POLICY_VERSION_MINIMUM=3.5"] }

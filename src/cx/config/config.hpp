@@ -1,0 +1,157 @@
+#pragma once
+
+// cx's configuration files (roadmap 01):
+//
+//   $XDG_CONFIG_HOME/cx/config.toml       personal defaults (the "user" file)
+//   <project>/.cx/config.toml             found by walking up from the current directory
+//   $XDG_CONFIG_HOME/cx/credentials.toml  registry tokens only, mode 0600
+//
+// Precedence, highest first: command-line flags, environment variables, the
+// project file, the user file. Environment variables are read when a setting is
+// asked for, so the accessors below already apply them; flags are applied by the
+// caller.
+
+#include "cx/formats/toml.hpp"
+#include "cx/project/manifest.hpp"
+#include "cx/support/error.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cx::config {
+
+/// One setting from a configuration file, and the file it came from.
+struct Entry {
+    toml::Value value;
+    std::string origin; // e.g. "project config `/x/.cx/config.toml`"
+};
+
+/// A configuration file to merge, parsed.
+struct Layer {
+    std::string origin;
+    toml::Table table;
+    /// Relative registry paths in the file are relative to this directory (the
+    /// project root for `.cx/config.toml`).
+    std::filesystem::path base = {};
+};
+
+struct Config {
+    /// Settings by dotted key: `registries.<name>`, `net.offline`, `net.retries`,
+    /// `build.jobs`, `term.color`. Later layers have already replaced earlier ones.
+    std::map<std::string, Entry, std::less<>> entries;
+    /// `[toolchain]` and `[target.<triple>]`, merged field by field over the files.
+    ToolchainSpec toolchain;
+    std::map<std::string, PlatformSpec, std::less<>> platforms;
+    /// Registry name -> trusted index signing keys ("ed25519:<base64>"), from
+    /// `[registries.<name>] keys = [...]`.
+    std::map<std::string, std::vector<std::string>, std::less<>> registry_keys;
+    /// Registry name -> token, from credentials.toml.
+    std::map<std::string, std::string, std::less<>> tokens;
+    std::string credentials_origin;
+    /// `[registries.<name>] credential-provider`: the one provider of that registry (roadmap 19).
+    std::map<std::string, std::vector<std::string>, std::less<>> credential_providers;
+    /// `[registry] global-credential-providers`: tried in order for the other registries.
+    std::vector<std::vector<std::string>> global_credential_providers;
+    /// Tokens the providers returned during this run, by registry name.
+    mutable std::map<std::string, std::optional<std::string>, std::less<>> provider_tokens;
+
+    [[nodiscard]] const Entry* find(std::string_view key) const;
+
+    /// The index URL of a registry (nullopt: the default one). `$CX_REGISTRY` /
+    /// `$CX_REGISTRY_<NAME>` win over `registries.<name>` in the files.
+    [[nodiscard]] Result<std::string> registry_url(const std::optional<std::string>& name) const;
+    /// The token for a registry: `$CX_TOKEN` / `$CX_TOKEN_<NAME>`, then the registry's
+    /// credential providers (default: credentials.toml). Providers run at most once per run.
+    [[nodiscard]] Result<std::optional<std::string>> token(const std::optional<std::string>& name) const;
+    /// The credential providers of a registry, in the order they are asked.
+    [[nodiscard]] std::vector<std::vector<std::string>> providers(const std::optional<std::string>& name) const;
+
+    /// `net.offline`, with `$CX_OFFLINE` applied. nullopt when neither is set.
+    [[nodiscard]] std::optional<bool> offline() const;
+    /// `net.retries`: how often a failed request is retried (default 2).
+    [[nodiscard]] unsigned retries() const;
+    /// `build.jobs`, if set.
+    [[nodiscard]] std::optional<unsigned> jobs() const;
+    /// `build.compiler-cache` (or `$CX_COMPILER_CACHE`): "auto" (default), "ccache",
+    /// "sccache", "none", or a program to use as the compiler launcher.
+    [[nodiscard]] std::string compiler_cache() const;
+    /// `build.artifact-cache` (or `$CX_ARTIFACT_CACHE`): reuse built dependencies.
+    [[nodiscard]] bool artifact_cache() const;
+    /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store (roadmap 26).
+    [[nodiscard]] std::optional<std::string> artifact_store() const;
+    /// `build.artifact-store-write` (or `$CX_ARTIFACT_STORE_WRITE`): upload new artifacts.
+    [[nodiscard]] bool artifact_store_write() const;
+    /// `build.artifact-keys`: keys that must have signed the store's entries.
+    [[nodiscard]] std::vector<std::string> artifact_keys() const;
+    /// `build.artifact-signing-key`: the secret key to sign uploads with.
+    [[nodiscard]] std::optional<std::string> artifact_signing_key() const;
+    /// `source.vendor` (or `$CX_VENDOR`): build from vendored sources only.
+    [[nodiscard]] std::optional<std::filesystem::path> vendor_dir() const;
+    /// `audit.database` (or `$CX_AUDIT_DB`): the advisory database for `cx audit`.
+    [[nodiscard]] std::optional<std::string> audit_database() const;
+    /// The keys that must have signed a registry's index (empty: unsigned is fine).
+    [[nodiscard]] std::vector<std::string> keys(const std::optional<std::string>& name) const;
+    /// `term.color` ("auto", "always" or "never"), if set.
+    [[nodiscard]] std::optional<std::string> color() const;
+    /// `tools.<name>` (or `$CX_<NAME>`, e.g. `CX_CLANG_FORMAT`) for an external tool:
+    /// "auto", "system", "managed", or a program. nullopt when neither is set.
+    [[nodiscard]] std::optional<Entry> tool(std::string_view name) const;
+    /// `tools.mirror` (or `$CX_TOOLS_MIRROR`): where to download pinned tools from instead.
+    [[nodiscard]] std::optional<std::string> tools_mirror() const;
+};
+
+/// A function that returns the registry's token when a request first needs it, so a
+/// build that makes no requests runs no credential provider.
+std::function<Result<std::optional<std::string>>()> token_source(const std::optional<std::string>& name);
+
+/// The name of a registry as used in keys, environment variables and messages.
+std::string registry_name(const std::optional<std::string>& name);
+
+/// `$XDG_CONFIG_HOME/cx`, else `%APPDATA%\cx` on Windows, else `~/.config/cx`.
+Result<std::filesystem::path> user_dir();
+
+/// The nearest `.cx/config.toml` at or above `start`, if any.
+std::optional<std::filesystem::path> find_project_file(const std::filesystem::path& start);
+
+/// Merges parsed files (lowest precedence first) into a Config, validating every key.
+Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> credentials = std::nullopt);
+
+/// Loads the user, project and credentials files that apply to `cwd`.
+Result<Config> load(const std::filesystem::path& cwd);
+
+/// The configuration of this run. cli::main loads it; until then (e.g. in unit
+/// tests) it is empty, so only environment variables apply.
+const Config& current();
+void set_current(Config config);
+
+/// Fails for keys cx does not know.
+Result<void> check_key(std::string_view key);
+
+/// Checks a key and turns a command-line value into the TOML value stored for it:
+/// ("build.jobs", "8") -> 8. Fails for unknown keys and invalid values.
+Result<toml::Value> parse_setting(std::string_view key, std::string_view text);
+
+/// Renders a value the way `cx config get` prints it (strings unquoted).
+std::string display(const toml::Value& value);
+
+/// Renders a value as TOML for writing it to a file.
+std::string to_toml(const toml::Value& value);
+
+/// Every setting for `cx config list`, including those that come from environment
+/// variables, as (key, value, origin), sorted by key.
+struct Listed {
+    std::string key;
+    std::string value;
+    std::string origin;
+};
+std::vector<Listed> list(const Config& config);
+
+/// Writes `text` to a file only its owner can read (credentials.toml).
+Result<void> write_private_file(const std::filesystem::path& file, std::string_view text);
+
+} // namespace cx::config

@@ -1,0 +1,17 @@
+# A virtual workspace: no [package] here, just members that are built, tested and
+# locked together, with one cx.lock and one target/ at this root.
+#
+#   cx build                 # every member
+#   cx run -p shapes -- 3 4  # one member's binary
+#   cx test                  # every member's tests
+#   cd geometry && cx test   # inside a member, commands work on that member
+[workspace]
+members = ["geometry", "shapes"]
+
+# Declared once, used by members as `name = { workspace = true }`.
+[workspace.dependencies]
+geometry = { path = "geometry" }
+
+# Profiles of the workspace apply to every member.
+[profile.release]
+lto = true

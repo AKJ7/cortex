@@ -1,0 +1,2197 @@
+#!/usr/bin/env bash
+# End-to-end test for cx. Usage: e2e.sh /path/to/cx
+set -euo pipefail
+
+CX="$(realpath "$1")"
+# The registry server is built next to cx.
+CX_REGISTRY_BIN="$(dirname "$CX")/cx-registry"
+[[ -x "$CX_REGISTRY_BIN" ]] || CX_REGISTRY_BIN="$CX_REGISTRY_BIN.exe"
+# The example projects in examples/, which the "examples" step builds and runs.
+EXAMPLES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../examples" && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/cx-e2e.XXXXXX")"
+# The real path: cx reports canonical paths, and on macOS $TMPDIR is under /var, a symlink
+# to /private/var (and ends with a slash).
+WORK="$(cd "$WORK" && pwd -P)"
+
+# Portability: Linux, macOS (BSD tools) and Git Bash on Windows.
+WINDOWS=""
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) WINDOWS=1 ;; esac
+FILE_URL="file://" # + an absolute path
+if [[ -n "$WINDOWS" ]]; then
+    # cx is a native program: give it C:/... paths, and file:///C:/... URLs.
+    WORK="$(cygpath -m "$WORK")"
+    FILE_URL="file:///"
+fi
+PYTHON="$(command -v python3 || command -v python)"
+# In-place edits with perl, whose -i and \n work the same everywhere (unlike sed's).
+edit() { perl -pi -e "$1" "$2"; }
+sha256() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+SERVER_PID=""
+REGISTRY_PID=""
+cleanup() {
+    if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+    if [[ -n "$REGISTRY_PID" ]]; then kill "$REGISTRY_PID" 2>/dev/null || true; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+export CX_HOME="$WORK/cx-home"
+# Keep the user's own config.toml and credentials.toml out of the tests.
+export XDG_CONFIG_HOME="$WORK/config"
+export NO_COLOR=1
+# Never download CMake, Ninja, the LLVM tools, Doxygen, Python or SCons (no internet): use what is installed.
+export CX_CMAKE=system CX_NINJA=system CX_CLANG_FORMAT=system CX_CLANG_TIDY=system CX_DOXYGEN=system CX_PYTHON=system \
+    CX_SCONS=system
+# Make sure git commits work regardless of the user's configuration.
+export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
+export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
+export GIT_CONFIG_GLOBAL=/dev/null
+
+step() { printf '\n=== %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+expect_eq() { local got="${1//$'\r'/}"; [[ "$got" == "$2" ]] || fail "expected '$2', got '$got'"; }
+expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
+# no_tar CMD...: runs CMD with a `tar` that fails first in PATH. cx unpacks archives itself; this
+# script still uses the real `tar` to make them.
+mkdir -p "$WORK/no-tar"
+printf '#!/bin/sh\necho "cx ran tar" >&2\nexit 97\n' > "$WORK/no-tar/tar"
+chmod +x "$WORK/no-tar/tar"
+no_tar() { PATH="$WORK/no-tar:$PATH" "$@"; }
+
+cd "$WORK"
+
+step "binary package: new, build, run"
+"$CX" -q new app --vcs none
+cd app
+# The author comes from git, as with `uv init` (here GIT_AUTHOR_NAME/EMAIL, set above).
+expect_contains "$(cat cx.toml)" 'authors = [{ name = "cx", email = "cx@example.invalid" }]'
+expect_contains "$("$CX" metadata 2>/dev/null)" '"authors":[{"name":"cx","email":"cx@example.invalid"}]'
+expect_eq "$("$CX" -q run 2>/dev/null)" "Hello, world!"
+[[ -x target/debug/app ]] || fail "target/debug/app missing"
+"$CX" -q build --release >/dev/null
+[[ -x target/release/app ]] || fail "target/release/app missing"
+cd ..
+
+step "C++ library package with tests"
+"$CX" -q new --lib mathlib --vcs none
+(cd mathlib && "$CX" -q test >/dev/null)
+[[ -f mathlib/include/mathlib/mathlib.hpp ]] || fail "library header missing"
+
+step "authors: --author-from none and git"
+"$CX" -q new noauthor --vcs none --author-from none
+if grep -q authors noauthor/cx.toml; then fail "--author-from none wrote authors"; fi
+if out="$(env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL GIT_CONFIG_NOSYSTEM=1 "$CX" -q new strict --vcs none \
+    --author-from git 2>&1)"; then
+    fail "--author-from git without a git identity succeeded"
+fi
+expect_contains "$out" "git knows no author"
+[[ ! -e strict ]] || fail "a failed cx new left a directory behind"
+printf '[package]\nname = "bad"\nauthors = [{ name = "Ada", email = "nope" }]\n' > noauthor/cx.toml
+out="$(cd noauthor && "$CX" build 2>&1)" && fail "an invalid author email was accepted"
+expect_contains "$out" '`package.authors[0]`: `nope` is not an email address'
+rm -rf noauthor
+
+step "C library package"
+"$CX" -q new --lib --c cstr --vcs none
+(cd cstr && "$CX" -q test >/dev/null)
+
+step "import: cx init --from CMakeLists.txt and vcpkg.json"
+(
+    mkdir -p imported/src imported/include/greet imported/app imported/tests
+    cd imported
+    cat > CMakeLists.txt <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(greetapp VERSION 1.2 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Threads REQUIRED)
+add_library(greet src/greet.cpp)
+target_include_directories(greet PUBLIC include)
+target_compile_definitions(greet PUBLIC GREETING="hello")
+target_compile_options(greet PRIVATE -Wall)
+add_executable(greetapp app/main.cpp app/shout.cpp)
+target_link_libraries(greetapp PRIVATE greet Threads::Threads)
+enable_testing()
+add_executable(test_greet tests/test_greet.cpp)
+target_link_libraries(test_greet PRIVATE greet)
+add_test(NAME test_greet COMMAND test_greet)
+configure_file(config.h.in config.h)
+EOF
+    printf '#pragma once\n#include <string>\nstd::string greet(const std::string &name);\n' > include/greet/greet.hpp
+    printf '#include <greet/greet.hpp>\nstd::string greet(const std::string &name) { return std::string(GREETING) + ", " + name; }\n' \
+        > src/greet.cpp
+    printf '#include <string>\nstd::string shout(std::string s) {\n    for (auto &c : s) {\n        if (c >= %s && c <= %s) {\n            c = static_cast<char>(c - 32);\n        }\n    }\n    return s;\n}\n' \
+        "'a'" "'z'" > app/shout.cpp
+    printf '#include <greet/greet.hpp>\n#include <cstdio>\n#include <thread>\nstd::string shout(std::string s);\nint main() {\n    std::string out;\n    std::thread t([&] { out = shout(greet("ada")); });\n    t.join();\n    std::puts(out.c_str());\n}\n' \
+        > app/main.cpp
+    printf '#include <greet/greet.hpp>\nint main() { return greet("x") == "hello, x" ? 0 : 1; }\n' > tests/test_greet.cpp
+    printf '{ "name": "greetapp", "dependencies": ["fmt", { "name": "wil", "platform": "windows" }] }\n' > vcpkg.json
+
+    # --dry-run prints the manifest and writes nothing.
+    out="$("$CX" init --from CMakeLists.txt --from vcpkg.json --dry-run --vcs none 2>/dev/null)"
+    [[ ! -e cx.toml ]] || fail "--dry-run wrote cx.toml"
+    expect_contains "$out" 'fmt = { vcpkg = true, targets = ["fmt::fmt"] }'
+    expect_contains "$out" '[target."cfg(windows)".dependencies]'
+    # From CMake alone: a package that builds and runs as it did with CMake.
+    out="$("$CX" init --from CMakeLists.txt --vcs none --author-from none 2>&1)" || fail "import failed: $out"
+    expect_contains "$out" 'Created `greetapp` package from `CMakeLists.txt`'
+    expect_contains "$out" "configure_file"
+    expect_contains "$out" "warning flags were not imported"
+    toml="$(cat cx.toml)"
+    expect_contains "$toml" 'version = "1.2.0"'
+    expect_contains "$toml" 'standard = 20'
+    expect_contains "$toml" 'threads = { system = "Threads", targets = ["Threads::Threads"] }'
+    expect_contains "$toml" 'defines = ["GREETING=\"hello\""]'
+    expect_contains "$toml" $'[[bin]]\nname = "greetapp"\npath = "app/main.cpp"'
+    expect_contains "$toml" "# - CMakeLists.txt:15: \`configure_file(...)\`"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "HELLO, ADA"
+    "$CX" -q test >/dev/null 2>&1 || fail "the imported package's test failed"
+    # Never over an existing cx.toml, and only files it can read.
+    if out="$("$CX" init --from CMakeLists.txt 2>&1)"; then fail "init --from replaced cx.toml"; fi
+    expect_contains "$out" "already exists"
+    rm cx.toml
+    if out="$("$CX" init --from src/greet.cpp 2>&1)"; then fail "init --from took a C++ file"; fi
+    expect_contains "$out" 'takes a `CMakeLists.txt` or a `vcpkg.json`'
+    if out="$("$CX" init --lib --from CMakeLists.txt 2>&1)"; then fail "--lib was combined with --from"; fi
+    if out="$("$CX" init --dry-run 2>&1)"; then fail "--dry-run without --from was accepted"; fi
+)
+rm -rf imported
+
+step "path dependencies (C++ and C)"
+cd app
+"$CX" -q add mathlib --path ../mathlib
+"$CX" -q add cstr --path ../cstr
+cat > src/main.cpp <<'EOF'
+#include <mathlib/mathlib.hpp>
+#include <cstr/cstr.h>
+#include <print>
+
+int main(int argc, char**) {
+    std::println("{} {} {}", mathlib::add(40, 2), cstr_add(1, 1), argc - 1);
+}
+EOF
+expect_eq "$("$CX" -q run -- x y 2>/dev/null)" "42 2 2"
+
+step "output: --message-format json reports diagnostics, artifacts and the result"
+cd "$WORK"
+"$CX" -q new jsonapp --vcs none
+cd jsonapp
+"$CX" -q add mathlib --path ../mathlib
+printf '#include <print>\nint main() {\n    int unused = 3;\n    std::println("ok");\n}\n' > src/main.cpp
+json_out="$("$CX" build --message-format json 2>/dev/null)"
+expect_contains "$json_out" '"reason":"resolved"'
+expect_contains "$json_out" '"name":"mathlib"'
+expect_contains "$json_out" '"reason":"compiler-message","format_version":1,"package":"jsonapp","level":"warning"'
+expect_contains "$json_out" "\"file\":\"$WORK/jsonapp/src/main.cpp\",\"line\":3"
+expect_contains "$json_out" '"reason":"artifact"'
+expect_contains "$json_out" '"reason":"build-finished","format_version":1,"success":true'
+# stdout has nothing but JSON lines.
+while IFS= read -r line; do [[ "$line" == "{"* ]] || fail "a non-JSON line on stdout: $line"; done <<< "$json_out"
+expect_contains "$("$CX" tree --message-format json)" '"reason":"resolved"'
+meta="$("$CX" metadata)"
+expect_contains "$meta" '"format_version":1'
+expect_contains "$meta" '"name":"mathlib"'
+expect_contains "$meta" "\"compile_commands\":\"$WORK/jsonapp/target/debug/build/compile_commands.json\""
+printf 'int main() { return undefined_thing; }\n' > src/main.cpp
+if json_out="$("$CX" build --message-format json 2>/dev/null)"; then fail "a broken build succeeded"; fi
+expect_contains "$json_out" '"level":"error"'
+expect_contains "$json_out" '"success":false'
+cd "$WORK/app"
+
+step "git dependency (plain CMake project) with lockfile"
+mkdir -p "$WORK/gitdep/include"
+cat > "$WORK/gitdep/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(greeter LANGUAGES CXX)
+add_library(greeter INTERFACE)
+target_include_directories(greeter INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+EOF
+echo 'inline const char* greeting() { return "v1"; }' > "$WORK/gitdep/include/greeter.hpp"
+git -C "$WORK/gitdep" init -q -b main
+git -C "$WORK/gitdep" add -A
+git -C "$WORK/gitdep" commit -qm v1
+git -C "$WORK/gitdep" tag v1
+"$CX" -q add greeter --git "${FILE_URL}$WORK/gitdep" --tag v1
+cat > src/main.cpp <<'EOF'
+#include <greeter.hpp>
+#include <print>
+int main() { std::println("{}", greeting()); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "v1"
+expect_contains "$(cat cx.lock)" 'name = "greeter"'
+"$CX" -q build --locked >/dev/null
+
+step "branch dependency stays locked until cx update"
+"$CX" -q add greeter --git "${FILE_URL}$WORK/gitdep" --branch main
+expect_eq "$("$CX" -q run 2>/dev/null)" "v1"
+echo 'inline const char* greeting() { return "v2"; }' > "$WORK/gitdep/include/greeter.hpp"
+git -C "$WORK/gitdep" commit -qam v2
+expect_eq "$("$CX" -q run 2>/dev/null)" "v1"
+"$CX" -q update
+expect_eq "$("$CX" -q run 2>/dev/null)" "v2"
+
+step "git: shallow fetches, and locked commits the branch has moved past"
+greeter_db=("$CX_HOME"/git/db/greeter-*)
+[[ -f "${greeter_db[0]}/shallow" ]] || fail "the git database of a tag/branch dependency is not shallow"
+# cx.lock names v2. With an empty cache and the branch moved on, cx fetches that commit by itself.
+echo 'inline const char* greeting() { return "v3"; }' > "$WORK/gitdep/include/greeter.hpp"
+git -C "$WORK/gitdep" commit -qam v3
+rm -rf "$CX_HOME/git"
+"$CX" -q clean
+expect_eq "$("$CX" -q run 2>/dev/null)" "v2"
+[[ -f "${greeter_db[0]}/shallow" ]] || fail "fetching a locked commit fetched the whole repository"
+# A short rev can't be fetched by itself: cx fetches everything, as before.
+"$CX" -q add greeter --git "${FILE_URL}$WORK/gitdep" --rev "$(git -C "$WORK/gitdep" rev-parse --short=8 HEAD~2)"
+expect_eq "$("$CX" -q run 2>/dev/null)" "v1"
+[[ ! -f "${greeter_db[0]}/shallow" ]] || fail "a short rev left the git database shallow"
+
+step "system dependency (Threads)"
+"$CX" -q add Threads --system
+cat > src/main.cpp <<'EOF'
+#include <print>
+#include <thread>
+int main() {
+    std::thread t([] { std::println("thread"); });
+    t.join();
+}
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "thread"
+
+step "tree"
+tree_out="$("$CX" tree)"
+expect_contains "$tree_out" "greeter"
+expect_contains "$tree_out" "mathlib v0.1.0"
+
+step "remove restores a clean manifest and lockfile"
+"$CX" -q remove greeter
+if grep -q greeter cx.toml cx.lock; then fail "greeter still present"; fi
+
+step "invalid add is rolled back"
+before="$(cat cx.toml)"
+if "$CX" -q add nope --path ../does-not-exist 2>/dev/null; then fail "add of missing path succeeded"; fi
+expect_eq "$(cat cx.toml)" "$before"
+
+step "failing test is reported"
+mkdir -p tests
+cat > tests/fails.cpp <<'EOF'
+int main() { return 1; }
+EOF
+if "$CX" -q test >/dev/null 2>&1; then fail "failing test passed"; fi
+rm tests/fails.cpp
+
+step "clean"
+"$CX" -q clean
+[[ ! -d target ]] || fail "target not removed"
+cd "$WORK"
+
+step "profiles: custom profile directories, lto and sanitizers"
+"$CX" -q new profapp --vcs none
+cd profapp
+cat >> cx.toml <<'EOF'
+
+[profile.release]
+lto = true
+
+[profile.profiling]
+inherits = "release"
+debug = true
+defines = ["PROFILING=1"]
+
+[profile.asan]
+inherits = "debug"
+sanitizers = ["address"]
+EOF
+cat > src/main.cpp <<'EOF'
+#include <print>
+int main() {
+#ifdef PROFILING
+    std::println("profiling");
+#else
+    std::println("plain");
+#endif
+}
+EOF
+out="$("$CX" build --profile profiling 2>&1)" || fail "profiling build failed: $out"
+expect_eq "$("$CX" -q run --profile profiling 2>/dev/null)" "profiling"
+[[ -x target/profiling/profapp ]] || fail "target/profiling/profapp missing"
+out="$("$CX" build --release 2>&1)" || fail "lto build failed: $out"
+expect_contains "$out" "optimized + lto"
+expect_eq "$("$CX" -q run --release 2>/dev/null)" "plain"
+if out="$("$CX" build --profile nope 2>&1)"; then fail "an unknown profile was accepted"; fi
+expect_contains "$out" 'profile `nope` is not defined'
+# Probed with the compiler cx uses: CI's clang-20 has no ASan runtime, its g++ does.
+if echo 'int main() { return 0; }' | "${CXX:-c++}" -fsanitize=address -x c++ - -o "$WORK/asan-probe" 2>/dev/null; then
+    mkdir -p tests
+    cat > tests/overflow.cpp <<'EOF'
+int main(int argc, char**) {
+    int* p = new int[2];
+    p[argc + 1] = 1; // heap-buffer-overflow
+    int r = p[0];
+    delete[] p;
+    return r;
+}
+EOF
+    "$CX" -q test >/dev/null 2>&1 || fail "the overflow test should pass without sanitizers"
+    if out="$("$CX" test --profile asan 2>&1)"; then fail "ASan did not catch the overflow"; fi
+    expect_contains "$out" "AddressSanitizer: heap-buffer-overflow"
+    "$CX" -q clean --profile asan
+    [[ ! -d target/asan && -d target/debug ]] || fail "clean --profile removed the wrong directory"
+else
+    echo "(skipped the sanitizer check: the compiler has no ASan runtime)"
+fi
+cd "$WORK"
+
+step "targets: several binaries, examples, benches and required-features"
+"$CX" -q new --lib multi --vcs none
+cd multi
+mkdir -p src/bin/big examples benches tools
+cat >> cx.toml <<'EOF'
+
+[features]
+extras = []
+
+[[bin]]
+name = "special"
+path = "tools/special.cpp"
+required-features = ["extras"]
+EOF
+for f in src/bin/small.cpp src/bin/big/main.cpp examples/demo.cpp benches/speed.cpp tools/special.cpp; do
+    printf '#include <multi/multi.hpp>\n#include <cstdio>\nint main(int argc, char**) { std::printf("%s %%d\\n", multi::add(argc, 1)); }\n' \
+        "$(basename "$(dirname "$f")")/$(basename "$f" .cpp)" > "$f"
+done
+echo 'const char* helper() { return "helper"; }' > src/bin/big/helper.cpp
+if out="$("$CX" run 2>&1)"; then fail "cx run with several binaries succeeded"; fi
+expect_contains "$out" "could not determine which binary to run"
+expect_contains "$out" "available: big, small"
+expect_eq "$("$CX" -q run --bin small -- x 2>/dev/null)" "bin/small 3"
+expect_eq "$("$CX" -q run --bin big 2>/dev/null)" "big/main 2"
+[[ ! -e target/debug/examples/demo ]] || fail "an example was built without --examples"
+out="$("$CX" build 2>&1)"
+expect_contains "$out" 'skipping binary `special`: it requires `--features extras`'
+[[ ! -e target/debug/special ]] || fail "a binary was built without its required features"
+if out="$("$CX" run --bin special 2>&1)"; then fail "a binary ran without its required features"; fi
+expect_contains "$out" "requires the features"
+expect_eq "$("$CX" -q run --bin special --features extras 2>/dev/null)" "tools/special 2"
+# As in Cargo: --bin/--example without a name list the choices; --example NAME builds just that one.
+cp examples/demo.cpp examples/other.cpp
+if out="$("$CX" run --example 2>&1)"; then fail "cx run --example without a name succeeded"; fi
+expect_contains "$out" "available examples: demo, other"
+if out="$("$CX" run --bin -- x 2>&1)"; then fail "cx run --bin without a name succeeded"; fi
+expect_contains "$out" "available binaries: big, small"
+"$CX" -q build --example demo >/dev/null 2>&1
+[[ -x target/debug/examples/demo ]] || fail "--example demo did not build it"
+[[ ! -e target/debug/examples/other ]] || fail "--example demo also built another example"
+if out="$("$CX" build --example nope 2>&1)"; then fail "cx build --example nope succeeded"; fi
+expect_contains "$out" "no example named \`nope\` (available: demo, other)"
+"$CX" -q build --examples >/dev/null 2>&1
+[[ -x target/debug/examples/demo ]] || fail "--examples did not build the example"
+expect_eq "$("$CX" -q run --example demo 2>/dev/null)" "examples/demo 2"
+expect_eq "$("$CX" -q bench 2>/dev/null)" "benches/speed 2"
+[[ -x target/release/benches/speed ]] || fail "cx bench did not use the release profile"
+edit 's/^name = "multi"$/name = "multi"\ndefault-run = "small"/' cx.toml
+expect_eq "$("$CX" -q run 2>/dev/null)" "bin/small 2"
+cd "$WORK"
+
+step "targets: a shared library loads from target/debug"
+"$CX" -q new --lib shlib --vcs none
+cd shlib
+printf '\n[lib]\nkind = "shared"\n' >> cx.toml
+cat > include/shlib/shlib.hpp <<'EOF'
+#pragma once
+#include <shlib/export.hpp>
+namespace shlib {
+SHLIB_EXPORT int add(int a, int b);
+}
+EOF
+cat > src/main.cpp <<'EOF'
+#include <shlib/shlib.hpp>
+#include <print>
+int main() { std::println("{}", shlib::add(20, 22)); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+[[ -f target/debug/libshlib.so || -f target/debug/libshlib.dylib || -f target/debug/shlib.dll ]] ||
+    fail "the shared library is not in target/debug"
+# The binary finds the library next to itself, wherever target/ is moved.
+mv target/debug "$WORK/moved-debug"
+expect_eq "$("$WORK/moved-debug/shlib")" "42"
+rm -rf "$WORK/moved-debug"
+# Examples live one directory below the library (on Windows, they get a copy of the DLL).
+mkdir -p examples
+cat > examples/sum.cpp <<'EOF'
+#include <shlib/shlib.hpp>
+#include <print>
+int main() { std::println("{}", shlib::add(1, 2)); }
+EOF
+expect_eq "$("$CX" -q run --example sum 2>/dev/null)" "3"
+"$CX" -q test >/dev/null 2>&1 || fail "the tests of a shared library failed"
+edit 's/kind = "shared"/kind = "both"/' cx.toml
+expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+[[ -f target/debug/libshlib.a || -f target/debug/shlib_static.lib ]] || fail "kind = both did not build the static library"
+cd "$WORK"
+
+step "dev tools: cx fmt, cx lint and cx doc (each skipped without its tool)"
+cd "$WORK"
+"$CX" -q new --lib tooled --vcs none
+cd tooled
+if command -v clang-format >/dev/null; then
+    "$CX" -q fmt --check || fail "a new package is not formatted"
+    printf 'int  tooled_bad (int x){return x+1 ;}\n' > src/bad.cpp
+    if out="$("$CX" fmt --check 2>&1)"; then fail "cx fmt --check passed on a badly formatted file"; fi
+    expect_contains "$out" "src/bad.cpp"
+    expect_contains "$out" "need formatting"
+    "$CX" -q fmt
+    "$CX" -q fmt --check || fail "cx fmt did not fix the formatting"
+    expect_contains "$(cat src/bad.cpp)" "int tooled_bad(int x) {"
+else
+    echo "(skipped cx fmt: clang-format is not installed)"
+fi
+if command -v clang-tidy >/dev/null; then
+    "$CX" -q lint >/dev/null 2>&1 || fail "cx lint failed on a new package"
+    printf 'void tooled_null() {\n    int* p = 0;\n    (void)p;\n}\n' > src/lintme.cpp
+    if out="$("$CX" lint 2>&1)"; then fail "cx lint missed a seeded issue"; fi
+    expect_contains "$out" "src/lintme.cpp:2:14: warning: use nullptr [modernize-use-nullptr]"
+    "$CX" -q lint --fix >/dev/null 2>&1 || true
+    expect_contains "$(cat src/lintme.cpp)" "int* p = nullptr;"
+else
+    echo "(skipped cx lint: clang-tidy is not installed)"
+fi
+if command -v doxygen >/dev/null; then
+    printf '#pragma once\n/// Adds two numbers.\nint tooled_add(int a, int b);\n' > include/tooled/tooled.hpp
+    "$CX" -q --offline doc
+    [[ -f target/doc/tooled/index.html ]] || fail "cx doc did not write target/doc/tooled/index.html"
+    expect_contains "$(cat target/doc/index.html)" 'href="tooled/index.html"'
+    # Like `cargo doc`: dependencies too, linked from the package's pages; fresh ones are skipped.
+    (cd "$WORK" && "$CX" -q new --lib tooldep --vcs none)
+    printf '#pragma once\nnamespace tooldep {\n/// A point.\nstruct Point { int x, y; };\n}\n' \
+        > "$WORK/tooldep/include/tooldep/tooldep.hpp"
+    "$CX" -q add tooldep --path ../tooldep --public
+    printf '#pragma once\n#include <tooldep/tooldep.hpp>\n/// Moves `p`.\ntooldep::Point tooled_move(tooldep::Point p);\n' \
+        > include/tooled/tooled.hpp
+    out="$("$CX" --offline doc 2>&1)"
+    expect_contains "$out" "Documenting tooldep v0.1.0"
+    grep -q 'href="../tooldep/' target/doc/tooled/*.html || fail "cx doc did not link to the dependency's docs"
+    out="$("$CX" --offline doc 2>&1)"
+    if [[ "$out" == *Documenting* ]]; then fail "cx doc generated fresh docs again: $out"; fi
+    out="$("$CX" --offline doc --no-deps 2>&1)"
+    expect_contains "$out" "documentation for 1 package"
+    # Public API by default; src/ only with --document-private-items.
+    printf 'namespace { int tooled_secret() { return 1; } }\n' >> src/tooled.cpp
+    "$CX" -q --offline doc
+    if grep -rq tooled_secret target/doc/tooled; then fail "a private function was documented"; fi
+    "$CX" -q --offline doc --document-private-items
+    grep -rq tooled_secret target/doc/tooled || fail "--document-private-items left out a private function"
+else
+    echo "(skipped cx doc: doxygen is not installed)"
+fi
+cd "$WORK"
+
+step "toolchains: compilers, a toolchain file with a runner, and min-version"
+cd "$WORK"
+"$CX" -q new tcapp --vcs none
+cd tcapp
+# <cstdio>, not <print>: the step uses the system's default g++ and clang++ (CC and CXX
+# unset), which may predate <print> (Ubuntu 24.04's g++ is GCC 13).
+cat > src/main.cpp <<'EOF'
+#include <cstdio>
+int main() {
+#ifdef __clang__
+    std::fputs("clang", stdout);
+#else
+    std::fputs("other", stdout);
+#endif
+#ifdef FROM_TOOLCHAIN_FILE
+    std::fputs("+toolchain-file", stdout);
+#endif
+    std::puts("");
+}
+EOF
+mkdir -p cmake
+echo 'set(CMAKE_CXX_FLAGS_INIT "-DFROM_TOOLCHAIN_FILE=1")' > cmake/fake.cmake
+printf '#!/bin/sh\necho "via runner"\nexec "$@"\n' > runner.sh
+chmod +x runner.sh
+printf '\n[target.fake-linux]\ncmake-toolchain-file = "cmake/fake.cmake"\nrunner = "%s"\n' "$WORK/tcapp/runner.sh" >> cx.toml
+(
+    unset CC CXX
+    # On macOS, g++ is Apple Clang: it only counts when it doesn't define __clang__.
+    if command -v clang++ >/dev/null && command -v g++ >/dev/null && [[ -z "$WINDOWS" ]] &&
+        ! echo | g++ -dM -E -x c++ - 2>/dev/null | grep -q __clang__; then
+        printf '\n[toolchain]\ncxx = "clang++"\n' >> cx.toml
+        expect_eq "$("$CX" -q run 2>/dev/null)" "clang"
+        # CXX in the environment wins, also over an existing build directory.
+        out="$(CXX=g++ "$CX" build 2>&1)" || fail "the build with CXX=g++ failed: $out"
+        expect_eq "$(CXX=g++ "$CX" -q run 2>/dev/null)" "other"
+        expect_eq "$("$CX" -q run 2>/dev/null)" "clang"
+    else
+        echo "(skipped the compiler choice: needs clang++ and g++ that is GCC)"
+    fi
+    if [[ -z "$WINDOWS" ]]; then
+        out="$("$CX" -q run --target fake-linux 2>/dev/null)"
+        expect_contains "$out" "via runner"
+        expect_contains "$out" "+toolchain-file"
+        [[ -x target/fake-linux/debug/tcapp ]] || fail "--target did not build into target/fake-linux/debug"
+    fi
+    if out="$("$CX" build --target nope 2>&1)"; then fail "an unknown target was accepted"; fi
+    expect_contains "$out" 'unknown target `nope`'
+    mkdir -p .cx
+    printf '[toolchain]\nmin-version = "999"\n' > .cx/config.toml
+    if out="$("$CX" build 2>&1)"; then fail "min-version 999 was accepted"; fi
+    expect_contains "$out" "toolchain.min-version"
+    rm .cx/config.toml
+)
+cd "$WORK"
+
+step "install: binaries, a library for plain CMake, from git, and uninstall"
+cd "$WORK"
+PREFIX="$WORK/prefix"
+"$CX" -q new installme --vcs none
+(cd installme && "$CX" -q install --root "$PREFIX" 2>/dev/null)
+expect_eq "$("$PREFIX/bin/installme")" "Hello, world!"
+expect_contains "$(cat "$PREFIX/.cx-installed.toml")" '"bin/installme'
+# A library that bundles a native path dependency, used through find_package().
+"$CX" -q new --lib instlib --vcs none
+(
+    cd instlib
+    "$CX" -q add mathlib --path ../mathlib
+    cat > include/instlib/instlib.hpp <<'EOF'
+#pragma once
+#include <mathlib/mathlib.hpp>
+namespace instlib {
+inline int answer() { return mathlib::add(40, 2); }
+}
+EOF
+    "$CX" -q install --lib --root "$PREFIX" 2>/dev/null
+)
+[[ -f "$PREFIX/lib/cmake/instlib/instlibConfig.cmake" ]] || fail "no CMake package config was installed"
+[[ -f "$PREFIX/include/mathlib/mathlib.hpp" ]] || fail "the bundled dependency's headers were not installed"
+mkdir -p "$WORK/plain-consumer"
+cat > "$WORK/plain-consumer/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(consumer CXX)
+set(CMAKE_CXX_STANDARD 23)
+find_package(instlib CONFIG REQUIRED)
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE instlib::instlib)
+EOF
+printf '#include <instlib/instlib.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", instlib::answer()); }\n' \
+    > "$WORK/plain-consumer/main.cpp"
+cmake -S "$WORK/plain-consumer" -B "$WORK/plain-consumer/build" -DCMAKE_PREFIX_PATH="$PREFIX" >/dev/null
+cmake --build "$WORK/plain-consumer/build" --config Debug >/dev/null
+consumer="$WORK/plain-consumer/build/consumer"
+[[ -x "$consumer" ]] || consumer="$WORK/plain-consumer/build/Debug/consumer"
+expect_eq "$("$consumer")" "42"
+# From a git repository.
+mkdir -p "$WORK/gittool/src"
+printf '[package]\nname = "gittool"\nversion = "2.0.0"\n' > "$WORK/gittool/cx.toml"
+printf '#include <print>\nint main() { std::println("gittool"); }\n' > "$WORK/gittool/src/main.cpp"
+git -C "$WORK/gittool" init -q -b main
+git -C "$WORK/gittool" add -A
+git -C "$WORK/gittool" commit -qm v2
+git -C "$WORK/gittool" tag v2
+"$CX" -q install --git "${FILE_URL}$WORK/gittool" --tag v2 --root "$PREFIX" 2>/dev/null
+expect_eq "$("$PREFIX/bin/gittool")" "gittool"
+# Uninstalling removes exactly what was installed.
+"$CX" -q uninstall instlib --root "$PREFIX"
+[[ ! -e "$PREFIX/lib/cmake/instlib" && ! -e "$PREFIX/include/instlib" ]] || fail "uninstall left files behind"
+[[ -x "$PREFIX/bin/installme" && -x "$PREFIX/bin/gittool" ]] || fail "uninstall removed other packages"
+if out="$("$CX" uninstall nope --root "$PREFIX" 2>&1)"; then fail "uninstalling an unknown package succeeded"; fi
+expect_contains "$out" "installed: gittool, installme"
+cd "$WORK"
+
+step "build scripts: [[generate]] and build.cmake"
+cd "$WORK"
+"$CX" -q new genapp --vcs none
+cd genapp
+mkdir -p tools data
+cat > tools/embed.sh <<'EOF'
+#!/bin/sh
+# embed.sh INPUT OUTPUT: a header with INPUT's text, and a log of each run.
+printf '#pragma once\ninline const char* message() { return "%s"; }\n' "$(cat "$1")" > "$2"
+echo run >> runs.log
+EOF
+chmod +x tools/embed.sh
+echo hello > data/msg.txt
+printf 'int generated_answer() { return 42; }\n' > data/answer.in
+cat >> cx.toml <<'EOF'
+
+[[generate]]
+command = ["tools/embed.sh", "data/msg.txt", "{out}/message.hpp"]
+inputs = ["data/msg.txt", "tools/embed.sh"]
+outputs = ["message.hpp"]
+
+[[generate]]
+command = ["cmake", "-E", "copy", "data/answer.in", "{out}/answer.cpp"]
+inputs = ["data/answer.in"]
+outputs = ["answer.cpp"]
+EOF
+echo 'target_compile_definitions(${CX_LIB_TARGET} PUBLIC FROM_BUILD_SCRIPT="${CX_PACKAGE_NAME}")' > build.cmake
+cat > src/main.cpp <<'EOF'
+#include <message.hpp>
+#include <print>
+int generated_answer();
+int main() { std::println("{} {} {}", message(), generated_answer(), FROM_BUILD_SCRIPT); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "hello 42 genapp"
+expect_eq "$("$CX" -q run 2>/dev/null)" "hello 42 genapp"
+expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"   # an unchanged input doesn't re-run it
+echo bye > data/msg.txt
+expect_eq "$("$CX" -q run 2>/dev/null)" "bye 42 genapp"
+expect_eq "$(wc -l < runs.log | tr -d ' ')" "2"
+edit 's/"tools\/embed.sh", "data/"no-such-generator-tool", "data/' cx.toml
+if out="$("$CX" build 2>&1)"; then fail "a generator with a missing tool was accepted"; fi
+# (CMake wraps the message, so check its parts.)
+expect_contains "$out" "the generator \`no-such-generator-tool\` of package 'genapp'"
+expect_contains "$out" "which was not found"
+cd "$WORK"
+
+step "modules: a library exports a module and a binary imports it (needs Ninja)"
+cd "$WORK"
+"$CX" -q new --lib geom --vcs none
+rm -rf geom/src/geom.cpp geom/include geom/tests
+cat > geom/src/geom.cppm <<'EOF'
+export module geom;
+export namespace geom {
+int area(int w, int h) { return w * h; }
+}
+EOF
+"$CX" -q new modapp --vcs none
+cd modapp
+"$CX" -q add geom --path ../geom
+printf 'import geom;\n#include <cstdio>\nint main() { std::printf("%%d\\n", geom::area(6, 7)); }\n' > src/main.cpp
+# cx uses Ninja when it has one (in PATH, or managed by cx); without it the
+# build must fail with a clear message instead.
+if out="$("$CX" -q run 2>&1)"; then
+    expect_contains "$out" "42"
+    # `import std` needs CMake's support; without it the error says what to do.
+    edit 's/^standard = 23/standard = 23\nimport-std = true/' cx.toml
+    if [[ -z "${CX_CMAKE_IMPORT_STD_GATE:-}" ]] && ! out="$("$CX" build 2>&1)"; then
+        expect_contains "$out" "import-std = true"
+    fi
+else
+    # Without Ninja, or with a compiler CMake can't scan for modules (AppleClang, Clang without
+    # clang-scan-deps), the error says what to do.
+    case "$out" in
+        *"C++20 modules, which need the Ninja generator"*) ;;
+        *"Clang builds with \`clang-scan-deps\`, but there is none"*) echo "(modules: no clang-scan-deps)" ;;
+        *"C++20 modules, which CMake can't build with"*) echo "(modules: the compiler can't build them)" ;;
+        *) fail "a modules build failed without saying why: $out" ;;
+    esac
+fi
+cd "$WORK"
+
+# --- registry -----------------------------------------------------------------
+# A local file:// index with real archives and checksums.
+
+INDEX="$WORK/index"
+mkdir -p "$INDEX/archives"
+echo 'dl = "archives/{name}-{version}.tar.gz"' > "$INDEX/config.toml"
+export CX_REGISTRY="${FILE_URL}$INDEX"
+
+index_file() {
+    local n="$1"
+    case ${#n} in
+        1) echo "1/$n" ;;
+        2) echo "2/$n" ;;
+        3) echo "3/${n:0:1}/$n" ;;
+        *) echo "${n:0:2}/${n:2:2}/$n" ;;
+    esac
+}
+
+# publish NAME VERSION BUILD SRC_DIR [DEP=REQ...]
+publish() {
+    local name="$1" version="$2" build="$3" src="$4"
+    shift 4
+    rm -rf "$WORK/stage" && mkdir -p "$WORK/stage"
+    cp -r "$src" "$WORK/stage/$name-$version"
+    tar -czf "$INDEX/archives/$name-$version.tar.gz" -C "$WORK/stage" "$name-$version"
+    local sum file
+    sum="$(sha256 "$INDEX/archives/$name-$version.tar.gz")"
+    file="$INDEX/$(index_file "$name")"
+    mkdir -p "$(dirname "$file")"
+    {
+        printf '[[version]]\nversion = "%s"\nbuild = "%s"\nchecksum = "sha256:%s"\n' "$version" "$build" "$sum"
+        if [[ $# -gt 0 ]]; then
+            echo "[version.dependencies]"
+            for dep in "$@"; do echo "${dep%%=*} = \"${dep#*=}\""; done
+        fi
+        echo
+    } >> "$file"
+}
+
+# A header-only cx package whose header reports its own version.
+make_mathx() {
+    local dir="$WORK/src/mathx-$1"
+    mkdir -p "$dir/include/mathx"
+    printf '[package]\nname = "mathx"\nversion = "%s"\n' "$1" > "$dir/cx.toml"
+    printf 'namespace mathx { inline const char* version() { return "%s"; } }\n' "$2" > "$dir/include/mathx/mathx.hpp"
+    echo "$dir"
+}
+for v in 1.0.0 1.1.0 2.0.0; do publish mathx "$v" cx "$(make_mathx "$v" "$v")"; done
+
+# A plain CMake project that links a cx package from the same registry.
+mkdir -p "$WORK/src/greet/include"
+cat > "$WORK/src/greet/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(greet LANGUAGES CXX)
+add_library(greet INTERFACE)
+target_include_directories(greet INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(greet INTERFACE mathx::mathx)
+EOF
+cat > "$WORK/src/greet/include/greet.hpp" <<'EOF'
+#include <mathx/mathx.hpp>
+#include <string>
+inline std::string greet() { return std::string{"greet+"} + mathx::version(); }
+EOF
+publish greet 1.0.0 cmake "$WORK/src/greet" "mathx=^1.0.0"
+
+step "registry: add pins the resolved version"
+"$CX" -q new regapp --vcs none
+cd regapp
+no_tar "$CX" -q add mathx
+expect_contains "$(cat cx.toml)" 'mathx = "^2.0.0"'
+cat > src/main.cpp <<'EOF'
+#include <mathx/mathx.hpp>
+#include <print>
+int main() { std::println("{}", mathx::version()); }
+EOF
+expect_eq "$(no_tar "$CX" -q run 2>/dev/null)" "2.0.0"
+expect_contains "$(cat cx.lock)" "source = \"registry+${FILE_URL}$INDEX\""
+expect_contains "$(cat cx.lock)" 'checksum = "sha256:'
+
+step "registry: explicit requirement, and a CMake package depending on a cx package"
+"$CX" -q add mathx@^1
+expect_contains "$(cat cx.toml)" 'mathx = "^1"'
+"$CX" -q add greet
+cat > src/main.cpp <<'EOF'
+#include <greet.hpp>
+#include <print>
+int main() { std::println("{}", greet()); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.1.0"
+"$CX" -q build --locked >/dev/null 2>&1 || fail "--locked build failed with an up-to-date lockfile"
+
+step "registry: locked versions stay until cx update"
+publish mathx 1.2.0 cx "$(make_mathx 1.2.0 1.2.0)"
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.1.0"
+"$CX" -q update mathx
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
+expect_contains "$(cat cx.lock)" 'version = "1.2.0"'
+
+step "registry: --resolution=lowest"
+"$CX" -q update --resolution=lowest
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.0.0"
+"$CX" -q update
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
+
+step "registry: conflicts are explained and rolled back"
+mkdir -p "$WORK/src/newapi"
+echo 'cmake_minimum_required(VERSION 3.20)
+project(newapi LANGUAGES CXX)
+add_library(newapi INTERFACE)' > "$WORK/src/newapi/CMakeLists.txt"
+publish newapi 1.0.0 cmake "$WORK/src/newapi" "mathx=^2.0.0"
+before="$(cat cx.toml)"
+if out="$("$CX" add newapi 2>&1)"; then fail "conflicting add succeeded"; fi
+expect_contains "$out" "failed to resolve dependencies"
+expect_contains "$out" "every version of newapi depends on mathx ^2.0.0"
+expect_contains "$out" "version solving failed."
+expect_eq "$(cat cx.toml)" "$before"
+
+step "registry: unknown packages"
+if out="$("$CX" add no-such-package 2>&1)"; then fail "adding a missing package succeeded"; fi
+expect_contains "$out" "there are no versions of no-such-package"
+expect_contains "$out" "is not in the registry"
+
+step "registry: checksums are verified"
+publish mathx 1.3.0 cx "$(make_mathx 1.3.0 1.3.0)"
+echo "tampered" > "$INDEX/archives/mathx-1.3.0.tar.gz"
+if out="$("$CX" update mathx 2>&1)"; then fail "tampered archive was accepted"; fi
+expect_contains "$out" "checksum mismatch for \`mathx\` 1.3.0"
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
+
+step "registry: a path dependency in the root overrides the registry"
+local_mathx="$(make_mathx 1.5.0 local)"
+"$CX" -q add mathx --path "$local_mathx"
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+local"
+tree_out="$("$CX" tree)"
+expect_contains "$tree_out" "greet v1.0.0"
+expect_contains "$tree_out" "mathx v1.5.0 ($local_mathx)"
+cd "$WORK"
+
+# --- HTTP registry --------------------------------------------------------------
+# The same index, served by Python's http.server (which answers If-Modified-Since
+# with 304). The tampered mathx 1.3.0 from above is yanked first.
+edit 's/^(version = "1\.3\.0")$/$1\nyanked = true/' "$INDEX/$(index_file mathx)"
+
+# The test server: Python's http.server, plus an optional bearer token
+# (CX_TEST_TOKEN) that every request must carry. Authorization headers are logged.
+# The publish API is tested against cx-registry instead.
+cat > "$WORK/server.py" <<'PY'
+import http.server, os, sys
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def authorized(self):
+        got = self.headers.get("Authorization")
+        if got:
+            sys.stderr.write("AUTH %s %s\n" % (self.path, got))
+        token = os.environ.get("CX_TEST_TOKEN")
+        if token and got != "Bearer " + token:
+            self.send_error(401)
+            return False
+        return True
+
+    def do_GET(self):
+        if self.authorized():
+            super().do_GET()
+
+    def do_HEAD(self):
+        if self.authorized():
+            super().do_HEAD()
+
+directory = sys.argv[1]
+handler = lambda *a, **k: Handler(*a, directory=directory, **k)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print("Serving HTTP on 127.0.0.1 port %d" % server.server_address[1], flush=True)
+server.serve_forever()
+PY
+
+# start_server [DIR]: serves DIR (default: the test index) on a free port, in $PORT.
+start_server() {
+    "$PYTHON" -u -I "$WORK/server.py" "${1:-$INDEX}" > "$WORK/server.log" 2>&1 &
+    SERVER_PID=$!
+    # Up to 30s: a busy CI machine (macOS especially) can take seconds to start Python.
+    for _ in $(seq 300); do
+        PORT="$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$WORK/server.log" | head -1)"
+        [[ -n "$PORT" ]] && return 0
+        kill -0 "$SERVER_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "the HTTP server did not start: $(cat "$WORK/server.log")"
+}
+stop_server() {
+    kill "$SERVER_PID"
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=""
+}
+
+start_server
+export CX_REGISTRY="http://127.0.0.1:$PORT"
+
+step "http registry: resolve, download and build; yanked versions are skipped"
+"$CX" -q new httpapp --vcs none
+cd httpapp
+"$CX" -q add greet
+"$CX" -q add mathx@^1
+printf '#include <greet.hpp>\n#include <print>\nint main() { std::println("{}", greet()); }\n' > src/main.cpp
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
+expect_contains "$(cat cx.lock)" "source = \"registry+http://127.0.0.1:$PORT\""
+grep -q 'GET /gr/ee/greet' "$WORK/server.log" || fail "the index file was not fetched over HTTP"
+
+step "vendor: builds need neither the registry, git, nor the cache"
+cd "$WORK"
+"$CX" -q new vendapp --vcs none
+cd vendapp
+"$CX" -q add greet
+"$CX" -q add greeter --git "${FILE_URL}$WORK/gitdep" --tag v1
+cat > src/main.cpp <<'EOF'
+#include <greet.hpp>
+#include <greeter.hpp>
+#include <print>
+int main() { std::println("{} {}", greet(), greeting()); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0 v1"
+out="$("$CX" -q vendor)"
+expect_contains "$out" "[source]"
+expect_contains "$out" 'vendor = "vendor"'
+[[ -f vendor/greet-1.0.0/.cx-checksum.toml && -f vendor/mathx-1.2.0/include/mathx/mathx.hpp ]] ||
+    fail "the registry packages were not vendored"
+ls vendor | grep -q '^greeter-' || fail "the git dependency was not vendored"
+mkdir -p .cx
+printf '[source]\nvendor = "vendor"\n' > .cx/config.toml
+cp cx.lock "$WORK/vendapp-lock"
+(
+    export CX_HOME="$WORK/empty-cx-home" CX_REGISTRY="http://127.0.0.1:9"
+    mv "$WORK/gitdep" "$WORK/gitdep-away"
+    "$CX" -q clean
+    out="$("$CX" -q run 2>&1)"
+    mv "$WORK/gitdep-away" "$WORK/gitdep"
+    expect_contains "$out" "greet+1.2.0 v1"
+    [[ ! -e "$WORK/empty-cx-home/registry" && ! -e "$WORK/empty-cx-home/git" ]] || fail "a vendored build used the cache"
+    cmp -s cx.lock "$WORK/vendapp-lock" || fail "building from vendored sources changed cx.lock"
+    # Edits to vendored sources are detected.
+    echo '// patched' >> vendor/mathx-1.2.0/include/mathx/mathx.hpp
+    if out="$("$CX" build 2>&1)"; then fail "a modified vendored file was accepted"; fi
+    expect_contains "$out" "vendor/mathx-1.2.0/include/mathx/mathx.hpp"
+    expect_contains "$out" "was modified"
+)
+cd "$WORK/httpapp"
+
+step "http registry: a locked build needs no network"
+stop_server
+"$CX" -q clean
+expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
+"$CX" -q build --locked >/dev/null 2>&1 || fail "locked build without the server failed"
+
+step "http registry: --offline uses caches and explains what is missing"
+expect_eq "$("$CX" -q --offline run 2>/dev/null)" "greet+1.2.0"
+if out="$("$CX" --offline add newapi 2>&1)"; then fail "offline add of an uncached package succeeded"; fi
+expect_contains "$out" "offline"
+# Without the server, update falls back to the cached index and says so.
+out="$("$CX" update 2>&1)" || fail "update with an unreachable server failed: $out"
+expect_contains "$out" "using the cached copy"
+cd "$WORK"
+
+# --- examples/ -------------------------------------------------------------------
+
+step "examples: every project in examples/ builds and does what its cx.toml says"
+(
+    cp -R "$EXAMPLES" "$WORK/examples"
+    cd "$WORK/examples"
+    rm -rf ./*/target ./*/cx.lock
+    run_in() { (cd "$1" && shift && "$@" 2>/dev/null); }
+    expect_eq "$(run_in 01-hello "$CX" -q run -- Ada)" "Hello, Ada!"
+    run_in 02-library "$CX" -q test >/dev/null || fail "02-library: cx test failed"
+    expect_eq "$(printf 'one two\nthree\n' | run_in 02-library "$CX" -q run --example wc)" "2 3 14"
+    expect_contains "$(run_in 02-library "$CX" -q bench)" "count:"
+    expect_eq "$(run_in 03-c-project "$CX" -q run -- 3 4 + 2 '*')" "14"
+    run_in 03-c-project "$CX" -q test >/dev/null || fail "03-c-project: cx test failed"
+    expect_eq "$(run_in 04-workspace "$CX" -q run -p shapes -- 3 4)" "area 12, perimeter 14"
+    run_in 04-workspace "$CX" -q test >/dev/null || fail "04-workspace: cx test failed"
+    expect_eq "$(run_in 05-features "$CX" -q run)" "Hello, world!"
+    expect_eq "$(run_in 05-features "$CX" -q run --no-default-features)" "Hello, world"
+    expect_eq "$(run_in 05-features "$CX" -q run --features shout)" "HELLO, WORLD!"
+    expect_eq "$(run_in 06-cmake-interop "$CX" -q run)" "hello from greet, on 4 threads"
+    expect_eq "$(run_in 06-cmake-interop "$CX" -q run --features loud)" "HELLO FROM GREET, on 4 threads"
+    expect_contains "$(run_in 07-codegen "$CX" -q run)" "generated header"
+    expect_eq "$(run_in 08-profiles "$CX" -q run)" "profiles: assertions on"
+    expect_eq "$(run_in 08-profiles "$CX" -q run --release)" "profiles: assertions off"
+    expect_eq "$(run_in 08-profiles "$CX" -q run --profile fast)" "profiles: assertions off, fast path"
+    # MSVC has no UBSan, and some compilers lack the runtimes (CI's clang-20 has no ASan), as in
+    # the profiles step above.
+    if [[ -n "$WINDOWS" ]]; then
+        :
+    elif echo 'int main() { return 0; }' |
+        "${CXX:-c++}" -fsanitize=address,undefined -x c++ - -o "$WORK/asan-ubsan-probe" 2>/dev/null; then
+        expect_eq "$(run_in 08-profiles "$CX" -q run --profile asan)" "profiles: assertions on"
+    else
+        echo "(skipped 08-profiles --profile asan: the compiler has no ASan/UBSan runtime)"
+    fi
+    expect_eq "$(run_in 09-shared-library "$CX" -q run)" "|(3, 4)| = 5"
+    run_in 09-shared-library "$CX" -q test >/dev/null || fail "09-shared-library: cx test failed"
+    expect_contains "$(run_in 10-platform-deps "$CX" -q run)" "Running on "
+    expect_contains "$(run_in 10-platform-deps "$CX" tree --target x86_64-pc-windows-msvc)" "windows_info"
+    # Modules need Ninja and a compiler CMake can scan (not AppleClang, Clang with clang-scan-deps);
+    # without them the error says so, as in the modules step above.
+    if out="$(cd 11-modules && "$CX" -q run 2>&1)"; then
+        expect_contains "$out" "area 42, perimeter 26"
+    else
+        case "$out" in
+            *"C++20 modules, which need the Ninja generator"*) ;;
+            *"Clang builds with \`clang-scan-deps\`, but there is none"*) ;;
+            *"C++20 modules, which CMake can't build with"*) ;;
+            *) fail "11-modules failed without saying why: $out" ;;
+        esac
+    fi
+    # 12 (git), 13 (vcpkg) and 15 (git, vcpkg) download their dependencies, so they aren't run here.
+    if command -v autoreconf >/dev/null && command -v automake >/dev/null && command -v make >/dev/null; then
+        expect_eq "$(run_in 14-configure-dependencies "$CX" -q run -- the)" '"the" occurs 4 times'
+        expect_contains "$(run_in 14-configure-dependencies "$CX" tree)" "wordcount v0.0.0"
+        [[ ! -e 14-configure-dependencies/third_party/wordcount/configure ]] ||
+            fail "the configure build wrote into the dependency's sources"
+    else
+        echo "(skipped 14-configure-dependencies: Autotools is not installed)"
+    fi
+    # 16: the cx.toml is what `cx init --from CMakeLists.txt` drafts, and it builds.
+    expect_eq "$(run_in 16-migrate-cmake "$CX" -q run -- 100C -40F)" \
+        $'   100.0C   212.0F   373.1K\n   -40.0C   -40.0F   233.1K'
+    run_in 16-migrate-cmake "$CX" -q test >/dev/null || fail "16-migrate-cmake: cx test failed"
+    mkdir "$WORK/migrate-draft"
+    cp -R 16-migrate-cmake/CMakeLists.txt 16-migrate-cmake/src 16-migrate-cmake/include 16-migrate-cmake/tests \
+        16-migrate-cmake/third_party "$WORK/migrate-draft/"
+    draft="$(cd "$WORK/migrate-draft" &&
+        "$CX" init --from CMakeLists.txt --dry-run --vcs none --author-from none 2>/dev/null)" ||
+        fail "16-migrate-cmake: cx init --from failed"
+    expect_eq "$(sed -n '/^\[package\]/,$p' <<<"$draft")" "$(sed -n '/^\[package\]/,$p' 16-migrate-cmake/cx.toml)"
+    rm -rf "$WORK/migrate-draft"
+)
+cd "$WORK"
+
+# --- cx self update --------------------------------------------------------------
+
+# Releases in GitHub's layout (<base>/download/v<version>/, <base>/latest/download/) in
+# a local directory. The new "cx" is a script that prints its version, so a copy of cx
+# can be replaced and checked. Not on Windows, where the programs must be .exe files.
+if [[ -z "$WINDOWS" ]]; then
+step "self update: latest, a given version, checksums, signatures and broken builds"
+(
+    SELF="$WORK/self"
+    mkdir -p "$SELF/bin" "$SELF/releases/latest/download"
+    export CX_SELF_UPDATE_URL="$SELF/releases"
+    current="$("$CX" --version | cut -d' ' -f2)"
+    platform="$("$CX" self version | sed -E 's/^cx [^ ]+ \(([^,]+).*/\1/')"
+    fresh_cx() { rm -rf "$SELF/bin"; mkdir -p "$SELF/bin"; cp "$CX" "$SELF/bin/cx"; }
+    # make_release VERSION [REPORTED]: a release whose cx says `cx REPORTED` (default VERSION).
+    make_release() {
+        local dir="$SELF/releases/download/v$1" name="cx-$1-$platform"
+        mkdir -p "$dir/$name"
+        printf '#!/bin/sh\necho "cx %s"\n' "${2:-$1}" > "$dir/$name/cx"
+        printf '#!/bin/sh\necho "cx-registry %s"\n' "$1" > "$dir/$name/cx-registry"
+        chmod +x "$dir/$name/cx" "$dir/$name/cx-registry"
+        tar -czf "$dir/$name.tar.gz" -C "$dir" "$name"
+        rm -rf "${dir:?}/$name"
+        printf 'version = "%s"\n\n[[asset]]\nplatform = "%s"\nfile = "%s.tar.gz"\nsha256 = "%s"\n' \
+            "$1" "$platform" "$name" "$(sha256 "$dir/$name.tar.gz")" > "$dir/cx-release.toml"
+    }
+    make_release 99.0.0
+    cp "$SELF/releases/download/v99.0.0/cx-release.toml" "$SELF/releases/latest/download/"
+
+    fresh_cx
+    expect_contains "$("$SELF/bin/cx" self update --dry-run 2>&1)" "cx v99.0.0 (this is v$current)"
+    expect_eq "$("$SELF/bin/cx" --version)" "cx $current"
+
+    # cx and the cx-registry next to it are both replaced, and nothing is left behind.
+    cp "$CX_REGISTRY_BIN" "$SELF/bin/cx-registry"
+    expect_contains "$(no_tar "$SELF/bin/cx" self update 2>&1)" "Updated cx v$current -> v99.0.0"
+    expect_eq "$("$SELF/bin/cx" --version)" "cx 99.0.0"
+    expect_eq "$("$SELF/bin/cx-registry")" "cx-registry 99.0.0"
+    expect_eq "$(ls -A "$SELF/bin" | tr '\n' ' ')" "cx cx-registry "
+
+    # Already the latest version.
+    printf 'version = "%s"\n' "$current" > "$SELF/releases/latest/download/cx-release.toml"
+    fresh_cx
+    expect_contains "$("$SELF/bin/cx" self update 2>&1)" "cx v$current is the latest version"
+
+    # A given version, also an older one (here: newer, as the script can't tell).
+    make_release 98.0.0
+    expect_contains "$("$SELF/bin/cx" self update v98.0.0 2>&1)" "Updated cx v$current -> v98.0.0"
+    expect_eq "$("$SELF/bin/cx" --version)" "cx 98.0.0"
+
+    fresh_cx
+    if out="$("$SELF/bin/cx" self update 97.0.0 2>&1)"; then fail "a missing version was installed"; fi
+    expect_contains "$out" "there is no cx v97.0.0"
+
+    # A wrong checksum, or a build that isn't the version it claims, changes nothing.
+    edit 's/^sha256 = "[0-9a-f]{64}"/"sha256 = \"" . ("0" x 64) . "\""/e' "$SELF/releases/download/v98.0.0/cx-release.toml"
+    if out="$("$SELF/bin/cx" self update 98.0.0 2>&1)"; then fail "a wrong checksum was accepted"; fi
+    expect_contains "$out" "checksum"
+    make_release 96.0.0 1.0.0
+    if out="$("$SELF/bin/cx" self update 96.0.0 2>&1)"; then fail "a broken build was installed"; fi
+    expect_contains "$out" "isn't v96.0.0"
+    expect_eq "$("$SELF/bin/cx" --version)" "cx $current"
+    expect_eq "$(ls -A "$SELF/bin")" "cx"
+
+    # With release keys, cx-release.toml must be signed by one of them.
+    "$CX" -q index keygen --out "$SELF/release.key" > "$SELF/release.pub"
+    export CX_SELF_UPDATE_KEYS="$(cat "$SELF/release.pub")"
+    if out="$("$SELF/bin/cx" self update 99.0.0 2>&1)"; then fail "an unsigned release was installed"; fi
+    expect_contains "$out" "not signed"
+    "$CX" -q index sign --key "$SELF/release.key" "$SELF/releases/download/v99.0.0/cx-release.toml"
+    expect_contains "$("$SELF/bin/cx" self update 99.0.0 2>&1)" "-> v99.0.0"
+
+    # --offline never touches the network.
+    fresh_cx
+    if out="$(CX_SELF_UPDATE_URL=http://127.0.0.1:9/releases "$SELF/bin/cx" --offline self update 2>&1)"; then
+        fail "self update ran offline"
+    fi
+    expect_contains "$out" "offline"
+)
+cd "$WORK"
+fi
+
+# --- configuration files and credentials ------------------------------------------
+
+step "config: a project .cx/config.toml names the registry"
+(
+    unset CX_REGISTRY
+    "$CX" -q new cfgapp --vcs none
+    cd cfgapp
+    mkdir -p .cx
+    printf '[registries]\ndefault = "file://%s"\n' "$INDEX" > .cx/config.toml
+    "$CX" -q add mathx@^1
+    expect_contains "$(cat cx.lock)" "source = \"registry+${FILE_URL}$INDEX\""
+    list="$("$CX" config list)"
+    expect_contains "$list" "registries.default = \"${FILE_URL}$INDEX\""
+    expect_contains "$list" "project config"
+    expect_eq "$("$CX" config get registries.default)" "${FILE_URL}$INDEX"
+    # Environment variables win over the files.
+    expect_eq "$(CX_REGISTRY=${FILE_URL}elsewhere "$CX" config get registries.default)" "${FILE_URL}elsewhere"
+    "$CX" -q config set build.jobs 3
+    expect_contains "$(cat "$XDG_CONFIG_HOME/cx/config.toml")" "jobs = 3"
+    expect_contains "$("$CX" config list)" "build.jobs = 3"
+    "$CX" -q config unset build.jobs
+    if out="$("$CX" config set build.jobs lots 2>&1)"; then fail "an invalid value was accepted"; fi
+    expect_contains "$out" "must be a number"
+    if out="$("$CX" config get no.such.key 2>&1)"; then fail "an unknown key was accepted"; fi
+    expect_contains "$out" "unknown configuration key"
+)
+
+step "config: tokens are sent to the registry, and never printed"
+CX_TEST_TOKEN=s3cret-token start_server
+(
+    unset CX_REGISTRY
+    "$CX" -q new tokapp --vcs none
+    cd tokapp
+    mkdir -p .cx
+    printf '[registries]\ndefault = "http://127.0.0.1:%s"\n' "$PORT" > .cx/config.toml
+    if out="$("$CX" add mathx 2>&1)"; then fail "the registry accepted a request without a token"; fi
+    expect_contains "$out" "HTTP 401"
+    expect_contains "$out" "cx login"
+    echo "s3cret-token" | "$CX" -q login
+    if [[ -z "$WINDOWS" ]]; then
+        [[ "$(file_mode "$XDG_CONFIG_HOME/cx/credentials.toml")" == 600 ]] || fail "credentials.toml is not mode 600"
+    fi
+    out="$("$CX" -v add mathx@^1 2>&1)" || fail "add with a token failed: $out"
+    [[ "$out" != *s3cret* ]] || fail "the token appeared in verbose output"
+    expect_contains "$out" "with an authorization token"
+    grep -q "AUTH /config.toml Bearer s3cret-token" "$WORK/server.log" || fail "the token was not sent"
+    expect_contains "$("$CX" config list)" "token.default = <hidden>"
+    [[ "$("$CX" config list)" != *s3cret* ]] || fail "the token appeared in cx config list"
+    # Credentials other users can read are refused (Windows has no such mode bits).
+    if [[ -z "$WINDOWS" ]]; then
+        chmod 644 "$XDG_CONFIG_HOME/cx/credentials.toml"
+        out="$("$CX" tree 2>&1)" || true
+        expect_contains "$out" "can be read by other users"
+        chmod 600 "$XDG_CONFIG_HOME/cx/credentials.toml"
+    fi
+    "$CX" -q logout
+    if grep -q s3cret "$XDG_CONFIG_HOME/cx/credentials.toml"; then fail "logout kept the token"; fi
+)
+stop_server
+
+# --- features -------------------------------------------------------------------
+# fancy: default = ["std"]; `color` enables the optional dependency mathx.
+fancy="$WORK/src/fancy"
+mkdir -p "$fancy/include/fancy"
+printf '%s\n' \
+    '[package]' 'name = "fancy"' 'version = "1.0.0"' '' \
+    '[dependencies]' 'mathx = { version = "^1", optional = true }' '' \
+    '[features]' 'default = ["std"]' 'std = []' 'color = ["dep:mathx"]' > "$fancy/cx.toml"
+printf '%s\n' \
+    '#pragma once' \
+    '#include <string>' \
+    '#ifdef CX_FEATURE_FANCY_COLOR' \
+    '#include <mathx/mathx.hpp>' \
+    '#endif' \
+    'namespace fancy {' \
+    'inline std::string info() {' \
+    '    std::string s = "fancy";' \
+    '#ifdef CX_FEATURE_FANCY_STD' \
+    '    s += "+std";' \
+    '#endif' \
+    '#ifdef CX_FEATURE_FANCY_COLOR' \
+    '    s += std::string{"+color("} + mathx::version() + ")";' \
+    '#endif' \
+    '    return s;' \
+    '}' \
+    '} // namespace fancy' > "$fancy/include/fancy/fancy.hpp"
+publish fancy 1.0.0 cx "$fancy"
+# The publish helper only writes plain requirements; add the optional dependency and features.
+printf '%s\n' \
+    '[version.dependencies]' 'mathx = { version = "^1", optional = true }' \
+    '[version.features]' 'default = ["std"]' 'std = []' 'color = ["dep:mathx"]' >> "$INDEX/$(index_file fancy)"
+start_server
+export CX_REGISTRY="http://127.0.0.1:$PORT"
+
+step "features: defaults, dependency features and --no-default-features"
+"$CX" -q new featapp --vcs none
+cd featapp
+printf '#include <fancy/fancy.hpp>\n#include <print>\nint main() { std::println("{}", fancy::info()); }\n' > src/main.cpp
+"$CX" -q add fancy
+expect_eq "$("$CX" -q run 2>/dev/null)" "fancy+std"
+"$CX" -q add fancy --features color
+expect_contains "$(cat cx.toml)" 'features = ["color"]'
+expect_eq "$("$CX" -q run 2>/dev/null)" "fancy+std+color(1.2.0)"
+expect_contains "$("$CX" tree)" "fancy v1.0.0 [color, default, std]"
+"$CX" -q add fancy --no-default-features
+expect_eq "$("$CX" -q run 2>/dev/null)" "fancy"
+
+step "features: root features select what is built, not what is locked"
+printf '\n[features]\npretty = ["fancy/color"]\n' >> cx.toml
+"$CX" -q build >/dev/null 2>&1
+cp cx.lock "$WORK/lock-before"
+expect_eq "$("$CX" -q run 2>/dev/null)" "fancy"
+expect_eq "$("$CX" -q run --features pretty 2>/dev/null)" "fancy+color(1.2.0)"
+cmp -s cx.lock "$WORK/lock-before" || fail "cx.lock changed with --features"
+"$CX" -q build --locked --all-features >/dev/null 2>&1 || fail "--all-features changed the lockfile"
+
+step "features: dep?/feature only applies when the dependency is enabled anyway"
+cd "$WORK"
+mkdir -p "$WORK/colorlib/include/colorlib"
+printf '[package]\nname = "colorlib"\nversion = "1.0.0"\n\n[features]\nserde = []\n' > "$WORK/colorlib/cx.toml"
+cat > "$WORK/colorlib/include/colorlib/colorlib.hpp" <<'EOF'
+#pragma once
+namespace colorlib {
+inline const char* info() {
+#ifdef CX_FEATURE_COLORLIB_SERDE
+    return "color+serde";
+#else
+    return "color";
+#endif
+}
+} // namespace colorlib
+EOF
+"$CX" -q new weakapp --vcs none
+cd weakapp
+cat >> cx.toml <<'EOF'
+colorlib = { path = "../colorlib", optional = true }
+
+[features]
+serde = ["colorlib?/serde"]
+color = ["dep:colorlib"]
+EOF
+cat > src/main.cpp <<'EOF'
+#include <print>
+#ifdef CX_FEATURE_WEAKAPP_COLOR
+#include <colorlib/colorlib.hpp>
+#endif
+int main() {
+#ifdef CX_FEATURE_WEAKAPP_COLOR
+    std::println("{}", colorlib::info());
+#else
+    std::println("none");
+#endif
+}
+EOF
+expect_eq "$("$CX" -q run --features serde 2>/dev/null)" "none"
+expect_eq "$("$CX" -q run --features color 2>/dev/null)" "color"
+expect_eq "$("$CX" -q run --features serde,color 2>/dev/null)" "color+serde"
+cd "$WORK"
+
+step "features: a feature sets a CMake option of a plain CMake dependency"
+mkdir -p "$WORK/flavor/include"
+cat > "$WORK/flavor/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(flavor LANGUAGES CXX)
+set(FLAVOR "plain" CACHE STRING "")
+add_library(flavor INTERFACE)
+target_compile_definitions(flavor INTERFACE "FLAVOR_NAME=\"${FLAVOR}\"")
+EOF
+"$CX" -q new flavorapp --vcs none
+cd flavorapp
+cat >> cx.toml <<'EOF'
+flavor = { path = "../flavor", options = ["FLAVOR=mild"] }
+
+[features]
+spicy = ["flavor/FLAVOR=spicy"]
+other = ["flavor/FLAVOR=sweet"]
+EOF
+printf '#include <print>\nint main() { std::println("{}", FLAVOR_NAME); }\n' > src/main.cpp
+expect_eq "$("$CX" -q run 2>/dev/null)" "mild"
+expect_eq "$("$CX" -q run --features spicy 2>/dev/null)" "spicy"
+if out="$("$CX" build --features spicy,other 2>&1)"; then fail "conflicting CMake option features were accepted"; fi
+expect_contains "$out" "set the CMake option \`FLAVOR\` of \`flavor\` to different values"
+cd "$WORK/featapp"
+
+step "features: unknown features are reported"
+if out="$("$CX" build --features bogus 2>&1)"; then fail "an unknown root feature was accepted"; fi
+expect_contains "$out" 'has no feature `bogus` (available: pretty)'
+if out="$("$CX" add fancy --features nope 2>&1)"; then fail "an unknown dependency feature was accepted"; fi
+expect_contains "$out" "no versions of fancy[nope]"
+stop_server
+cd "$WORK"
+
+# --- publishing ------------------------------------------------------------------
+
+PUBINDEX="$WORK/pubindex"
+mkdir -p "$PUBINDEX"
+echo 'dl = "archives/{name}-{version}.tar.gz"' > "$PUBINDEX/config.toml"
+
+# make_pubmath VERSION: a library whose header reports its version.
+make_pubmath() {
+    rm -rf "$WORK/pubmath"
+    "$CX" -q new --lib pubmath --vcs none
+    edit "s/^version = \"0.1.0\"/version = \"$1\"\ndescription = \"Math for tests\"\nlicense = \"MIT\"/" pubmath/cx.toml
+    printf '#pragma once\nnamespace pubmath { inline const char* version() { return "%s"; } }\n' "$1" \
+        > pubmath/include/pubmath/pubmath.hpp
+    rm -f pubmath/src/*.cpp pubmath/tests/*.cpp
+}
+
+step "publish: cx package is reproducible and verified"
+make_pubmath 1.0.0
+cd pubmath
+no_tar "$CX" -q package
+sum1="$(sha256 target/package/pubmath-1.0.0.tar.gz)"
+touch include/pubmath/pubmath.hpp
+"$CX" -q package --no-verify
+sum2="$(sha256 target/package/pubmath-1.0.0.tar.gz)"
+expect_eq "$sum2" "$sum1"
+expect_contains "$(tar -tzf target/package/pubmath-1.0.0.tar.gz)" "pubmath-1.0.0/cx.toml"
+expect_contains "$("$CX" package --list)" "include/pubmath/pubmath.hpp"
+
+step "publish: into a static index, then install from it"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    "$CX" -q publish
+    [[ -f "$PUBINDEX/archives/pubmath-1.0.0.tar.gz" ]] || fail "the archive was not copied"
+    expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" 'version = "1.0.0"'
+    if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
+    expect_contains "$out" "already in the registry"
+    cd "$WORK"
+    "$CX" -q new pubuser --vcs none
+    cd pubuser
+    printf '#include <pubmath/pubmath.hpp>\n#include <print>\nint main() { std::println("{}", pubmath::version()); }\n' \
+        > src/main.cpp
+    "$CX" -q add pubmath
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.0.0"
+)
+cd "$WORK"
+
+step "publish: yank and unyank"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    make_pubmath 1.1.0
+    cd pubmath
+    "$CX" -q publish --index "$PUBINDEX"
+    "$CX" -q yank pubmath@1.1.0 --index "$PUBINDEX"
+    expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" $'version = "1.1.0"\nyanked = true'
+    cd "$WORK/pubuser"
+    "$CX" -q update
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.0.0"
+    "$CX" -q yank pubmath@1.1.0 --undo
+    "$CX" -q update
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.1.0"
+)
+cd "$WORK"
+
+# --- build caches -------------------------------------------------------------------
+
+step "caches: a compiler launcher from build.compiler-cache"
+cd "$WORK"
+"$CX" -q new launched --vcs none
+cd launched
+printf '#!/bin/sh\necho x >> "%s"\nexec "$@"\n' "$WORK/launcher.count" > "$WORK/launcher.sh"
+chmod +x "$WORK/launcher.sh"
+if [[ -z "$WINDOWS" ]]; then
+    CX_COMPILER_CACHE="$WORK/launcher.sh" "$CX" -q build 2>/dev/null
+    [[ -s "$WORK/launcher.count" ]] || fail "the compiler launcher was not used"
+    if out="$(CX_COMPILER_CACHE=no-such-cache "$CX" build 2>&1)"; then fail "a missing compiler cache was accepted"; fi
+    expect_contains "$out" "build.compiler-cache"
+fi
+cd "$WORK"
+
+step "caches: a dependency built once is reused from the artifact cache"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX" CX_ARTIFACT_CACHE=1 CX_HOME="$WORK/artifact-home"
+    unset CC CXX
+    "$CX" -q new --lib pubcalc --vcs none
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "x"\nlicense = "MIT"/' pubcalc/cx.toml
+    (cd pubcalc && "$CX" -q publish --no-verify)
+    for app in cache-one cache-two; do
+        "$CX" -q new "$app" --vcs none
+        (
+            cd "$app"
+            "$CX" -q add pubcalc
+            # <cstdio>: with CC and CXX unset this is the system's compiler, which may
+            # predate <print> (Ubuntu 24.04's g++ is GCC 13).
+            printf '#include <pubcalc/pubcalc.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", pubcalc::add(2, 3)); }\n' \
+                > src/main.cpp
+        )
+    done
+    cd cache-one
+    out="$("$CX" -v run 2>&1)" || fail "cache-one failed: $out"
+    expect_contains "$out" "pubcalc.cpp"
+    [[ -n "$(ls "$CX_HOME/artifacts")" ]] || fail "no artifact was stored"
+    cd ../cache-two
+    out="$("$CX" -v run 2>&1)" || fail "cache-two failed: $out"
+    expect_contains "$out" "cx: pubcalc comes from the artifact cache"
+    [[ "$out" != *pubcalc.cpp* ]] || fail "a cached dependency was compiled again"
+    expect_contains "$out" $'\n5'
+    # Another profile is another artifact.
+    out="$("$CX" -v build --release 2>&1)"
+    [[ "$out" != *"from the artifact cache"* ]] || fail "the release build used the debug artifact"
+    # Without the setting, everything is built from source.
+    "$CX" -q clean
+    out="$(CX_ARTIFACT_CACHE=0 "$CX" -v build 2>&1)"
+    expect_contains "$out" "pubcalc.cpp"
+)
+cd "$WORK"
+
+# --- supply-chain security -------------------------------------------------------
+
+step "security: a signed index installs, and tampering is detected"
+cp -r "$PUBINDEX" "$WORK/signedindex"
+"$CX" -q index keygen --out "$WORK/index.key" > "$WORK/index.pub"
+pubkey="$(cat "$WORK/index.pub")"
+expect_contains "$pubkey" "ed25519:"
+"$CX" -q index sign --key "$WORK/index.key" "$WORK/signedindex"
+[[ -f "$WORK/signedindex/pu/bm/pubmath.sig" && -f "$WORK/signedindex/config.toml.sig" ]] || fail "index files were not signed"
+(
+    unset CX_REGISTRY
+    "$CX" -q new signedapp --vcs none
+    cd signedapp
+    mkdir -p .cx
+    printf '[registries.default]\nindex = "%s%s"\nkeys = ["%s"]\n' "$FILE_URL" "$WORK/signedindex" "$pubkey" > .cx/config.toml
+    printf '#include <pubmath/pubmath.hpp>\n#include <print>\nint main() { std::println("{}", pubmath::version()); }\n' \
+        > src/main.cpp
+    "$CX" -q add pubmath@^1
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.1.0"
+    # Changing an index file without signing it again is refused.
+    printf '\n# tampered\n' >> "$WORK/signedindex/pu/bm/pubmath"
+    if out="$("$CX" update 2>&1)"; then fail "a tampered index file was accepted"; fi
+    expect_contains "$out" "doesn't match any trusted key"
+    # A missing signature too.
+    mv "$WORK/signedindex/pu/bm/pubmath.sig" "$WORK/pubmath.sig"
+    if out="$("$CX" update 2>&1)"; then fail "an unsigned index file was accepted"; fi
+    expect_contains "$out" "has no signature"
+    "$CX" -q index sign --key "$WORK/index.key" "$WORK/signedindex"
+    "$CX" -q update
+    # Publishing into the signed index signs what it changes.
+    cd "$WORK"
+    make_pubmath 1.4.0
+    cd pubmath
+    CX_REGISTRY="${FILE_URL}$WORK/signedindex" "$CX" -q publish --index "$WORK/signedindex" --sign-key "$WORK/index.key"
+    cd "$WORK/signedapp"
+    "$CX" -q update
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.4.0"
+    # An untrusted key is refused.
+    other="$("$CX" -q index keygen --out "$WORK/other.key")"
+    printf '[registries.default]\nindex = "%s%s"\nkeys = ["%s"]\n' "$FILE_URL" "$WORK/signedindex" "$other" > .cx/config.toml
+    if out="$("$CX" update 2>&1)"; then fail "an index signed with an untrusted key was accepted"; fi
+    expect_contains "$out" "doesn't match any trusted key"
+)
+cd "$WORK"
+
+step "security: --locked refuses a package that moved to another registry"
+(
+    cd "$WORK/pubuser"
+    export CX_REGISTRY="${FILE_URL}$WORK/signedindex"
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted a registry switch"; fi
+    expect_contains "$out" "is locked from \`registry+${FILE_URL}$PUBINDEX\`"
+    expect_contains "$out" "won't switch a package's source"
+)
+
+step "security: cx audit reports advisories for locked versions"
+mkdir -p "$WORK/advisories/pubmath"
+cat > "$WORK/advisories/pubmath/CX-TEST-0001.toml" <<'EOF'
+[advisory]
+id = "CX-TEST-0001"
+package = "pubmath"
+title = "pubmath::version() lies"
+url = "https://example.invalid/CX-TEST-0001"
+
+[versions]
+affected = [">=1.0.0, <1.2.0"]
+patched = [">=1.2.0"]
+EOF
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    cd "$WORK/pubuser"
+    if out="$("$CX" audit --db "$WORK/advisories" 2>&1)"; then fail "cx audit passed with a known vulnerability"; fi
+    expect_contains "$out" "vulnerability: pubmath v1.1.0: CX-TEST-0001"
+    expect_contains "$out" "patched: >=1.2.0"
+    # Informational advisories are warnings unless denied.
+    rm "$WORK/advisories/pubmath/CX-TEST-0001.toml"
+    printf '[advisory]\nid = "CX-TEST-0002"\npackage = "pubmath"\ntitle = "unmaintained"\ninformational = "unmaintained"\n[versions]\naffected = ["*"]\n' \
+        > "$WORK/advisories/pubmath/CX-TEST-0002.toml"
+    CX_AUDIT_DB="$WORK/advisories" "$CX" -q audit >/dev/null || fail "a warning failed cx audit"
+    if CX_AUDIT_DB="$WORK/advisories" "$CX" -q audit --deny warnings >/dev/null 2>&1; then
+        fail "--deny warnings passed"
+    fi
+)
+
+step "security: cx verify downloads locked packages again"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    cd "$WORK/pubuser"
+    out="$("$CX" verify 2>&1)" || fail "cx verify failed: $out"
+    expect_contains "$out" "Verified pubmath v1.1.0"
+    cp "$PUBINDEX/archives/pubmath-1.1.0.tar.gz" "$WORK/pubmath-archive"
+    echo junk >> "$PUBINDEX/archives/pubmath-1.1.0.tar.gz"
+    if out="$("$CX" verify 2>&1)"; then fail "cx verify accepted a changed archive"; fi
+    cp "$WORK/pubmath-archive" "$PUBINDEX/archives/pubmath-1.1.0.tar.gz"
+    expect_contains "$out" "pubmath 1.1.0: the archive is sha256:"
+)
+cd "$WORK"
+
+step "publish: path dependencies and missing metadata are refused"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    "$CX" -q new --lib haspath --vcs none
+    cd haspath
+    if out="$("$CX" publish 2>&1)"; then fail "publishing without a license succeeded"; fi
+    expect_contains "$out" "needs a description and a license"
+    edit 's/^version = "0.1.0"/version = "0.1.0"\ndescription = "x"\nlicense = "MIT"/' cx.toml
+    "$CX" -q add mathlib --path ../mathlib
+    if out="$("$CX" publish 2>&1)"; then fail "publishing with a path dependency succeeded"; fi
+    expect_contains "$out" 'dependency `mathlib` is a path dependency'
+    [[ ! -e "$PUBINDEX/ha/sp/haspath" ]] || fail "a refused package reached the index"
+)
+cd "$WORK"
+
+step "cx-registry: publish through its API, with tokens, a credential provider and a signed index"
+# start_registry ROOT [ARGS...]: runs `cx-registry serve` on a free port, in $REGISTRY_PORT.
+start_registry() {
+    local root="$1"
+    shift
+    PATH="$WORK/no-tar:$PATH" "$CX_REGISTRY_BIN" serve "$root" --listen 127.0.0.1:0 "$@" > "$WORK/registry.log" 2>&1 &
+    REGISTRY_PID=$!
+    # Up to 30s, as in start_server.
+    for _ in $(seq 300); do
+        REGISTRY_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/registry.log" | head -1)"
+        [[ -n "$REGISTRY_PORT" ]] && return 0
+        kill -0 "$REGISTRY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
+}
+stop_registry() {
+    kill "$REGISTRY_PID"
+    wait "$REGISTRY_PID" 2>/dev/null || true
+    REGISTRY_PID=""
+}
+APIINDEX="$WORK/apiindex"
+"$CX" -q index keygen --out "$WORK/api.key" > "$WORK/api.pub"
+"$CX_REGISTRY_BIN" init "$APIINDEX" --signing-key "$WORK/api.key" 2>/dev/null
+expect_contains "$(cat "$APIINDEX/config.toml")" 'api = "api"'
+[[ -f "$APIINDEX/config.toml.sig" ]] || fail "init did not sign config.toml"
+PUBLISH_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ci --scope publish 2>/dev/null)"
+YANK_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ops --scope yank 2>/dev/null)"
+[[ "$(cat "$APIINDEX/.cx-registry/tokens.toml")" != *"$PUBLISH_TOKEN"* ]] || fail "a token was stored in plain text"
+expect_contains "$("$CX_REGISTRY_BIN" token list "$APIINDEX")" "ops  scopes=yank"
+start_registry "$APIINDEX" --signing-key "$WORK/api.key"
+(
+    export CX_REGISTRY_CORP="http://127.0.0.1:$REGISTRY_PORT"
+    export XDG_CONFIG_HOME="$WORK/api-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx"
+    printf '%s\n' "$PUBLISH_TOKEN" > "$WORK/publish-token"
+    # The token comes from a command (as from a secret manager), and the index must be signed.
+    printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = ["cx:token-from-stdout", "cat", "%s"]\n' \
+        "$(cat "$WORK/api.pub")" "$WORK/publish-token" > "$XDG_CONFIG_HOME/cx/config.toml"
+    make_pubmath 2.0.0
+    cd pubmath
+    if out="$(CX_TOKEN_CORP=wrong "$CX" publish --registry corp --no-verify 2>&1)"; then
+        fail "publishing with a wrong token succeeded"
+    fi
+    expect_contains "$out" "HTTP 401"
+    out="$("$CX" -v publish --registry corp --no-verify 2>&1)" || fail "API publish failed: $out"
+    [[ "$out" != *"$PUBLISH_TOKEN"* ]] || fail "the token appeared in verbose output"
+    grep -q "published pubmath 2.0.0" "$WORK/registry.log" || fail "the server did not receive the package"
+    [[ -f "$APIINDEX/pu/bm/pubmath.sig" ]] || fail "the server did not sign the index file"
+    if out="$("$CX" publish --registry corp --no-verify 2>&1)"; then fail "a version was published twice"; fi
+    expect_contains "$out" "already in the registry"
+    # The publish token can't yank; the yank token can.
+    if out="$("$CX" -q yank pubmath@2.0.0 --registry corp 2>&1)"; then fail "the publish token could yank"; fi
+    expect_contains "$out" "HTTP 403"
+    CX_TOKEN_CORP="$YANK_TOKEN" "$CX" -q yank pubmath@2.0.0 --registry corp
+    expect_contains "$(cat "$APIINDEX/pu/bm/pubmath")" "yanked = true"
+    CX_TOKEN_CORP="$YANK_TOKEN" "$CX" -q yank pubmath@2.0.0 --registry corp --undo
+    cd "$WORK"
+    "$CX" -q new apiuser --vcs none
+    cd apiuser
+    printf '#include <pubmath/pubmath.hpp>\n#include <print>\nint main() { std::println("{}", pubmath::version()); }\n' \
+        > src/main.cpp
+    "$CX" -q add pubmath --registry corp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "2.0.0"
+    # A locked build with a warm cache makes no requests, so it never runs the credential provider.
+    printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = "%s/no-such-provider"\n' \
+        "$(cat "$WORK/api.pub")" "$WORK" > "$XDG_CONFIG_HOME/cx/config.toml"
+    "$CX" -q build --locked >/dev/null 2>&1 || fail "a locked build ran the credential provider"
+    # A changed index file is refused: its signature no longer matches.
+    rm -rf "$CX_HOME/registry"
+    echo "# changed" >> "$APIINDEX/pu/bm/pubmath"
+    if out="$(CX_TOKEN_CORP=x "$CX" build 2>&1)"; then fail "a tampered signed index was accepted"; fi
+    expect_contains "$out" "signature"
+)
+stop_registry
+cd "$WORK"
+
+step "credential providers: cx login and cx logout through a helper"
+(
+    export XDG_CONFIG_HOME="$WORK/helper-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx"
+    # A credential helper that keeps tokens in files, speaking cx's protocol on stdin.
+    {
+        echo '#!/bin/sh'
+        echo "store='$WORK/helper-store'"
+        echo 'while IFS="=" read -r key value; do'
+        echo '    case "$key" in action) action="$value" ;; registry) registry="$value" ;; token) token="$value" ;; esac'
+        echo 'done'
+        echo 'case "$action" in'
+        echo '    get) if [ -f "$store.$registry" ]; then echo "token=$(cat "$store.$registry")"; fi ;;'
+        echo '    store) printf "%s" "$token" > "$store.$registry" ;;'
+        echo '    erase) rm "$store.$registry" ;;'
+        echo 'esac'
+    } > "$WORK/helper.sh"
+    chmod +x "$WORK/helper.sh"
+    printf '[registry]\nglobal-credential-providers = ["%s"]\n' "$WORK/helper.sh" > "$XDG_CONFIG_HOME/cx/config.toml"
+    out="$(echo helper-secret | "$CX" login --registry corp 2>&1)" || fail "login through the helper failed: $out"
+    expect_contains "$out" "credential provider"
+    expect_eq "$(cat "$WORK/helper-store.corp")" "helper-secret"
+    [[ ! -f "$XDG_CONFIG_HOME/cx/credentials.toml" ]] || fail "login wrote credentials.toml instead"
+    expect_contains "$("$CX" config list)" "registry.global-credential-providers"
+    "$CX" -q logout --registry corp
+    [[ ! -f "$WORK/helper-store.corp" ]] || fail "logout did not erase the token"
+    printf '[registry]\nglobal-credential-providers = ["cx:nope"]\n' > "$XDG_CONFIG_HOME/cx/config.toml"
+    if out="$("$CX" config list 2>&1)"; then fail "an unknown built-in provider was accepted"; fi
+    expect_contains "$out" "unknown built-in credential provider"
+)
+cd "$WORK"
+
+# --- workspaces ------------------------------------------------------------------
+
+step "workspace: members share one lockfile, target/ and registry version"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    mkdir -p "$WORK/ws/apps" && cd "$WORK/ws"
+    cat > cx.toml <<'EOF'
+[workspace]
+members = ["core", "apps/*"]
+exclude = ["apps/scratch"]
+
+[workspace.dependencies]
+pubmath = "^1.0"
+EOF
+    "$CX" -q new --lib core --vcs none
+    "$CX" -q new apps/cli --vcs none
+    "$CX" -q new apps/tool --vcs none
+    "$CX" -q new apps/scratch --vcs none
+    # The new packages' cx.toml ends with their (empty) [dependencies] section.
+    printf 'core = { path = "../../core" }\npubmath = { workspace = true }\n' >> apps/cli/cx.toml
+    printf 'pubmath = { workspace = true }\n' >> apps/tool/cx.toml
+    printf 'pubmath = "1.0"\n' >> core/cx.toml
+    cat > apps/cli/src/main.cpp <<'EOF'
+#include <core/core.hpp>
+#include <pubmath/pubmath.hpp>
+#include <print>
+int main() { std::println("cli {} {}", core::add(1, 2), pubmath::version()); }
+EOF
+    printf '#include <pubmath/pubmath.hpp>\n#include <print>\nint main() { std::println("tool {}", pubmath::version()); }\n' \
+        > apps/tool/src/main.cpp
+    "$CX" -q build 2>/dev/null
+    [[ -f cx.lock && ! -e core/cx.lock && ! -e apps/cli/cx.lock ]] || fail "the workspace does not have one cx.lock"
+    [[ "$(grep -c 'name = "pubmath"' cx.lock)" == 1 ]] || fail "pubmath is locked more than once"
+    [[ -x target/debug/cli && -x target/debug/tool ]] || fail "the members' binaries are not in the workspace's target/"
+    [[ ! -e apps/cli/target ]] || fail "a member got its own target/"
+    expect_eq "$("$CX" -q run --bin cli 2>/dev/null)" "cli 3 1.1.0"
+    if out="$("$CX" run 2>&1)"; then fail "cx run at the root with several binaries succeeded"; fi
+    expect_contains "$out" "available: cli, tool"
+    tree="$("$CX" tree)"
+    expect_contains "$tree" "workspace"
+    expect_contains "$tree" "cli v0.1.0"
+    # Inside a member, commands work on that member, with the shared lockfile and target/.
+    cd apps/tool
+    expect_eq "$("$CX" -q run 2>/dev/null)" "tool 1.1.0"
+    [[ ! -e cx.lock && ! -e target ]] || fail "a command in a member wrote its own cx.lock or target/"
+    # An excluded package is on its own.
+    cd ../scratch
+    "$CX" -q build 2>/dev/null
+    [[ -f cx.lock && -d target ]] || fail "an excluded package did not get its own cx.lock and target/"
+)
+cd "$WORK"
+
+step "workspace: cx test at the root runs every member's tests; -p picks one"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    cd "$WORK/ws"
+    mkdir -p apps/cli/tests
+    echo 'int main() { return 0; }' > apps/cli/tests/cli_ok.cpp
+    out="$("$CX" test 2>&1)" || fail "workspace tests failed: $out"
+    expect_contains "$out" "core/test_core"
+    expect_contains "$out" "cli/cli_ok"
+    out="$("$CX" test -p cli 2>&1)" || fail "member tests failed: $out"
+    expect_contains "$out" "cli/cli_ok"
+    [[ "$out" != *core/test_core* ]] || fail "-p cli ran the tests of core"
+)
+cd "$WORK"
+
+step "workspace: cx build -p builds only that member and its dependencies"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    cd "$WORK/ws"
+    "$CX" -q clean
+    "$CX" -q build -p tool 2>/dev/null
+    [[ -x target/debug/tool ]] || fail "-p tool did not build tool"
+    [[ ! -e target/debug/cli && ! -e target/debug/libcore.a ]] || fail "-p tool built other members"
+    "$CX" -q build -p cli 2>/dev/null
+    [[ -x target/debug/cli && -f target/debug/libcore.a ]] || fail "-p cli did not build cli and core"
+    if out="$("$CX" build -p nope 2>&1)"; then fail "-p with an unknown member succeeded"; fi
+    expect_contains "$out" "is not a member of the workspace (members: cli, core, tool)"
+    if out="$("$CX" build --features x 2>&1)"; then fail "--features at the root without -p succeeded"; fi
+    expect_contains "$out" "choose the member with \`-p <NAME>\`"
+)
+cd "$WORK"
+
+step "workspace: a package that members doesn't list is an error"
+(
+    cd "$WORK/ws"
+    "$CX" -q new stray --vcs none
+    cd stray
+    if out="$("$CX" build 2>&1)"; then fail "building a package missing from members succeeded"; fi
+    expect_contains "$out" "doesn't list it"
+    expect_contains "$out" '"stray"'
+)
+cd "$WORK"
+
+step "workspace: publishing a member writes out inherited dependencies"
+(
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX"
+    cd "$WORK/ws/apps/tool"
+    edit 's/^version = "0.1.0"/version = "0.1.0"\ndescription = "x"\nlicense = "MIT"/' cx.toml
+    "$CX" -q package
+    [[ -f "$WORK/ws/target/package/tool-0.1.0.tar.gz" ]] || fail "the member's package is not in the workspace's target/"
+    packaged="$(tar -xzOf "$WORK/ws/target/package/tool-0.1.0.tar.gz" tool-0.1.0/cx.toml)"
+    expect_contains "$packaged" 'pubmath = { version = "^1.0" }'
+    [[ "$packaged" != *"workspace = true"* ]] || fail "the archive still says workspace = true"
+)
+cd "$WORK"
+
+step "tools: cx tools list, configured programs, and pinned downloads (offline, local and HTTP mirrors)"
+(
+    export CX_HOME="$WORK/tools-home"
+    cd "$WORK/app"
+    out="$("$CX" tools list)"
+    expect_contains "$out" "$(command -v cmake)"
+    expect_contains "$out" '`tools.cmake` is "system" (set by environment variable `CX_CMAKE`)'
+    out="$(CX_CMAKE="$(command -v cmake)" "$CX" tools list)"
+    expect_contains "$out" 'set by environment variable `CX_CMAKE`'
+    # A configured program must exist, and CMake must be new enough.
+    if out="$(CX_CMAKE="$WORK/nonexistent/cmake" "$CX" build 2>&1)"; then fail "a missing configured cmake built"; fi
+    expect_contains "$out" "\`tools.cmake\` is set to \`$WORK/nonexistent/cmake\`"
+    if [[ -z "$WINDOWS" ]]; then
+        mkdir -p "$WORK/oldcmake"
+        printf '#!/bin/sh\necho "cmake version 3.10.2"\n' > "$WORK/oldcmake/cmake"
+        chmod +x "$WORK/oldcmake/cmake"
+        if out="$(CX_CMAKE="$WORK/oldcmake/cmake" "$CX" build 2>&1)"; then fail "CMake 3.10 was accepted"; fi
+        expect_contains "$out" "is CMake 3.10.2, but cx needs 3.25 or newer"
+        if out="$(PATH="$WORK/oldcmake:$PATH" "$CX" build 2>&1)"; then fail "CMake 3.10 in PATH was accepted"; fi
+        expect_contains "$out" 'set `tools.cmake = "managed"`'
+    fi
+    # Managed tools are never downloaded offline.
+    if out="$(CX_CLANG_FORMAT=managed "$CX" --offline fmt 2>&1)"; then fail "an offline download succeeded"; fi
+    expect_contains "$out" "is not downloaded yet and cx is offline"
+    expect_contains "$out" "cx tools install clang-format"
+    # A mirror directory: the error names the file cx looks for; a wrong file is refused.
+    mkdir -p "$WORK/tool-mirror"
+    if out="$(CX_TOOLS_MIRROR="$WORK/tool-mirror" "$CX" tools install clang-format 2>&1)"; then
+        fail "installing from an empty mirror succeeded"
+    fi
+    wanted="$(printf '%s' "$out" | sed -n 's/.*could not read `\([^`]*\)`.*/\1/p' | head -1)"
+    [[ "$wanted" == "$WORK/tool-mirror/clang-format/"* ]] || fail "unexpected mirror path in: $out"
+    mkdir -p "$(dirname "$wanted")"
+    echo "not clang-format" > "$wanted"
+    if out="$(CX_TOOLS_MIRROR="$WORK/tool-mirror" "$CX" --offline tools install clang-format 2>&1)"; then
+        fail "a file with the wrong checksum was installed"
+    fi
+    expect_contains "$out" "but cx expects sha256:"
+    [[ -z "$(ls "$CX_HOME/tools" 2>/dev/null)" ]] || fail "a refused download left files in $CX_HOME/tools"
+    # The same over HTTP.
+    start_server "$WORK/tool-mirror"
+    if out="$(CX_TOOLS_MIRROR="http://127.0.0.1:$PORT" CX_CLANG_FORMAT=managed "$CX" fmt --check 2>&1)"; then
+        stop_server
+        fail "a file with the wrong checksum was used"
+    fi
+    stop_server
+    expect_contains "$out" "from \`http://127.0.0.1:$PORT/clang-format/"
+    expect_contains "$out" "but cx expects sha256:"
+    if out="$("$CX" tools install bazel 2>&1)"; then fail "an unknown tool was accepted"; fi
+    expect_contains "$out" "unknown tool \`bazel\`"
+    # make, autoreconf and vcpkg are only ever found, never downloaded.
+    if out="$("$CX" tools install make 2>&1)"; then fail "make was downloaded"; fi
+    expect_contains "$out" "cx never downloads make"
+)
+cd "$WORK"
+
+step "dependencies: private by default; public with \`public = true\` or when public headers include them"
+(
+    cd "$WORK"
+    rm -rf vis && mkdir vis && cd vis
+    "$CX" -q new --lib inner --vcs none
+    printf '#pragma once\nnamespace inner { inline int value() { return 7; } }\n' > inner/include/inner/inner.hpp
+    rm -f inner/src/*.cpp inner/tests/*.cpp
+    "$CX" -q new --lib outer --vcs none
+    (cd outer && "$CX" -q add inner --path ../inner)
+    rm -f outer/src/*.cpp outer/tests/*.cpp
+    printf '#include <inner/inner.hpp>\nint outer_value() { return inner::value(); }\n' > outer/src/outer.cpp
+    printf '#pragma once\nint outer_value();\n' > outer/include/outer/outer.hpp
+    "$CX" -q new app --vcs none
+    cd app
+    "$CX" -q add outer --path ../outer
+    printf '#include <outer/outer.hpp>\n#include <print>\nint main() { std::println("{}", outer_value()); }\n' \
+        > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "7"
+    # outer uses inner only in its sources, so app doesn't get inner's headers.
+    printf '#include <outer/outer.hpp>\n#include <inner/inner.hpp>\nint main() { return inner::value() - 7; }\n' \
+        > src/main.cpp
+    if "$CX" -q build >/dev/null 2>&1; then fail "a private dependency's headers were visible downstream"; fi
+    # Marked public, it gets them.
+    (cd ../outer && "$CX" -q add inner --path ../inner --public)
+    expect_contains "$(cat ../outer/cx.toml)" "public = true"
+    "$CX" -q build >/dev/null 2>&1 || fail "a public dependency's headers were not visible downstream"
+    # Unmarked but included by a public header: public, and the package is told to say so.
+    (cd ../outer && "$CX" -q add inner --path ../inner)
+    printf '#pragma once\n#include <inner/inner.hpp>\nint outer_value();\n' > ../outer/include/outer/outer.hpp
+    out="$("$CX" build 2>&1)" || fail "a dependency included by public headers was not public: $out"
+    out="$(cd ../outer && "$CX" build 2>&1)" || fail "outer failed to build: $out"
+    expect_contains "$out" 'includes `<inner/inner.hpp>` from `inner`'
+)
+cd "$WORK"
+
+step "dependencies: [target.'cfg(...)'.dependencies] are used only on matching platforms"
+(
+    cd "$WORK"
+    rm -rf plat && mkdir plat && cd plat
+    for name in unixonly winonly; do
+        "$CX" -q new --lib "$name" --vcs none
+        rm -f "$name"/src/*.cpp "$name"/tests/*.cpp
+    done
+    "$CX" -q new app --vcs none
+    cd app
+    if [[ -n "$WINDOWS" ]]; then here=winonly; there=unixonly; else here=unixonly; there=winonly; fi
+    "$CX" -q add unixonly --path ../unixonly --platform 'cfg(unix)'
+    "$CX" -q add winonly --path ../winonly --platform 'cfg(windows)'
+    expect_contains "$(cat cx.toml)" '[target."cfg(unix)".dependencies]'
+    tree_out="$("$CX" tree)"
+    expect_contains "$tree_out" "$here"
+    [[ "$tree_out" != *"$there"* ]] || fail "a dependency for another platform is in the tree: $tree_out"
+    # The lockfile covers both, whatever the platform.
+    expect_contains "$(cat cx.lock)" 'name = "unixonly"'
+    expect_contains "$(cat cx.lock)" 'name = "winonly"'
+    lock_before="$(cat cx.lock)"
+    win_tree="$("$CX" tree --target x86_64-pc-windows-msvc)"
+    expect_contains "$win_tree" winonly
+    [[ "$win_tree" != *unixonly* ]] || fail "--target did not choose the Windows dependencies"
+    expect_eq "$(cat cx.lock)" "$lock_before"
+    printf '#include <%s/%s.hpp>\nint main() {}\n' "$here" "$here" > src/main.cpp
+    "$CX" -q build >/dev/null 2>&1 || fail "the platform's dependency was not built"
+    "$CX" -q remove winonly
+    [[ "$(cat cx.toml)" != *winonly* ]] || fail "cx remove left the platform dependency"
+    if out="$("$CX" add winonly --path ../winonly --platform 'cfg(nope)' 2>&1)"; then
+        fail "an invalid condition was accepted"
+    fi
+    expect_contains "$out" "unknown condition"
+)
+cd "$WORK"
+
+step "cache: cx cache info, gc and clean; cx clean --gc; cache.auto-gc"
+(
+    export CX_HOME="$WORK/gc-home"
+    cd "$WORK"
+    rm -rf gcapp
+    "$CX" -q new gcapp --vcs none
+    cd gcapp
+    "$CX" -q add greeter --git "${FILE_URL}$WORK/gitdep" --tag v1
+    "$CX" -q build >/dev/null 2>&1 || fail "the git dependency did not build"
+    expect_contains "$("$CX" cache info)" "git"
+    expect_contains "$(cat "$CX_HOME/last-use.toml")" '"git/checkouts/'
+    # Entries the project's cx.lock needs survive even a zero age.
+    "$CX" -q cache gc --max-age 0s
+    [[ -n "$(find "$CX_HOME/git/checkouts" -mindepth 2 -maxdepth 2)" ]] || fail "gc removed a locked checkout"
+    # Outside the project, nothing protects them.
+    out="$(cd "$WORK" && "$CX" cache gc --max-age 0s --dry-run 2>&1)"
+    expect_contains "$out" "Would remove git/checkouts/"
+    [[ -n "$(find "$CX_HOME/git/checkouts" -mindepth 2 -maxdepth 2)" ]] || fail "--dry-run removed something"
+    (cd "$WORK" && "$CX" -q cache gc --max-age 0s)
+    [[ -z "$(find "$CX_HOME/git/checkouts" -mindepth 2 -maxdepth 2)" ]] || fail "gc kept an unlocked checkout"
+    "$CX" -q build >/dev/null 2>&1 || fail "the build did not fill the cache again"
+    # cx clean --gc removes the directories of profiles that no longer exist.
+    printf '\n[profile.tmp]\ninherits = "debug"\n' >> cx.toml
+    "$CX" -q build --profile tmp >/dev/null 2>&1
+    [[ -d target/tmp ]] || fail "the tmp profile was not built"
+    edit 's/^\[profile.tmp\]$//; s/^inherits = "debug"$//' cx.toml
+    "$CX" -q clean --gc
+    [[ ! -d target/tmp && -d target/debug ]] || fail "cx clean --gc removed the wrong directories"
+    # cache.auto-gc: after a successful command, at most once a day.
+    mkdir -p "$CX_HOME/artifacts/stale-key"
+    touch -t 202001010000 "$CX_HOME/artifacts/stale-key" "$CX_HOME/artifacts"
+    CX_CACHE_AUTO_GC=30d "$CX" -q tree >/dev/null
+    [[ ! -d "$CX_HOME/artifacts/stale-key" ]] || fail "cache.auto-gc did not remove a stale entry"
+    [[ -f "$CX_HOME/.last-gc" ]] || fail "cache.auto-gc left no stamp"
+    "$CX" -q cache clean
+    [[ -z "$(find "$CX_HOME/git" -mindepth 2 -maxdepth 2 2>/dev/null)" ]] || fail "cx cache clean kept git entries"
+)
+cd "$WORK"
+
+step "cx check: syntax-only, incremental, with the same diagnostics as a build"
+(
+    cd "$WORK"
+    rm -rf checkme
+    "$CX" -q new checkme --vcs none
+    cd checkme
+    printf 'int helper();\nint main() { return helper(); }\n' > src/main.cpp # declared, never defined
+    out="$("$CX" check 2>&1)" || fail "cx check failed on code that only fails to link: $out"
+    expect_contains "$out" "checked 1 file (0 up to date)"
+    [[ ! -e target/debug/checkme ]] || fail "cx check linked a binary"
+    expect_contains "$("$CX" check 2>&1)" "(1 up to date)"
+    printf 'int main() { int unused = 1; return undefined_thing; }\n' > src/main.cpp
+    if out="$("$CX" check 2>&1)"; then fail "cx check passed broken code"; fi
+    expect_contains "$out" "undefined_thing"
+    expect_contains "$out" "1 of 1 file failed to compile"
+    json_out="$("$CX" check --message-format json 2>/dev/null)" || true
+    expect_contains "$json_out" '"reason":"compiler-message"'
+    expect_contains "$json_out" '"success":false'
+    printf 'int main() {}\n' > src/main.cpp
+    mkdir -p tests
+    printf 'int broken( {\n' > tests/broken.cpp
+    "$CX" -q check 2>/dev/null || fail "cx check looked at tests without --all-targets"
+    if "$CX" -q check --all-targets >/dev/null 2>&1; then fail "--all-targets did not check the tests"; fi
+)
+cd "$WORK"
+
+step "resolution: versions that need a newer language standard are avoided"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    for spec in 1.0.0:17 2.0.0:23; do
+        version="${spec%%:*}"
+        standard="${spec##*:}"
+        dir="$WORK/src/stdpick-$version"
+        mkdir -p "$dir/include/stdpick"
+        printf '[package]\nname = "stdpick"\nversion = "%s"\nstandard = %s\n' "$version" "$standard" > "$dir/cx.toml"
+        printf 'inline const char* stdpick() { return "%s"; }\n' "$version" > "$dir/include/stdpick/stdpick.hpp"
+        publish stdpick "$version" cx "$dir"
+        edit "s/^(version = \"$version\")\$/\$1\nlanguage = \"c++\"\nstandard = $standard/" "$INDEX/$(index_file stdpick)"
+    done
+    cd "$WORK"
+    rm -rf oldstd
+    "$CX" -q new oldstd --vcs none
+    cd oldstd
+    edit 's/^standard = 23$/standard = 17/' cx.toml
+    printf '#include <stdpick/stdpick.hpp>\n#include <cstdio>\nint main() { std::puts(stdpick()); }\n' > src/main.cpp
+    "$CX" -q add stdpick@'>=1'
+    expect_contains "$(cat cx.lock)" 'version = "1.0.0"'
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.0.0"
+    # Only a version that's too new: fallback takes it, and says so.
+    out="$("$CX" add stdpick@^2 2>&1)" || fail "fallback refused the only version: $out"
+    expect_contains "$out" '`stdpick` 2.0.0 needs C++23, but this package uses C++17'
+    # deny never picks it, and the failure report says why.
+    printf '\n[resolver]\nincompatible-standards = "deny"\n' >> cx.toml
+    rm cx.lock
+    if out="$("$CX" build 2>&1)"; then fail "deny picked a version that needs C++23"; fi
+    expect_contains "$out" "need a newer standard than C++17"
+    # allow ignores standards.
+    edit 's/"deny"/"allow"/' cx.toml
+    out="$("$CX" build 2>&1)" || fail "allow refused: $out"
+    [[ "$out" != *"needs C++23"* ]] || fail "allow still warned"
+)
+cd "$WORK"
+
+step "artifact store: compiled dependencies shared through a directory or HTTP"
+(
+    export CX_ARTIFACT_CACHE=1
+    cd "$WORK"
+    rm -rf storelib storeapp astore
+    mkdir astore
+    "$CX" -q new --lib storelib --vcs none
+    printf '#pragma once\nint storelib_value();\n' > storelib/include/storelib/storelib.hpp
+    printf '#include <storelib/storelib.hpp>\nint storelib_value() { return 41; }\n' > storelib/src/storelib.cpp
+    printf 'int main() {}\n' > storelib/tests/storelib.cpp
+    git -C storelib init -q -b main
+    git -C storelib add -A
+    git -C storelib commit -qm v1
+    git -C storelib tag v1
+    "$CX" -q new storeapp --vcs none
+    cd storeapp
+    "$CX" -q add storelib --git "${FILE_URL}$WORK/storelib" --tag v1
+    printf '#include <storelib/storelib.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", storelib_value() + 1); }\n' \
+        > src/main.cpp
+    # A writer (CI) uploads what it compiles.
+    out="$(CX_HOME="$WORK/store-home1" CX_ARTIFACT_STORE="$WORK/astore" CX_ARTIFACT_STORE_WRITE=1 "$CX" build 2>&1)" ||
+        fail "the writer's build failed: $out"
+    expect_contains "$out" "Uploaded storelib-"
+    ls "$WORK"/astore/storelib-*.tar.gz >/dev/null || fail "nothing was stored"
+    # A reader downloads it over HTTP instead of compiling it.
+    start_server "$WORK/astore"
+    "$CX" -q clean
+    out="$(CX_HOME="$WORK/store-home2" CX_ARTIFACT_STORE="http://127.0.0.1:$PORT" "$CX" -v build 2>&1)" ||
+        fail "the reader's build failed: $out"
+    stop_server
+    expect_contains "$out" "Downloaded storelib-"
+    [[ "$out" != *"storelib.cpp.o"* ]] || fail "the reader compiled the dependency anyway"
+    expect_eq "$(./target/debug/storeapp)" "42"
+    # A store that can't be reached is a warning, then a local build.
+    "$CX" -q clean
+    out="$(CX_HOME="$WORK/store-home3" CX_ARTIFACT_STORE="http://127.0.0.1:$PORT" "$CX" build 2>&1)" ||
+        fail "an unreachable store failed the build: $out"
+    expect_contains "$out" "can't be reached"
+    # A changed entry is refused and the dependency is built locally.
+    for f in "$WORK"/astore/storelib-*.tar.gz; do printf 'junk' >> "$f"; done
+    "$CX" -q clean
+    out="$(CX_HOME="$WORK/store-home4" CX_ARTIFACT_STORE="$WORK/astore" "$CX" build 2>&1)" ||
+        fail "a bad entry failed the build: $out"
+    expect_contains "$out" "was refused"
+    expect_eq "$(./target/debug/storeapp)" "42"
+)
+cd "$WORK"
+
+step "build-dependencies: a generator runs a binary built from a package, for the host when cross-compiling"
+(
+    cd "$WORK"
+    rm -rf gentool genapp
+    "$CX" -q new gentool --vcs none
+    cat > gentool/src/main.cpp <<'EOF'
+#include <cstdio>
+int main(int argc, char** argv) {
+    if (argc < 2) return 1;
+    std::FILE* f = std::fopen(argv[1], "w");
+    if (f == nullptr) return 1;
+    std::fputs("#pragma once\nconstexpr int generated_value = 42;\n", f);
+    std::fclose(f);
+}
+EOF
+    "$CX" -q new genapp --vcs none
+    cd genapp
+    "$CX" -q add gentool --path ../gentool --build
+    expect_contains "$(cat cx.toml)" "[build-dependencies]"
+    printf '\n[[generate]]\ncommand = ["{bin:gentool/gentool}", "{out}/value.hpp"]\noutputs = ["value.hpp"]\n' >> cx.toml
+    printf '#include <value.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", generated_value); }\n' \
+        > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+    expect_contains "$("$CX" tree)" "[build-dependencies]"
+    expect_contains "$(cat cx.lock)" 'name = "gentool"'
+    # It's run, never linked.
+    if grep -q 'target_link_libraries(cx_genapp_bin.*gentool' target/cx/CMakeLists.txt; then
+        fail "a build-dependency was linked"
+    fi
+    # Cross-compiling (here to a "target" that is the host again): the tool is built for the host first.
+    printf '\n[target.fake-linux-gnu]\ncc = "cc"\ncxx = "c++"\n' >> cx.toml
+    if [[ -z "$WINDOWS" ]]; then
+        out="$("$CX" build --target fake-linux-gnu 2>&1)" || fail "the cross build failed: $out"
+        expect_contains "$out" "build-dependencies for the host"
+        [[ -x target/host/debug/build/cx_tools/gentool/gentool ]] || fail "the host tool was not built"
+        expect_eq "$(./target/fake-linux-gnu/debug/genapp)" "42"
+    fi
+    # Naming a binary the package doesn't have is a clear error.
+    edit 's/\{bin:gentool\/gentool\}/{bin:gentool\/nope}/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "an unknown tool binary was accepted"; fi
+    expect_contains "$out" 'has no binary `nope`'
+)
+cd "$WORK"
+
+step "dependencies built with configure and SCons, and vcpkg ports"
+(
+    # A hand-written configure script (no Autotools needed) that writes a Makefile.
+    mkdir -p "$WORK/foreign/greet"
+    cd "$WORK/foreign/greet"
+    cat > configure <<'EOF'
+#!/bin/sh
+prefix=/usr/local
+greeting="from configure"
+for arg in "$@"; do
+    case "$arg" in
+        --prefix=*) prefix="${arg#--prefix=}" ;;
+        --libdir=*) libdir="${arg#--libdir=}" ;;
+        --includedir=*) includedir="${arg#--includedir=}" ;;
+        GREETING=*) greeting="${arg#GREETING=}" ;;
+    esac
+done
+libdir="${libdir:-$prefix/lib}"
+includedir="${includedir:-$prefix/include}"
+{
+    printf 'all: libgreet.a\n'
+    printf 'libgreet.a: greet.c\n\t$(CC) -c -DGREETING="\\"%s\\"" greet.c -o greet.o\n' "$greeting"
+    printf '\t$(AR) rcs libgreet.a greet.o\n'
+    printf 'install: all\n\tmkdir -p %s %s\n\tcp libgreet.a %s/\n\tcp greet.h %s/\n' "$libdir" "$includedir" \
+        "$libdir" "$includedir"
+} > Makefile
+EOF
+    chmod +x configure
+    printf '#pragma once\n#ifdef __cplusplus\nextern "C"\n#endif\nconst char* greet(void);\n' > greet.h
+    printf '#include "greet.h"\nconst char* greet(void) { return GREETING; }\n' > greet.c
+
+    # A fake vcpkg: "installs" every port of the manifest as a CMake package with a header.
+    mkdir -p "$WORK/foreign/vcpkg-root"
+    {
+        printf '#!%s\n' "$PYTHON"
+        cat <<'EOF'
+import json, os, sys
+args = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
+with open(os.path.join(args["--x-manifest-root"], "vcpkg.json")) as f:
+    manifest = json.load(f)
+root, triplet = args["--x-install-root"], args["--triplet"]
+with open(os.path.join(root, "runs.log"), "a") as f:
+    f.write(json.dumps(manifest) + "\n")
+include = os.path.join(root, triplet, "include")
+for dep in manifest["dependencies"]:
+    port = dep if isinstance(dep, str) else dep["name"]
+    features = ",".join([] if isinstance(dep, str) else dep.get("features", []))
+    os.makedirs(include, exist_ok=True)
+    with open(os.path.join(include, port + ".h"), "w") as f:
+        f.write('#define VCPKG_TRIPLET "%s"\n#define VCPKG_FEATURES "%s"\n' % (triplet, features))
+    share = os.path.join(root, triplet, "share", port)
+    os.makedirs(share, exist_ok=True)
+    with open(os.path.join(share, port + "-config.cmake"), "w") as f:
+        f.write('add_library(%s::%s INTERFACE IMPORTED)\n' % (port, port))
+        f.write('set_target_properties(%s::%s PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "%s")\n'
+                % (port, port, include.replace("\\", "/")))
+EOF
+    } > "$WORK/foreign/vcpkg-root/vcpkg"
+    chmod +x "$WORK/foreign/vcpkg-root/vcpkg"
+
+    cd "$WORK/foreign"
+    "$CX" -q new fapp --vcs none
+    cd fapp
+    # configure scripts and the fake vcpkg need a POSIX shell and an executable script.
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped the configure and vcpkg dependencies on Windows)"
+        exit 0
+    fi
+    "$CX" -q add greet --path ../greet
+    expect_contains "$(cat cx.toml)" 'greet = { path = "../greet" }'
+    printf '#include <greet.h>\n#include <print>\nint main() { std::println("{}", greet()); }\n' > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "from configure"
+    expect_contains "$("$CX" tree)" "[configure]"
+    # `cx check` builds the dependency first: its headers are installed by `make install`.
+    "$CX" -q clean
+    "$CX" -q check >/dev/null 2>&1 || fail "cx check failed with a configure dependency"
+    # A path dependency's changed sources are built again. Wait for the next second first:
+    # macOS's make (GNU Make 3.81) compares whole-second timestamps, so a greet.c edited
+    # in the second libgreet.a was built in doesn't look newer, and nothing is rebuilt.
+    sleep 1
+    printf '#include "greet.h"\nconst char* greet(void) { return "edited"; }\n' > ../greet/greet.c
+    expect_eq "$("$CX" -q run 2>/dev/null)" "edited"
+    # Options go to configure; other options build in a fresh tree.
+    printf '#include "greet.h"\nconst char* greet(void) { return GREETING; }\n' > ../greet/greet.c
+    edit 's/greet = \{ path = "..\/greet" \}/greet = { path = "..\/greet", options = ["GREETING=configured"] }/' cx.toml
+    expect_eq "$("$CX" -q run 2>/dev/null)" "configured"
+    # The build system can be named; a missing one is a clear error, and the manifest stays.
+    before="$(cat cx.toml)"
+    if out="$("$CX" -q add other --path ../greet --build-system scons 2>&1)"; then
+        fail "a missing SConstruct was accepted"
+    fi
+    expect_contains "$out" 'sets `build-system = "scons"`, but'
+    expect_eq "$(cat cx.toml)" "$before"
+
+    # vcpkg: the ports are installed once, before configuring, and found with find_package().
+    export VCPKG_ROOT="$WORK/foreign/vcpkg-root"
+    "$CX" -q add tinyport --vcpkg -F beta,alpha
+    expect_contains "$(cat cx.toml)" 'tinyport = { vcpkg = true, features = ["beta", "alpha"] }'
+    printf '#include <greet.h>\n#include <tinyport.h>\n#include <print>\n' > src/main.cpp
+    printf 'int main() { std::println("{} {} {}", greet(), VCPKG_TRIPLET, VCPKG_FEATURES); }\n' >> src/main.cpp
+    out="$("$CX" -q run 2>/dev/null)"
+    expect_contains "$out" "configured "
+    expect_contains "$out" " alpha,beta"
+    expect_contains "$(cat target/cx/vcpkg/*/vcpkg.json)" '{"name":"tinyport","features":["alpha","beta"]}'
+    "$CX" -q build --offline >/dev/null 2>&1 || fail "a build with installed vcpkg ports needed the network"
+    [[ "$(wc -l < target/vcpkg/*/runs.log)" -eq 1 ]] || fail "vcpkg ran again for the same ports"
+    expect_contains "$("$CX" tree)" "tinyport (vcpkg: tinyport)"
+    expect_contains "$("$CX" metadata)" '"source":"vcpkg+tinyport"'
+    # Another triplet is another install, and a fresh CMake cache.
+    expect_eq "$(VCPKG_DEFAULT_TRIPLET=my-triplet "$CX" -q run 2>/dev/null)" "configured my-triplet alpha,beta"
+    expect_eq "$("$CX" -q run 2>/dev/null | cut -d' ' -f3)" "alpha,beta"
+    # vcpkg ports never enter cx.lock.
+    if grep -q tinyport cx.lock; then fail "a vcpkg port is in cx.lock"; fi
+    if out="$(VCPKG_ROOT="$WORK/nowhere" CX_VCPKG=system PATH="$(dirname "$(command -v cmake)"):/usr/bin:/bin" \
+        "$CX" build 2>&1)"; then
+        fail "a missing vcpkg was accepted"
+    fi
+    expect_contains "$out" "VCPKG_ROOT"
+    unset VCPKG_ROOT
+
+    # SCons only where it is installed (the e2e test never downloads it).
+    if command -v scons >/dev/null; then
+        mkdir -p ../shout/src ../shout/include
+        printf 'import os\nenv = Environment(CC=os.environ.get("CC", "cc"))\n' > ../shout/SConstruct
+        printf 'env.StaticLibrary("build/shout", ["src/shout.c"], CPPPATH=["include"])\n' >> ../shout/SConstruct
+        printf '#pragma once\n#ifdef __cplusplus\nextern "C"\n#endif\nconst char* shout(void);\n' \
+            > ../shout/include/shout.h
+        printf '#include "shout.h"\nconst char* shout(void) { return "SCONS"; }\n' > ../shout/src/shout.c
+        "$CX" -q remove tinyport
+        "$CX" -q add shout --path ../shout --lib build/shout
+        printf '#include <shout.h>\n#include <print>\nint main() { std::println("{}", shout()); }\n' > src/main.cpp
+        expect_eq "$("$CX" -q run 2>/dev/null)" "SCONS"
+        expect_contains "$("$CX" tree)" "[scons]"
+    else
+        echo "(skipped the SCons dependency: scons is not installed)"
+    fi
+)
+cd "$WORK"
+
+printf '\nall e2e checks passed\n'

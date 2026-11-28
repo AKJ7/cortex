@@ -1,0 +1,10 @@
+# C++20 modules: .cppm files in src/ are module units of the library, and the
+# binary imports them. Needs CMake 3.28+, the Ninja generator (cx uses Ninja when
+# it's installed, or downloads it except on Windows) and GCC 14+, Clang 17+ or MSVC.
+#
+#   cx run                     # area 42, perimeter 26
+[package]
+name = "modules"
+version = "0.1.0"
+language = "c++"
+standard = 23

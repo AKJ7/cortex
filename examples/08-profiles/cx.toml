@@ -1,0 +1,28 @@
+# Profiles: `debug` and `release` are built in; others inherit from them. Each
+# profile builds into its own target/<profile>/ directory.
+#
+#   cx run                     # debug: assertions on
+#   cx run --release           # release: optimized, LTO, assertions off
+#   cx run --profile asan      # debug plus AddressSanitizer and UBSan
+#   cx run --profile fast      # release with extra defines and flags
+[package]
+name = "profiles"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+# For every profile.
+[build]
+defines = ['APP_NAME="profiles"']
+
+[profile.release]
+lto = true
+
+[profile.asan]
+inherits = "debug"
+sanitizers = ["address", "undefined"]
+
+[profile.fast]
+inherits = "release"
+opt-level = 3
+defines = ["FAST_PATH=1"]

@@ -1,0 +1,161 @@
+---
+name: cx-project
+description: Create, structure and build C and C++ projects with cx (the Cargo-style package manager and build tool whose manifest is cx.toml). Use this whenever the user wants to start a new C/C++ project or library with cx, add binaries, examples, benchmarks, tests or a shared library, set up build profiles (release, sanitizers, LTO), features, workspaces, toolchains or cross-compilation, or asks how to build, run or test something in a directory that has a cx.toml, even if they don't say "cx" and just ask to "build this" or "add a second executable".
+---
+
+# Working with cx projects
+
+cx builds C and C++ packages described by a `cx.toml`, the way Cargo does for
+Rust: it finds sources by convention, resolves dependencies, generates a CMake
+project into `target/cx/` and drives the build. You almost never write CMake
+for a cx package. Prefer the conventions and `cx.toml` over hand-written CMake,
+because cx regenerates its CMake on every build and anything edited in
+`target/` is lost.
+
+## First: look at what's there
+
+- A `cx.toml` in the current or a parent directory means a cx package. A
+  `cx.toml` with `[workspace]` means several packages (see Workspaces below).
+- Run `cx tree` to see dependencies and `cx metadata` (JSON) to see targets,
+  sources and build paths. Read these before editing `cx.toml` by hand.
+
+## Creating a package
+
+```console
+$ cx new app                 # binary package in ./app (C++23, git repo)
+$ cx new --lib mylib         # library: include/mylib/mylib.hpp, src/mylib.cpp, tests/
+$ cx new --c --std 11 tool   # C package
+$ cx init                    # in an existing directory; never overwrites files
+$ cx init --from CMakeLists.txt --from vcpkg.json   # draft cx.toml from an existing build (--dry-run to look first)
+$ cx new app --vcs none      # skip `git init`
+$ cx new app --author-from none   # don't copy git's user.name/user.email into `authors`
+```
+
+## The layout (cx finds files; cx.toml doesn't list them)
+
+```
+cx.toml
+include/<name>/...        public headers (makes it a library)
+src/main.cpp              the binary named after the package
+src/bin/<name>.cpp        more binaries (or src/bin/<name>/main.cpp + helpers)
+src/**.cpp                everything else: library sources
+src/**.cppm               C++20 module units of the library (needs Ninja)
+examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
+benches/<name>.cpp        benchmarks: cx bench
+tests/<name>.cpp          one test program per file (or tests/<name>/main.cpp)
+```
+
+When a package has a library, its binaries, examples, benches and tests all
+link it. A test is a program; exit code 0 means pass.
+
+## Everyday commands
+
+| Task | Command |
+| --- | --- |
+| build | `cx build` (`-r` release, `--profile asan`, `-j 8`) |
+| run | `cx run -- args` (`--bin tool`, `--example demo`) |
+| test | `cx test` (args after `--` go to ctest, e.g. `cx test -- -R parser`) |
+| benchmarks | `cx bench` (release profile) |
+| format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
+| IDE project | `cx generate` prints the generated CMakeLists.txt; `compile_commands.json` is in `target/<profile>/build/` |
+| install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
+| clean | `cx clean` (`--release`, `--profile x`) |
+
+Output lands in `target/<profile>/` (`debug`, `release`, or a custom one).
+
+## cx.toml essentials
+
+```toml
+[package]
+name = "app"            # letters, digits, - and _; starts with a letter
+version = "0.1.0"
+standard = 23           # C++: 11..26 (default 23); C: 90..23 (default 17)
+language = "c++"        # or "c"
+default-run = "app"     # which binary `cx run` picks when there are several
+
+[dependencies]          # see the cx-dependencies skill
+fmt = "^11"
+
+[build]
+defines = ["MY_FLAG=1"]
+flags = ["-fno-exceptions"]
+link-libraries = ["m"]
+warnings = true         # -Wall -Wextra -Wpedantic for this package only
+
+[lib]
+kind = "shared"         # "static" (default), "shared" or "both"
+```
+
+For every key, read `references/manifest.md`.
+
+## Things that need more than the conventions
+
+- **Another binary outside src/bin**, or one that needs a feature:
+  ```toml
+  [[bin]]
+  name = "admin"
+  path = "tools/admin/main.cpp"      # a main.* brings its whole directory along
+  required-features = ["admin"]
+  ```
+- **Shared libraries:** with `[lib] kind = "shared"`, symbols are hidden unless
+  marked. Use the generated export header:
+  `#include <mylib/export.hpp>` and `MYLIB_EXPORT int f();` (the macro is the
+  package name upper-cased, `-` → `_`).
+- **Features** (Cargo-style; code sees `CX_FEATURE_<PACKAGE>_<FEATURE>`):
+  ```toml
+  [features]
+  default = ["std"]
+  std = []
+  json = ["dep:nlohmann_json"]   # enables an optional dependency
+  color = ["fmt/color"]          # a feature of a dependency
+  serde = ["fmt?/serde"]         # only if fmt is enabled anyway
+  ```
+  Build with `--features a,b`, `--no-default-features`, `--all-features`.
+- **Profiles:**
+  ```toml
+  [profile.release]
+  lto = true
+  [profile.asan]
+  inherits = "debug"
+  sanitizers = ["address", "undefined"]
+  ```
+  `cx test --profile asan`. Sanitizers and LTO apply to every package.
+- **Compilers and cross-compiling:**
+  ```toml
+  [toolchain]
+  cxx = "clang++"
+  min-version = "17"
+  [target.aarch64-linux-gnu]
+  cmake-toolchain-file = "cmake/aarch64.cmake"
+  runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"
+  ```
+  `cx build --target aarch64-linux-gnu`. `CC`/`CXX` override `[toolchain]`.
+- **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
+  (outputs go to `{out}`), or a `build.cmake` script for anything else. See
+  `references/manifest.md`.
+
+## Workspaces
+
+Several packages sharing one `cx.lock` and `target/`:
+
+```toml
+# cx.toml at the root
+[workspace]
+members = ["core", "apps/*"]
+[workspace.dependencies]
+fmt = "^11"
+```
+
+Members use `fmt = { workspace = true }` and depend on each other with
+`path`. At the root, commands work on every member; inside a member, on that
+member; `-p <name>` picks one. A package inside the tree that isn't listed is
+an error: add it to `members` or `exclude`.
+
+## Pitfalls
+
+- Don't edit `target/cx/CMakeLists.txt`; change `cx.toml` or the layout.
+- `cx run` with several binaries needs `--bin` or `default-run`.
+- A file directly in `src/` named `main.*` is always the binary; name library
+  sources something else.
+- Modules need the Ninja generator; if the build directory was configured with
+  Make, install Ninja and run `cx clean`.

@@ -1,0 +1,74 @@
+# Introduction
+
+`cx` is a package manager and build tool for C and C++, in the spirit of
+Cargo and uv. You describe a package in `cx.toml`, and `cx` does the rest:
+
+- **Resolves dependencies:** picks one version of every package with
+  PubGrub, and explains in plain language when no combination works.
+- **Fetches sources:** from a registry, git or a local path, and records
+  exactly what it used in `cx.lock`.
+- **Generates and drives a CMake build:** your package and all of its
+  dependencies are built together, and cx writes the CMake for you.
+
+```console
+$ cx new hello
+     Created binary (application) `hello` package
+$ cd hello
+$ cx run
+   Compiling hello v0.1.0 (/home/me/hello)
+    Finished `debug` profile [unoptimized + debuginfo] in 1.08s
+     Running `target/debug/hello`
+Hello, world!
+```
+
+Dependencies can be plain CMake projects as well as cx packages. That means
+the existing C and C++ ecosystem is usable from day one.
+
+## Where to go next
+
+- **New to cx?** Start with [Installation](installation.md) and
+  [Getting started](getting-started.md).
+- **Looking something up?** See the [cx.toml reference](reference/manifest.md)
+  and the [command reference](reference/commands.md).
+
+## Contents
+
+### Guide
+
+- @subpage installation
+- @subpage getting-started
+- @subpage importing
+- @subpage package-layout
+- @subpage dependencies
+- @subpage features
+- @subpage profiles
+- @subpage build-scripts
+- @subpage modules
+- @subpage workspaces
+- @subpage toolchains
+- @subpage build-cache
+- @subpage lockfile
+- @subpage registries
+- @subpage publishing
+- @subpage installing
+- @subpage vendoring
+- @subpage security-guide
+- @subpage configuration
+- @subpage output
+- @subpage dev-tools
+- @subpage external-tools
+
+### Reference
+
+- @subpage reference-manifest
+- @subpage reference-commands
+- @subpage reference-environment
+
+## Status
+
+cx is early work and runs on Linux and macOS. These are not implemented yet:
+
+- `cx publish`, a registry server, and a configuration file for registries
+- Windows support
+- workspaces, profiles beyond debug and release, and installing or packaging
+  binaries

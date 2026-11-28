@@ -1,0 +1,116 @@
+#pragma once
+
+// `cx-registry`: a small self-hosted registry server (roadmap 20).
+//
+// It serves a static index directory (the same layout `cx publish --index` writes
+// and any static web server can serve) and implements the publish API of
+// docs/src/publishing.md on top of it:
+//
+//   GET/HEAD /<index file>, /<file>.sig, /config.toml, /archives/...   (ETag + 304)
+//   PUT /api/v1/packages/<name>/<version>              publish (token scope `publish`)
+//   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
+//
+// Uploads are checked before anything is written: the checksum, the archive's
+// cx.toml (name and version as in the URL) and an index entry that matches what
+// that cx.toml says. A published version is never replaced. With a signing key,
+// every changed index file is signed again. Tokens are stored as SHA-256 hashes.
+//
+// Requests are handled one at a time, which also makes writes sequential; run one
+// server per index directory. There is no TLS: put it behind a reverse proxy.
+
+#include "cx/formats/signing.hpp"
+#include "cx/registry/index.hpp"
+#include "cx/support/error.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace cx::registry::server {
+
+struct HttpRequest {
+    std::string method;
+    std::string target; // the path, without the query string
+    std::map<std::string, std::string, std::less<>> headers; // names lower-cased
+    std::string body;
+
+    [[nodiscard]] std::optional<std::string> header(std::string_view name) const;
+};
+
+struct HttpResponse {
+    int status = 200;
+    std::vector<std::pair<std::string, std::string>> headers = {};
+    std::string body = {};
+};
+
+/// Parses a request line and its headers (the text before the empty line).
+Result<HttpRequest> parse_head(std::string_view head);
+
+/// The response as sent, with `Content-Length` and `Connection: close`. Without
+/// `include_body` (HEAD), the body is left out but its length is still announced.
+std::string serialize(const HttpResponse& response, bool include_body = true);
+
+/// One entry of the tokens file.
+struct Token {
+    std::string name;
+    std::string sha256;               // of the token, hex
+    std::vector<std::string> scopes;  // "publish", "yank"
+    std::vector<std::string> packages = {}; // globs; empty: every package
+};
+
+/// Reads a tokens file (`[[token]]` tables). `origin` names it in errors.
+Result<std::vector<Token>> parse_tokens(std::string_view text, std::string_view origin);
+
+/// Writes tokens as a tokens file.
+std::string format_tokens(const std::vector<Token>& tokens);
+
+/// A new random token ("cxr_" and 64 hex digits).
+std::string generate_token();
+
+struct Options {
+    std::filesystem::path root;        // the index directory
+    std::filesystem::path tokens_file; // default: <root>/.cx-registry/tokens.toml
+    std::optional<signing::SecretKey> signing_key = std::nullopt;
+    std::size_t max_upload = 64U << 20U;
+};
+
+/// The request handling, without sockets.
+class Registry {
+public:
+    static Result<Registry> open(Options options);
+
+    HttpResponse handle(const HttpRequest& request);
+
+    [[nodiscard]] std::size_t max_upload() const { return options_.max_upload; }
+
+private:
+    explicit Registry(Options options, Index index) : options_(std::move(options)), index_(std::move(index)) {}
+
+    HttpResponse get_file(const HttpRequest& request);
+    HttpResponse publish(const HttpRequest& request, const std::string& name, const Version& version);
+    HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
+    /// nullopt if the request's token may use `scope` on `package`, else the error response.
+    std::optional<HttpResponse> authorize(const HttpRequest& request, std::string_view scope,
+                                          const std::string& package);
+    Result<void> sign(const std::filesystem::path& file);
+
+    Options options_;
+    Index index_;
+};
+
+/// Accepts connections on `host:port` and answers them with `registry` until the
+/// process is stopped. Prints the address it listens on (with the bound port).
+Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port);
+
+/// `cx-registry <command> ...` (the arguments after the program name). Errors are
+/// printed by the caller, cli::registry_main.
+Result<int> run(std::span<const std::string> args);
+
+} // namespace cx::registry::server
