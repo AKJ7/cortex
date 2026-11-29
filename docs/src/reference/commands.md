@@ -17,7 +17,7 @@ the terminal.
 ## Feature and workspace options
 
 These apply to `build`, `check`, `run`, `test`, `bench`, `lint`, `doc`,
-`tree` and `generate` (`metadata` and `install` take the feature options and
+`tree`, `why` and `generate` (`metadata` and `install` take the feature options and
 `-p`, `metadata` also `--workspace`):
 
 | Option | Meaning |
@@ -104,11 +104,35 @@ $ cx run --example wc -- --verbose
 ## cx test
 
 ```
-cx test [OPTIONS] [-- <ARGS>...]
+cx test [OPTIONS] [FILTER] [-- <ARGS>...]
 ```
 
-Builds and runs the test programs in `tests/` through `ctest`. `ARGS` go to
-`ctest`. Accepts `--release`, `--profile`, `--jobs` and `--locked`.
+Builds and runs the test programs in `tests/` through `ctest`, then prints a
+summary: `Finished 12 passed, 1 failed (core/parser), 1 timed out (net/http)`.
+By default it stops at the first failed program (the rest count as "not
+run"). Accepts `--release`, `--profile`, `--target`, `--jobs` and `--locked`.
+`ARGS` go to `ctest`, for everything cx doesn't wrap.
+
+`FILTER` picks the tests whose name contains it. In a workspace with several
+members, tests are called `<member>/<stem>`; inside a member's directory (or
+with `-p`), `FILTER` and `--test` match the stem. A `FILTER` or `--test` that
+matches nothing is an error that lists the tests there are.
+
+| Option | Meaning |
+| --- | --- |
+| `--test <NAME>` | only this test program (repeatable); the whole name or the stem |
+| `--exact` | `FILTER` must be the whole name (or the stem), not a part of it |
+| `--no-fail-fast` | run every test, even after one failed |
+| `--timeout <SECS>` | seconds each test program may run; default: `[test] timeout` in `cx.toml`, else no limit |
+| `--junit <FILE>` | also write a JUnit XML report (ctest's) to `FILE` |
+| `--list` | print the names of the selected tests, and run none |
+| `--message-format json` | adds `test-started` and `test-finished` [messages](../output.md); ctest's output goes to stderr |
+
+```console
+$ cx test parser                  # tests whose name contains "parser"
+$ cx test --test parser_tests     # exactly this program
+$ cx test --no-fail-fast --timeout 60 --junit target/junit.xml
+```
 
 ## cx bench
 
@@ -309,9 +333,56 @@ cx tree [OPTIONS]
 ```
 
 Shows the dependency tree with versions, sources and enabled features. Accepts
-`--locked`. Packages already shown are marked `(*)`. `--target <TRIPLE>`
-shows the platform-specific dependencies of that target instead of the
-host's.
+`--locked`. Packages already shown are marked `(*)`, and a dependency's
+build-dependencies `(build)`. `--target <TRIPLE>` shows the platform-specific
+dependencies of that target instead of the host's.
+
+| Option | Meaning |
+| --- | --- |
+| `-i`, `--invert <NAME>` | show `NAME`, then everything that depends on it, up to the root (`(dev)` and `(build)` mark those edges) |
+| `--depth <N>` | only N levels below the first line (`--invert NAME --depth 1`: its direct dependents) |
+| `-e`, `--edges features` | also show which features each edge turns on: `(enables color via pretty)` is the parent's `pretty` feature, a bare name the declaration's `features` |
+
+```console
+$ cx tree --invert zlib
+zlib v1.3.1
+├── img v2.1.0
+│   └── app v0.1.0
+└── png v1.6.43
+    └── app v0.1.0
+```
+
+## cx why
+
+```
+cx why [OPTIONS] <NAME[FEATURE]>
+```
+
+Shows why a package is a dependency: the shortest path from the root, one line
+per edge, each with the declaration that made it and where it is.
+
+```console
+$ cx why zlib
+app v0.1.0 (/work/app)
+└── png v1.6.43 (png = "^1.6", [dependencies] of app)
+    └── zlib v1.3.1 (zlib = "^1.2", [dependencies] of png v1.6.43)
+```
+
+With `NAME[FEATURE]`, it also says what enabled the feature: a dependent's
+feature (`"fmt/color"`), a declaration's `features = [...]`, or one of the
+package's own features (such as `default`).
+
+```console
+$ cx why fmt[color]
+...
+fmt[color] is enabled by:
+  - the feature `pretty` of img v2.1.0 ("fmt/color")
+```
+
+A package that isn't part of the build is an error that says whether cx.lock
+has it (then it's only used on other platforms, see `--target <TRIPLE>`, or by
+a feature that is off). Accepts `--locked`, `--target` and the feature options.
+Like `cx tree`, it resolves as a build would and changes nothing.
 
 ## cx generate
 

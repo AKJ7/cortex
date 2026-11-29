@@ -54,7 +54,7 @@ link it. A test is a program; exit code 0 means pass.
 | --- | --- |
 | build | `cx build` (`-r` release, `--profile asan`, `-j 8`) |
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
-| test | `cx test` (args after `--` go to ctest, e.g. `cx test -- -R parser`) |
+| test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
 | benchmarks | `cx bench` (release profile) |
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
 | editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |

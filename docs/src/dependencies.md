@@ -252,7 +252,8 @@ use these keys, combined with `all(...)`, `any(...)` and `not(...)`:
 Version resolution considers every platform's dependencies, so `cx.lock` is
 the same on every machine. The dependencies of other platforms are resolved
 (and git or path sources looked at) but never built. `cx vendor` copies them
-all. `cx tree --target <TRIPLE>` shows what a platform uses, and `cx add
+all. `cx tree --target <TRIPLE>` shows what a platform uses (`cx why <NAME>`
+says when a locked package is only used on other platforms), and `cx add
 --platform 'cfg(windows)'` adds to a platform's section.
 
 A dependency is declared in one section only: it can't be both in

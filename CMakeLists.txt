@@ -69,7 +69,9 @@ add_library(cx_core STATIC
     src/cx/commands/discover.cpp
     src/cx/commands/doc.cpp
     src/cx/commands/self_update.cpp
+    src/cx/commands/test_runner.cpp
     src/cx/commands/tools.cpp
+    src/cx/commands/tree.cpp
     src/cx/commands/vendor.cpp
     src/cx/config/config.cpp
     src/cx/config/credential.cpp

@@ -9,6 +9,22 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **`cx why` and `cx tree --invert`.** `cx why zlib` prints the shortest path
+  from the root to a package, one line per edge with the declaration that
+  made it (`zlib = "^1.2", [dependencies] of png v1.6.43`); `cx why
+  'fmt[color]'` also says which feature or declaration turned the feature on.
+  A package that is only in cx.lock for other platforms says so.
+  `cx tree --invert NAME` shows everything that depends on a package,
+  `--depth N` limits either tree, and `-e features` shows which features each
+  edge enables. ([Commands](docs/src/reference/commands.md#cx-why))
+- **A better `cx test`.** `cx test parser` runs the tests whose name contains
+  `parser` (`--exact`, `--test NAME`; inside a workspace member, by stem),
+  `--list` prints them, and a final `Finished` line counts passed, failed and
+  timed-out tests by name. It stops at the first failure unless
+  `--no-fail-fast`. `--timeout SECS` (or `[test] timeout` in cx.toml),
+  `--junit FILE`, and `test-started`/`test-finished` JSON messages.
+  ([Commands](docs/src/reference/commands.md#cx-test))
+
 - **Editors find the build's flags.** After every configure, cx links
   `compile_commands.json` into the project root (a copy on Windows), so
   clangd and other language servers resolve dependencies' headers without
@@ -34,6 +50,12 @@ All notable changes to cx are listed here. The format follows
   `cx yank --index` and `cx-registry`, and written by the new
   `cx index search`; `cx-registry` answers `GET /api/v1/search`.
   ([Search](docs/src/registries.md#search))
+
+### Changed
+
+- **`cx test` stops at the first failed test program** (ctest's
+  `--stop-on-failure`); `--no-fail-fast` runs them all as before.
+  ([Commands](docs/src/reference/commands.md#cx-test))
 
 ### Fixed
 

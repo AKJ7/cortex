@@ -30,8 +30,10 @@ add_executable(cx_unit_tests
     unit/test_signing.cpp
     unit/test_solver.cpp
     unit/test_toml.cpp
+    unit/test_test_runner.cpp
     unit/test_toolchain.cpp
     unit/test_tools.cpp
+    unit/test_tree.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_workspace.cpp

@@ -32,7 +32,9 @@ run/test. The first line of the error usually says which:
 
 - **`-v`** (`cx -v build`) prints every command cx runs and the full CMake
   output, which shows the progress bar's hidden lines.
-- **`cx tree`** shows the resolved graph; **`cx metadata`** shows targets,
+- **`cx tree`** shows the resolved graph, **`cx why <NAME>`** why a package
+  (or `NAME[FEATURE]`) is in it, and **`cx tree --invert <NAME>`** what
+  depends on it; **`cx metadata`** shows targets,
   sources, features and the build and `compile_commands.json` paths.
 - **`cx config list`** shows every setting and where it came from (user file,
   project `.cx/config.toml`, environment). Surprising behavior is often a

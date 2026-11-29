@@ -747,6 +747,24 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
         });
 }
 
+Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "test", {{"timeout", Kind::Integer}})
+        .and_then([&](const TableView& t) -> Result<void> {
+            if (const auto timeout = t.integer("timeout")) {
+                if (*timeout <= 0) {
+                    return fail("`test.timeout` must be a positive number of seconds, not {}; leave it out for no "
+                                "limit",
+                                *timeout);
+                }
+                manifest.test.timeout = *timeout;
+            }
+            return {};
+        });
+}
+
 Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1109,7 +1127,8 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     manifest.is_virtual = true;
     return parse_profiles(top.table("profile"), manifest)
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
-        .and_then([&] { return parse_resolver(top.table("resolver"), manifest); });
+        .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
+        .and_then([&] { return parse_test(top.table("test"), manifest); });
 }
 
 Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
@@ -1131,6 +1150,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"target", Kind::Table},
                                    {"generate", Kind::Any},
                                    {"resolver", Kind::Table},
+                                   {"test", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1168,6 +1188,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
+                .and_then([&] { return parse_test(top.table("test"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);

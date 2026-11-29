@@ -14,7 +14,9 @@
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
 #include "cx/commands/self_update.hpp"
+#include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
+#include "cx/commands/tree.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
 #include "cx/config/credential.hpp"
@@ -693,7 +695,56 @@ Result<int> cmd_run(const Matches& m) {
     });
 }
 
+Result<std::size_t> positive_number(const Matches& m, std::string_view option, std::size_t fallback) {
+    const auto text = m.value(option);
+    if (!text) {
+        return fallback;
+    }
+    std::size_t n = 0;
+    auto [ptr, ec] = std::from_chars(text->data(), text->data() + text->size(), n);
+    if (ec != std::errc{} || ptr != text->data() + text->size() || n == 0) {
+        return fail("`--{}` must be a positive number, not `{}`", option, *text);
+    }
+    return n;
+}
+
+/// The tests `cx test` runs: listed with `ctest -N`, then narrowed by FILTER, `--test`
+/// and the member the command runs in.
+Result<std::pair<std::vector<std::string>, std::vector<std::string>>>
+select_tests(const Matches& m, const Context& ctx, const std::vector<std::string>& ctest_base) {
+    auto list_argv = ctest_base;
+    list_argv.emplace_back("--show-only");
+    return process::run_checked(list_argv, {.capture_stdout = true})
+        .transform_error(context("failed to list the tests with ctest"))
+        .and_then(
+            [&](const process::Output& out) -> Result<std::pair<std::vector<std::string>, std::vector<std::string>>> {
+                auto all = test_runner::parse_list(out.stdout_text);
+                test_runner::Selection selection{.filter = m.positional(0),
+                                                 .exact = m.flag("exact"),
+                                                 .tests = m.values("test"),
+                                                 .member = std::nullopt};
+                // In a workspace with several members, tests are called <member>/<stem>.
+                if (ctx.member && ctx.root.workspace_members.size() > 1) {
+                    selection.member = *ctx.member;
+                }
+                return test_runner::select(all, selection).transform([&](std::vector<std::string> selected) {
+                    return std::pair{std::move(all), std::move(selected)};
+                });
+            });
+}
+
 Result<int> cmd_test(const Matches& m) {
+    std::optional<std::size_t> timeout;
+    if (m.value("timeout")) {
+        auto n = positive_number(m, "timeout", 1);
+        if (!n) {
+            return forward_error(n);
+        }
+        timeout = *n;
+    }
+    if (m.flag("exact") && !m.positional(0)) {
+        return fail("`--exact` needs a FILTER: `cx test --exact <NAME>`");
+    }
     return load_context(m).and_then([&](const Context& ctx) {
         return context_build_options(m, ctx).and_then([&](BuildOptions options) {
             options.build_tests = true;
@@ -711,18 +762,58 @@ Result<int> cmd_test(const Matches& m) {
                     return forward_error(cmake);
                 }
                 // `-C` matters for multi-config generators (Visual Studio, Xcode).
-                std::vector<std::string> ctest{provision::ctest(*cmake).string(),
-                                               "--test-dir",
-                                               result.build_dir.string(),
-                                               "--output-on-failure",
-                                               "-C",
-                                               std::string{result.profile.cmake_build_type()}};
+                const std::vector<std::string> base{provision::ctest(*cmake).string(), "--test-dir",
+                                                    result.build_dir.string(), "-C",
+                                                    std::string{result.profile.cmake_build_type()}};
+                auto tests = select_tests(m, ctx, base);
+                if (!tests) {
+                    return forward_error(tests);
+                }
+                const auto& [all, selected] = *tests;
+                if (m.flag("list")) {
+                    for (const auto& name : selected) {
+                        if (messages::json_mode()) {
+                            auto msg = messages::message("test-listed");
+                            msg.set("name", name);
+                            messages::emit(msg);
+                        } else {
+                            std::println("{}", name);
+                        }
+                    }
+                    return 0;
+                }
+                if (selected.empty()) {
+                    term::warn(
+                        std::format("no tests found for `{}`: add files to its `tests/`", ctx.member.value_or("")));
+                    return 0;
+                }
+                auto ctest = base;
+                ctest.emplace_back("--output-on-failure");
+                if (selected.size() != all.size()) {
+                    ctest.insert(ctest.end(), {"--tests-regex", test_runner::names_regex(selected)});
+                }
+                if (!m.flag("no-fail-fast")) {
+                    ctest.emplace_back("--stop-on-failure");
+                }
+                if (!timeout && ctx.root.test.timeout) {
+                    timeout = static_cast<std::size_t>(*ctx.root.test.timeout);
+                }
+                if (timeout) {
+                    ctest.insert(ctest.end(), {"--timeout", std::to_string(*timeout)});
+                }
+                if (const auto junit = m.value("junit")) {
+                    // ctest would take a relative path as relative to the build tree.
+                    auto file = fs::absolute(*junit);
+                    if (!file) {
+                        return forward_error(file);
+                    }
+                    if (auto made = fs::create_directories(file->parent_path()); !made) {
+                        return forward_error(made);
+                    }
+                    ctest.insert(ctest.end(), {"--output-junit", file->string()});
+                }
                 if (options.jobs) {
                     ctest.insert(ctest.end(), {"--parallel", std::to_string(*options.jobs)});
-                }
-                // In a workspace with several members, tests are called <member>/<stem>.
-                if (ctx.member && ctx.root.workspace_members.size() > 1) {
-                    ctest.insert(ctest.end(), {"--tests-regex", std::format("^{}/", *ctx.member)});
                 }
                 ctest.insert(ctest.end(), m.trailing().begin(), m.trailing().end());
                 if (result.packages.size() == 1) {
@@ -732,9 +823,30 @@ Result<int> cmd_test(const Matches& m) {
                     term::status("Testing", "workspace with {} members", result.packages.size());
                 }
                 std::fflush(stderr);
-                // With --message-format json, stdout only carries JSON.
-                return process::run(ctest, {.stdout_to_stderr = messages::json_mode()})
-                    .transform([](const process::Output& out) { return out.exit_code; });
+                // With --message-format json, stdout only carries JSON, and ctest's output goes to stderr.
+                const bool json = messages::json_mode();
+                std::FILE* stream = json ? stderr : stdout;
+                test_runner::Collector collector;
+                const auto report = [&](const std::vector<test_runner::Event>& events) {
+                    if (json) {
+                        for (const auto& event : events) {
+                            messages::emit(test_runner::message(event));
+                        }
+                    }
+                };
+                auto run = process::run(ctest, {.on_output = [&](std::string_view chunk) {
+                                            std::fwrite(chunk.data(), 1, chunk.size(), stream);
+                                            std::fflush(stream);
+                                            report(collector.feed(chunk));
+                                        }});
+                if (!run) {
+                    return forward_error(run);
+                }
+                report(collector.finish());
+                // Extra ctest arguments may run fewer tests than cx selected.
+                const auto expected = m.trailing().empty() ? selected.size() : collector.finished().size();
+                term::status("Finished", "{}", test_runner::summary(collector.finished(), expected));
+                return run->exit_code;
             });
         });
     });
@@ -1283,19 +1395,6 @@ Result<int> cmd_update(const Matches& m) {
 
 // --- search / info / outdated (roadmap 31) ----------------------------------
 
-Result<std::size_t> positive_number(const Matches& m, std::string_view option, std::size_t fallback) {
-    const auto text = m.value(option);
-    if (!text) {
-        return fallback;
-    }
-    std::size_t n = 0;
-    auto [ptr, ec] = std::from_chars(text->data(), text->data() + text->size(), n);
-    if (ec != std::errc{} || ptr != text->data() + text->size() || n == 0) {
-        return fail("`--{}` must be a positive number, not `{}`", option, *text);
-    }
-    return n;
-}
-
 /// The registry `search` and `info` use: `--registry`, else the default one.
 Result<registry::Index> chosen_index(const Matches& m) {
     const auto name = m.value("registry");
@@ -1396,94 +1495,54 @@ Result<int> cmd_outdated(const Matches& m) {
 
 // --- tree / generate ------------------------------------------------------
 
-
-/// One `cx tree` line: the name stands out, where it comes from is secondary.
-std::string describe(const ResolvedPackage& pkg) {
-    if (pkg.kind == ResolvedPackage::Kind::System) {
-        return bold(pkg.name) + " " + dim(std::format("(system: {})", pkg.declaration.system.package));
-    }
-    if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
-        return bold(pkg.name) + " " + dim(std::format("(vcpkg: {})", pkg.declaration.vcpkg.port));
-    }
-    std::string out = bold(pkg.name);
-    if (pkg.version) {
-        out += std::format(" v{}", *pkg.version);
-    }
-    if (!pkg.features.empty()) {
-        std::string list;
-        for (const auto& f : pkg.features) {
-            list += (list.empty() ? "" : ", ") + f;
-        }
-        out += " " + term::paint(std::format("[{}]", list), term::Style::Placeholder, term::Stream::Out);
-    }
-    if (pkg.declaration.kind == Dependency::Kind::Registry) {
-        // Registry packages are the common case; no extra annotation.
-    } else if (pkg.declaration.kind == Dependency::Kind::Git) {
-        out += " " + dim(std::format("({} @ {})", pkg.declaration.git.url, pkg.commit.value_or("?").substr(0, 12)));
-    } else {
-        out += " " + dim(std::format("({})", pkg.source_dir.string()));
-    }
-    if (pkg.kind == ResolvedPackage::Kind::CMake) {
-        out += " " + dim("[cmake]");
-    } else if (pkg.kind == ResolvedPackage::Kind::Configure) {
-        out += " " + dim("[configure]");
-    } else if (pkg.kind == ResolvedPackage::Kind::SCons) {
-        out += " " + dim("[scons]");
-    }
-    return out;
-}
-
-void print_tree(const Resolution& res, const std::vector<std::string>& deps, const std::string& prefix,
-                std::set<std::string>& printed) {
-    for (std::size_t i = 0; i < deps.size(); ++i) {
-        const bool last = i + 1 == deps.size();
-        const auto* pkg = res.find(deps[i]);
-        if (pkg == nullptr) {
-            continue;
-        }
-        const bool seen = printed.contains(pkg->name);
-        std::println("{}{}{}", dim(prefix + (last ? "└── " : "├── ")), describe(*pkg),
-                     seen && !pkg->dependencies.empty() ? " " + dim("(*)") : "");
-        if (!seen) {
-            printed.insert(pkg->name);
-            print_tree(res, pkg->dependencies, prefix + (last ? "    " : "│   "), printed);
-        }
-    }
-}
-
 Result<int> cmd_tree(const Matches& m) {
+    std::optional<std::size_t> depth;
+    if (m.value("depth")) {
+        auto n = positive_number(m, "depth", 1);
+        if (!n) {
+            return forward_error(n);
+        }
+        depth = *n;
+    }
+    const auto edges = m.value("edges");
+    if (edges && *edges != "features") {
+        return fail("unknown `--edges {}`: the only kind is `features`", *edges);
+    }
     return load_context(m).and_then([&](const Context& ctx) {
         auto options = resolve_options(m);
         ctx.adjust(options);
-        const auto& manifest = ctx.root;
-        return resolve(manifest, options).transform([&](const Resolution& res) {
+        return resolve(ctx.root, options).and_then([&](const Resolution& res) -> Result<int> {
             if (messages::json_mode()) {
                 messages::emit(messages::resolved(res));
                 return 0;
             }
-            std::set<std::string> printed;
+            tree::TreeOptions shown{.depth = depth, .features = edges.has_value()};
             if (ctx.is_workspace()) {
-                // The members are the roots of the tree.
-                std::println("{} {}", bold("workspace"), dim(std::format("({})", manifest.root.string())));
-                std::vector<std::string> shown;
                 for (const auto* p : ctx.packages()) {
-                    shown.push_back(p->name);
+                    shown.roots.push_back(p->name);
                 }
-                print_tree(res, shown, "", printed);
-                return 0;
             }
-            std::println("{} v{} {}", bold(manifest.name), manifest.version,
-                         dim(std::format("({})", manifest.root.string())));
-            print_tree(res, res.root_dependencies, "", printed);
-            if (!res.root_dev_dependencies.empty()) {
-                std::println("\n{}", term::paint("[dev-dependencies]", term::Style::Header, term::Stream::Out));
-                print_tree(res, res.root_dev_dependencies, "", printed);
+            if (const auto inverted = m.value("invert")) {
+                return tree::format_inverted(res, *inverted, shown).transform([](const std::string& text) {
+                    std::print("{}", text);
+                    return 0;
+                });
             }
-            if (!res.root_build_dependencies.empty()) {
-                std::println("\n{}", term::paint("[build-dependencies]", term::Style::Header, term::Stream::Out));
-                print_tree(res, res.root_build_dependencies, "", printed);
-            }
+            std::print("{}", tree::format_tree(res, shown));
             return 0;
+        });
+    });
+}
+
+Result<int> cmd_why(const Matches& m) {
+    return load_context(m).and_then([&](const Context& ctx) {
+        auto options = resolve_options(m);
+        ctx.adjust(options);
+        return resolve(ctx.root, options).and_then([&](const Resolution& res) {
+            return tree::why(res, *m.positional(0)).transform([](const std::string& text) {
+                std::print("{}", text);
+                return 0;
+            });
         });
     });
 }
@@ -2875,8 +2934,19 @@ const std::vector<Entry>& commands() {
          cmd_run},
         {{"test",
           "Build and run the tests in tests/",
-          {},
-          with_common(with_features({kRelease, kProfile, kPlatform, kJobs, kLocked})),
+          {{"FILTER", "Only run tests whose name contains FILTER (inside a member: its stem)", false}},
+          with_common(with_features(
+              {kRelease,
+               kProfile,
+               kPlatform,
+               kJobs,
+               kLocked,
+               {"test", 0, "NAME", "Only run this test program (repeatable)", true},
+               {"exact", 0, "", "FILTER must match the whole name (or the stem)"},
+               {"no-fail-fast", 0, "", "Run every test, even after one failed"},
+               {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
+               {"junit", 0, "FILE", "Also write a JUnit XML report to FILE"},
+               {"list", 0, "", "Print the names of the tests, and run none"}})),
           "Arguments passed to ctest"},
          cmd_test},
         {{"bench",
@@ -2954,9 +3024,20 @@ const std::vector<Entry>& commands() {
         {{"tree",
           "Display the dependency tree",
           {},
-          with_common(with_features({kLocked, {"target", 0, "TRIPLE", "Show the dependencies used for this target"}})),
+          with_common(
+              with_features({kLocked,
+                             {"target", 0, "TRIPLE", "Show the dependencies used for this target"},
+                             {"invert", 'i', "NAME", "Show what depends on NAME, up to the root"},
+                             {"depth", 0, "N", "Show only N levels below the first line"},
+                             {"edges", 'e', "KIND", "`features`: also show which features each edge enables"}})),
           std::nullopt},
          cmd_tree},
+        {{"why",
+          "Show why a package (or a feature, NAME[FEATURE]) is a dependency: the shortest path from the root",
+          {{"NAME[FEATURE]", "The package, optionally with one of its features", true}},
+          with_common(with_features({kLocked, {"target", 0, "TRIPLE", "Use the dependencies of this target"}})),
+          std::nullopt},
+         cmd_why},
         {{"search",
           "Search the registry for packages by name and description",
           {{"QUERY", "Text to look for (an empty QUERY lists every package)", true}},

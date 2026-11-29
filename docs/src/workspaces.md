@@ -82,11 +82,13 @@ archive's `cx.toml`, since the workspace isn't part of the package.
 - **`cx build`:** all members, or with `-p` only that member's library and
   binaries and what they need.
 - **`cx test`:** every selected member's tests. In a workspace with several
-  members, tests are named `<member>/<file stem>` (pass a filter after `--`
-  to run some of them).
+  members, tests are named `<member>/<file stem>`; `cx test parser` runs
+  the ones whose name contains `parser`, and inside a member's directory
+  it matches that member's stems.
 - **`cx run`:** looks for the binary in the selected members. With several
   candidates, pick one with `--bin`.
-- **`cx tree`:** one tree per member.
+- **`cx tree`:** one tree per member. `cx why` and `cx tree --invert` start
+  from the workspace.
 - **`cx add`, `cx remove`, `cx package`, `cx publish`:** edit or publish one
   package, so they run in a member's directory.
 - **`--features`, `--no-default-features`:** apply to one member, so they

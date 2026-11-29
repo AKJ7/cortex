@@ -71,6 +71,9 @@ sanitizers = ["address", "undefined"]
 [resolver]                      # see Dependencies
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
+
+[test]                          # see `cx test`
+timeout = 120                   # seconds per test program (default: no limit)
 ```
 
 `standard` also accepts strings such as `"c++20"` or `"c17"`.
@@ -87,8 +90,9 @@ fmt = "^11.1"
 ```
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
-`[profile.*]`, `[toolchain]`, `[target.*]` toolchains and `[resolver]` are
-allowed.
+`[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]` and
+`[test]` are allowed. Like profiles, only the workspace root's `[test]`
+counts.
 
 ## Authors
 

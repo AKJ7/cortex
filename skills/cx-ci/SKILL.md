@@ -26,7 +26,7 @@ jobs:
           curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.0.0 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: cx build --locked --all-targets
-      - run: cx test --locked
+      - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
       - run: cx lint --locked
 ```
@@ -38,6 +38,11 @@ Why each flag matters:
   `cx.lock`.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
+- **`cx test --no-fail-fast`** runs every test and names all failures in the
+  final `Finished ...` line (the default stops at the first). `--timeout`
+  (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,
+  and `--junit FILE` writes a report CI systems can show
+  (`--message-format json` adds `test-finished` events).
 - **`cx fmt --check`** lists unformatted files and exits non-zero; `cx lint`
   builds first and fails on any clang-tidy finding. Both use the project's
   `.clang-format` / `.clang-tidy` when present.

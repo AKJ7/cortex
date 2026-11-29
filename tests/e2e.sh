@@ -850,6 +850,40 @@ expect_contains "$tree_out" "greet v1.0.0"
 expect_contains "$tree_out" "mathx v1.5.0 ($local_mathx)"
 cd "$WORK"
 
+step "registry: cx tree --invert and cx why follow a three-level chain"
+# chain_a -> chain_b -> chain_c, each a header-only cx package declaring the next.
+make_chain() {
+    local dir="$WORK/src/$1"
+    mkdir -p "$dir/include/$1"
+    printf '[package]\nname = "%s"\nversion = "1.0.0"\n' "$1" > "$dir/cx.toml"
+    if [[ -n "$2" ]]; then printf '\n[dependencies]\n%s = "^1"\n' "$2" >> "$dir/cx.toml"; fi
+    echo '#pragma once' > "$dir/include/$1/$1.hpp"
+    echo "$dir"
+}
+publish chain_c 1.0.0 cx "$(make_chain chain_c "")"
+publish chain_b 1.0.0 cx "$(make_chain chain_b chain_c)" "chain_c=^1"
+publish chain_a 1.0.0 cx "$(make_chain chain_a chain_b)" "chain_b=^1"
+"$CX" -q new whyapp --vcs none
+cd whyapp
+"$CX" -q add chain_a
+expect_eq "$("$CX" why chain_c 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+└── chain_a v1.0.0 (chain_a = \"^1.0.0\", [dependencies] of whyapp)
+    └── chain_b v1.0.0 (chain_b = \"^1\", [dependencies] of chain_a v1.0.0)
+        └── chain_c v1.0.0 (chain_c = \"^1\", [dependencies] of chain_b v1.0.0)"
+expect_eq "$("$CX" tree --invert chain_c 2>/dev/null)" "chain_c v1.0.0
+└── chain_b v1.0.0
+    └── chain_a v1.0.0
+        └── whyapp v0.1.0"
+expect_eq "$("$CX" tree -i chain_c --depth 1 2>/dev/null)" "chain_c v1.0.0
+└── chain_b v1.0.0"
+expect_eq "$("$CX" tree --depth 1 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+└── chain_a v1.0.0"
+if out="$("$CX" why mathx 2>&1)"; then fail "cx why succeeded for a package that isn't a dependency"; fi
+expect_contains "$out" "\`mathx\` is not a dependency of \`whyapp\`"
+if out="$("$CX" why chain_c[nope] 2>&1)"; then fail "cx why succeeded for a feature that is off"; fi
+expect_contains "$out" "its feature \`nope\` is not enabled"
+cd "$WORK"
+
 # --- HTTP registry --------------------------------------------------------------
 # The same index, served by Python's http.server (which answers If-Modified-Since
 # with 304). The tampered mathx 1.3.0 from above is yanked first.
@@ -2348,6 +2382,41 @@ EOF
     else
         echo "(skipped the SCons dependency: scons is not installed)"
     fi
+)
+cd "$WORK"
+
+step "cx test: filters, fail-fast, timeouts, JUnit, JSON events and --list"
+(
+    "$CX" -q new testrunner --lib --vcs none
+    cd testrunner
+    rm tests/*
+    echo 'int main() { return 0; }' > tests/pass_one.cpp
+    printf '#include <cstdio>\nint main() { std::puts("failing output"); return 1; }\n' > tests/fail_one.cpp
+    printf '#include <chrono>\n#include <thread>\nint main() { std::this_thread::sleep_for(std::chrono::seconds(3)); }\n' \
+        > tests/sleep_one.cpp
+    expect_eq "$("$CX" test --list 2>/dev/null)" "fail_one
+pass_one
+sleep_one"
+    expect_eq "$("$CX" test --list one --test pass_one 2>/dev/null)" "pass_one"
+    out="$("$CX" test pass 2>&1)" || fail "cx test pass failed: $out"
+    expect_contains "$out" "Finished 1 passed"
+    [[ "$out" != *"Start "*": fail_one"* ]] || fail "the filter ran other tests: $out"
+    if out="$("$CX" test --exact pass 2>&1)"; then fail "--exact matched a substring"; fi
+    expect_contains "$out" "no test matches \`pass\` (tests: fail_one, pass_one, sleep_one)"
+    # Fail fast (the default): fail_one runs first and stops the run.
+    if out="$("$CX" test 2>&1)"; then fail "cx test succeeded with a failing test"; fi
+    expect_contains "$out" "failing output"
+    expect_contains "$out" "Finished 0 passed, 1 failed (fail_one), 2 not run"
+    # [test] timeout, then --timeout wins over it.
+    printf '\n[test]\ntimeout = 1\n' >> cx.toml
+    if out="$("$CX" test --no-fail-fast --junit reports/junit.xml 2>&1)"; then fail "cx test succeeded"; fi
+    expect_contains "$out" "Finished 1 passed, 1 failed (fail_one), 1 timed out (sleep_one)"
+    expect_contains "$(cat reports/junit.xml)" "<testsuite"
+    "$CX" test --timeout 20 sleep >/dev/null 2>&1 || fail "--timeout 20 did not override test.timeout = 1"
+    json="$("$CX" test --message-format json --test pass_one 2>/dev/null)" || fail "cx test --test pass_one failed"
+    expect_contains "$json" '{"reason":"test-started","format_version":1,"name":"pass_one"}'
+    expect_contains "$json" '"reason":"test-finished","format_version":1,"name":"pass_one","outcome":"passed"'
+    [[ "$json" != *"failing output"* ]] || fail "ctest's output went to stdout with --message-format json"
 )
 cd "$WORK"
 

@@ -198,6 +198,7 @@ Manifest workspace_root_manifest(const Workspace& ws, const MemberSelection& sel
     root.name = std::string{kWorkspaceRootName};
     root.version = "0.0.0";
     root.profiles = ws.manifest.profiles;
+    root.test = ws.manifest.test;
     root.resolver = ws.manifest.resolver;
     // The standard dependencies are measured against (roadmap 24): the newest any C++
     // member uses (or, in a C-only workspace, the newest C standard).
