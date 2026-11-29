@@ -56,6 +56,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp
     src/cx/buildsys/compile_commands.cpp
+    src/cx/buildsys/compilers.cpp
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
@@ -85,6 +86,7 @@ add_library(cx_core STATIC
     src/cx/formats/signing.cpp
     src/cx/formats/toml.cpp
     src/cx/formats/toml_schema.cpp
+    src/cx/formats/xz.cpp
     src/cx/formats/zip.cpp
     src/cx/project/cfg.cpp
     src/cx/project/importer.cpp

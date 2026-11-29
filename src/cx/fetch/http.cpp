@@ -1,14 +1,23 @@
+/**
+ * @file http.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The libcurl client: single, parallel and streamed requests.
+ */
 #include "cx/fetch/http.hpp"
 
 #include "cx/config/config.hpp"
+#include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/version.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <thread>
 
@@ -71,11 +80,39 @@ struct Transfer {
     std::string url;
     std::string method;
     std::string body;
+    /// A download (http::download): a successful answer's body goes here instead.
+    std::ofstream* file = nullptr;
+    Sha256* hash = nullptr;
+    std::uint64_t received = 0;
+    bool write_failed = false;
+    const Progress* progress = nullptr;
 };
 
 std::size_t on_body(char* data, std::size_t size, std::size_t count, void* user) {
-    static_cast<Transfer*>(user)->response.body.append(data, size * count);
-    return size * count;
+    auto* t = static_cast<Transfer*>(user);
+    const std::string_view bytes{data, size * count};
+    long status = 0;
+    if (t->file != nullptr && (curl_easy_getinfo(t->easy.get(), CURLINFO_RESPONSE_CODE, &status), status / 100 == 2)) {
+        t->file->write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!*t->file) {
+            t->write_failed = true;
+            return 0; // makes curl stop with CURLE_WRITE_ERROR
+        }
+        t->hash->update(bytes);
+        t->received += bytes.size();
+        return bytes.size();
+    }
+    t->response.body.append(bytes);
+    return bytes.size();
+}
+
+int on_progress(void* user, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) {
+    const auto* t = static_cast<Transfer*>(user);
+    if (t->progress != nullptr && *t->progress) {
+        (*t->progress)(static_cast<std::uint64_t>(std::max<curl_off_t>(now, 0)),
+                       static_cast<std::uint64_t>(std::max<curl_off_t>(total, 0)));
+    }
+    return 0;
 }
 
 /// Picks ETag and Last-Modified out of the response headers.
@@ -360,6 +397,55 @@ std::vector<Result<Response>> get_all(const std::vector<Request>& requests, std:
         }
     }
     return results;
+}
+
+Result<Downloaded> download(const Request& request, const std::filesystem::path& file, const Progress& progress) {
+    if (offline()) {
+        return fail("cannot fetch `{}`: cx is in offline mode", request.url);
+    }
+    const auto once = [&]() -> Result<Downloaded> {
+        std::ofstream out{file, std::ios::binary | std::ios::trunc};
+        if (!out) {
+            return fail("could not write `{}`", file.string());
+        }
+        Sha256 hash;
+        return prepare(request).and_then([&](std::unique_ptr<Transfer> t) -> Result<Downloaded> {
+            t->file = &out;
+            t->hash = &hash;
+            t->progress = &progress;
+            curl_easy_setopt(t->easy.get(), CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(t->easy.get(), CURLOPT_XFERINFOFUNCTION, on_progress);
+            curl_easy_setopt(t->easy.get(), CURLOPT_XFERINFODATA, t.get());
+            const CURLcode code = curl_easy_perform(t->easy.get());
+            if (t->write_failed) {
+                return fail("could not write `{}`", file.string());
+            }
+            const auto received = t->received;
+            return finish(*t, code).and_then([&](const Response& response) -> Result<Downloaded> {
+                out.close();
+                if (!out) {
+                    return fail("could not write `{}`", file.string());
+                }
+                return Downloaded{.status = response.status, .size = received, .sha256 = hash.hex()};
+            });
+        });
+    };
+    auto result = once();
+    const unsigned retries = config::current().retries();
+    for (unsigned attempt = 0; attempt < retries && (!result || result->status >= 500 || result->status == 429);
+         ++attempt) {
+        const auto left = retries - attempt;
+        term::warn(std::format("{}; retrying ({} {} left)",
+                               result ? std::format("`{}` answered HTTP {}", request.url, result->status)
+                                      : result.error().message(),
+                               left, left == 1 ? "try" : "tries"));
+        std::this_thread::sleep_for(std::chrono::milliseconds{250} * (1U << attempt));
+        result = once();
+    }
+    if (!result && request.token) {
+        return std::unexpected(Error{redact(result.error().message(), *request.token)});
+    }
+    return result;
 }
 
 } // namespace cx::http

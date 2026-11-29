@@ -200,6 +200,9 @@ Manifest workspace_root_manifest(const Workspace& ws, const MemberSelection& sel
     root.profiles = ws.manifest.profiles;
     root.test = ws.manifest.test;
     root.resolver = ws.manifest.resolver;
+    // Only the root's toolchain counts, as with its profiles.
+    root.toolchain = ws.manifest.toolchain;
+    root.platforms = ws.manifest.platforms;
     // The standard dependencies are measured against (roadmap 24): the newest any C++
     // member uses (or, in a C-only workspace, the newest C standard).
     const bool any_cxx = std::ranges::any_of(ws.members, [](const Manifest& m) { return m.language == Language::Cxx; });

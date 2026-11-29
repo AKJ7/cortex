@@ -417,7 +417,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools` or `install` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains` or `install` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -585,12 +585,33 @@ Shows or downloads the [external tools](../external-tools.md) cx runs:
 `scons`, `vcpkg`, `make` and `autoreconf`.
 
 - **`list`** prints, for each tool, its version, the program cx runs and
-  why (from `PATH`, managed by cx, or set by `tools.<name>`), on stdout. It
-  never downloads anything.
+  why (from `PATH`, managed by cx, or set by `tools.<name>`), on stdout. The
+  first line is the project's C++ compiler and what chose it (`CXX`,
+  `toolchain.cxx`, a [managed compiler](../toolchains.md#managed-compilers)
+  or CMake's default). It never downloads anything.
 - **`install`** downloads and unpacks the pinned release of `TOOL`, or of
   CMake, Ninja, clang-format, clang-tidy and Doxygen, unless it's in the
   cache already. `python` and `scons` are only installed when named. `vcpkg`,
   `make` and `autoreconf` have no download.
+
+## cx toolchain
+
+```
+cx toolchain list
+cx toolchain install [COMPILER]
+cx toolchain remove <COMPILER>
+```
+
+Lists, downloads or removes [managed compilers](../toolchains.md#managed-compilers),
+the releases `toolchain.compiler` names.
+
+- **`list`** prints the installed releases (marking the one this project
+  uses) and the releases cx can download for this platform, on stdout.
+- **`install`** downloads, checks and unpacks the newest pinned release
+  matching `COMPILER` (`clang@22`, `clang@22.1.8`, `clang`), or the
+  project's `toolchain.compiler`, into `<cache>/toolchains/`, unless it's
+  there already. Use it before working offline or with `--locked`.
+- **`remove`** deletes every installed release matching `COMPILER`.
 
 ## cx self
 

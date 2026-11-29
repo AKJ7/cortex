@@ -1,5 +1,6 @@
 #include "cx/project/manifest.hpp"
 
+#include "cx/buildsys/compilers.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
@@ -1286,11 +1287,26 @@ bool is_valid_triple(std::string_view triple) {
 }
 
 Result<ToolchainSpec> parse_toolchain(const toml::Table& table, std::string_view where) {
-    return TableView::validate(table, "toolchain",
-                               {{"cc", Kind::String}, {"cxx", Kind::String}, {"min-version", Kind::String}},
-                               where.empty() ? "manifest" : "config", where)
-        .and_then([](const TableView& t) -> Result<ToolchainSpec> {
-            ToolchainSpec out{.cc = t.string("cc"), .cxx = t.string("cxx"), .min_version = t.string("min-version")};
+    return TableView::validate(
+               table, "toolchain",
+               {{"cc", Kind::String}, {"cxx", Kind::String}, {"min-version", Kind::String}, {"compiler", Kind::String}},
+               where.empty() ? "manifest" : "config", where)
+        .and_then([&](const TableView& t) -> Result<ToolchainSpec> {
+            ToolchainSpec out{.cc = t.string("cc"),
+                              .cxx = t.string("cxx"),
+                              .min_version = t.string("min-version"),
+                              .compiler = t.string("compiler"),
+                              .compiler_origin = where.empty() ? std::string{"cx.toml"} : std::string{where}};
+            if (out.compiler) {
+                if (auto spec = compilers::parse_spec(*out.compiler); !spec) {
+                    return fail("`toolchain.compiler`: {}", spec.error().message());
+                }
+                if (out.cc || out.cxx) {
+                    return fail("`toolchain.compiler` picks both compilers, so it can't be set together with "
+                                "`toolchain.{}`; remove one of them",
+                                out.cc ? "cc" : "cxx");
+                }
+            }
             if (out.min_version) {
                 const bool numeric = !out.min_version->empty() && std::ranges::all_of(*out.min_version, [](char c) {
                     return (c >= '0' && c <= '9') || c == '.';

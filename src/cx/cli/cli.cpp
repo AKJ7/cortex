@@ -5,6 +5,7 @@
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/check.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/compilers.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/toolchain.hpp"
@@ -1653,7 +1654,9 @@ Result<int> cmd_metadata(const Matches& m) {
                         }
                         packages.push_back(std::move(entry));
                     }
-                    auto toolchain = resolve_toolchain(ctx.root, config::current(), m.value("target"));
+                    // Never downloads a compiler: metadata only describes the project.
+                    auto toolchain =
+                        resolve_toolchain(ctx.root, config::current(), m.value("target"), compilers::Fetch::Ignore);
                     if (!toolchain) {
                         return forward_error(toolchain);
                     }
@@ -1807,9 +1810,32 @@ Result<std::vector<std::pair<const Manifest*, PackageLayout>>> layouts_of(const 
     return out;
 }
 
+/// `cx fmt`/`lint` use the clang-format and clang-tidy of the managed compiler, when there is one.
+void prefer_managed_llvm_tools(const Toolchain& toolchain) {
+    if (!toolchain.managed || toolchain.managed->family != compilers::Family::Clang) {
+        return;
+    }
+    for (const auto tool : {provision::Tool::ClangFormat, provision::Tool::ClangTidy}) {
+        const auto program = compilers::program(*toolchain.managed, provision::name(tool));
+        if (fs::exists(program)) {
+            provision::prefer(
+                tool,
+                {.program = program, .version = toolchain.managed->version, .source = provision::Source::Managed});
+        }
+    }
+}
+
 Result<int> cmd_fmt(const Matches& m) {
     const bool check = m.flag("check");
-    return load_context(m).and_then(layouts_of).and_then([&](const auto& packages) -> Result<int> {
+    auto ctx = load_context(m);
+    if (!ctx) {
+        return forward_error(ctx);
+    }
+    // Only an installed compiler: formatting never downloads one.
+    if (auto toolchain = resolve_toolchain(ctx->root, config::current(), std::nullopt, compilers::Fetch::Ignore)) {
+        prefer_managed_llvm_tools(*toolchain);
+    }
+    return layouts_of(*ctx).and_then([&](const auto& packages) -> Result<int> {
         std::vector<path> files;
         bool project_style = false;
         for (const auto& [manifest, layout] : packages) {
@@ -1849,6 +1875,7 @@ Result<int> cmd_lint(const Matches& m) {
             options.build_examples = true;
             options.build_benches = true;
             return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
+                prefer_managed_llvm_tools(result.toolchain);
                 const unsigned jobs = options.jobs.value_or(std::max(1U, std::thread::hardware_concurrency()));
                 tools::LintResult total;
                 for (const auto& p : result.packages) {
@@ -2694,10 +2721,81 @@ Result<int> config_unset(const Matches& m, const std::string& key) {
 
 // --- external tools ---------------------------------------------------------
 
+/// The toolchain of the project around the current directory (an empty manifest outside
+/// one), without downloading a compiler: for `cx tools list` and `cx toolchain`.
+Result<Toolchain> current_toolchain() {
+    auto ctx = load_context(Matches{});
+    return resolve_toolchain(ctx ? ctx->root : Manifest{}, config::current(), std::nullopt, compilers::Fetch::Ignore);
+}
+
+/// The `compiler` row of `cx tools list`: version, where, and how it was chosen.
+struct CompilerRow {
+    std::string version = "-";
+    std::string where;
+    std::string how;
+};
+
+CompilerRow compiler_row(const Toolchain& toolchain) {
+    CompilerRow row;
+    if (toolchain.cxx || toolchain.cc) {
+        const auto& program = toolchain.cxx ? *toolchain.cxx : *toolchain.cc;
+        const auto& key = toolchain.cxx ? toolchain.cxx_key : toolchain.cc_key;
+        row.where = program.string();
+        if (toolchain.managed && key == "toolchain.compiler") {
+            row.version = toolchain.managed->version;
+            row.how = std::format("managed by cx; {}", toolchain.compiler_origin);
+        } else {
+            row.version = provision::probe_version(program).value_or("?");
+            row.how = key == "CC" || key == "CXX" ? std::format("from `{}`", key) : std::format("set by `{}`", key);
+        }
+        return row;
+    }
+    if (toolchain.compiler.family == compilers::Family::Msvc) {
+        auto vs = compilers::find_visual_studio();
+        row.where = vs ? std::format("Visual Studio in `{}`", vs->string()) : vs.error().message();
+        row.how = toolchain.compiler_origin;
+        return row;
+    }
+    if (toolchain.compiler.managed()) {
+        // Not installed yet (resolve_toolchain with Fetch::Ignore): say what would be downloaded.
+        auto releases = compilers::pinned();
+        auto have = compilers::installed();
+        auto choice = releases && have ? compilers::choose(toolchain.compiler, *have, *releases,
+                                                           provision::host_platform().value_or(""))
+                                       : Result<compilers::Choice>{fail("no releases")};
+        if (choice && choice->download) {
+            row.version = choice->download->version;
+            row.where = std::format("not downloaded yet: cx downloads it on the next build, or with `cx toolchain "
+                                    "install {}`",
+                                    toolchain.compiler.text());
+        } else {
+            row.where = choice ? "" : choice.error().message();
+        }
+        row.how = toolchain.compiler_origin;
+        return row;
+    }
+    row.where = "CMake's default (set `toolchain.compiler`, or `CC`/`CXX`, to choose one)";
+    return row;
+}
+
 /// Prints what cx runs for each external tool, without downloading anything.
 Result<int> tools_list() {
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
+    // The compiler first: it comes from the project, the tools from the configuration.
+    {
+        auto toolchain = current_toolchain();
+        CompilerRow row;
+        if (toolchain) {
+            row = compiler_row(*toolchain);
+            prefer_managed_llvm_tools(*toolchain); // what `cx fmt` and `cx lint` would run
+        } else {
+            row.where = term::paint(toolchain.error().message(), Style::Error, kOut);
+        }
+        std::println("{}{}{}{}", term::paint_padded("compiler", 14, Style::Literal, kOut),
+                     term::paint_padded(row.version, 10, Style::Bold, kOut), row.where,
+                     row.how.empty() ? "" : term::paint("  (" + row.how + ")", Style::Dim, kOut));
+    }
     for (const auto tool : provision::kTools) {
         const auto name = provision::name(tool);
         auto choice = provision::choose(tool);
@@ -2783,6 +2881,142 @@ Result<int> cmd_tools(const Matches& m) {
         return tools_install(tool);
     }
     return fail("unknown `cx tools` action `{}` (expected `list` or `install`)", action);
+}
+
+// --- managed compilers (roadmap 30) -------------------------------------------
+
+/// The spec `cx toolchain install` acts on: the argument, else the project's `toolchain.compiler`.
+Result<compilers::Spec> toolchain_spec(const std::optional<std::string>& given, std::string_view action) {
+    if (given) {
+        return compilers::parse_spec(*given);
+    }
+    auto toolchain = current_toolchain();
+    if (!toolchain) {
+        return forward_error(toolchain);
+    }
+    if (!toolchain->compiler.managed()) {
+        return fail("usage: `cx toolchain {} <COMPILER>`, e.g. `clang@22` (this project's `toolchain.compiler` is "
+                    "\"{}\", which cx doesn't download)",
+                    action, toolchain->compiler.text());
+    }
+    return toolchain->compiler;
+}
+
+Result<int> toolchain_list() {
+    using term::Style;
+    constexpr auto kOut = term::Stream::Out;
+    auto have = compilers::installed();
+    auto releases = compilers::pinned();
+    if (!have || !releases) {
+        return !have ? forward_error(have) : forward_error(releases);
+    }
+    auto toolchain = current_toolchain();
+    const auto platform = provision::host_platform().value_or("");
+    std::println("{}", term::paint("Installed:", Style::Header, kOut));
+    if (have->empty()) {
+        std::println("  {}", term::paint("none", Style::Dim, kOut));
+    }
+    for (const auto& h : *have) {
+        const bool used = toolchain && toolchain->managed && toolchain->managed->dir == h.dir;
+        std::println("  {}{}{}{}", term::paint_padded(std::string{compilers::name(h.family)}, 7, Style::Literal, kOut),
+                     term::paint_padded(h.version, 10, Style::Bold, kOut), h.dir.string(),
+                     used ? term::paint("  (used by this project)", Style::Dim, kOut) : "");
+    }
+    std::println("{}", term::paint(std::format("Available for {}:", platform.empty() ? "this platform" : platform),
+                                   Style::Header, kOut));
+    std::vector<compilers::Release> offered;
+    for (const auto& r : *releases) {
+        if (r.platform == platform) {
+            offered.push_back(r);
+        }
+    }
+    std::ranges::sort(offered, [](const compilers::Release& a, const compilers::Release& b) {
+        return a.family != b.family ? a.family < b.family : compilers::older(b.version, a.version);
+    });
+    for (const auto& r : offered) {
+        const bool is_installed = std::ranges::any_of(
+            *have, [&](const compilers::Installed& h) { return h.family == r.family && h.version == r.version; });
+        std::println("  {}{}{}", term::paint_padded(std::string{compilers::name(r.family)}, 7, Style::Literal, kOut),
+                     term::paint_padded(r.version, 10, Style::Bold, kOut),
+                     is_installed ? term::paint("installed", Style::Dim, kOut)
+                                  : std::format("`cx toolchain install {}@{}`", compilers::name(r.family), r.version));
+    }
+    if (std::ranges::none_of(offered, [](const auto& r) { return r.family == compilers::Family::Gcc; })) {
+        std::println(
+            "  {}{}", term::paint_padded("gcc", 7, Style::Literal, kOut),
+            term::paint("none yet: install GCC yourself and keep `toolchain.compiler = \"system\"`", Style::Dim, kOut));
+    }
+    return 0;
+}
+
+Result<int> toolchain_install(const std::optional<std::string>& given) {
+    auto spec = toolchain_spec(given, "install");
+    if (!spec) {
+        return forward_error(spec);
+    }
+    if (!spec->managed()) {
+        return fail("cx never downloads `{}`; name a managed compiler such as `clang@22`", spec->text());
+    }
+    auto releases = compilers::pinned();
+    if (!releases) {
+        return forward_error(releases);
+    }
+    // The newest pinned release, even when an older matching one is installed.
+    auto choice = compilers::choose(*spec, {}, *releases, provision::host_platform().value_or(""));
+    if (!choice) {
+        return forward_error(choice);
+    }
+    return compilers::install(*choice->download).transform([](const compilers::InstallResult& result) {
+        if (!result.fresh) {
+            term::status("Fresh", "{} v{} (`{}`)", compilers::name(result.installed.family), result.installed.version,
+                         result.installed.dir.string());
+        }
+        return 0;
+    });
+}
+
+Result<int> toolchain_remove(const std::optional<std::string>& given) {
+    if (!given) {
+        return fail("usage: `cx toolchain remove <COMPILER>`, e.g. `clang@22.1.8` (`cx toolchain list` shows them)");
+    }
+    auto spec = compilers::parse_spec(*given);
+    if (!spec) {
+        return forward_error(spec);
+    }
+    auto have = compilers::installed();
+    if (!have) {
+        return forward_error(have);
+    }
+    std::size_t removed = 0;
+    for (const auto& h : *have) {
+        if (!spec->family || h.family != *spec->family || !compilers::matches(spec->version, h.version)) {
+            continue;
+        }
+        if (auto r = fs::remove_all(h.dir); !r) {
+            return forward_error(r);
+        }
+        term::status("Removed", "{} v{} (`{}`)", compilers::name(h.family), h.version, h.dir.string());
+        ++removed;
+    }
+    if (removed == 0) {
+        return fail("no installed compiler matches `{}`; `cx toolchain list` shows them", spec->text());
+    }
+    return 0;
+}
+
+Result<int> cmd_toolchain(const Matches& m) {
+    const auto action = *m.positional(0);
+    const auto compiler = m.positional(1);
+    if (action == "list") {
+        return compiler ? fail("usage: `cx toolchain list`") : toolchain_list();
+    }
+    if (action == "install") {
+        return toolchain_install(compiler);
+    }
+    if (action == "remove") {
+        return toolchain_remove(compiler);
+    }
+    return fail("unknown `cx toolchain` action `{}` (expected `list`, `install` or `remove`)", action);
 }
 
 Result<int> cmd_self(const Matches& m) {
@@ -3198,6 +3432,16 @@ const std::vector<Entry>& commands() {
           with_common({}),
           std::nullopt},
          cmd_tools},
+        {{"toolchain",
+          "List, download or remove the compilers cx manages (`toolchain.compiler`, e.g. \"clang@22\")",
+          {{"ACTION", "`list`, `install` or `remove`", true},
+           {"COMPILER",
+            "For `install` and `remove`: e.g. `clang@22` or `clang@22.1.8` (`install` defaults to the project's "
+            "`toolchain.compiler`)",
+            false}},
+          with_common({}),
+          std::nullopt},
+         cmd_toolchain},
         {{"self",
           "Update cx itself to the latest release (or another version), or show which cx this is",
           {{"ACTION", "`update` or `version`", true},

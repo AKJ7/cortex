@@ -44,6 +44,15 @@ Result<Output> run_checked(const std::vector<std::string>& argv, const Options& 
 /// Looks up an executable in PATH.
 std::optional<std::filesystem::path> find_program(const std::string& name);
 
+/**
+ * @brief The version of the GNU C library cx runs with, on Linux.
+ *
+ * A static (musl) cx asks `getconf GNU_LIBC_VERSION` instead of the library itself.
+ *
+ * @return "2.39", or nullopt where there is no glibc or it can't be told
+ */
+std::optional<std::string> glibc_version();
+
 /// The absolute path of the running program, with symbolic links resolved (for
 /// `cx self update`, which replaces it).
 Result<std::filesystem::path> current_executable();

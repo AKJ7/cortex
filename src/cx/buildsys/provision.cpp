@@ -1,3 +1,10 @@
+/**
+ * @file provision.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The external tools cx runs: settings, pinned releases, PATH lookup and downloads.
+ */
 #include "cx/buildsys/provision.hpp"
 
 #include "cx/buildsys/cache.hpp"
@@ -359,6 +366,18 @@ std::string random_suffix() {
     return fs::hex((std::uint64_t{rd()} << 32) | rd());
 }
 
+/// locate()'s results: each tool is looked up once per run (a build asks for CMake several times).
+std::map<Tool, std::optional<Located>>& located_tools() {
+    static std::map<Tool, std::optional<Located>> found;
+    return found;
+}
+
+/// Programs that "auto" prefers over PATH (the managed compiler's LLVM tools).
+std::map<Tool, Located>& preferred_tools() {
+    static std::map<Tool, Located> preferred;
+    return preferred;
+}
+
 } // namespace
 
 std::string_view name(Tool tool) {
@@ -449,6 +468,12 @@ Result<Choice> choose(Tool tool) {
     if (value == "managed") {
         return managed();
     }
+    if (value == "auto") {
+        if (auto it = preferred_tools().find(tool); it != preferred_tools().end() && fs::exists(it->second.program)) {
+            choice.found = it->second;
+            return choice;
+        }
+    }
     if (value == "system" || value == "auto") {
         auto in_path = find_in_path(tool);
         if (in_path.found) {
@@ -503,8 +528,7 @@ Result<Choice> choose(Tool tool) {
 }
 
 Result<std::optional<Located>> locate(Tool tool) {
-    // Each tool is looked up once per run: a build asks for CMake several times.
-    static std::map<Tool, std::optional<Located>> found;
+    auto& found = located_tools();
     if (auto it = found.find(tool); it != found.end()) {
         return it->second;
     }
@@ -538,6 +562,11 @@ Result<std::optional<Located>> locate(Tool tool) {
     }
     found.insert_or_assign(tool, result);
     return result;
+}
+
+void prefer(Tool tool, Located program) {
+    preferred_tools().insert_or_assign(tool, std::move(program));
+    located_tools().erase(tool);
 }
 
 std::set<std::string> pinned_tool_dirs() {

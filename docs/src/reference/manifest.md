@@ -46,7 +46,7 @@ path = "tools/tool.cpp"
 required-features = ["cli"]
 
 [toolchain]                     # see Toolchains
-cxx = "clang++"
+cxx = "clang++"                 # or `compiler = "clang@22"`: a compiler cx downloads (not with cc/cxx)
 min-version = "17"
 
 [target.aarch64-linux-gnu]      # `--target aarch64-linux-gnu`

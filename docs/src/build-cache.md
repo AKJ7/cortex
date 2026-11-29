@@ -125,7 +125,8 @@ $ cx clean --gc                    # in a project: stale target/ directories
   cx no longer pins are removed whatever their age. Offline, `gc` only
   removes compiled dependencies and install trees, which can be rebuilt
   without the network.
-- **Kinds:** `registry`, `index`, `git`, `artifacts`, `tools`, `install`.
+- **Kinds:** `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`
+  ([managed compilers](toolchains.md#managed-compilers)), `install`.
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

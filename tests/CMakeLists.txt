@@ -37,6 +37,7 @@ add_executable(cx_unit_tests
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_workspace.cpp
+    unit/test_xz.cpp
 )
 target_link_libraries(cx_unit_tests PRIVATE cx_core)
 # The same warnings as cx_core (and as `cx build` of cortex gives its tests).

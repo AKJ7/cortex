@@ -1,3 +1,10 @@
+/**
+ * @file archive.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reproducible tar + gzip writing, and .tar.gz/.tar.xz extraction.
+ */
 #pragma once
 
 // Reproducible .tar.gz writing for `cx package` (roadmap 02): entries are sorted,
@@ -5,13 +12,17 @@
 // the same files always give the same bytes and the same checksum.
 //
 // And .tar.gz reading, so cx needs no system `tar`: registry packages, artifact-store
-// entries, uploads to `cx-registry`, cx releases and the tools cx downloads.
+// entries, uploads to `cx-registry`, cx releases and the tools cx downloads. And
+// .tar.xz reading for managed compilers (roadmap 30), streamed, since those archives
+// are several gigabytes.
 
+#include "cx/formats/xz.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +57,44 @@ struct ExtractOptions {
     std::vector<std::string> only = {};
     /// The most bytes the decompressed archive may have (against gzip bombs).
     std::size_t limit = SIZE_MAX;
+    /** When not empty, only paths (after stripping) matching one of these `fs::glob_match` globs are unpacked. */
+    std::vector<std::string> keep = {};
+};
+
+/**
+ * @brief Unpacks a tar archive whose bytes arrive in pieces, as `untar` does for one in memory.
+ */
+class Untar {
+public:
+    /**
+     * @brief Prepares unpacking below `dest`.
+     *
+     * @param dest The destination directory
+     * @param options What to strip and select
+     */
+    Untar(std::filesystem::path dest, ExtractOptions options);
+    ~Untar();
+    Untar(const Untar&) = delete;
+    Untar& operator=(const Untar&) = delete;
+
+    /**
+     * @brief Unpacks the next bytes of the archive.
+     *
+     * @param data The bytes after the ones fed before
+     * @return Nothing, or an error for an invalid archive or a file that can't be written
+     */
+    Result<void> feed(std::string_view data);
+
+    /**
+     * @brief Finishes after the last bytes: makes the symbolic links and checks `only`.
+     *
+     * @return Nothing, or an error for an archive that ended early or lacks a wanted entry
+     */
+    Result<void> finish();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 /// Unpacks a tar archive below `dest`: ustar, pax (`path`, `linkpath`, `size`) and
@@ -60,5 +109,27 @@ Result<void> untar(std::string_view tar, const std::filesystem::path& dest, cons
 /// `untar(gunzip(data))`.
 Result<void> extract_tar_gz(std::string_view data, const std::filesystem::path& dest,
                             const ExtractOptions& options = {});
+
+/**
+ * @brief Unpacks a .tar.xz archive read from `source`, without holding it in memory.
+ *
+ * @param source Where the compressed bytes come from
+ * @param dest The destination directory
+ * @param options As for `untar`; `limit` caps the decompressed size
+ * @return Nothing, or an error for invalid xz or tar data
+ */
+Result<void> extract_tar_xz(const xz::Source& source, const std::filesystem::path& dest,
+                            const ExtractOptions& options = {});
+
+/**
+ * @brief Unpacks the .tar.xz file `archive`, reading it in pieces.
+ *
+ * @param archive The archive on disk
+ * @param dest The destination directory
+ * @param options As for `untar`
+ * @return Nothing, or an error for an unreadable file or invalid data
+ */
+Result<void> extract_tar_xz_file(const std::filesystem::path& archive, const std::filesystem::path& dest,
+                                 const ExtractOptions& options = {});
 
 } // namespace cx::archive

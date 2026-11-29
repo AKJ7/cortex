@@ -297,6 +297,10 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                 take(out.toolchain.cc, parsed->cc);
                 take(out.toolchain.cxx, parsed->cxx);
                 take(out.toolchain.min_version, parsed->min_version);
+                if (parsed->compiler) {
+                    out.toolchain.compiler = parsed->compiler;
+                    out.toolchain.compiler_origin = parsed->compiler_origin;
+                }
             }
             if (const auto* targets = top.table("target")) {
                 for (const auto& [triple, value] : *targets) {

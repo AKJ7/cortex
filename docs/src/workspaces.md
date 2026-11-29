@@ -6,8 +6,9 @@ its command-line tool and a few plugins. The members of a workspace share:
 - **one `cx.lock`**, at the workspace root, so they always agree on the
   versions of shared dependencies;
 - **one `target/`**, so a dependency is built once for all of them;
-- **one set of [profiles](profiles.md)**, from the workspace root's
-  `cx.toml`.
+- **one set of [profiles](profiles.md)** and **one
+  [toolchain](toolchains.md)** (`[toolchain]`, `[target.*]`), from the
+  workspace root's `cx.toml`.
 
 ## Defining a workspace
 
@@ -40,8 +41,8 @@ fmt = { workspace = true }        # the declaration from [workspace.dependencies
   workspace) but aren't part of it. An excluded package is built on its own,
   with its own `cx.lock` and `target/`.
 - **Virtual workspaces:** a root `cx.toml` with `[workspace]` but no
-  `[package]` only lists members. It can also have `[profile.*]` sections,
-  but no dependencies or targets.
+  `[package]` only lists members. It can also have `[profile.*]`,
+  `[toolchain]` and `[target.*]` sections, but no dependencies or targets.
 - **A root package:** if the root `cx.toml` also has `[package]`, that
   package is a member too.
 

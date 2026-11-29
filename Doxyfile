@@ -12,6 +12,7 @@
 
 PROJECT_NAME           = "The cx Book"
 PROJECT_BRIEF          = "cx: a package manager and build tool for C and C++"
+PROJECT_LOGO           = docs/theme/logo.png
 OUTPUT_DIRECTORY       = docs/book
 
 # --- input: the book's pages, not cortex's C++ sources ---------------------------

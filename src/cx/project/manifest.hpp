@@ -154,6 +154,10 @@ struct ToolchainSpec {
     std::optional<std::string> cc;
     std::optional<std::string> cxx;
     std::optional<std::string> min_version; // of the C++ (else C) compiler
+    /** `compiler` (roadmap 30): "system", "msvc" or a managed "clang@22"; never set with `cc`/`cxx`. */
+    std::optional<std::string> compiler;
+    /** Where `compiler` was set, for messages: "cx.toml", or a configuration file's origin. */
+    std::string compiler_origin;
 };
 
 /// `[target.<triple>]`: how to build for another platform with `--target <triple>`.

@@ -1,3 +1,10 @@
+/**
+ * @file http.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief A small HTTP(S) client over libcurl.
+ */
 #pragma once
 
 // A small HTTP(S) client over libcurl (built with mbedTLS, see cmake/Dependencies.cmake).
@@ -5,6 +12,9 @@
 #include "cx/support/error.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,5 +70,33 @@ Result<Response> get(const Request& request);
 /// Performs several GETs concurrently (at most `parallel` at a time). The results
 /// are in the same order as the requests.
 std::vector<Result<Response>> get_all(const std::vector<Request>& requests, std::size_t parallel = 8);
+
+/** Called while a download runs: bytes received so far, and the total (0 while unknown). */
+using Progress = std::function<void(std::uint64_t received, std::uint64_t total)>;
+
+/**
+ * @brief The result of `download`: the status, and for a 2xx answer the body's size and SHA-256.
+ */
+struct Downloaded {
+    long status = 0;
+    std::uint64_t size = 0;
+    std::string sha256;
+
+    [[nodiscard]] bool ok() const { return status >= 200 && status < 300; }
+};
+
+/**
+ * @brief Downloads `request.url` into `file`, streaming, for bodies too large for memory.
+ *
+ * The body is hashed while it is written. Retried like `get`, from the start, so `file`
+ * only ever holds one attempt's body; an error status leaves it empty.
+ *
+ * @param request The GET request
+ * @param file Where the body is written (replaced)
+ * @param progress Called as bytes arrive, or empty
+ * @return The status with the body's size and SHA-256, or an error for transport failures,
+ *         offline mode, or a file that can't be written
+ */
+Result<Downloaded> download(const Request& request, const std::filesystem::path& file, const Progress& progress = {});
 
 } // namespace cx::http

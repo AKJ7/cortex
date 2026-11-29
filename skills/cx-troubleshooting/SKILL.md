@@ -39,8 +39,9 @@ run/test. The first line of the error usually says which:
 - **`cx config list`** shows every setting and where it came from (user file,
   project `.cx/config.toml`, environment). Surprising behavior is often a
   setting from another file or an exported `CX_*` variable.
-- **`cx tools list`** shows which CMake, Ninja, clang-format and clang-tidy cx
-  uses, and where they come from.
+- **`cx tools list`** shows which compiler, CMake, Ninja, clang-format and
+  clang-tidy cx uses, and where they come from (`CXX`, `toolchain.cxx`, a
+  managed `toolchain.compiler`, PATH).
 - **`--message-format json`** gives diagnostics as structured data.
 
 ## Step 3: resolution failures

@@ -179,7 +179,11 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
         (void)fs::remove_all(build_dir / "CMakeFiles");
     }
     const bool fresh = !fs::exists(build_dir / "CMakeCache.txt");
-    if (fresh) {
+    // `compiler = "msvc"` outside a developer prompt (no `cl` in PATH): Ninja would not
+    // find MSVC, but CMake's default generator, Visual Studio's, does.
+    const bool visual_studio = toolchain.compiler.family == compilers::Family::Msvc && !toolchain.cc &&
+                               !toolchain.cxx && !process::find_program("cl");
+    if (fresh && !visual_studio) {
         // Ninja from PATH or managed by cx; without it, CMake's default generator.
         auto ninja = provision::locate(provision::Tool::Ninja);
         if (!ninja) {
@@ -438,7 +442,10 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
         return forward_error(resolved_profile);
     }
     const Profile profile = std::move(*resolved_profile);
-    auto resolved_toolchain = resolve_toolchain(manifest, config::current(), options.platform);
+    // `--locked` never downloads anything new, a managed compiler included.
+    auto resolved_toolchain =
+        resolve_toolchain(manifest, config::current(), options.platform,
+                          options.resolve.locked ? compilers::Fetch::CachedOnly : compilers::Fetch::Download);
     if (!resolved_toolchain) {
         return forward_error(resolved_toolchain);
     }

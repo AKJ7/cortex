@@ -61,6 +61,11 @@ Why each flag matters:
       CXX: ${{ matrix.cxx }}            # CC/CXX win over [toolchain] in cx.toml
 ```
 
+Or let cx provide the compiler: with `[toolchain] compiler = "clang@22"` in
+cx.toml, the runner needs no compiler package. Cache `~/.cache/cx/toolchains`
+(the release is ~1.5 GB unpacked) and run `cx toolchain install` before a
+`--locked` build, which never downloads a compiler.
+
 C++23 code that uses `std::expected` needs Clang 19 or newer on Linux: with
 Clang 18 (Ubuntu 24.04's default), libstdc++ hides it ("no template named
 'expected' in namespace 'std'").

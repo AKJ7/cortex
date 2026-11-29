@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.jpg" alt="cortex logo: a cube with the letters C, X and T" width="480"></p>
+
 # cortex
 
 ![cx new, cx add nlohmann_json and cx run, from an empty cache](docs/assets/demo.gif)
@@ -86,6 +88,9 @@ Hello, world!
 - Configuration files for team and personal settings (`cx config`).
 - cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons,
   or downloads pinned releases when they're missing (`cx tools`).
+- Managed compilers: `[toolchain] compiler = "clang@22"` downloads the
+  official LLVM release, so every machine builds with the same Clang
+  (`cx toolchain`).
 - Editors work out of the box: after a build, `compile_commands.json` at the
   project root points at the build's, for clangd and other language servers
   ([CLion and VS Code setup](docs/src/ides.md)).
@@ -184,6 +189,7 @@ dependencies, and the version in `cx.toml`.
 | `cx metadata` | The resolved graph, targets and build paths as JSON, for IDEs |
 | `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
 | `cx tools list/install` | Show or download the external tools cx runs |
+| `cx toolchain list/install/remove` | Manage the compilers `toolchain.compiler = "clang@22"` downloads |
 | `cx self update` / `cx self version` | Update cx itself, or show which cx this is |
 
 Common options:

@@ -9,6 +9,23 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **Managed compilers.** `[toolchain] compiler = "clang@22"` (or
+  `"clang@22.1.8"`, `"clang"`) makes cx download the official LLVM release
+  into `<cache>/toolchains/` on first build, checked against its pinned
+  SHA-256 before unpacking, and build with it: the same compiler on every
+  machine. cx pins Clang 20.1.8, 21.1.8, 22.1.8 and 23.1.5 for Linux
+  (x86-64, AArch64; glibc 2.35+), macOS (Apple silicon) and Windows (x64,
+  Arm64), and unpacks only what a C/C++ toolchain uses. `"msvc"` finds
+  Visual Studio with `vswhere`; `"system"` is the default. `CC`/`CXX` and the
+  configuration files win as for `cc`/`cxx`; `--offline` and `--locked`
+  never download one. `cx toolchain list/install/remove`, a `compiler` line
+  in `cx tools list`, a `toolchains` kind in `cx cache`, and `cx fmt`/`cx
+  lint` use the release's clang-format and clang-tidy.
+  ([Managed compilers](docs/src/toolchains.md#managed-compilers))
+- **.tar.xz archives** are read by cx itself (a streaming LZMA2 decoder that
+  decodes multi-block files on several threads), and the downloads behind
+  them are streamed to disk.
+
 - **`cx why` and `cx tree --invert`.** `cx why zlib` prints the shortest path
   from the root to a package, one line per edge with the declaration that
   made it (`zlib = "^1.2", [dependencies] of png v1.6.43`); `cx why
@@ -59,6 +76,8 @@ All notable changes to cx are listed here. The format follows
 
 ### Fixed
 
+- **`[toolchain]` and `[target.*]` in a workspace's root cx.toml** were
+  ignored; they apply to every member now. ([Workspaces](docs/src/workspaces.md))
 - **`cx config set build.artifact-keys`** works: the keys are given
   comma-separated or as a TOML list. `cx config get` and `unset` accept the
   key too. ([Configuration](docs/src/configuration.md))

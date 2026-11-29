@@ -1,3 +1,10 @@
+/**
+ * @file cache.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx cache`: the entries of `<cache>` by kind, their last uses, and garbage collection.
+ */
 #pragma once
 
 // Cache maintenance (roadmap 21): what is in `<cache>` (CX_HOME, ~/.cache/cx), when
@@ -9,6 +16,7 @@
 //   git        git/db/<repo>, git/checkouts/<repo>/<commit>
 //   artifacts  artifacts/<name>-<key> (compiled dependencies)
 //   tools      tools/<tool>-<version>-<platform>
+//   toolchains toolchains/<family>-<version>-<platform> (managed compilers, roadmap 30)
 //   install    install/<key> (build trees of `cx install`)
 //
 // cx records the entries it uses in memory and writes them to `<cache>/last-use.toml`
@@ -29,7 +37,7 @@
 
 namespace cx::cache {
 
-enum class Kind { Registry, Index, Git, Artifacts, Tools, Install };
+enum class Kind { Registry, Index, Git, Artifacts, Tools, Toolchains, Install };
 
 std::string_view to_string(Kind kind);
 Result<Kind> parse_kind(std::string_view text);
@@ -42,7 +50,7 @@ struct Entry {
     std::string key; // relative to the cache, with `/`: what last-use.toml records
     std::uintmax_t size = 0;
     std::int64_t last_use = 0; // seconds since the epoch
-    bool superseded = false;   // a tool release cx no longer pins
+    bool superseded = false;   // a tool release cx no longer pins, or an interrupted compiler install
 };
 
 /// Records that cx used a cache entry during this run.

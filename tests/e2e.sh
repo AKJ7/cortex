@@ -2202,6 +2202,88 @@ step "artifact store: compiled dependencies shared through a directory or HTTP"
 )
 cd "$WORK"
 
+step "managed compilers: download, --offline and --locked, checksums, cx toolchain"
+# A fake LLVM release: a .tar.xz whose clang and clang++ run the system compilers,
+# served over HTTP, with cx's pinned table replaced through CX_TEST_COMPILERS (which
+# only debug builds of cx read).
+(
+    cd "$WORK"
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped: the fake release's compilers are shell scripts)"
+        exit 0
+    fi
+    real_cc="$(command -v "${CC:-cc}")"
+    real_cxx="$(command -v "${CXX:-c++}")"
+    unset CC CXX
+    rm -rf fake-llvm compilers-served && mkdir -p fake-llvm/LLVM-99.1.0/bin compilers-served
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_cc" > fake-llvm/LLVM-99.1.0/bin/clang
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_cxx" > fake-llvm/LLVM-99.1.0/bin/clang++
+    printf '#!/bin/sh\necho unused\n' > fake-llvm/LLVM-99.1.0/bin/opt
+    chmod +x fake-llvm/LLVM-99.1.0/bin/*
+    "$PYTHON" -I -c 'import sys, tarfile
+with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99.1.0")' \
+        fake-llvm/LLVM-99.1.0 compilers-served/LLVM-99.1.0.tar.xz
+    start_server "$WORK/compilers-served"
+    sum="$(sha256 compilers-served/LLVM-99.1.0.tar.xz)"
+    printf '[[release]]\nfamily = "clang"\nversion = "99.1.0"\nurl = "http://127.0.0.1:%s/LLVM-99.1.0.tar.xz"\nsha256 = "%s"\n' \
+        "$PORT" "$sum" > compilers.toml
+    export CX_TEST_COMPILERS="$WORK/compilers.toml"
+    export CX_HOME="$WORK/compilers-home"
+    if ! "$CX" toolchain list 2>/dev/null | grep -q "99.1.0"; then
+        stop_server
+        echo "(skipped: a release build of cx ignores CX_TEST_COMPILERS)"
+        exit 0
+    fi
+    rm -rf mcapp && "$CX" -q new mcapp --vcs none && cd mcapp
+    printf '#include <cstdio>\nint main() { std::puts("managed"); }\n' > src/main.cpp
+    printf '\n[toolchain]\ncompiler = "clang@99"\n' >> cx.toml
+    # --offline and --locked never download a compiler.
+    if out="$("$CX" build --offline 2>&1)"; then fail "--offline downloaded a compiler"; fi
+    expect_contains "$out" "cx is offline"
+    expect_contains "$out" "cx toolchain install clang@99.1.0"
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked downloaded a compiler"; fi
+    expect_contains "$out" "never downloads a compiler"
+    # A checksum that doesn't match: nothing is installed.
+    printf '[[release]]\nfamily = "clang"\nversion = "99.1.0"\nurl = "http://127.0.0.1:%s/LLVM-99.1.0.tar.xz"\nsha256 = "%s"\n' \
+        "$PORT" "$(printf '0%.0s' $(seq 64))" > "$WORK/bad-compilers.toml"
+    if out="$(CX_TEST_COMPILERS="$WORK/bad-compilers.toml" "$CX" build 2>&1)"; then fail "a bad checksum was accepted"; fi
+    expect_contains "$out" "but cx expects sha256:000"
+    [[ ! -e "$CX_HOME/toolchains/clang-99.1.0-"* ]] || fail "a release with a bad checksum was installed"
+    # The first build downloads, unpacks and uses it.
+    out="$("$CX" build 2>&1)" || fail "the build with a managed compiler failed: $out"
+    expect_contains "$out" "Downloading clang v99.1.0"
+    expect_contains "$out" "Installed clang v99.1.0"
+    expect_eq "$(./target/debug/mcapp)" "managed"
+    grep -q "CMAKE_CXX_COMPILER:.*toolchains/clang-99.1.0-.*/bin/clang++" target/debug/build/CMakeCache.txt ||
+        fail "CMake does not use the managed clang++"
+    # Only what a compiler needs is unpacked.
+    [[ ! -e "$CX_HOME"/toolchains/clang-99.1.0-*/bin/opt ]] || fail "bin/opt was unpacked"
+    # Installed: offline and locked builds work, and no download happens again.
+    stop_server
+    "$CX" -q clean
+    out="$("$CX" build --offline --locked 2>&1)" || fail "an offline build with the compiler installed failed: $out"
+    [[ "$out" != *"Downloading"* ]] || fail "the compiler was downloaded again"
+    out="$("$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" "99.1.0"
+    expect_contains "$out" "managed by cx"
+    expect_contains "$("$CX" toolchain list 2>/dev/null)" "(used by this project)"
+    expect_contains "$("$CX" cache info 2>&1)" "toolchains"
+    # The configuration wins over cx.toml, and CXX over both.
+    mkdir -p .cx && printf '[toolchain]\ncompiler = "system"\n' > .cx/config.toml
+    out="$("$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" "CMake's default"
+    rm .cx/config.toml
+    out="$(CXX="$real_cxx" "$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" 'from `CXX`'
+    # Unknown families and versions say what there is.
+    printf '[package]\nname = "mcapp"\nversion = "0.1.0"\n[toolchain]\ncompiler = "clang@98"\n' > cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "clang@98 was accepted"; fi
+    expect_contains "$out" "cx can download Clang 99.1.0"
+    "$CX" toolchain remove clang@99 2>&1 | grep -q "Removed clang v99.1.0" || fail "cx toolchain remove failed"
+    expect_contains "$("$CX" toolchain list 2>/dev/null)" "cx toolchain install clang@99.1.0"
+)
+cd "$WORK"
+
 step "build-dependencies: a generator runs a binary built from a package, for the host when cross-compiling"
 (
     cd "$WORK"

@@ -161,6 +161,23 @@ void status(std::string_view verb, std::string_view message) {
     std::println(stderr, "{}{} {}", padding, paint(verb, Style::Header, Stream::Err), message);
 }
 
+bool progress(std::string_view verb, std::string_view message) {
+    if (g_quiet || !is_interactive(Stream::Err)) {
+        return false;
+    }
+    const auto padding = verb.size() < 12 ? std::string(12 - verb.size(), ' ') : std::string{};
+    std::print(stderr, "\r\x1b[2K{}{} {}", padding, paint(verb, Style::Header, Stream::Err), message);
+    std::fflush(stderr);
+    return true;
+}
+
+void clear_progress() {
+    if (!g_quiet && is_interactive(Stream::Err)) {
+        std::print(stderr, "\r\x1b[2K");
+        std::fflush(stderr);
+    }
+}
+
 void warn(std::string_view message) {
     std::println(stderr, "{}: {}", paint("warning", Style::Warning, Stream::Err), message);
 }

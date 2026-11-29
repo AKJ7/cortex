@@ -131,6 +131,12 @@ For every key, read `references/manifest.md`.
   runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"
   ```
   `cx build --target aarch64-linux-gnu`. `CC`/`CXX` override `[toolchain]`.
+- **A compiler cx downloads:** `[toolchain] compiler = "clang@22"` (not with
+  `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
+  the official LLVM release into its cache on first build. `cx toolchain
+  list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
+  Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
+  downloads (use `"system"`, the default).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.
