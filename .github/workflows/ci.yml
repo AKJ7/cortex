@@ -40,8 +40,20 @@ jobs:
             # test); --no-install-recommends would leave them out.
             apt: clang-20 llvm-20 clang-tools-20
             werror: "ON"
+          # The release's linux-aarch64 build. The Arm runner image has fewer tools
+          # preinstalled than the x86-64 one, so the compiler, CMake and Ninja come from apt.
+          - name: linux-aarch64-gcc
+            os: ubuntu-24.04-arm
+            cc: gcc-14
+            cxx: g++-14
+            apt: gcc-14 g++-14 cmake ninja-build
+            werror: "ON"
           - name: macos
             os: macos-latest
+            werror: "OFF"
+          # The release's macos-x86_64 build.
+          - name: macos-x86_64
+            os: macos-15-intel
             werror: "OFF"
           - name: windows-msvc
             os: windows-latest
@@ -50,13 +62,28 @@ jobs:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # cl.exe, the Windows SDK and their environment, for CMake and for the
-      # projects cx builds during the end-to-end tests.
+      # projects cx builds during the end-to-end tests: what Visual Studio's own
+      # vcvars64.bat sets, exported for the later steps. (Done by hand because
+      # ilammy/msvc-dev-cmd still runs on the deprecated Node.js 20.)
       - name: MSVC developer environment
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $lines = cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
 
       # Compilers the runner image doesn't have, from Ubuntu's own archive (noble-updates).
       - name: Install the compiler

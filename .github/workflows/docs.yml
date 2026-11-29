@@ -37,11 +37,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Cache Doxygen
         id: cache-doxygen
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/doxygen
           key: doxygen-${{ env.DOXYGEN_VERSION }}-${{ runner.os }}
@@ -64,7 +64,7 @@ jobs:
 
       - name: Upload the site
         if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: build/docs/html
 
@@ -81,4 +81,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
