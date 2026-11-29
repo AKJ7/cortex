@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/AKJ7/cortex/releas
   `%USERPROFILE%\.local\bin`, which the script adds to your `PATH`). Set
   `CX_INSTALL_DIR` to choose another directory. On Windows,
   `CX_NO_MODIFY_PATH=1` leaves `PATH` alone.
-- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.0.0`.
+- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.1.0`.
 - **What's checked:** the script checks the archive against the SHA-256 in the
   release's `cx-release.toml`.
 - **Platforms:** Linux (x86-64 and aarch64), macOS 13.3 or newer (Intel and
@@ -138,7 +138,7 @@ cx test                 # the unit tests (tests/unit/, one test program)
 
 ```console
 $ cx --version
-cx 1.0.0
+cx 1.1.0
 ```
 
 To run cx's own test suite:

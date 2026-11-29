@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-29
+
 ### Added
 
 - **Managed compilers.** `[toolchain] compiler = "clang@22"` (or
@@ -25,7 +27,6 @@ All notable changes to cx are listed here. The format follows
 - **.tar.xz archives** are read by cx itself (a streaming LZMA2 decoder that
   decodes multi-block files on several threads), and the downloads behind
   them are streamed to disk.
-
 - **`cx why` and `cx tree --invert`.** `cx why zlib` prints the shortest path
   from the root to a package, one line per edge with the declaration that
   made it (`zlib = "^1.2", [dependencies] of png v1.6.43`); `cx why
@@ -41,7 +42,6 @@ All notable changes to cx are listed here. The format follows
   `--no-fail-fast`. `--timeout SECS` (or `[test] timeout` in cx.toml),
   `--junit FILE`, and `test-started`/`test-finished` JSON messages.
   ([Commands](docs/src/reference/commands.md#cx-test))
-
 - **Editors find the build's flags.** After every configure, cx links
   `compile_commands.json` into the project root (a copy on Windows), so
   clangd and other language servers resolve dependencies' headers without
@@ -466,4 +466,6 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AKJ7/cortex/releases/tag/v1.0.0

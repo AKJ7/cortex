@@ -23,7 +23,7 @@ jobs:
       - name: Install cx
         run: |
           # a pinned release (checked against its SHA-256); or build cx from source with CMake
-          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.0.0 sh
+          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.1.0 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
