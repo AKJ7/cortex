@@ -87,7 +87,8 @@ Hello, world!
 - cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons,
   or downloads pinned releases when they're missing (`cx tools`).
 - Editors work out of the box: after a build, `compile_commands.json` at the
-  project root points at the build's, for clangd and other language servers.
+  project root points at the build's, for clangd and other language servers
+  ([CLion and VS Code setup](docs/src/ides.md)).
 - `cx search`, `cx info` and `cx outdated` to find packages and newer
   versions.
 - Linux and macOS; Windows (MSVC) support is new and so far only tested in
