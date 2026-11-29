@@ -48,6 +48,18 @@ static web host works: GitHub Pages, S3, nginx), `file:///path`, or a plain
 directory. When the configured registry itself is a directory, `--index` isn't
 needed.
 
+`cx publish --index` and `cx yank --index` also update `search.toml`, which
+`cx search` reads; for an index edited by hand, `cx index search ./my-index`
+writes it. Commit it with the index files.
+
+Libraries that aren't published to the registry can still be listed from their
+upstream release archives (a seed index): an entry with `build = "cmake"`,
+`url = "<upstream .tar.gz or .zip>"`, its `checksum`, `strip-prefix`
+(the archive's top directory), `targets` and `options`. Files cx should lay
+over the sources (a `cx.toml`, which makes it `build = "cx"`, or a fixed
+`CMakeLists.txt`) go under `overlays/<name>/<version>/` and are listed with
+their checksums in `[version.overlay]`.
+
 ## API registries
 
 `config.toml` of the index gains `api = "https://registry.example.com/api"`.
@@ -62,7 +74,8 @@ files, set `[registries.NAME] credential-provider = "cx:keychain"` (or
 To run a private API registry, use `cx-registry` (installed next to cx):
 `cx-registry init DIR`, `cx-registry token add DIR --name ci --scope publish`
 (prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`, behind
-an HTTPS reverse proxy. It checks every upload against its cx.toml.
+an HTTPS reverse proxy. It checks every upload against its cx.toml, and
+answers `cx search` (`GET <api>/v1/search`).
 
 ## Yanking
 

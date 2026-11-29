@@ -4,6 +4,7 @@
 
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/compile_commands.hpp"
 #include "cx/buildsys/foreign.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/cli/messages.hpp"
@@ -539,6 +540,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                             (void)fs::remove_file(build_dir / "cx-configure.stamp");
                             return configure(source_dir, build_dir, output_dir, profile, toolchain,
                                              options.install_lib.value_or(""), *host_args);
+                        })
+                        .transform([&] {
+                            // Roadmap 27: before compiling, so editors have the flags even when
+                            // the build then fails on a compile error.
+                            compile_commands::update(manifest.root, manifest.target_dir(), build_dir);
                         });
                 })
                 .and_then([&] {

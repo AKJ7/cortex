@@ -168,6 +168,41 @@ TEST_CASE("server: serving, publishing and yanking") {
     CHECK_EQ(reg.handle(put(target + "/unyank", yanker)).status, 200);
     CHECK(fs::read_file(root / "3" / "p" / "pkg")->find("yanked = true") == std::string::npos);
     CHECK_EQ(reg.handle(put("/api/v1/packages/pkg/9.0.0/yank", yanker)).status, 404);
+
+    // Search (roadmap 31): the API and the static search.toml agree.
+    const auto search = [&](std::string query) {
+        return reg.handle(
+            {.method = "GET", .target = "/api/v1/search", .query = std::move(query), .headers = {}, .body = {}});
+    };
+    const auto found = search("q=pk&limit=5");
+    CHECK_EQ(found.status, 200);
+    auto entries = parse_search_file(found.body, "search");
+    REQUIRE_OK(entries);
+    CHECK(*entries == (std::vector<SearchEntry>{{.name = "pkg", .version = "1.0.0", .description = "d"}}));
+    entries = parse_search_file(search("q=nothing").body, "search");
+    REQUIRE_OK(entries);
+    CHECK(entries->empty());
+    CHECK_EQ(search("q=pk&limit=x").status, 400);
+    const auto file = fs::read_file(root / "search.toml");
+    REQUIRE_OK(file);
+    CHECK(file->find("name = \"pkg\"") != std::string::npos);
+    // Yanking the only version takes the package out of the list.
+    CHECK_EQ(reg.handle(put(target + "/yank", yanker)).status, 200);
+    entries = parse_search_file(search("q=pkg").body, "search");
+    REQUIRE_OK(entries);
+    CHECK(entries->empty());
+    CHECK(fs::read_file(root / "search.toml")->find("pkg") == std::string::npos);
+}
+
+TEST_CASE("server: query strings") {
+    const auto head = server::parse_head("GET /api/v1/search?q=a%2Bb+c&limit=3 HTTP/1.1\r\nHost: x\r\n");
+    REQUIRE_OK(head);
+    CHECK_EQ(head->target, "/api/v1/search");
+    CHECK_EQ(head->query, "q=a%2Bb+c&limit=3");
+    CHECK_EQ(server::query_param(head->query, "q"), std::optional<std::string>{"a+b c"});
+    CHECK_EQ(server::query_param(head->query, "limit"), std::optional<std::string>{"3"});
+    CHECK(!server::query_param(head->query, "x").has_value());
+    CHECK_EQ(server::query_param("q=%zz%4", "q"), std::optional<std::string>{"%zz%4"}); // not escapes: kept
 }
 
 TEST_CASE("server: signing changed index files") {
@@ -186,4 +221,10 @@ TEST_CASE("server: signing changed index files") {
     REQUIRE_OK(text);
     REQUIRE_OK(sig);
     CHECK_OK(signing::verify(*text, *sig, {signing::public_key(key)}, "pkg"));
+    // The search list changed with it, and is signed too.
+    const auto search = fs::read_file(root / "search.toml");
+    const auto search_sig = fs::read_file(root / "search.toml.sig");
+    REQUIRE_OK(search);
+    REQUIRE_OK(search_sig);
+    CHECK_OK(signing::verify(*search, *search_sig, {signing::public_key(key)}, "search.toml"));
 }

@@ -26,6 +26,7 @@ run/test. The first line of the error usually says which:
 | `cx: ...` inside CMake output | cx's generated checks | the message says what to set |
 | compiler/linker errors | build | normal C/C++ debugging; see Step 4 |
 | ctest output with `Failed` | tests | the test's own output (`--output-on-failure` is on) |
+| editor can't find dependency headers | editor | run `cx build` once (it links `compile_commands.json` into the root); a warning that the file `wasn't written by cx` means an old one is in the way |
 
 ## Step 2: get more information
 

@@ -71,6 +71,31 @@ Result<Resolution> write_lockfile(const Manifest& root, const Lockfile& before, 
 
 } // namespace
 
+Result<std::map<std::string, Version>> solve_versions(const Manifest& root, const ResolveOptions& options) {
+    auto root_version = Version::parse(root.version);
+    if (!root_version) {
+        return forward_error(root_version);
+    }
+    return load_lockfile(root.lockfile_path()).and_then([&](const Lockfile& lock) {
+        registry::Provider provider{root, options.update ? Lockfile{} : lock, options};
+        return solver::solve(provider, *root_version)
+            .and_then([&](const solver::SolveOutcome& outcome) -> Result<std::map<std::string, Version>> {
+                if (const auto* failure = std::get_if<solver::NoSolution>(&outcome)) {
+                    return fail("failed to resolve dependencies\n\n{}", indent(failure->report));
+                }
+                std::map<std::string, Version> out;
+                for (const auto& [id, version] : std::get<solver::Solution>(outcome).versions) {
+                    const auto name = provider.name(id);
+                    // Feature packages ("fmt[color]") share their base package's version.
+                    if (id != solver::kRoot && name.find('[') == std::string::npos) {
+                        out.emplace(name, version);
+                    }
+                }
+                return out;
+            });
+    });
+}
+
 Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options) {
     auto root_version = Version::parse(root.version);
     if (!root_version) {

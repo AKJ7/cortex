@@ -27,6 +27,7 @@ exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
 
 [features]
 # feature = ["what it enables", ...], see Features
+cli = []                        # used by required-features below
 
 [build]
 defines = ["MY_FLAG=1"]         # compile definitions

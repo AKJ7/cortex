@@ -75,6 +75,29 @@ bool is_regular_file(const path& p) noexcept {
     return std::filesystem::is_regular_file(p, ec);
 }
 
+bool is_symlink(const path& p) noexcept {
+    std::error_code ec;
+    return std::filesystem::is_symlink(std::filesystem::symlink_status(p, ec));
+}
+
+Result<path> read_symlink(const path& link) {
+    std::error_code ec;
+    auto out = std::filesystem::read_symlink(link, ec);
+    if (ec) {
+        return fs_error("read the link", link, ec);
+    }
+    return out;
+}
+
+Result<void> create_symlink(const path& target, const path& link) {
+    std::error_code ec;
+    std::filesystem::create_symlink(target, link, ec);
+    if (ec) {
+        return fs_error("create the link", link, ec);
+    }
+    return {};
+}
+
 Result<void> create_directories(const path& dir) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -89,6 +112,15 @@ Result<void> remove_file(const path& file) {
     std::filesystem::remove(file, ec);
     if (ec) {
         return fs_error("remove", file, ec);
+    }
+    return {};
+}
+
+Result<void> rename(const path& from, const path& to) {
+    std::error_code ec;
+    std::filesystem::rename(from, to, ec);
+    if (ec) {
+        return fs_error("move", from, ec);
     }
     return {};
 }

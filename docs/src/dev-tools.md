@@ -23,6 +23,44 @@ $ cx check               # compile for errors only: no code generation, no linki
   (`tools.doxygen`), on Linux x86-64, macOS and Windows x64; elsewhere, install
   it yourself.
 
+## Editors
+
+clangd, the C/C++ extensions of VS Code and Neovim, CLion's clangd mode and
+most other language servers find a project's flags in `compile_commands.json`,
+in the source directory or one of its parents. cx writes that file into the
+build tree (`target/<profile>/build/`), where they don't look, so after every
+configure it also makes `compile_commands.json` at the project root point
+there: a symbolic link, or a copy on Windows, where links need a privilege.
+Open the project in the editor after the first `cx build` (or `cx check`)
+and includes of dependencies resolve.
+
+- **It follows the last build:** `cx build --release`, another profile or
+  `--target` moves it to that build tree. It's written before compiling, so
+  it's there when the build stops on a compile error.
+- **Workspaces:** one file at the workspace root covers every member.
+- **Your own file wins:** a `compile_commands.json` that cx didn't make (not a
+  link into `target/`, nor a copy cx recorded) is left alone, with one
+  warning.
+- **Generated headers** (`[[generate]]` outputs, `export.h`) are found once a
+  build has made them.
+- **Elsewhere or nowhere:**
+
+  ```toml
+  # .cx/config.toml or ~/.config/cx/config.toml
+  [build]
+  compile-commands = "root"   # default
+  # "none": keep it in target/<profile>/build/ only (cx removes its old link)
+  # "<dir>": put it into that directory, relative to the project root
+  ```
+
+  `CX_BUILD_COMPILE_COMMANDS` overrides it for one command.
+- **Not with Visual Studio:** multi-config generators write no
+  `compile_commands.json`, so there's nothing to link. Ninja is used when
+  it's installed (see [External tools](external-tools.md)).
+
+`cx new` and `cx init` add `/compile_commands.json` to `.gitignore`, next to
+`/target`.
+
 ## cx check
 
 `cx check` compiles the package's library and binaries with `-fsyntax-only`

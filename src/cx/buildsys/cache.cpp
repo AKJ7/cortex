@@ -269,6 +269,8 @@ std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOpti
             auto name = e.path.filename().string();
             if (name.ends_with(".tar.gz")) {
                 name.resize(name.size() - 7);
+            } else if (name.ends_with(".overlay")) {
+                name.resize(name.size() - 8); // a seed index's overlay files (roadmap 29)
             }
             return keep.registry.contains(name);
         }

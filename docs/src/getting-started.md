@@ -11,7 +11,7 @@ This creates:
 
 ```
 hello/
-├── .gitignore      ignores /target
+├── .gitignore      ignores /target and /compile_commands.json
 ├── cx.toml         the manifest
 └── src/
     └── main.cpp

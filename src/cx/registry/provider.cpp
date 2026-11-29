@@ -1160,6 +1160,13 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
                 if (rp.declaration.targets.empty()) {
                     rp.declaration.targets = iv->targets;
                 }
+                // The index's options first, so the dependent's own `options` win (roadmap 29).
+                std::vector<std::string> options;
+                for (const auto& [key, value] : iv->options) {
+                    options.push_back(std::format("{}={}", key, value));
+                }
+                options.insert(options.end(), rp.declaration.options.begin(), rp.declaration.options.end());
+                rp.declaration.options = std::move(options);
             }
         } else {
             rp.source_dir = pkg.dir;

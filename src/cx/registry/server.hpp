@@ -9,6 +9,8 @@
 //   GET/HEAD /<index file>, /<file>.sig, /config.toml, /archives/...   (ETag + 304)
 //   PUT /api/v1/packages/<name>/<version>              publish (token scope `publish`)
 //   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
+//   GET /api/v1/search?q=<text>&limit=<n>             search (roadmap 31), answered as
+//                                                      a search.toml (see search.hpp)
 //
 // Uploads are checked before anything is written: the checksum, the archive's
 // cx.toml (name and version as in the URL) and an index entry that matches what
@@ -20,6 +22,7 @@
 
 #include "cx/formats/signing.hpp"
 #include "cx/registry/index.hpp"
+#include "cx/registry/search.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -38,6 +41,7 @@ namespace cx::registry::server {
 struct HttpRequest {
     std::string method;
     std::string target; // the path, without the query string
+    std::string query = {};                                  // after `?`, still percent-encoded
     std::map<std::string, std::string, std::less<>> headers; // names lower-cased
     std::string body;
 
@@ -81,6 +85,9 @@ struct Options {
     std::size_t max_upload = 64U << 20U;
 };
 
+/// One parameter of a query string (`a=1&q=x+y`), percent-decoded; nullopt if absent.
+std::optional<std::string> query_param(std::string_view query, std::string_view key);
+
 /// The request handling, without sockets.
 class Registry {
 public:
@@ -91,9 +98,13 @@ public:
     [[nodiscard]] std::size_t max_upload() const { return options_.max_upload; }
 
 private:
-    explicit Registry(Options options, Index index) : options_(std::move(options)), index_(std::move(index)) {}
+    explicit Registry(Options options, Index index, std::vector<SearchEntry> search)
+        : options_(std::move(options)), index_(std::move(index)), search_(std::move(search)) {}
 
     HttpResponse get_file(const HttpRequest& request);
+    HttpResponse search(const HttpRequest& request) const;
+    /// After a package's index file changed: its search.toml line (signed) and search_.
+    Result<void> refresh_search(const std::string& name);
     HttpResponse publish(const HttpRequest& request, const std::string& name, const Version& version);
     HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
     /// nullopt if the request's token may use `scope` on `package`, else the error response.
@@ -103,6 +114,7 @@ private:
 
     Options options_;
     Index index_;
+    std::vector<SearchEntry> search_; // every package, for GET /api/v1/search
 };
 
 /// Accepts connections on `host:port` and answers them with `registry` until the

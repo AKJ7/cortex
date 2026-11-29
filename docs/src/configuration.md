@@ -34,6 +34,7 @@ retries = 2       # how often a failed request is retried (default 2)
 jobs = 8          # like --jobs
 compiler-cache = "auto"   # sccache/ccache, see Build caches
 artifact-cache = false    # reuse built dependencies, see Build caches
+compile-commands = "root" # where editors find compile_commands.json, see Editors
 
 [term]
 color = "auto"    # like --color: "auto", "always" or "never"
@@ -65,6 +66,7 @@ keys = ["ed25519:…"]
 | `build.jobs` | number | | number of CPUs |
 | `term.color` | `"auto"`, `"always"`, `"never"` | `NO_COLOR` and friends (see [Environment variables](reference/environment.md)) | `"auto"` |
 | `build.compiler-cache` | `"auto"`, `"sccache"`, `"ccache"`, `"none"` or a program | `CX_COMPILER_CACHE` | `"auto"` ([Build caches](build-cache.md)) |
+| `build.compile-commands` | `"root"`, `"none"` or a directory | `CX_BUILD_COMPILE_COMMANDS` | `"root"` ([Editors](dev-tools.md#editors)) |
 | `build.artifact-cache` | boolean | `CX_ARTIFACT_CACHE` | `false` ([Build caches](build-cache.md)) |
 | `build.artifact-store` | URL or directory | `CX_ARTIFACT_STORE` | none ([Build caches](build-cache.md#a-shared-artifact-store)) |
 | `build.artifact-store-write` | boolean | `CX_ARTIFACT_STORE_WRITE` | `false` |
@@ -99,11 +101,14 @@ https://registry.example.com/index
 
 $ cx config set build.jobs 4                 # writes ~/.config/cx/config.toml
 $ cx config set registries.default ../index --project   # writes .cx/config.toml
+$ cx config set build.artifact-keys ed25519:AAA…,ed25519:BBB…   # a list: comma-separated
 $ cx config unset build.jobs
 ```
 
 `list` shows each setting and where it came from, including environment
 variables. `set` and `unset` edit the file in place and keep its comments.
+A list setting (`build.artifact-keys`) takes its items comma-separated, or as a
+TOML list (`'["ed25519:AAA…", "ed25519:BBB…"]'`).
 
 ## Credentials
 

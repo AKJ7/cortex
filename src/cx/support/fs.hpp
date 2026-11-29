@@ -28,9 +28,17 @@ Result<bool> write_if_changed(const path& file, std::string_view content);
 bool exists(const path& p) noexcept;
 bool is_directory(const path& p) noexcept;
 bool is_regular_file(const path& p) noexcept;
+/// True for a symbolic link, even a dangling one.
+bool is_symlink(const path& p) noexcept;
+/// Where a symbolic link points, as stored (possibly relative to the link's directory).
+Result<path> read_symlink(const path& link);
+/// Creates a symbolic link `link` to the file `target` (stored as given).
+Result<void> create_symlink(const path& target, const path& link);
 
 Result<void> create_directories(const path& dir);
 Result<void> remove_file(const path& file);
+/// Moves a file or directory (`to` must not exist, or be a file or empty directory).
+Result<void> rename(const path& from, const path& to);
 /// Removes `p` recursively; returns the number of entries removed.
 Result<std::uintmax_t> remove_all(const path& p);
 

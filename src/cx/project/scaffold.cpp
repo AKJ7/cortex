@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace cx {
@@ -148,21 +150,25 @@ int main(void) {{
     };
 }
 
-/// Makes sure `.gitignore` ignores build output, appending to an existing file.
+/// Makes sure `.gitignore` ignores build output and the editors' `compile_commands.json` link
+/// (roadmap 27), appending what's missing to an existing file.
 Result<void> ensure_gitignore(const std::filesystem::path& dir) {
     const auto gitignore = dir / ".gitignore";
-    if (!fs::exists(gitignore)) {
-        return fs::write_file(gitignore, "/target\n");
-    }
-    return fs::read_file(gitignore).and_then([&](std::string content) -> Result<void> {
-        if (content.find("target") != std::string::npos) {
-            return {};
-        }
-        if (!content.empty() && content.back() != '\n') {
-            content += '\n';
-        }
-        content += "/target\n";
-        return fs::write_file(gitignore, content);
+    auto existing = fs::exists(gitignore) ? fs::read_file(gitignore) : Result<std::string>{""};
+    return std::move(existing).and_then([&](std::string content) -> Result<void> {
+        const auto before = content.size();
+        const auto ensure = [&](std::string_view word, std::string_view line) {
+            if (content.find(word) != std::string::npos) {
+                return;
+            }
+            if (!content.empty() && content.back() != '\n') {
+                content += '\n';
+            }
+            content += std::string{line} + '\n';
+        };
+        ensure("target", "/target");
+        ensure("compile_commands.json", "/compile_commands.json");
+        return content.size() == before ? Result<void>{} : fs::write_file(gitignore, content);
     });
 }
 

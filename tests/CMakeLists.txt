@@ -6,7 +6,9 @@ add_executable(cx_unit_tests
     unit/test_cache.cpp
     unit/test_cfg.cpp
     unit/test_check.cpp
+    unit/test_compile_commands.cpp
     unit/test_credential.cpp
+    unit/test_discover.cpp
     unit/test_audit.cpp
     unit/test_config.cpp
     unit/test_doc.cpp

@@ -96,6 +96,8 @@ Publishing a version ([`cx publish`](publishing.md)) appends a block:
 ```toml
 [[version]]
 version = "11.1.4"
+description = "A modern formatting library"   # from cx.toml, for cx search and cx info
+license = "MIT"
 build = "cmake"                 # "cx" if the archive has a cx.toml
 checksum = "sha256:…"           # of the archive
 targets = ["fmt::fmt"]          # CMake targets to link (plain CMake packages)
@@ -117,6 +119,76 @@ std = []
 
 **Archives** are `.tar.gz` files with a single top-level directory (for
 example `fmt-11.1.4/`). A cx package's archive contains its `cx.toml`.
+
+### Upstream archives and overlays
+
+A registry can also list libraries that were never published to it, straight
+from their upstream releases, as a *seed index* of existing libraries does.
+Nothing is repackaged: the entry points at the upstream archive, pinned by
+its checksum.
+
+```toml
+[[version]]
+version = "11.1.4"
+build = "cmake"
+checksum = "sha256:…"           # of the upstream archive
+url = "https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"
+strip-prefix = "fmt-11.1.4"
+targets = ["fmt::fmt"]
+options = { FMT_TEST = "OFF", FMT_DOC = "OFF" }
+```
+
+- **`url`** is where the archive is, instead of `config.toml`'s `dl`: an
+  absolute URL, or a path relative to the index. Tokens are only ever sent
+  to the index's own host, never to an upstream one.
+- **Zip archives** work as well as `.tar.gz`.
+- **`strip-prefix`** names the archive's top directory, which becomes the
+  package's root (`""` when the archive has none). Without it, the archive
+  must have exactly one top directory, whatever its name.
+- **`options`** are CMake options of a plain CMake package, set before the
+  dependent's own `options` (which win). Booleans become `ON`/`OFF`.
+- **`[version.overlay]`** lays files over the unpacked sources, for libraries
+  whose own CMake can't be used as it is. Each file has its checksum, and is
+  served from `overlays/<name>/<version>/<path>` in the index:
+
+  ```toml
+  [version.overlay]
+  "cx.toml" = "sha256:…"          # makes it a cx package: the entry needs build = "cx"
+  "CMakeLists.txt" = "sha256:…"
+  ```
+
+  With a `cx.toml` overlay, the package is native: features, standards and
+  public/private dependencies work as for any cx package.
+
+Upstream archives and overlays follow the same rules as other archives: they
+are checked against their checksums before they're unpacked (cached copies
+too), `cx.lock` records the archive's checksum, a locked and cached build
+makes no request, and `cx vendor` copies the unpacked sources with their
+overlays.
+
+### Search
+
+`cx search` needs a list of a registry's packages, because package files are
+found by name. A registry offers one of:
+
+- **`search.toml`** at the root of the index, one entry per package with its
+  newest version and description. `cx publish --index`, `cx yank --index`
+  and `cx-registry` keep it current; `cx index search <DIR>` writes it from
+  the package files (for an index that is maintained by hand or by other
+  tools). Like other index files, it is revalidated once per run and, for a
+  signed registry, needs its `.sig`.
+
+  ```toml
+  [[package]]
+  name = "fmt"
+  version = "11.1.4"
+  description = "A modern formatting library"
+  ```
+
+- **`GET <api>/v1/search?q=<text>&limit=<n>`** for an API registry: the
+  matches, best first, in the same format. `cx-registry` implements it.
+
+Without either, `cx search` says that the registry doesn't support search.
 
 The index lists dependencies itself, so cx never downloads source code just
 to find out what a package depends on.

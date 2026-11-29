@@ -74,6 +74,39 @@ expect_eq "$("$CX" -q run 2>/dev/null)" "Hello, world!"
 [[ -x target/release/app ]] || fail "target/release/app missing"
 cd ..
 
+step "editors: compile_commands.json at the root follows the profile"
+cd app
+grep -qx '/compile_commands.json' .gitignore || fail ".gitignore doesn't ignore /compile_commands.json"
+"$CX" -q build >/dev/null
+cmp -s compile_commands.json target/debug/build/compile_commands.json || fail "the root file isn't the debug one"
+"$CX" -q build --release >/dev/null
+cmp -s compile_commands.json target/release/build/compile_commands.json || fail "the root file isn't the release one"
+if [[ -z "$WINDOWS" ]]; then
+    expect_eq "$(readlink compile_commands.json)" "target/release/build/compile_commands.json"
+fi
+# The user's own file stays, with one warning.
+rm compile_commands.json
+echo '[]' > compile_commands.json
+expect_contains "$("$CX" build 2>&1)" "\`compile_commands.json\` exists and wasn't written by cx"
+out="$("$CX" build 2>&1)"
+[[ "$out" != *"wasn't written by cx"* ]] || fail "the warning about compile_commands.json came twice"
+expect_eq "$(cat compile_commands.json)" "[]"
+# "none" writes nothing, and takes cx's own link away.
+rm compile_commands.json
+CX_BUILD_COMPILE_COMMANDS=none "$CX" -q build >/dev/null
+[[ ! -e compile_commands.json ]] || fail "build.compile-commands = none wrote compile_commands.json"
+"$CX" -q build >/dev/null
+[[ -e compile_commands.json ]] || fail "compile_commands.json wasn't linked again"
+CX_BUILD_COMPILE_COMMANDS=none "$CX" -q build >/dev/null
+[[ ! -e compile_commands.json ]] || fail "build.compile-commands = none kept cx's link"
+# Another directory, from the project's config.
+mkdir -p .cx
+printf '[build]\ncompile-commands = "editor"\n' > .cx/config.toml
+"$CX" -q build >/dev/null
+cmp -s editor/compile_commands.json target/debug/build/compile_commands.json || fail "editor/ has no link"
+rm -rf .cx editor
+cd ..
+
 step "C++ library package with tests"
 "$CX" -q new --lib mathlib --vcs none
 (cd mathlib && "$CX" -q test >/dev/null)
@@ -886,6 +919,90 @@ expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
 expect_contains "$(cat cx.lock)" "source = \"registry+http://127.0.0.1:$PORT\""
 grep -q 'GET /gr/ee/greet' "$WORK/server.log" || fail "the index file was not fetched over HTTP"
 
+step "seed index: upstream archives (zip, strip-prefix, options) and overlays"
+# seedcm: a plain CMake project from its "upstream" zip, with a top directory of its own and
+# an option the index sets. seedcx: an archive without cx.toml, made native by an overlay.
+mkdir -p "$WORK/stage/seedcm-src-2.1/include" "$INDEX/upstream"
+cat > "$WORK/stage/seedcm-src-2.1/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(seedcm LANGUAGES CXX)
+if(NOT SEEDCM_GREETING)
+    message(FATAL_ERROR "SEEDCM_GREETING is not set")
+endif()
+add_library(seedcm INTERFACE)
+add_library(seedcm::seedcm ALIAS seedcm)
+target_include_directories(seedcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_definitions(seedcm INTERFACE "SEEDCM_GREETING=\"${SEEDCM_GREETING}\"")
+EOF
+echo 'inline const char* seedcm() { return SEEDCM_GREETING; }' > "$WORK/stage/seedcm-src-2.1/include/seedcm.hpp"
+(cd "$WORK/stage" && "$PYTHON" -I -c '
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for root, _, files in os.walk("seedcm-src-2.1"):
+        for f in files:
+            z.write(os.path.join(root, f))
+' "$INDEX/upstream/seedcm-2.1.zip")
+mkdir -p "$WORK/stage/seedcx-1.0.0/include/seedcx"
+echo 'namespace seedcx { inline int answer() { return 42; } }' > "$WORK/stage/seedcx-1.0.0/include/seedcx/seedcx.hpp"
+tar -czf "$INDEX/upstream/seedcx-1.0.0.tar.gz" -C "$WORK/stage" seedcx-1.0.0
+mkdir -p "$INDEX/overlays/seedcx/1.0.0"
+printf '[package]\nname = "seedcx"\nversion = "1.0.0"\n' > "$INDEX/overlays/seedcx/1.0.0/cx.toml"
+mkdir -p "$INDEX/$(dirname "$(index_file seedcm)")" "$INDEX/$(dirname "$(index_file seedcx)")"
+cat > "$INDEX/$(index_file seedcm)" <<EOF
+[[version]]
+version = "2.1.0"
+upstream-version = "2.1"
+build = "cmake"
+checksum = "sha256:$(sha256 "$INDEX/upstream/seedcm-2.1.zip")"
+url = "http://127.0.0.1:$PORT/upstream/seedcm-2.1.zip"
+strip-prefix = "seedcm-src-2.1"
+targets = ["seedcm::seedcm"]
+options = { SEEDCM_GREETING = "from the index" }
+EOF
+cat > "$INDEX/$(index_file seedcx)" <<EOF
+[[version]]
+version = "1.0.0"
+build = "cx"
+checksum = "sha256:$(sha256 "$INDEX/upstream/seedcx-1.0.0.tar.gz")"
+url = "upstream/seedcx-1.0.0.tar.gz"
+
+[version.overlay]
+"cx.toml" = "sha256:$(sha256 "$INDEX/overlays/seedcx/1.0.0/cx.toml")"
+EOF
+cd "$WORK"
+"$CX" -q new seedapp --vcs none
+cd seedapp
+"$CX" -q add seedcm
+"$CX" -q add seedcx
+expect_contains "$(cat cx.toml)" 'seedcm = "^2.1.0"'
+printf '#include <seedcm.hpp>\n#include <seedcx/seedcx.hpp>\n#include <print>\nint main() { std::println("{} {}", seedcm(), seedcx::answer()); }\n' > src/main.cpp
+expect_eq "$("$CX" -q run 2>/dev/null)" "from the index 42"
+grep -q 'GET /upstream/seedcm-2.1.zip' "$WORK/server.log" || fail "the archive's own url was not used"
+grep -q 'GET /overlays/seedcx/1.0.0/cx.toml' "$WORK/server.log" || fail "the overlay was not downloaded"
+# A dependent's own options win over the index's.
+edit 's/^seedcm = .*/seedcm = { version = "^2.1.0", options = ["SEEDCM_GREETING=mine"] }/' cx.toml
+expect_eq "$("$CX" -q run 2>/dev/null)" "mine 42"
+# Locked and cached: offline makes no request.
+requests="$(grep -c 'GET ' "$WORK/server.log")"
+rm -rf target
+expect_eq "$(CX_OFFLINE=1 "$CX" -q run 2>/dev/null)" "mine 42"
+expect_eq "$(grep -c 'GET ' "$WORK/server.log")" "$requests"
+# A changed upstream archive or overlay fails its checksum.
+rm -rf "$CX_HOME"/registry/*/src/seed* "$CX_HOME"/registry/*/archives/seed*
+(cd "$WORK/stage" && "$PYTHON" -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as z:
+    z.writestr("seedcm-src-2.1/extra.txt", "retagged")
+' "$INDEX/upstream/seedcm-2.1.zip")
+out="$("$CX" build 2>&1)" && fail "a changed upstream archive was accepted"
+expect_contains "$out" "checksum mismatch for \`seedcm\` 2.1.0"
+edit 's/^seedcm = .*//' cx.toml
+printf '#include <seedcx/seedcx.hpp>\nint main() { return seedcx::answer() == 42 ? 0 : 1; }\n' > src/main.cpp
+printf '\n[dependencies]\n' >> "$INDEX/overlays/seedcx/1.0.0/cx.toml"
+out="$("$CX" build 2>&1)" && fail "a changed overlay file was accepted"
+expect_contains "$out" "checksum mismatch for the overlay file \`cx.toml\` of \`seedcx\` 1.0.0"
+cd "$WORK"
+
 step "vendor: builds need neither the registry, git, nor the cache"
 cd "$WORK"
 "$CX" -q new vendapp --vcs none
@@ -1352,6 +1469,43 @@ step "publish: yank and unyank"
 )
 cd "$WORK"
 
+step "discover: cx search, cx info and cx outdated"
+(
+    # A copy of the index, so the steps below still see pubmath 1.1.0 as the newest.
+    cp -r "$PUBINDEX" "$WORK/discindex"
+    export CX_REGISTRY="${FILE_URL}$WORK/discindex"
+    expect_contains "$(cat "$WORK/discindex/search.toml")" 'name = "pubmath"'
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "1.1.0"  # Math for tests'
+    cd "$WORK"
+    "$CX" -q new discuser --vcs none
+    cd discuser
+    "$CX" -q add pubmath@^1
+    for v in 1.2.0 2.0.0; do
+        (cd "$WORK" && make_pubmath "$v" && cd pubmath && "$CX" -q publish --index "$WORK/discindex" --no-verify)
+    done
+    lock="$(cat cx.lock)"
+    expect_contains "$("$CX" outdated 2>/dev/null)" "pubmath   1.1.0    1.2.0        2.0.0    normal"
+    expect_eq "$(cat cx.lock)" "$lock" # outdated never writes cx.lock
+    expect_contains "$("$CX" outdated --message-format json)" \
+        '"name":"pubmath","kind":"normal","locked":"1.1.0","compatible":"1.2.0","latest":"2.0.0"'
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+    out="$("$CX" info pubmath 2>/dev/null)"
+    expect_contains "$out" "pubmath 2.0.0"
+    expect_contains "$out" "license:     MIT"
+    expect_contains "$out" "  1.1.0"
+    expect_contains "$("$CX" info pubmath@^1 2>/dev/null)" "pubmath 1.2.0"
+    expect_contains "$("$CX" info pubmath --message-format json)" '"name":"pubmath","version":"2.0.0"'
+    "$CX" -q update
+    expect_contains "$("$CX" outdated 2>/dev/null)" "pubmath   1.2.0    1.2.0        2.0.0    normal"
+    # A registry without search.toml says so; `cx index search` writes it.
+    rm "$WORK/discindex/search.toml"
+    out="$("$CX" search pubm 2>&1)" && fail "searching an index without search.toml succeeded"
+    expect_contains "$out" "doesn't support search"
+    "$CX" -q index search "$WORK/discindex"
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+)
+cd "$WORK"
+
 # --- build caches -------------------------------------------------------------------
 
 step "caches: a compiler launcher from build.compiler-cache"
@@ -1581,6 +1735,9 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
         > src/main.cpp
     "$CX" -q add pubmath --registry corp
     expect_eq "$("$CX" -q run 2>/dev/null)" "2.0.0"
+    # Search through the server's API; it keeps a signed search.toml for static mirrors too.
+    expect_eq "$("$CX" search pubm --registry corp 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+    [[ -f "$APIINDEX/search.toml.sig" ]] || fail "the server did not sign search.toml"
     # A locked build with a warm cache makes no requests, so it never runs the credential provider.
     printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = "%s/no-such-provider"\n' \
         "$(cat "$WORK/api.pub")" "$WORK" > "$XDG_CONFIG_HOME/cx/config.toml"

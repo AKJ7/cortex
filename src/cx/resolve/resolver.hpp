@@ -5,6 +5,7 @@
 #include "cx/resolve/semver.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -84,5 +85,10 @@ struct ResolveOptions {
 /// Solves versions for the full dependency graph of `root` (PubGrub), fetches the
 /// selected sources and writes cx.lock if it changed.
 Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options = {});
+
+/// Solves versions only: no sources fetched, cx.lock left as it is (`cx outdated`, roadmap
+/// 31). With `options.update`, cx.lock is ignored, as `cx update` would; otherwise locked
+/// versions are preferred. Returns the version of every package except the root.
+Result<std::map<std::string, Version>> solve_versions(const Manifest& root, const ResolveOptions& options = {});
 
 } // namespace cx

@@ -11,7 +11,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <format>
+#include <map>
 #include <random>
+#include <string>
 
 using namespace cx;
 
@@ -188,6 +191,62 @@ std = []
     REQUIRE_OK(reparsed);
     CHECK(reparsed->front().build_script);
     CHECK(!v.build_script);
+}
+
+TEST_CASE("index: upstream archives, options and overlays (roadmap 29)") {
+    const std::string text = R"([[version]]
+version = "11.1.4"
+build = "cmake"
+checksum = "sha256:aa"
+targets = ["fmt::fmt"]
+url = "https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"
+strip-prefix = "fmt-11.1.4"
+options = { FMT_TEST = "OFF", FMT_DOC = false, FMT_LEVEL = 2 }
+
+[version.overlay]
+"CMakeLists.txt" = "sha256:bb"
+"cmake/extra.cmake" = "sha256:cc"
+)";
+    const auto parsed = registry::parse_index_file(text, "fmt", "test");
+    REQUIRE_OK(parsed);
+    REQUIRE(parsed->size() == 1u);
+    const auto& v = parsed->front();
+    CHECK_EQ(v.url,
+             std::optional<std::string>{"https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"});
+    CHECK_EQ(v.strip_prefix, std::optional<std::string>{"fmt-11.1.4"});
+    CHECK(v.options ==
+          (std::map<std::string, std::string>{{"FMT_DOC", "OFF"}, {"FMT_LEVEL", "2"}, {"FMT_TEST", "OFF"}}));
+    CHECK(v.overlay ==
+          (std::map<std::string, std::string>{{"CMakeLists.txt", "sha256:bb"}, {"cmake/extra.cmake", "sha256:cc"}}));
+    // The writer keeps every field (cx vendor and cx-registry compare serialized entries).
+    const auto again = registry::parse_index_file(registry::serialize_index_version(v), "fmt", "test");
+    REQUIRE_OK(again);
+    CHECK_EQ(registry::serialize_index_version(again->front()), registry::serialize_index_version(v));
+    CHECK(again->front().options == v.options);
+    CHECK(again->front().overlay == v.overlay);
+
+    // An empty strip-prefix: the archive has no top directory.
+    const auto flat = registry::parse_index_file("[[version]]\nversion = \"1.0.0\"\nstrip-prefix = \"\"\n", "x", "t");
+    REQUIRE_OK(flat);
+    CHECK_EQ(flat->front().strip_prefix, std::optional<std::string>{""});
+
+    const auto bad = [](std::string_view fields) {
+        return registry::parse_index_file(std::format("[[version]]\nversion = \"1.0.0\"\n{}\n", fields), "x", "t");
+    };
+    CHECK_ERR(bad("strip-prefix = \"../up\""));
+    CHECK_ERR(bad("strip-prefix = \"/abs\""));
+    CHECK_ERR(bad("url = \"\""));
+    CHECK_ERR(bad("options = [\"A=B\"]"));
+    CHECK_ERR(bad("options = { A = [1] }"));
+    CHECK_ERR(bad("build = \"cmake\"\noverlay = { \"../x\" = \"sha256:aa\" }"));
+    CHECK_ERR(bad("build = \"cmake\"\noverlay = { \"a//b\" = \"sha256:aa\" }"));
+    CHECK_ERR(bad("build = \"cmake\"\noverlay = { \".cx-ok\" = \"sha256:aa\" }"));
+    CHECK_ERR(bad("build = \"cmake\"\noverlay = { \"x.txt\" = \"md5:aa\" }"));
+    // An overlay cx.toml makes the package native, which the entry must say.
+    const auto wrong_kind = bad("build = \"cmake\"\noverlay = { \"cx.toml\" = \"sha256:aa\" }");
+    REQUIRE(!wrong_kind.has_value());
+    CHECK(wrong_kind.error().message().find("set `build = \"cx\"`") != std::string::npos);
+    CHECK_OK(bad("build = \"cx\"\noverlay = { \"cx.toml\" = \"sha256:aa\" }"));
 }
 
 TEST_CASE("publish: what a registry package may not have") {

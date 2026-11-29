@@ -7,12 +7,15 @@
 #include "cx/formats/archive.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
+#include "cx/formats/zip.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <string_view>
+#include <system_error>
 
 namespace cx::registry {
 namespace {
@@ -71,6 +74,76 @@ Result<IndexDependency> parse_dependency(const std::string& dep, const toml::Val
     return out;
 }
 
+/// A path inside a package, as `strip-prefix` and overlay files give it: relative,
+/// `/`-separated, never leaving the package.
+bool safe_relative(std::string_view p, bool allow_empty) {
+    if (p.empty()) {
+        return allow_empty;
+    }
+    if (p.starts_with('/') || p.find('\\') != std::string_view::npos || p.find(':') != std::string_view::npos) {
+        return false;
+    }
+    std::size_t start = 0;
+    while (start <= p.size()) {
+        const auto end = std::min(p.find('/', start), p.size());
+        const auto part = p.substr(start, end - start);
+        if (part.empty() || part == "." || part == "..") {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+Result<void> parse_seed_fields(const toml::Value& entry, const std::string& where, IndexVersion& out) {
+    if (const auto* url = entry.find("url"); url != nullptr) {
+        if (!url->is_string() || url->as_string().empty()) {
+            return fail("{}: `url` must be the archive's URL", where);
+        }
+        out.url = url->as_string();
+    }
+    if (const auto* prefix = entry.find("strip-prefix"); prefix != nullptr) {
+        if (!prefix->is_string() || !safe_relative(prefix->as_string(), true)) {
+            return fail("{}: `strip-prefix` must be a relative directory inside the archive", where);
+        }
+        out.strip_prefix = prefix->as_string();
+    }
+    if (const auto* options = entry.find("options"); options != nullptr) {
+        if (!options->is_table()) {
+            return fail("{}: `options` must be a table of CMake options, e.g. `{{ FMT_TEST = \"OFF\" }}`", where);
+        }
+        for (const auto& [key, value] : options->as_table()) {
+            if (value.is_string()) {
+                out.options[key] = value.as_string();
+            } else if (value.is_bool()) {
+                out.options[key] = value.as_bool() ? "ON" : "OFF";
+            } else if (value.is_integer()) {
+                out.options[key] = std::to_string(value.as_integer());
+            } else {
+                return fail("{}: option `{}` must be a string, boolean or integer", where, key);
+            }
+        }
+    }
+    if (const auto* overlay = entry.find("overlay"); overlay != nullptr) {
+        if (!overlay->is_table()) {
+            return fail("{}: `overlay` must be a table of files and their `sha256:` checksums", where);
+        }
+        for (const auto& [file, checksum] : overlay->as_table()) {
+            if (!safe_relative(file, false) || file == ".cx-ok") {
+                return fail("{}: overlay file `{}` must be a relative path inside the package", where, file);
+            }
+            if (!checksum.is_string() || !checksum.as_string().starts_with("sha256:")) {
+                return fail("{}: overlay file `{}` needs a `sha256:<hex>` checksum", where, file);
+            }
+            out.overlay[file] = checksum.as_string();
+        }
+        if (out.overlay.contains("cx.toml") && !out.cx_package) {
+            return fail("{}: its overlay has a `cx.toml`, which makes it a cx package; set `build = \"cx\"`", where);
+        }
+    }
+    return {};
+}
+
 Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& name) {
     const auto text = [&](std::string_view key) -> std::optional<std::string> {
         const auto* v = entry.find(key);
@@ -100,11 +173,16 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
         out.build_script = script->as_bool();
     }
     out.language = text("language");
+    out.description = text("description");
+    out.license = text("license");
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
     out.targets = string_list(entry.find("targets"));
     const auto where = std::format("`{}` {}", name, out.version);
+    if (auto seed = parse_seed_fields(entry, where, out); !seed) {
+        return forward_error(seed);
+    }
     if (const auto* deps = entry.find("dependencies"); deps != nullptr && deps->is_table()) {
         for (const auto& [dep, value] : deps->as_table()) {
             auto parsed = parse_dependency(dep, value, where);
@@ -163,6 +241,68 @@ Result<void> verify_checksum(const std::string& name, const IndexVersion& versio
     return {};
 }
 
+/// The single directory in `dir`, which an archive without `strip-prefix` must have.
+Result<std::filesystem::path> only_directory(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> entries;
+    for (std::filesystem::directory_iterator it{dir, ec}, end; !ec && it != end; it.increment(ec)) {
+        entries.push_back(it->path());
+    }
+    if (ec) {
+        return fail("could not list `{}`: {}", dir.string(), ec.message());
+    }
+    if (entries.size() != 1 || !fs::is_directory(entries.front())) {
+        return fail("the archive has no single top directory; the index entry needs `strip-prefix` (\"\" for none)");
+    }
+    return entries.front();
+}
+
+/// Unpacks a package archive (.tar.gz, or .zip as upstream projects publish them) so its
+/// top directory, or `strip-prefix`, becomes `dir`.
+Result<void> unpack(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version) {
+    const bool zip_archive = bytes.starts_with(std::string_view{"PK\x03\x04", 4});
+    if (!zip_archive && !version.strip_prefix) {
+        // cx's own archives: a single top-level directory (<name>-<version>/).
+        return fs::create_directories(dir).and_then(
+            [&] { return archive::extract_tar_gz(bytes, dir, {.strip_components = 1}); });
+    }
+    auto tmp = dir;
+    tmp += ".cx-unpack";
+    auto done =
+        fs::remove_all(tmp)
+            .and_then([&](std::uintmax_t) { return fs::create_directories(tmp); })
+            .and_then([&] { return zip_archive ? zip::extract(bytes, tmp) : archive::extract_tar_gz(bytes, tmp); })
+            .and_then([&]() -> Result<std::filesystem::path> {
+                if (!version.strip_prefix) {
+                    return only_directory(tmp);
+                }
+                const auto top = (tmp / *version.strip_prefix).lexically_normal();
+                if (!fs::is_directory(top)) {
+                    return fail("`strip-prefix = {}` names no directory in the archive",
+                                toml::quote(*version.strip_prefix));
+                }
+                return top;
+            })
+            .and_then([&](const std::filesystem::path& top) {
+                if (top == tmp.lexically_normal()) {
+                    return fs::rename(tmp, dir); // strip-prefix = "": the archive is the package
+                }
+                return fs::rename(top, dir);
+            });
+    (void)fs::remove_all(tmp);
+    return done;
+}
+
+Result<void> verify_overlay(const std::string& name, const IndexVersion& version, const std::string& file,
+                            const std::string& expected, std::string_view bytes) {
+    const auto actual = "sha256:" + sha256_hex(bytes);
+    if (actual != expected) {
+        return fail("checksum mismatch for the overlay file `{}` of `{}` {}: the index says {}, the file is {}", file,
+                    name, version.version, expected, actual);
+    }
+    return {};
+}
+
 } // namespace
 
 Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const std::string& name,
@@ -196,6 +336,12 @@ std::string serialize_index_version(const IndexVersion& v) {
     if (!v.upstream_version.empty() && v.upstream_version != v.version.to_string()) {
         out += std::format("upstream-version = {}\n", toml::quote(v.upstream_version));
     }
+    if (v.description) {
+        out += std::format("description = {}\n", toml::quote(*v.description));
+    }
+    if (v.license) {
+        out += std::format("license = {}\n", toml::quote(*v.license));
+    }
     out += std::format("build = \"{}\"\n", v.cx_package ? "cx" : "cmake");
     out += std::format("checksum = {}\n", toml::quote(v.checksum));
     if (v.build_script) {
@@ -209,6 +355,19 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (!v.targets.empty()) {
         out += std::format("targets = {}\n", list(v.targets));
+    }
+    if (v.url) {
+        out += std::format("url = {}\n", toml::quote(*v.url));
+    }
+    if (v.strip_prefix) {
+        out += std::format("strip-prefix = {}\n", toml::quote(*v.strip_prefix));
+    }
+    if (!v.options.empty()) {
+        std::string table;
+        for (const auto& [key, value] : v.options) {
+            table += std::format("{}{} = {}", table.empty() ? "" : ", ", toml::format_key(key), toml::quote(value));
+        }
+        out += std::format("options = {{ {} }}\n", table);
     }
     if (!v.dependencies.empty()) {
         out += "\n[version.dependencies]\n";
@@ -242,6 +401,12 @@ std::string serialize_index_version(const IndexVersion& v) {
         out += "\n[version.features]\n";
         for (const auto& [feature, enables] : v.features) {
             out += std::format("{} = {}\n", toml::format_key(feature), list(enables));
+        }
+    }
+    if (!v.overlay.empty()) {
+        out += "\n[version.overlay]\n";
+        for (const auto& [file, checksum] : v.overlay) {
+            out += std::format("{} = {}\n", toml::format_key(file), toml::quote(checksum));
         }
     }
     return out;
@@ -376,6 +541,14 @@ Error Index::status_error(long status, const std::string& url) const {
 
 std::string Index::archive_url(const std::string& name, const Version& version) const {
     return replace_all(replace_all(download_, "{name}", name), "{version}", version.to_string());
+}
+
+std::string Index::archive_url(const std::string& name, const IndexVersion& version) const {
+    return version.url ? *version.url : archive_url(name, version.version);
+}
+
+std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {
+    return cache_ / "archives" / std::format("{}-{}.overlay", name, version);
 }
 
 Result<std::optional<std::string>> Index::load_text(const std::string& relative, bool allow_cached) {
@@ -595,7 +768,7 @@ Result<std::string> Index::download_uncached(const std::string& name, const Inde
     if (!config) {
         return forward_error(config);
     }
-    const auto url = archive_url(name, version.version);
+    const auto url = archive_url(name, version);
     if (!is_http() && !http::is_http_url(url)) {
         return fs::read_file(file_url_path(url).value_or(root_ / url));
     }
@@ -630,6 +803,9 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         dirs.push_back(extracted_dir(name, version->version));
         cache::touch(dirs.back()); // for `cx cache gc`
         cache::touch(cached_archive(name, version->version));
+        if (!version->overlay.empty()) {
+            cache::touch(cached_overlay(name, version->version));
+        }
         if (!fs::exists(dirs.back() / ".cx-ok") && !fs::exists(cached_archive(name, version->version))) {
             missing.push_back(i);
         }
@@ -643,7 +819,7 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
     std::vector<std::size_t> to_download;
     std::vector<http::Request> downloads;
     for (const auto i : missing) {
-        const auto url = archive_url(requests[i].name, requests[i].version->version);
+        const auto url = archive_url(requests[i].name, *requests[i].version);
         Result<http::Request> prepared = fail("");
         if (is_http() && url.find("://") == std::string::npos) {
             prepared = request(base_ + "/" + url);
@@ -689,6 +865,10 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         }
     }
 
+    if (auto overlays = fetch_overlays(requests); !overlays) {
+        return forward_error(overlays);
+    }
+
     // Extract everything that is not extracted yet.
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& [name, version] = requests[i];
@@ -698,7 +878,7 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         }
         std::filesystem::path archive = cached_archive(name, version->version);
         if (!fs::exists(archive)) {
-            const auto url = archive_url(name, version->version);
+            const auto url = archive_url(name, *version);
             archive = file_url_path(url).value_or(root_ / url);
             term::status("Unpacking", "{} v{}", name, version->version);
         }
@@ -707,12 +887,11 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         auto extracted = fs::read_file(archive).and_then([&](const std::string& bytes) {
             return verify_checksum(name, *version, bytes)
                 .and_then([&] { return fs::remove_all(dir); })
-                .and_then([&](std::uintmax_t) { return fs::create_directories(dir); })
-                .and_then([&] {
-                    // Archives contain a single top-level directory (<name>-<version>/).
-                    return archive::extract_tar_gz(bytes, dir, {.strip_components = 1})
+                .and_then([&](std::uintmax_t) {
+                    return unpack(bytes, dir, *version)
                         .transform_error(context(std::format("could not extract `{}`", archive.string())));
                 })
+                .and_then([&] { return apply_overlay(name, *version, dir); })
                 .and_then([&] { return fs::write_file(dir / ".cx-ok", version->checksum + "\n"); });
         });
         if (!extracted) {
@@ -720,6 +899,83 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         }
     }
     return dirs;
+}
+
+Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) {
+    if (!is_http()) {
+        return {}; // a local index: apply_overlay() reads the files from the index directory
+    }
+    struct Pending {
+        const ArchiveRequest* request;
+        std::string file;
+        std::string checksum;
+        std::filesystem::path cached;
+    };
+    std::vector<Pending> pending;
+    std::vector<http::Request> downloads;
+    for (const auto& r : requests) {
+        if (r.version->overlay.empty() || fs::exists(extracted_dir(r.name, r.version->version) / ".cx-ok")) {
+            continue;
+        }
+        for (const auto& [file, checksum] : r.version->overlay) {
+            const auto cached = cached_overlay(r.name, r.version->version) / file;
+            if (fs::exists(cached)) {
+                continue;
+            }
+            auto prepared = request(std::format("{}/overlays/{}/{}/{}", base_, r.name, r.version->version, file));
+            if (!prepared) {
+                return forward_error(prepared);
+            }
+            downloads.push_back(std::move(*prepared));
+            pending.push_back({&r, file, checksum, cached});
+        }
+    }
+    if (downloads.empty()) {
+        return {};
+    }
+    if (http::offline()) {
+        return fail("the overlay of `{}` {} is not in the offline cache; run once without --offline",
+                    pending.front().request->name, pending.front().request->version->version);
+    }
+    auto responses = http::get_all(downloads);
+    for (std::size_t k = 0; k < pending.size(); ++k) {
+        const auto& p = pending[k];
+        auto& response = responses[k];
+        if (!response) {
+            return forward_error(response);
+        }
+        if (!response->ok()) {
+            return std::unexpected(status_error(response->status, downloads[k].url)
+                                       .with_context(std::format("could not download the overlay of `{}` {}",
+                                                                 p.request->name, p.request->version->version)));
+        }
+        auto stored =
+            verify_overlay(p.request->name, *p.request->version, p.file, p.checksum, response->body).and_then([&] {
+                return fs::write_file(p.cached, response->body);
+            });
+        if (!stored) {
+            return forward_error(stored);
+        }
+    }
+    return {};
+}
+
+Result<void> Index::apply_overlay(const std::string& name, const IndexVersion& version,
+                                  const std::filesystem::path& dir) {
+    for (const auto& [file, checksum] : version.overlay) {
+        const auto source = is_http() ? cached_overlay(name, version.version) / file
+                                      : root_ / "overlays" / name / version.version.to_string() / file;
+        auto applied = fs::read_file(source).and_then([&](const std::string& bytes) {
+            // Checked on every extraction, like archives: the cache may have been changed.
+            return verify_overlay(name, version, file, checksum, bytes).and_then([&] {
+                return fs::write_file(dir / file, bytes);
+            });
+        });
+        if (!applied) {
+            return forward_error(applied);
+        }
+    }
+    return {};
 }
 
 } // namespace cx::registry

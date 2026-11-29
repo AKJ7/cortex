@@ -5,6 +5,42 @@ All notable changes to cx are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Each entry points to the chapter of
 [The cx Book](docs/src/introduction.md) that documents it.
 
+## [Unreleased]
+
+### Added
+
+- **Editors find the build's flags.** After every configure, cx links
+  `compile_commands.json` into the project root (a copy on Windows), so
+  clangd and other language servers resolve dependencies' headers without
+  setup. It follows the last profile or `--target` built, and a file cx
+  didn't write is left alone, with one warning. `build.compile-commands`
+  (`CX_BUILD_COMPILE_COMMANDS`): `"root"` (default), `"none"` or a directory.
+  `cx new` and `cx init` add `/compile_commands.json` to `.gitignore`.
+  ([Editors](docs/src/dev-tools.md#editors))
+- **Index entries can point at upstream releases** (for a seed index of
+  existing libraries): `url` (instead of `dl`), `strip-prefix`, `options`
+  (CMake options, under the dependent's own) and `[version.overlay]` (files
+  laid over the sources, such as a `cx.toml`, each with its checksum). Zip
+  archives work as well as `.tar.gz`. ([Upstream archives and overlays](docs/src/registries.md#upstream-archives-and-overlays))
+- **`cx search`, `cx info` and `cx outdated`.** `cx search` finds packages
+  by name and description and prints lines to paste into `cx.toml`;
+  `cx info NAME[@REQ]` shows a package's versions, features and
+  dependencies; `cx outdated` shows locked, compatible and latest versions of
+  the registry dependencies without changing `cx.lock` (`--depth`, workspace
+  members). All three take `--message-format json`.
+  ([Commands](docs/src/reference/commands.md#cx-search))
+- **Searchable registries:** index entries carry `description` and `license`;
+  static registries get a `search.toml`, kept current by `cx publish --index`,
+  `cx yank --index` and `cx-registry`, and written by the new
+  `cx index search`; `cx-registry` answers `GET /api/v1/search`.
+  ([Search](docs/src/registries.md#search))
+
+### Fixed
+
+- **`cx config set build.artifact-keys`** works: the keys are given
+  comma-separated or as a TOML list. `cx config get` and `unset` accept the
+  key too. ([Configuration](docs/src/configuration.md))
+
 ## [1.0.0] - 2026-11-28
 
 The first release.

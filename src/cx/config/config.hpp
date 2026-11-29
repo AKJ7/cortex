@@ -80,6 +80,10 @@ struct Config {
     /// `build.compiler-cache` (or `$CX_COMPILER_CACHE`): "auto" (default), "ccache",
     /// "sccache", "none", or a program to use as the compiler launcher.
     [[nodiscard]] std::string compiler_cache() const;
+    /// `build.compile-commands` (or `$CX_BUILD_COMPILE_COMMANDS`): where editors find
+    /// `compile_commands.json` (roadmap 27): "root" (default), "none", or a directory
+    /// relative to the project root.
+    [[nodiscard]] std::string compile_commands() const;
     /// `build.artifact-cache` (or `$CX_ARTIFACT_CACHE`): reuse built dependencies.
     [[nodiscard]] bool artifact_cache() const;
     /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store (roadmap 26).

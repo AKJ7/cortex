@@ -84,8 +84,12 @@ Hello, world!
 - A progress display, `--message-format json` for editors and CI, and
   `cx metadata` for IDEs; `cx generate` for any CMake-aware IDE.
 - Configuration files for team and personal settings (`cx config`).
-- cx finds CMake, Ninja, clang-format and clang-tidy, or downloads pinned
-  releases when they're missing (`cx tools`).
+- cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons,
+  or downloads pinned releases when they're missing (`cx tools`).
+- Editors work out of the box: after a build, `compile_commands.json` at the
+  project root points at the build's, for clangd and other language servers.
+- `cx search`, `cx info` and `cx outdated` to find packages and newer
+  versions.
 - Linux and macOS; Windows (MSVC) support is new and so far only tested in
   CI.
 - [Agent skills](skills/README.md) that teach Claude Code to use cx.
@@ -95,8 +99,9 @@ Hello, world!
 [examples/](examples) has small, complete cx projects, one feature each
 (libraries and tests, C, workspaces, features, CMake and system dependencies,
 code generation, profiles, shared libraries, platform-specific dependencies,
-modules, and dependencies from git, vcpkg and configure scripts). Each
-`cx.toml` starts with the commands to try.
+modules, dependencies from git, vcpkg and configure scripts, popular
+libraries together, and a CMake project migrated with `cx init --from`).
+Each `cx.toml` starts with the commands to try.
 
 ## Installing cx
 
@@ -147,6 +152,7 @@ dependencies, and the version in `cx.toml`.
 | `cx new <path> [--lib] [--c]` | Create a package in a new directory |
 | `cx init [path] [--lib] [--c]` | Create a package in an existing directory |
 | `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more) |
+| `cx check` | Check the sources for errors without generating code or linking |
 | `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
 | `cx test [-r] [-- ctest args]` | Build, then run every file in `tests/` as a test |
 | `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them |
@@ -159,8 +165,11 @@ dependencies, and the version in `cx.toml`.
 | `cx remove <name>` | Remove a dependency |
 | `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest) |
 | `cx tree` | Show the dependency tree |
+| `cx search <text>` / `cx info <name>[@req]` | Find packages in the registry / show one's versions, features and dependencies |
+| `cx outdated` | Show locked, compatible and latest versions of the registry dependencies |
 | `cx generate` | Write the generated CMake project, for IDEs |
 | `cx clean` | Delete `target/` |
+| `cx cache info/gc/clean` | Show or clean up cx's cache of downloads and builds |
 | `cx package` | Build a reproducible `.tar.gz` of the package and check that it builds |
 | `cx publish [--registry R \| --index DIR]` | Publish to a registry (static directory or HTTP API) |
 | `cx yank <name>@<version> [--undo]` | Hide a published version from new resolutions |
@@ -168,11 +177,13 @@ dependencies, and the version in `cx.toml`.
 | `cx config get/set/unset/list` | Show or change settings in the configuration files |
 | `cx vendor` | Copy every locked dependency's sources into `vendor/`, for offline builds |
 | `cx audit` / `cx verify` | Check `cx.lock` against advisories / re-download and re-check every locked package |
-| `cx index keygen/sign` | Sign a static registry index (Ed25519) |
+| `cx index keygen/sign/search/pubkey` | Sign a static registry index (Ed25519), and write its `search.toml` |
 | `cx fmt [--check]` / `cx lint` | clang-format and clang-tidy over the package's own files |
 | `cx doc [--open] [--no-deps]` | API reference of the package and its dependencies (Doxygen), in `target/doc/` |
 | `cx metadata` | The resolved graph, targets and build paths as JSON, for IDEs |
 | `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
+| `cx tools list/install` | Show or download the external tools cx runs |
+| `cx self update` / `cx self version` | Update cx itself, or show which cx this is |
 
 Common options:
 
@@ -217,7 +228,7 @@ profile). `[lib] kind = "shared"` builds the library as a shared library.
 name = "hello"
 version = "0.1.0"
 language = "c++"      # "c" or "c++"
-standard = 23         # C++: 11..26, C: 90..23
+standard = 23         # C++: 98, 11 ... 26; C: 90, 99, 11, 17, 23
 
 [dependencies]
 spdlog = "^1.14"                                                  # from the registry

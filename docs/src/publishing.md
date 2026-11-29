@@ -75,6 +75,9 @@ $ cd ~/src/my-index && git commit -am "mylib 1.2.0" && git push
 - **The archive** is copied to where the index's `dl` template points.
 - **The index file** gets the new `[[version]]` block appended. Index files
   only ever grow.
+- **`search.toml`** gets the package's newest version and description, for
+  [`cx search`](registries.md#search). Sign it along with the index file
+  (`--sign-key` does).
 - **Publishing the files** (git, `rsync`, CI) is up to you.
 
 When the default registry (or `--registry`) itself is a directory or
@@ -105,6 +108,7 @@ The API, for anyone writing a registry server:
 | `PUT <api>/v1/packages/<name>/<version>` | the index entry, then the archive, each preceded by its length as a 32-bit little-endian number | publish |
 | `PUT <api>/v1/packages/<name>/<version>/yank` | empty | yank |
 | `PUT <api>/v1/packages/<name>/<version>/unyank` | empty | undo a yank |
+| `GET <api>/v1/search?q=<text>&limit=<n>` | | [search](registries.md#search): a `search.toml` of the matches, best first (optional) |
 
 - **The index entry** is the exact `[[version]]` block to append to the
   package's index file, including the archive's `checksum`. The server should
@@ -155,6 +159,9 @@ scope, that the checksum matches the archive, that the archive contains
 that the index entry is exactly what that `cx.toml` produces (so a client
 can't publish dependencies its package doesn't have). Versions are never
 replaced. With `--signing-key`, every index file it changes is signed again.
+It answers `GET /api/v1/search` from a list it builds at start-up and keeps
+current on every publish and yank, and writes the same list to `search.toml`
+for static mirrors.
 
 The index directory has the same layout as a static registry, so it can also
 be served by any static web server, copied with `rsync`, or published to with

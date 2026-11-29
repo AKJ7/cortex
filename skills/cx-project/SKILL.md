@@ -57,7 +57,8 @@ link it. A test is a program; exit code 0 means pass.
 | test | `cx test` (args after `--` go to ctest, e.g. `cx test -- -R parser`) |
 | benchmarks | `cx bench` (release profile) |
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
-| IDE project | `cx generate` prints the generated CMakeLists.txt; `compile_commands.json` is in `target/<profile>/build/` |
+| editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |
+| IDE project | `cx generate` prints the generated CMakeLists.txt |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
 
