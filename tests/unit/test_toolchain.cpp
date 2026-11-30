@@ -326,6 +326,14 @@ TEST_CASE("compilers: a release that isn't installed") {
     REQUIRE_OK(ignored);
     CHECK(!ignored->managed);
     CHECK(!ignored->cxx);
+    // Looking never fails, even where cx has nothing to download (as for Clang on macOS x86-64).
+    const auto unknown = load(dir, "[toolchain]\ncompiler = \"clang@98\"\n");
+    REQUIRE_OK(unknown);
+    auto unknown_ignored = resolve_toolchain(*unknown, config::Config{}, std::nullopt, compilers::Fetch::Ignore);
+    REQUIRE_OK(unknown_ignored);
+    CHECK(!unknown_ignored->managed);
+    CHECK(!unknown_ignored->cxx);
+    CHECK(!resolve_toolchain(*unknown, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly));
     // `--locked` fails with the command that installs it (or, where cx has no Clang 22
     // for this platform, says so).
     auto locked = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly);

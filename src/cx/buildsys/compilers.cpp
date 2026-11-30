@@ -657,6 +657,11 @@ Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::str
         return forward_error(releases);
     }
     auto choice = choose(spec, *have, *releases, provision::host_platform().value_or(""));
+    if (!choice && fetch == Fetch::Ignore) {
+        // Only looking (`cx metadata`, `cx tools list`): nothing installed is not an error, even where cx has
+        // nothing to download (e.g. Clang on macOS x86-64). `cx tools list` explains why itself.
+        return std::optional<Installed>{};
+    }
     if (!choice) {
         return std::unexpected(Error{std::format("{} ({})", choice.error().message(), origin)});
     }

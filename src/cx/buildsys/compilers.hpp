@@ -156,7 +156,7 @@ enum class Fetch {
     Download,
     /** Fail with a message that says how to install it (`--locked`). */
     CachedOnly,
-    /** Return nothing (`cx metadata`, `cx tools list`). */
+    /** Return nothing, even when no release could be downloaded (`cx metadata`, `cx tools list`). */
     Ignore,
 };
 
