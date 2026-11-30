@@ -1,11 +1,11 @@
-<p align="center"><img src="docs/assets/logo.jpg" alt="cortex logo: a cube with the letters C, X and T" width="480"></p>
+<p align="center"><img src="docs/assets/logo.png" alt="cortex logo: a cube with the letters C, X and T" width="128"></p>
 
-# cortex
+<h1 align="center">cortex</h1>
 
-![cx new, cx add nlohmann_json and cx run, from an empty cache](docs/assets/demo.gif)
+<p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
 
-<sub>A real recording with an empty cache: nlohmann/json is fetched from GitHub and built in seconds
-(`scripts/record-demo.py`).</sub>
+<p align="center"><sub>A real recording with an empty cache: nlohmann/json is fetched from GitHub and built in seconds
+(<code>scripts/record-demo.py</code>).</sub></p>
 
 `cx` is a package manager and build tool for C and C++ projects, in the spirit of
 Cargo and uv. You describe a package in `cx.toml`. `cx` fetches and pins its

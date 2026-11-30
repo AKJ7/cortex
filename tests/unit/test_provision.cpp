@@ -327,6 +327,7 @@ TEST_CASE("config: [tools] settings, paths relative to the project") {
     auto c = config::merge({{.origin = "project config", .table = std::move(*table), .base = base}});
     REQUIRE_OK(c);
     ScopedEnv unset_cmake{"CX_CMAKE", ""};
+    ScopedEnv unset_ninja{"CX_NINJA", ""};
     ScopedEnv unset_format{"CX_CLANG_FORMAT", ""};
     ScopedEnv unset_tidy{"CX_CLANG_TIDY", ""};
     ScopedEnv unset_mirror{"CX_TOOLS_MIRROR", ""};

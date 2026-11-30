@@ -92,8 +92,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
 
+      # Configuring downloads the dependencies' release archives from GitHub.
+      # FetchContent only retries connection errors, not HTTP ones, so a
+      # transient 5xx would fail the job: try up to three times.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCX_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCX_WARNINGS_AS_ERRORS=${{ matrix.werror }} && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::configure attempt $attempt failed; retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
+          done
 
       - name: Build
         run: cmake --build build --config Debug --parallel 4
@@ -120,3 +130,45 @@ jobs:
         continue-on-error: true
         shell: bash
         run: bash tests/e2e.sh build/Debug/cx.exe
+
+  # Builds cortex with the latest released cx instead of CMakeLists.txt, as a user
+  # would build any cx package. This catches a cx.toml that the released cx can't
+  # read yet. cx still runs CMake underneath; `CX_CMAKE`/`CX_NINJA = managed` make it
+  # use its pinned downloads instead of the runner's. Only platforms that have a
+  # release build: install.sh fails on the others.
+  bootstrap:
+    name: bootstrap-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GCC 14: the runner's default GCC 13 has no <print>.
+          - name: linux
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+          - name: macos
+            os: macos-latest
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      CX_CMAKE: managed
+      CX_NINJA: managed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the released cx
+        run: |
+          CX_INSTALL_DIR="$RUNNER_TEMP/cx-release" sh scripts/install.sh
+          "$RUNNER_TEMP/cx-release/cx" --version
+
+      - name: Build and unit-test cortex with it
+        run: |
+          "$RUNNER_TEMP/cx-release/cx" build
+          "$RUNNER_TEMP/cx-release/cx" test
+          ./target/debug/cx --version
+
+      # The e2e tests use the runner's CMake (they set every tool to "system").
+      - name: End-to-end tests of the cx it built
+        run: bash tests/e2e.sh target/debug/cx
