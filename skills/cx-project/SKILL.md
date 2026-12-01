@@ -54,10 +54,11 @@ link it. A test is a program; exit code 0 means pass.
 | --- | --- |
 | build | `cx build` (`-r` release, `--profile asan`, `-j 8`) |
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
-| test | `cx test` (args after `--` go to ctest, e.g. `cx test -- -R parser`) |
+| test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
 | benchmarks | `cx bench` (release profile) |
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
-| IDE project | `cx generate` prints the generated CMakeLists.txt; `compile_commands.json` is in `target/<profile>/build/` |
+| editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |
+| IDE project | `cx generate` prints the generated CMakeLists.txt |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
 
@@ -130,6 +131,12 @@ For every key, read `references/manifest.md`.
   runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"
   ```
   `cx build --target aarch64-linux-gnu`. `CC`/`CXX` override `[toolchain]`.
+- **A compiler cx downloads:** `[toolchain] compiler = "clang@22"` (not with
+  `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
+  the official LLVM release into its cache on first build. `cx toolchain
+  list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
+  Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
+  downloads (use `"system"`, the default).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.

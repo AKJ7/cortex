@@ -16,7 +16,9 @@ the terminal.
 
 ## Feature and workspace options
 
-These apply to `build`, `run`, `test`, `bench`, `tree` and `generate`:
+These apply to `build`, `check`, `run`, `test`, `bench`, `lint`, `doc`,
+`tree`, `why` and `generate` (`metadata` and `install` take the feature options and
+`-p`, `metadata` also `--workspace`):
 
 | Option | Meaning |
 | --- | --- |
@@ -27,7 +29,8 @@ These apply to `build`, `run`, `test`, `bench`, `tree` and `generate`:
 | `--workspace` | in a workspace: every member, even inside a member's directory |
 | `--message-format <FMT>` | `human` (default) or `json`: [JSON lines](../output.md) on stdout |
 
-`cx update` also takes `-p` and `--workspace`.
+`cx update`, `cx fmt` and `cx outdated` also take `-p` and `--workspace`;
+`search`, `info` and `outdated` also take `--message-format`.
 
 ## cx new / cx init
 
@@ -101,11 +104,35 @@ $ cx run --example wc -- --verbose
 ## cx test
 
 ```
-cx test [OPTIONS] [-- <ARGS>...]
+cx test [OPTIONS] [FILTER] [-- <ARGS>...]
 ```
 
-Builds and runs the test programs in `tests/` through `ctest`. `ARGS` go to
-`ctest`. Accepts `--release`, `--profile`, `--jobs` and `--locked`.
+Builds and runs the test programs in `tests/` through `ctest`, then prints a
+summary: `Finished 12 passed, 1 failed (core/parser), 1 timed out (net/http)`.
+By default it stops at the first failed program (the rest count as "not
+run"). Accepts `--release`, `--profile`, `--target`, `--jobs` and `--locked`.
+`ARGS` go to `ctest`, for everything cx doesn't wrap.
+
+`FILTER` picks the tests whose name contains it. In a workspace with several
+members, tests are called `<member>/<stem>`; inside a member's directory (or
+with `-p`), `FILTER` and `--test` match the stem. A `FILTER` or `--test` that
+matches nothing is an error that lists the tests there are.
+
+| Option | Meaning |
+| --- | --- |
+| `--test <NAME>` | only this test program (repeatable); the whole name or the stem |
+| `--exact` | `FILTER` must be the whole name (or the stem), not a part of it |
+| `--no-fail-fast` | run every test, even after one failed |
+| `--timeout <SECS>` | seconds each test program may run; default: `[test] timeout` in `cx.toml`, else no limit |
+| `--junit <FILE>` | also write a JUnit XML report (ctest's) to `FILE` |
+| `--list` | print the names of the selected tests, and run none |
+| `--message-format json` | adds `test-started` and `test-finished` [messages](../output.md); ctest's output goes to stderr |
+
+```console
+$ cx test parser                  # tests whose name contains "parser"
+$ cx test --test parser_tests     # exactly this program
+$ cx test --no-fail-fast --timeout 60 --junit target/junit.xml
+```
 
 ## cx bench
 
@@ -114,7 +141,8 @@ cx bench [OPTIONS] [-- <ARGS>...]
 ```
 
 Builds the benchmarks in `benches/` with the `release` profile (or
-`--profile`), then runs each one with `ARGS`. cx doesn't prescribe a
+`--profile`), then runs each one with `ARGS`. Accepts `--jobs`, `--locked` and
+`--target`. cx doesn't prescribe a
 benchmark framework: a benchmark is a program. The exit code is the first
 non-zero one.
 
@@ -139,8 +167,9 @@ cx lint [OPTIONS]
 ```
 
 Builds, then runs clang-tidy on every source file of the package, and fails
-if it reports anything. `--fix` applies its fixes. Takes the options of
-`cx build`.
+if it reports anything. `--fix` applies its fixes. Accepts `--release`,
+`--profile`, `--target`, `--jobs`, `--locked`, the feature options, `-p` and
+`--workspace`.
 
 ## cx doc
 
@@ -216,6 +245,87 @@ them), and writes `cx.lock`.
 | --- | --- |
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
 
+## cx search
+
+```
+cx search [OPTIONS] <QUERY>
+```
+
+Searches the registry's package names and descriptions, and prints the
+matches as lines to paste into `[dependencies]`, best first: the exact name,
+then names that start with `QUERY`, names that contain it, and descriptions
+that contain it. Case and `-`/`_` don't matter; `cx search ""` lists every
+package.
+
+```console
+$ cx search json
+json = "3.11.3"           # JSON for modern C++
+json_schema = "2.3.0"
+rapidjson = "1.1.0"       # A fast JSON parser
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--registry <NAME>` | the registry to search (default: the default registry) |
+| `--limit <N>` | show at most N packages (default: 20) |
+| `--message-format json` | one `search-result` message per package |
+
+The registry needs a `search.toml` or a search API; see
+[Search](../registries.md#search).
+
+## cx info
+
+```
+cx info [OPTIONS] <NAME[@REQ]>
+```
+
+Shows one version of a package from the registry: description, license,
+language standard, whether it's a cx package or plain CMake (and whether it
+runs build scripts), CMake targets, the archive's URL, features, dependencies,
+and every version (yanked ones marked). Without `@REQ`, the newest version
+that isn't yanked (releases before pre-releases); `@1.2.3` is that exact
+version, `@^1` the newest matching one.
+
+| Option | Meaning |
+| --- | --- |
+| `--registry <NAME>` | the registry to look in (default: the default registry) |
+| `--message-format json` | one `package-info` message |
+
+## cx outdated
+
+```
+cx outdated [OPTIONS]
+```
+
+Shows the registry dependencies for which a newer version exists, without
+changing anything (`cx.lock` included):
+
+```
+Name     Locked   Compatible   Latest   Kind
+fmt      11.0.2   11.1.4       12.0.0   normal
+catch2   3.5.0    3.5.0        3.7.1    dev
+```
+
+- **Locked:** the version in `cx.lock` (`-` if it isn't locked yet).
+- **Compatible:** what `cx update` would pick: the same resolution, ignoring
+  `cx.lock`, so the requirements in cx.toml, standards and pre-release rules
+  all apply.
+- **Latest:** the newest version in the registry that isn't yanked (and not a
+  pre-release, unless one is in use). Getting it may need a change to
+  `cx.toml`.
+- **Kind:** `normal`, `build` or `dev`, and `transitive` for packages below
+  the direct dependencies.
+
+Dependencies that are up to date are left out; when all are, cx says so.
+Git, path, system and vcpkg dependencies have no registry versions to compare
+with and aren't shown. In a workspace, a `Member` column says whose
+dependency it is (`-p` and `--workspace` work as for `cx build`).
+
+| Option | Meaning |
+| --- | --- |
+| `--depth <N>` | also show the dependencies of dependencies, N levels deep (default: 1, the direct ones) |
+| `--message-format json` | one `outdated-dependency` message per registry dependency, including the up-to-date ones |
+
 ## cx tree
 
 ```
@@ -223,9 +333,56 @@ cx tree [OPTIONS]
 ```
 
 Shows the dependency tree with versions, sources and enabled features. Accepts
-`--locked`. Packages already shown are marked `(*)`. `--target <TRIPLE>`
-shows the platform-specific dependencies of that target instead of the
-host's.
+`--locked`. Packages already shown are marked `(*)`, and a dependency's
+build-dependencies `(build)`. `--target <TRIPLE>` shows the platform-specific
+dependencies of that target instead of the host's.
+
+| Option | Meaning |
+| --- | --- |
+| `-i`, `--invert <NAME>` | show `NAME`, then everything that depends on it, up to the root (`(dev)` and `(build)` mark those edges) |
+| `--depth <N>` | only N levels below the first line (`--invert NAME --depth 1`: its direct dependents) |
+| `-e`, `--edges features` | also show which features each edge turns on: `(enables color via pretty)` is the parent's `pretty` feature, a bare name the declaration's `features` |
+
+```console
+$ cx tree --invert zlib
+zlib v1.3.1
+├── img v2.1.0
+│   └── app v0.1.0
+└── png v1.6.43
+    └── app v0.1.0
+```
+
+## cx why
+
+```
+cx why [OPTIONS] <NAME[FEATURE]>
+```
+
+Shows why a package is a dependency: the shortest path from the root, one line
+per edge, each with the declaration that made it and where it is.
+
+```console
+$ cx why zlib
+app v0.1.0 (/work/app)
+└── png v1.6.43 (png = "^1.6", [dependencies] of app)
+    └── zlib v1.3.1 (zlib = "^1.2", [dependencies] of png v1.6.43)
+```
+
+With `NAME[FEATURE]`, it also says what enabled the feature: a dependent's
+feature (`"fmt/color"`), a declaration's `features = [...]`, or one of the
+package's own features (such as `default`).
+
+```console
+$ cx why fmt[color]
+...
+fmt[color] is enabled by:
+  - the feature `pretty` of img v2.1.0 ("fmt/color")
+```
+
+A package that isn't part of the build is an error that says whether cx.lock
+has it (then it's only used on other platforms, see `--target <TRIPLE>`, or by
+a feature that is off). Accepts `--locked`, `--target` and the feature options.
+Like `cx tree`, it resolves as a build would and changes nothing.
 
 ## cx generate
 
@@ -234,7 +391,7 @@ cx generate [OPTIONS]
 ```
 
 Resolves, writes the generated CMake project, and prints the path of its
-`CMakeLists.txt`. Use it for IDEs.
+`CMakeLists.txt`. Use it for IDEs. Accepts `--locked`.
 
 ## cx clean
 
@@ -260,7 +417,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools` or `install` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains` or `install` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -311,12 +468,16 @@ are unchanged. See [Security](../security.md#verifying-the-lockfile).
 ```
 cx index keygen --out <FILE>
 cx index sign --key <FILE> [DIR | FILE]
+cx index search [--key <FILE>] [DIR]
 cx index pubkey --key <FILE>
 ```
 
-Signs a static registry index: `keygen` writes a new secret key and prints its
-public key, `sign` signs every index file in `DIR` (or just `FILE`, such as a
-release's `cx-release.toml`), `pubkey` prints the public key of a secret key. See [Security](../security.md#signed-indexes).
+Maintains a static registry index: `keygen` writes a new secret key and prints
+its public key, `sign` signs every index file in `DIR` (or just `FILE`, such as
+a release's `cx-release.toml`), `search` writes `DIR/search.toml` from the
+package files (and signs it with `--key`; see
+[Search](../registries.md#search)), `pubkey` prints the public key of a secret
+key. See [Security](../security.md#signed-indexes).
 
 ## cx install / cx uninstall
 
@@ -337,6 +498,7 @@ See [Installing and CMake export](../installing.md).
 | `--registry <NAME>` | the registry for `NAME[@REQ]` |
 | `--debug`, `--profile <NAME>` | install another profile's build |
 | `-p <NAME>` | the workspace member to install |
+| `-j`, `--jobs <N>`, `--locked`, the feature options | as for `cx build` |
 
 ## cx vendor
 
@@ -408,7 +570,8 @@ Shows or changes settings in the [configuration files](../configuration.md).
 `~/.config/cx/config.toml`, or with `--project` the project's
 `.cx/config.toml`. Keys: `registries.<name>`, `net.offline`, `net.retries`,
 `build.jobs`, `term.color`, `tools.<name>`, `tools.mirror`, and the others in
-[Configuration](../configuration.md).
+[Configuration](../configuration.md). A list (`build.artifact-keys`) is given
+comma-separated or as a TOML list.
 
 ## cx tools
 
@@ -422,12 +585,33 @@ Shows or downloads the [external tools](../external-tools.md) cx runs:
 `scons`, `vcpkg`, `make` and `autoreconf`.
 
 - **`list`** prints, for each tool, its version, the program cx runs and
-  why (from `PATH`, managed by cx, or set by `tools.<name>`), on stdout. It
-  never downloads anything.
+  why (from `PATH`, managed by cx, or set by `tools.<name>`), on stdout. The
+  first line is the project's C++ compiler and what chose it (`CXX`,
+  `toolchain.cxx`, a [managed compiler](../toolchains.md#managed-compilers)
+  or CMake's default). It never downloads anything.
 - **`install`** downloads and unpacks the pinned release of `TOOL`, or of
   CMake, Ninja, clang-format, clang-tidy and Doxygen, unless it's in the
   cache already. `python` and `scons` are only installed when named. `vcpkg`,
   `make` and `autoreconf` have no download.
+
+## cx toolchain
+
+```
+cx toolchain list
+cx toolchain install [COMPILER]
+cx toolchain remove <COMPILER>
+```
+
+Lists, downloads or removes [managed compilers](../toolchains.md#managed-compilers),
+the releases `toolchain.compiler` names.
+
+- **`list`** prints the installed releases (marking the one this project
+  uses) and the releases cx can download for this platform, on stdout.
+- **`install`** downloads, checks and unpacks the newest pinned release
+  matching `COMPILER` (`clang@22`, `clang@22.1.8`, `clang`), or the
+  project's `toolchain.compiler`, into `<cache>/toolchains/`, unless it's
+  there already. Use it before working offline or with `--locked`.
+- **`remove`** deletes every installed release matching `COMPILER`.
 
 ## cx self
 

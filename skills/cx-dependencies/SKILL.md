@@ -32,7 +32,7 @@ Which source to choose:
 
 | The library is... | Use |
 | --- | --- |
-| in the configured registry | `cx add <name>` |
+| in the configured registry | `cx add <name>`; find it with `cx search <text>`, check it with `cx info <name>` |
 | on GitHub or another git host | `--git <url>` with `--tag` (reproducible) rather than `--branch` |
 | next to your project / a local fork | `--path` |
 | installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile) |
@@ -92,7 +92,14 @@ Dependencies for some platforms only go in `[target.'cfg(windows)'.dependencies]
   allowed versions, useful to test your minimum requirements.
 - `--locked` (CI) fails if `cx.lock` would change, including when a locked
   package would now come from another registry or repository.
-- `cx tree` shows what was chosen and why it's there; `(*)` marks repeats.
+- `cx tree` shows what was chosen; `(*)` marks repeats. `cx why zlib` prints
+  the shortest path from the root with each step's requirement;
+  `cx why 'fmt[color]'` says which feature or declaration turned a feature
+  on. `cx tree --invert zlib` (`--depth 1`: direct dependents) shows all
+  dependents, `cx tree -e features` the features each edge enables.
+- `cx outdated` lists registry dependencies with newer versions: `Compatible`
+  is what `cx update` would pick, `Latest` may need a new requirement in
+  `cx.toml` (`--depth N` for indirect ones). It never changes `cx.lock`.
 
 ## When resolution fails
 

@@ -270,6 +270,13 @@ th.markdownTableHeadNone {
     width: 100%;
 }
 
+#projectlogo img {
+    width: 40px;
+    height: auto;
+    margin-bottom: 0.4rem;
+    border-radius: 8px;
+}
+
 #side-nav #projectname {
     font-size: 1.15rem;
     font-weight: 700;

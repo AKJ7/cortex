@@ -6,8 +6,9 @@
 | `CX_REGISTRY_<NAME>` | URL of the registry named `<name>` (upper-cased, `-` becomes `_`) |
 | `CX_TOKEN` | token for the default registry (wins over `credentials.toml`) |
 | `CX_TOKEN_<NAME>` | token for the registry named `<name>` |
-| `CC`, `CXX` | the C and C++ compilers (win over `[toolchain]`) |
+| `CC`, `CXX` | the C and C++ compilers (win over `[toolchain]`, `compiler` included) |
 | `CX_COMPILER_CACHE` | the compiler launcher (wins over `build.compiler-cache`) |
+| `CX_BUILD_COMPILE_COMMANDS` | `root`, `none` or a directory: where cx links `compile_commands.json` for editors (wins over `build.compile-commands`; see [Editors](../dev-tools.md#editors)) |
 | `CX_ARTIFACT_CACHE` | `1` turns the artifact cache on, `0` off (wins over `build.artifact-cache`) |
 | `CX_ARTIFACT_STORE` | the shared artifact store (wins over `build.artifact-store`; see [Build caches](../build-cache.md#a-shared-artifact-store)) |
 | `CX_ARTIFACT_STORE_WRITE` | `1` uploads new artifacts to the store (wins over `build.artifact-store-write`) |
@@ -46,6 +47,7 @@
 | `install/` | build trees of `cx install` |
 | `last-use.toml` | when cx last used each entry, for `cx cache gc` |
 | `tools/<tool>-<version>-<platform>/` | downloaded CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons ([External tools](../external-tools.md)) |
+| `toolchains/<family>-<version>-<platform>/` | managed compilers ([Toolchains](../toolchains.md#managed-compilers)) |
 
 Deleting the cache is always safe. cx downloads again what it needs, or
 reports an error in `--offline` mode. `cx cache gc` removes only what wasn't

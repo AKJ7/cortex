@@ -24,8 +24,8 @@ pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
 ## `--message-format json`
 
-`build`, `run`, `test`, `bench`, `tree` and `generate` take
-`--message-format json`. cx then writes one JSON object per line to stdout,
+`build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info` and
+`outdated` take `--message-format json`. cx then writes one JSON object per line to stdout,
 for editors, IDEs and CI. Status lines and the build's own output stay on
 stderr, so `cx build --message-format json | jq` works.
 
@@ -43,6 +43,12 @@ stderr, so `cx build --message-format json | jq` works.
 | `artifact` | for each file the build produced | `package`, `kind` (`lib`, `bin`, `example`, `bench`), `name`, `path` |
 | `build-finished` | at the end of a build | `success` |
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
+| `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |
+| `package-info` | `cx info` | `name`, `version`, `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `yanked`; oldest first) |
+| `outdated-dependency` | `cx outdated`, per registry dependency | `member` (workspaces only), `name`, `kind`, `locked`, `compatible`, `latest` (each `null` if there is none) |
+| `test-started` | `cx test`, when ctest starts a test program | `name` (`<member>/<stem>` in a workspace with several members) |
+| `test-finished` | `cx test`, when one ends | `name`, `outcome` (`passed`, `failed`, `timeout`, `not-run` (ctest couldn't start it), `skipped`), `duration` (seconds) |
+| `test-listed` | `cx test --list`, per selected test | `name` |
 
 - **Stability:** every message has `"format_version": 1`. Within a format
   version, fields are only added, never removed or changed.
@@ -52,7 +58,8 @@ stderr, so `cx build --message-format json | jq` works.
   compiler version cx supports.
 - **`cx run`:** the program's own output also goes to stdout, after the
   build's JSON lines. **`cx test`** sends `ctest`'s output to stderr in JSON
-  mode.
+  mode. Its events are read from ctest's progress lines, so they arrive as
+  each test ends; `--junit <FILE>` writes ctest's own JUnit XML report.
 
 ## `cx metadata`
 

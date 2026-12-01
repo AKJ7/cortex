@@ -113,4 +113,5 @@ kind = "shared"   # "static" (default), "shared", or "both"
 | `target/cx/CMakeLists.txt` | the CMake project cx generates; don't edit it |
 
 `cx generate` writes the generated project and prints its path. You can point
-an IDE at it. `compile_commands.json` is in the build tree.
+an IDE at it. `compile_commands.json` is in the build tree, and cx links it
+into the project root for editors (see [Editors](dev-tools.md#editors)).

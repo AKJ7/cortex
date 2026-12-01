@@ -76,6 +76,21 @@ app v0.1.0 (/home/me/app)
 └── fmt v11.1.4 [color, default, std]
 ```
 
+`cx tree -e features` also shows which features each edge turns on, and
+`cx why` says what enabled one:
+
+```console
+$ cx tree -e features --features pretty
+app v0.1.0 (/home/me/app)
+└── fmt v11.1.4 [color, default, std] (enables color via pretty)
+$ cx why 'fmt[color]' --features pretty
+app v0.1.0 (/home/me/app)
+└── fmt v11.1.4 [color, default, std] (fmt = "^11.1", [dependencies] of app)
+
+fmt[color] is enabled by:
+  - the feature `pretty` of app ("fmt/color")
+```
+
 ## Features and the lockfile
 
 cx resolves versions as if *every* feature of your package were enabled, and

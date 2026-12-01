@@ -5,15 +5,19 @@
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/check.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/compilers.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
 #include "cx/commands/self_update.hpp"
+#include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
+#include "cx/commands/tree.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
 #include "cx/config/credential.hpp"
@@ -32,6 +36,7 @@
 #include "cx/project/workspace.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/publish.hpp"
+#include "cx/registry/search.hpp"
 #include "cx/registry/server.hpp"
 #include "cx/resolve/resolver.hpp"
 #include "cx/support/fs.hpp"
@@ -46,9 +51,11 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <print>
 #include <ranges>
 #include <set>
+#include <system_error>
 #include <thread>
 
 namespace cx::cli {
@@ -689,7 +696,56 @@ Result<int> cmd_run(const Matches& m) {
     });
 }
 
+Result<std::size_t> positive_number(const Matches& m, std::string_view option, std::size_t fallback) {
+    const auto text = m.value(option);
+    if (!text) {
+        return fallback;
+    }
+    std::size_t n = 0;
+    auto [ptr, ec] = std::from_chars(text->data(), text->data() + text->size(), n);
+    if (ec != std::errc{} || ptr != text->data() + text->size() || n == 0) {
+        return fail("`--{}` must be a positive number, not `{}`", option, *text);
+    }
+    return n;
+}
+
+/// The tests `cx test` runs: listed with `ctest -N`, then narrowed by FILTER, `--test`
+/// and the member the command runs in.
+Result<std::pair<std::vector<std::string>, std::vector<std::string>>>
+select_tests(const Matches& m, const Context& ctx, const std::vector<std::string>& ctest_base) {
+    auto list_argv = ctest_base;
+    list_argv.emplace_back("--show-only");
+    return process::run_checked(list_argv, {.capture_stdout = true})
+        .transform_error(context("failed to list the tests with ctest"))
+        .and_then(
+            [&](const process::Output& out) -> Result<std::pair<std::vector<std::string>, std::vector<std::string>>> {
+                auto all = test_runner::parse_list(out.stdout_text);
+                test_runner::Selection selection{.filter = m.positional(0),
+                                                 .exact = m.flag("exact"),
+                                                 .tests = m.values("test"),
+                                                 .member = std::nullopt};
+                // In a workspace with several members, tests are called <member>/<stem>.
+                if (ctx.member && ctx.root.workspace_members.size() > 1) {
+                    selection.member = *ctx.member;
+                }
+                return test_runner::select(all, selection).transform([&](std::vector<std::string> selected) {
+                    return std::pair{std::move(all), std::move(selected)};
+                });
+            });
+}
+
 Result<int> cmd_test(const Matches& m) {
+    std::optional<std::size_t> timeout;
+    if (m.value("timeout")) {
+        auto n = positive_number(m, "timeout", 1);
+        if (!n) {
+            return forward_error(n);
+        }
+        timeout = *n;
+    }
+    if (m.flag("exact") && !m.positional(0)) {
+        return fail("`--exact` needs a FILTER: `cx test --exact <NAME>`");
+    }
     return load_context(m).and_then([&](const Context& ctx) {
         return context_build_options(m, ctx).and_then([&](BuildOptions options) {
             options.build_tests = true;
@@ -707,18 +763,58 @@ Result<int> cmd_test(const Matches& m) {
                     return forward_error(cmake);
                 }
                 // `-C` matters for multi-config generators (Visual Studio, Xcode).
-                std::vector<std::string> ctest{provision::ctest(*cmake).string(),
-                                               "--test-dir",
-                                               result.build_dir.string(),
-                                               "--output-on-failure",
-                                               "-C",
-                                               std::string{result.profile.cmake_build_type()}};
+                const std::vector<std::string> base{provision::ctest(*cmake).string(), "--test-dir",
+                                                    result.build_dir.string(), "-C",
+                                                    std::string{result.profile.cmake_build_type()}};
+                auto tests = select_tests(m, ctx, base);
+                if (!tests) {
+                    return forward_error(tests);
+                }
+                const auto& [all, selected] = *tests;
+                if (m.flag("list")) {
+                    for (const auto& name : selected) {
+                        if (messages::json_mode()) {
+                            auto msg = messages::message("test-listed");
+                            msg.set("name", name);
+                            messages::emit(msg);
+                        } else {
+                            std::println("{}", name);
+                        }
+                    }
+                    return 0;
+                }
+                if (selected.empty()) {
+                    term::warn(
+                        std::format("no tests found for `{}`: add files to its `tests/`", ctx.member.value_or("")));
+                    return 0;
+                }
+                auto ctest = base;
+                ctest.emplace_back("--output-on-failure");
+                if (selected.size() != all.size()) {
+                    ctest.insert(ctest.end(), {"--tests-regex", test_runner::names_regex(selected)});
+                }
+                if (!m.flag("no-fail-fast")) {
+                    ctest.emplace_back("--stop-on-failure");
+                }
+                if (!timeout && ctx.root.test.timeout) {
+                    timeout = static_cast<std::size_t>(*ctx.root.test.timeout);
+                }
+                if (timeout) {
+                    ctest.insert(ctest.end(), {"--timeout", std::to_string(*timeout)});
+                }
+                if (const auto junit = m.value("junit")) {
+                    // ctest would take a relative path as relative to the build tree.
+                    auto file = fs::absolute(*junit);
+                    if (!file) {
+                        return forward_error(file);
+                    }
+                    if (auto made = fs::create_directories(file->parent_path()); !made) {
+                        return forward_error(made);
+                    }
+                    ctest.insert(ctest.end(), {"--output-junit", file->string()});
+                }
                 if (options.jobs) {
                     ctest.insert(ctest.end(), {"--parallel", std::to_string(*options.jobs)});
-                }
-                // In a workspace with several members, tests are called <member>/<stem>.
-                if (ctx.member && ctx.root.workspace_members.size() > 1) {
-                    ctest.insert(ctest.end(), {"--tests-regex", std::format("^{}/", *ctx.member)});
                 }
                 ctest.insert(ctest.end(), m.trailing().begin(), m.trailing().end());
                 if (result.packages.size() == 1) {
@@ -728,9 +824,30 @@ Result<int> cmd_test(const Matches& m) {
                     term::status("Testing", "workspace with {} members", result.packages.size());
                 }
                 std::fflush(stderr);
-                // With --message-format json, stdout only carries JSON.
-                return process::run(ctest, {.stdout_to_stderr = messages::json_mode()})
-                    .transform([](const process::Output& out) { return out.exit_code; });
+                // With --message-format json, stdout only carries JSON, and ctest's output goes to stderr.
+                const bool json = messages::json_mode();
+                std::FILE* stream = json ? stderr : stdout;
+                test_runner::Collector collector;
+                const auto report = [&](const std::vector<test_runner::Event>& events) {
+                    if (json) {
+                        for (const auto& event : events) {
+                            messages::emit(test_runner::message(event));
+                        }
+                    }
+                };
+                auto run = process::run(ctest, {.on_output = [&](std::string_view chunk) {
+                                            std::fwrite(chunk.data(), 1, chunk.size(), stream);
+                                            std::fflush(stream);
+                                            report(collector.feed(chunk));
+                                        }});
+                if (!run) {
+                    return forward_error(run);
+                }
+                report(collector.finish());
+                // Extra ctest arguments may run fewer tests than cx selected.
+                const auto expected = m.trailing().empty() ? selected.size() : collector.finished().size();
+                term::status("Finished", "{}", test_runner::summary(collector.finished(), expected));
+                return run->exit_code;
             });
         });
     });
@@ -1277,96 +1394,156 @@ Result<int> cmd_update(const Matches& m) {
     });
 }
 
+// --- search / info / outdated (roadmap 31) ----------------------------------
+
+/// The registry `search` and `info` use: `--registry`, else the default one.
+Result<registry::Index> chosen_index(const Matches& m) {
+    const auto name = m.value("registry");
+    if (http::offline()) {
+        term::note("offline: showing what the cached index files say");
+    }
+    return registry::registry_url(name).and_then(
+        [&](const std::string& url) { return discover::open_index(url, name); });
+}
+
+Result<int> cmd_search(const Matches& m) {
+    const auto query = *m.positional(0);
+    return positive_number(m, "limit", 20).and_then([&](std::size_t limit) {
+        return chosen_index(m)
+            .and_then([&](registry::Index index) { return registry::search(index, query, limit); })
+            .transform([&](const std::vector<registry::SearchEntry>& found) {
+                if (messages::json_mode()) {
+                    for (const auto& e : found) {
+                        auto message = messages::message("search-result");
+                        message.set("name", e.name);
+                        message.set("version", e.version);
+                        message.set("description", e.description);
+                        messages::emit(message);
+                    }
+                    return 0;
+                }
+                if (found.empty()) {
+                    term::note(std::format("no packages match `{}`", query));
+                    return 0;
+                }
+                std::print("{}", discover::format_search(found));
+                if (found.size() == limit) {
+                    term::note(std::format("showing the first {} matches; see more with `--limit`", limit));
+                }
+                return 0;
+            });
+    });
+}
+
+Result<int> cmd_info(const Matches& m) {
+    const auto spec = *m.positional(0);
+    const auto at = spec.find('@');
+    const auto name = spec.substr(0, at);
+    const auto requirement = at == std::string::npos ? std::nullopt : std::optional{spec.substr(at + 1)};
+    if (!is_valid_package_name(name)) {
+        return fail("invalid package name `{}`; give it as `NAME` or `NAME@VERSION`", name);
+    }
+    return chosen_index(m).and_then([&](registry::Index index) {
+        return index.versions(name).and_then([&](const std::vector<registry::IndexVersion>* versions) {
+            if (versions->empty()) {
+                return Result<int>{
+                    fail("`{}` is not in the registry at `{}`; try `cx search {}`", name, index.url(), name)};
+            }
+            return discover::pick_version(name, *versions, requirement)
+                .transform([&](const registry::IndexVersion* shown) {
+                    auto source = index.archive_url(name, *shown);
+                    if (source.find("://") == std::string::npos) {
+                        source = index.url() + (index.url().ends_with('/') ? "" : "/") + source;
+                    }
+                    if (messages::json_mode()) {
+                        messages::emit(discover::info_message(name, *versions, *shown, source, index.url()));
+                    } else {
+                        std::print("{}", discover::format_info(name, *versions, *shown, source, index.url()));
+                    }
+                    return 0;
+                });
+        });
+    });
+}
+
+Result<int> cmd_outdated(const Matches& m) {
+    return positive_number(m, "depth", 1).and_then([&](std::size_t depth) {
+        return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+            discover::OutdatedOptions options{.depth = static_cast<unsigned>(std::min<std::size_t>(depth, 100))};
+            ctx.adjust(options.resolve);
+            if (http::offline()) {
+                term::note("offline: `Latest` and `Compatible` come from the cached index files");
+            }
+            return discover::outdated(ctx.root, ctx.packages(), options)
+                .transform([&](const std::vector<discover::OutdatedRow>& rows) {
+                    std::vector<discover::OutdatedRow> shown;
+                    std::ranges::copy_if(rows, std::back_inserter(shown),
+                                         [](const discover::OutdatedRow& r) { return r.outdated(); });
+                    if (messages::json_mode()) {
+                        for (const auto& row : rows) {
+                            messages::emit(discover::outdated_message(row));
+                        }
+                    } else if (shown.empty()) {
+                        term::status("Finished", "{} registry dependencies, all up to date", rows.size());
+                    } else {
+                        std::print("{}", discover::format_outdated(shown));
+                    }
+                    return 0;
+                });
+        });
+    });
+}
+
 // --- tree / generate ------------------------------------------------------
 
-
-/// One `cx tree` line: the name stands out, where it comes from is secondary.
-std::string describe(const ResolvedPackage& pkg) {
-    if (pkg.kind == ResolvedPackage::Kind::System) {
-        return bold(pkg.name) + " " + dim(std::format("(system: {})", pkg.declaration.system.package));
-    }
-    if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
-        return bold(pkg.name) + " " + dim(std::format("(vcpkg: {})", pkg.declaration.vcpkg.port));
-    }
-    std::string out = bold(pkg.name);
-    if (pkg.version) {
-        out += std::format(" v{}", *pkg.version);
-    }
-    if (!pkg.features.empty()) {
-        std::string list;
-        for (const auto& f : pkg.features) {
-            list += (list.empty() ? "" : ", ") + f;
-        }
-        out += " " + term::paint(std::format("[{}]", list), term::Style::Placeholder, term::Stream::Out);
-    }
-    if (pkg.declaration.kind == Dependency::Kind::Registry) {
-        // Registry packages are the common case; no extra annotation.
-    } else if (pkg.declaration.kind == Dependency::Kind::Git) {
-        out += " " + dim(std::format("({} @ {})", pkg.declaration.git.url, pkg.commit.value_or("?").substr(0, 12)));
-    } else {
-        out += " " + dim(std::format("({})", pkg.source_dir.string()));
-    }
-    if (pkg.kind == ResolvedPackage::Kind::CMake) {
-        out += " " + dim("[cmake]");
-    } else if (pkg.kind == ResolvedPackage::Kind::Configure) {
-        out += " " + dim("[configure]");
-    } else if (pkg.kind == ResolvedPackage::Kind::SCons) {
-        out += " " + dim("[scons]");
-    }
-    return out;
-}
-
-void print_tree(const Resolution& res, const std::vector<std::string>& deps, const std::string& prefix,
-                std::set<std::string>& printed) {
-    for (std::size_t i = 0; i < deps.size(); ++i) {
-        const bool last = i + 1 == deps.size();
-        const auto* pkg = res.find(deps[i]);
-        if (pkg == nullptr) {
-            continue;
-        }
-        const bool seen = printed.contains(pkg->name);
-        std::println("{}{}{}", dim(prefix + (last ? "└── " : "├── ")), describe(*pkg),
-                     seen && !pkg->dependencies.empty() ? " " + dim("(*)") : "");
-        if (!seen) {
-            printed.insert(pkg->name);
-            print_tree(res, pkg->dependencies, prefix + (last ? "    " : "│   "), printed);
-        }
-    }
-}
-
 Result<int> cmd_tree(const Matches& m) {
+    std::optional<std::size_t> depth;
+    if (m.value("depth")) {
+        auto n = positive_number(m, "depth", 1);
+        if (!n) {
+            return forward_error(n);
+        }
+        depth = *n;
+    }
+    const auto edges = m.value("edges");
+    if (edges && *edges != "features") {
+        return fail("unknown `--edges {}`: the only kind is `features`", *edges);
+    }
     return load_context(m).and_then([&](const Context& ctx) {
         auto options = resolve_options(m);
         ctx.adjust(options);
-        const auto& manifest = ctx.root;
-        return resolve(manifest, options).transform([&](const Resolution& res) {
+        return resolve(ctx.root, options).and_then([&](const Resolution& res) -> Result<int> {
             if (messages::json_mode()) {
                 messages::emit(messages::resolved(res));
                 return 0;
             }
-            std::set<std::string> printed;
+            tree::TreeOptions shown{.depth = depth, .features = edges.has_value()};
             if (ctx.is_workspace()) {
-                // The members are the roots of the tree.
-                std::println("{} {}", bold("workspace"), dim(std::format("({})", manifest.root.string())));
-                std::vector<std::string> shown;
                 for (const auto* p : ctx.packages()) {
-                    shown.push_back(p->name);
+                    shown.roots.push_back(p->name);
                 }
-                print_tree(res, shown, "", printed);
-                return 0;
             }
-            std::println("{} v{} {}", bold(manifest.name), manifest.version,
-                         dim(std::format("({})", manifest.root.string())));
-            print_tree(res, res.root_dependencies, "", printed);
-            if (!res.root_dev_dependencies.empty()) {
-                std::println("\n{}", term::paint("[dev-dependencies]", term::Style::Header, term::Stream::Out));
-                print_tree(res, res.root_dev_dependencies, "", printed);
+            if (const auto inverted = m.value("invert")) {
+                return tree::format_inverted(res, *inverted, shown).transform([](const std::string& text) {
+                    std::print("{}", text);
+                    return 0;
+                });
             }
-            if (!res.root_build_dependencies.empty()) {
-                std::println("\n{}", term::paint("[build-dependencies]", term::Style::Header, term::Stream::Out));
-                print_tree(res, res.root_build_dependencies, "", printed);
-            }
+            std::print("{}", tree::format_tree(res, shown));
             return 0;
+        });
+    });
+}
+
+Result<int> cmd_why(const Matches& m) {
+    return load_context(m).and_then([&](const Context& ctx) {
+        auto options = resolve_options(m);
+        ctx.adjust(options);
+        return resolve(ctx.root, options).and_then([&](const Resolution& res) {
+            return tree::why(res, *m.positional(0)).transform([](const std::string& text) {
+                std::print("{}", text);
+                return 0;
+            });
         });
     });
 }
@@ -1477,7 +1654,9 @@ Result<int> cmd_metadata(const Matches& m) {
                         }
                         packages.push_back(std::move(entry));
                     }
-                    auto toolchain = resolve_toolchain(ctx.root, config::current(), m.value("target"));
+                    // Never downloads a compiler: metadata only describes the project.
+                    auto toolchain =
+                        resolve_toolchain(ctx.root, config::current(), m.value("target"), compilers::Fetch::Ignore);
                     if (!toolchain) {
                         return forward_error(toolchain);
                     }
@@ -1585,6 +1764,24 @@ Result<int> cmd_index(const Matches& m) {
             });
         });
     }
+    if (action == "search") {
+        // Roadmap 31: the list `cx search` reads from a static registry.
+        const path dir{m.positional(1).value_or(".")};
+        return index_files(dir)
+            .and_then([&](const std::vector<path>&) { return registry::rebuild_search_file(dir); })
+            .and_then([&](std::size_t count) -> Result<int> {
+                const auto file = dir / registry::kSearchFile;
+                if (const auto key_file = m.value("key")) {
+                    auto signed_ = read_secret_key(*key_file).and_then(
+                        [&](const signing::SecretKey& key) { return sign_file(file, key); });
+                    if (!signed_) {
+                        return forward_error(signed_);
+                    }
+                }
+                term::status("Wrote", "`{}` with {} packages", file.string(), count);
+                return 0;
+            });
+    }
     if (action == "pubkey") {
         const auto key_file = m.value("key");
         if (!key_file) {
@@ -1595,7 +1792,7 @@ Result<int> cmd_index(const Matches& m) {
             return 0;
         });
     }
-    return fail("unknown `cx index` action `{}` (expected `keygen`, `sign` or `pubkey`)", action);
+    return fail("unknown `cx index` action `{}` (expected `keygen`, `sign`, `search` or `pubkey`)", action);
 }
 
 // --- fmt / lint / doc ------------------------------------------------------
@@ -1613,9 +1810,32 @@ Result<std::vector<std::pair<const Manifest*, PackageLayout>>> layouts_of(const 
     return out;
 }
 
+/// `cx fmt`/`lint` use the clang-format and clang-tidy of the managed compiler, when there is one.
+void prefer_managed_llvm_tools(const Toolchain& toolchain) {
+    if (!toolchain.managed || toolchain.managed->family != compilers::Family::Clang) {
+        return;
+    }
+    for (const auto tool : {provision::Tool::ClangFormat, provision::Tool::ClangTidy}) {
+        const auto program = compilers::program(*toolchain.managed, provision::name(tool));
+        if (fs::exists(program)) {
+            provision::prefer(
+                tool,
+                {.program = program, .version = toolchain.managed->version, .source = provision::Source::Managed});
+        }
+    }
+}
+
 Result<int> cmd_fmt(const Matches& m) {
     const bool check = m.flag("check");
-    return load_context(m).and_then(layouts_of).and_then([&](const auto& packages) -> Result<int> {
+    auto ctx = load_context(m);
+    if (!ctx) {
+        return forward_error(ctx);
+    }
+    // Only an installed compiler: formatting never downloads one.
+    if (auto toolchain = resolve_toolchain(ctx->root, config::current(), std::nullopt, compilers::Fetch::Ignore)) {
+        prefer_managed_llvm_tools(*toolchain);
+    }
+    return layouts_of(*ctx).and_then([&](const auto& packages) -> Result<int> {
         std::vector<path> files;
         bool project_style = false;
         for (const auto& [manifest, layout] : packages) {
@@ -1655,6 +1875,7 @@ Result<int> cmd_lint(const Matches& m) {
             options.build_examples = true;
             options.build_benches = true;
             return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
+                prefer_managed_llvm_tools(result.toolchain);
                 const unsigned jobs = options.jobs.value_or(std::max(1U, std::thread::hardware_concurrency()));
                 tools::LintResult total;
                 for (const auto& p : result.packages) {
@@ -2307,7 +2528,11 @@ Result<void> resign(const Matches& m, const registry::Index& index, const std::s
         return {};
     }
     return read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
-        return sign_file(index.local_root() / registry::index_path(name), key);
+        return sign_file(index.local_root() / registry::index_path(name), key).and_then([&]() -> Result<void> {
+            // publish and yank also changed the search list (roadmap 31).
+            const auto search = index.local_root() / registry::kSearchFile;
+            return fs::exists(search) ? sign_file(search, key) : Result<void>{};
+        });
     });
 }
 
@@ -2496,10 +2721,81 @@ Result<int> config_unset(const Matches& m, const std::string& key) {
 
 // --- external tools ---------------------------------------------------------
 
+/// The toolchain of the project around the current directory (an empty manifest outside
+/// one), without downloading a compiler: for `cx tools list` and `cx toolchain`.
+Result<Toolchain> current_toolchain() {
+    auto ctx = load_context(Matches{});
+    return resolve_toolchain(ctx ? ctx->root : Manifest{}, config::current(), std::nullopt, compilers::Fetch::Ignore);
+}
+
+/// The `compiler` row of `cx tools list`: version, where, and how it was chosen.
+struct CompilerRow {
+    std::string version = "-";
+    std::string where;
+    std::string how;
+};
+
+CompilerRow compiler_row(const Toolchain& toolchain) {
+    CompilerRow row;
+    if (toolchain.cxx || toolchain.cc) {
+        const auto& program = toolchain.cxx ? *toolchain.cxx : *toolchain.cc;
+        const auto& key = toolchain.cxx ? toolchain.cxx_key : toolchain.cc_key;
+        row.where = program.string();
+        if (toolchain.managed && key == "toolchain.compiler") {
+            row.version = toolchain.managed->version;
+            row.how = std::format("managed by cx; {}", toolchain.compiler_origin);
+        } else {
+            row.version = provision::probe_version(program).value_or("?");
+            row.how = key == "CC" || key == "CXX" ? std::format("from `{}`", key) : std::format("set by `{}`", key);
+        }
+        return row;
+    }
+    if (toolchain.compiler.family == compilers::Family::Msvc) {
+        auto vs = compilers::find_visual_studio();
+        row.where = vs ? std::format("Visual Studio in `{}`", vs->string()) : vs.error().message();
+        row.how = toolchain.compiler_origin;
+        return row;
+    }
+    if (toolchain.compiler.managed()) {
+        // Not installed yet (resolve_toolchain with Fetch::Ignore): say what would be downloaded.
+        auto releases = compilers::pinned();
+        auto have = compilers::installed();
+        auto choice = releases && have ? compilers::choose(toolchain.compiler, *have, *releases,
+                                                           provision::host_platform().value_or(""))
+                                       : Result<compilers::Choice>{fail("no releases")};
+        if (choice && choice->download) {
+            row.version = choice->download->version;
+            row.where = std::format("not downloaded yet: cx downloads it on the next build, or with `cx toolchain "
+                                    "install {}`",
+                                    toolchain.compiler.text());
+        } else {
+            row.where = choice ? "" : choice.error().message();
+        }
+        row.how = toolchain.compiler_origin;
+        return row;
+    }
+    row.where = "CMake's default (set `toolchain.compiler`, or `CC`/`CXX`, to choose one)";
+    return row;
+}
+
 /// Prints what cx runs for each external tool, without downloading anything.
 Result<int> tools_list() {
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
+    // The compiler first: it comes from the project, the tools from the configuration.
+    {
+        auto toolchain = current_toolchain();
+        CompilerRow row;
+        if (toolchain) {
+            row = compiler_row(*toolchain);
+            prefer_managed_llvm_tools(*toolchain); // what `cx fmt` and `cx lint` would run
+        } else {
+            row.where = term::paint(toolchain.error().message(), Style::Error, kOut);
+        }
+        std::println("{}{}{}{}", term::paint_padded("compiler", 14, Style::Literal, kOut),
+                     term::paint_padded(row.version, 10, Style::Bold, kOut), row.where,
+                     row.how.empty() ? "" : term::paint("  (" + row.how + ")", Style::Dim, kOut));
+    }
     for (const auto tool : provision::kTools) {
         const auto name = provision::name(tool);
         auto choice = provision::choose(tool);
@@ -2585,6 +2881,142 @@ Result<int> cmd_tools(const Matches& m) {
         return tools_install(tool);
     }
     return fail("unknown `cx tools` action `{}` (expected `list` or `install`)", action);
+}
+
+// --- managed compilers (roadmap 30) -------------------------------------------
+
+/// The spec `cx toolchain install` acts on: the argument, else the project's `toolchain.compiler`.
+Result<compilers::Spec> toolchain_spec(const std::optional<std::string>& given, std::string_view action) {
+    if (given) {
+        return compilers::parse_spec(*given);
+    }
+    auto toolchain = current_toolchain();
+    if (!toolchain) {
+        return forward_error(toolchain);
+    }
+    if (!toolchain->compiler.managed()) {
+        return fail("usage: `cx toolchain {} <COMPILER>`, e.g. `clang@22` (this project's `toolchain.compiler` is "
+                    "\"{}\", which cx doesn't download)",
+                    action, toolchain->compiler.text());
+    }
+    return toolchain->compiler;
+}
+
+Result<int> toolchain_list() {
+    using term::Style;
+    constexpr auto kOut = term::Stream::Out;
+    auto have = compilers::installed();
+    auto releases = compilers::pinned();
+    if (!have || !releases) {
+        return !have ? forward_error(have) : forward_error(releases);
+    }
+    auto toolchain = current_toolchain();
+    const auto platform = provision::host_platform().value_or("");
+    std::println("{}", term::paint("Installed:", Style::Header, kOut));
+    if (have->empty()) {
+        std::println("  {}", term::paint("none", Style::Dim, kOut));
+    }
+    for (const auto& h : *have) {
+        const bool used = toolchain && toolchain->managed && toolchain->managed->dir == h.dir;
+        std::println("  {}{}{}{}", term::paint_padded(std::string{compilers::name(h.family)}, 7, Style::Literal, kOut),
+                     term::paint_padded(h.version, 10, Style::Bold, kOut), h.dir.string(),
+                     used ? term::paint("  (used by this project)", Style::Dim, kOut) : "");
+    }
+    std::println("{}", term::paint(std::format("Available for {}:", platform.empty() ? "this platform" : platform),
+                                   Style::Header, kOut));
+    std::vector<compilers::Release> offered;
+    for (const auto& r : *releases) {
+        if (r.platform == platform) {
+            offered.push_back(r);
+        }
+    }
+    std::ranges::sort(offered, [](const compilers::Release& a, const compilers::Release& b) {
+        return a.family != b.family ? a.family < b.family : compilers::older(b.version, a.version);
+    });
+    for (const auto& r : offered) {
+        const bool is_installed = std::ranges::any_of(
+            *have, [&](const compilers::Installed& h) { return h.family == r.family && h.version == r.version; });
+        std::println("  {}{}{}", term::paint_padded(std::string{compilers::name(r.family)}, 7, Style::Literal, kOut),
+                     term::paint_padded(r.version, 10, Style::Bold, kOut),
+                     is_installed ? term::paint("installed", Style::Dim, kOut)
+                                  : std::format("`cx toolchain install {}@{}`", compilers::name(r.family), r.version));
+    }
+    if (std::ranges::none_of(offered, [](const auto& r) { return r.family == compilers::Family::Gcc; })) {
+        std::println(
+            "  {}{}", term::paint_padded("gcc", 7, Style::Literal, kOut),
+            term::paint("none yet: install GCC yourself and keep `toolchain.compiler = \"system\"`", Style::Dim, kOut));
+    }
+    return 0;
+}
+
+Result<int> toolchain_install(const std::optional<std::string>& given) {
+    auto spec = toolchain_spec(given, "install");
+    if (!spec) {
+        return forward_error(spec);
+    }
+    if (!spec->managed()) {
+        return fail("cx never downloads `{}`; name a managed compiler such as `clang@22`", spec->text());
+    }
+    auto releases = compilers::pinned();
+    if (!releases) {
+        return forward_error(releases);
+    }
+    // The newest pinned release, even when an older matching one is installed.
+    auto choice = compilers::choose(*spec, {}, *releases, provision::host_platform().value_or(""));
+    if (!choice) {
+        return forward_error(choice);
+    }
+    return compilers::install(*choice->download).transform([](const compilers::InstallResult& result) {
+        if (!result.fresh) {
+            term::status("Fresh", "{} v{} (`{}`)", compilers::name(result.installed.family), result.installed.version,
+                         result.installed.dir.string());
+        }
+        return 0;
+    });
+}
+
+Result<int> toolchain_remove(const std::optional<std::string>& given) {
+    if (!given) {
+        return fail("usage: `cx toolchain remove <COMPILER>`, e.g. `clang@22.1.8` (`cx toolchain list` shows them)");
+    }
+    auto spec = compilers::parse_spec(*given);
+    if (!spec) {
+        return forward_error(spec);
+    }
+    auto have = compilers::installed();
+    if (!have) {
+        return forward_error(have);
+    }
+    std::size_t removed = 0;
+    for (const auto& h : *have) {
+        if (!spec->family || h.family != *spec->family || !compilers::matches(spec->version, h.version)) {
+            continue;
+        }
+        if (auto r = fs::remove_all(h.dir); !r) {
+            return forward_error(r);
+        }
+        term::status("Removed", "{} v{} (`{}`)", compilers::name(h.family), h.version, h.dir.string());
+        ++removed;
+    }
+    if (removed == 0) {
+        return fail("no installed compiler matches `{}`; `cx toolchain list` shows them", spec->text());
+    }
+    return 0;
+}
+
+Result<int> cmd_toolchain(const Matches& m) {
+    const auto action = *m.positional(0);
+    const auto compiler = m.positional(1);
+    if (action == "list") {
+        return compiler ? fail("usage: `cx toolchain list`") : toolchain_list();
+    }
+    if (action == "install") {
+        return toolchain_install(compiler);
+    }
+    if (action == "remove") {
+        return toolchain_remove(compiler);
+    }
+    return fail("unknown `cx toolchain` action `{}` (expected `list`, `install` or `remove`)", action);
 }
 
 Result<int> cmd_self(const Matches& m) {
@@ -2680,54 +3112,87 @@ struct Entry {
 
 const std::vector<Entry>& commands() {
     static const std::vector<Entry> list{
-        {{"new", "Create a new cx package in a new directory", {{"PATH", "Directory to create", true}},
-          scaffold_options(), std::nullopt},
+        {{"new",
+          "Create a new cx package in a new directory",
+          {{"PATH", "Directory to create", true}},
+          scaffold_options(),
+          std::nullopt},
          cmd_new},
-        {{"init", "Create a new cx package in an existing directory", {{"PATH", "Directory (default: .)", false}},
-          init_options(), std::nullopt},
+        {{"init",
+          "Create a new cx package in an existing directory",
+          {{"PATH", "Directory (default: .)", false}},
+          init_options(),
+          std::nullopt},
          cmd_init},
-        {{"check", "Check the current package for errors without generating code or linking", {},
-          with_common(with_features({kRelease, kProfile, kPlatform, kJobs, kLocked,
+        {{"check",
+          "Check the current package for errors without generating code or linking",
+          {},
+          with_common(with_features({kRelease,
+                                     kProfile,
+                                     kPlatform,
+                                     kJobs,
+                                     kLocked,
                                      {"all-targets", 0, "", "Also check tests, examples and benches"}})),
           std::nullopt},
          cmd_check},
-        {{"build", "Compile the current package and its dependencies", {},
-          with_common(with_features({kRelease,
-                                     kProfile,
-                                     kPlatform,
-                                     kJobs,
-                                     kLocked,
-                                     {"bins", 0, "", "Build the binaries (they are always built)"},
-                                     {"tests", 0, "", "Also build the test executables"},
-                                     {"examples", 0, "", "Also build the examples"},
-                                     {"example", 0, "NAME", "Also build this example (repeatable; no NAME lists them)",
-                                      true, true},
-                                     {"benches", 0, "", "Also build the benchmarks"},
-                                     {"all-targets", 0, "", "Also build tests, examples and benchmarks"}})),
+        {{"build",
+          "Compile the current package and its dependencies",
+          {},
+          with_common(with_features(
+              {kRelease,
+               kProfile,
+               kPlatform,
+               kJobs,
+               kLocked,
+               {"bins", 0, "", "Build the binaries (they are always built)"},
+               {"tests", 0, "", "Also build the test executables"},
+               {"examples", 0, "", "Also build the examples"},
+               {"example", 0, "NAME", "Also build this example (repeatable; no NAME lists them)", true, true},
+               {"benches", 0, "", "Also build the benchmarks"},
+               {"all-targets", 0, "", "Also build tests, examples and benchmarks"}})),
           std::nullopt},
          cmd_build},
-        {{"run", "Build and run a binary or example of the package", {},
-          with_common(with_features({kRelease,
-                                     kProfile,
-                                     kPlatform,
-                                     kJobs,
-                                     kLocked,
-                                     {"bin", 0, "NAME",
-                                      "Binary to run (default: the only one, or `default-run`; no NAME lists them)",
-                                      false, true},
-                                     {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true}})),
+        {{"run",
+          "Build and run a binary or example of the package",
+          {},
+          with_common(with_features(
+              {kRelease,
+               kProfile,
+               kPlatform,
+               kJobs,
+               kLocked,
+               {"bin", 0, "NAME", "Binary to run (default: the only one, or `default-run`; no NAME lists them)", false,
+                true},
+               {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true}})),
           "Arguments passed to the program"},
          cmd_run},
-        {{"test", "Build and run the tests in tests/", {},
-          with_common(with_features({kRelease, kProfile, kPlatform, kJobs, kLocked})),
+        {{"test",
+          "Build and run the tests in tests/",
+          {{"FILTER", "Only run tests whose name contains FILTER (inside a member: its stem)", false}},
+          with_common(with_features(
+              {kRelease,
+               kProfile,
+               kPlatform,
+               kJobs,
+               kLocked,
+               {"test", 0, "NAME", "Only run this test program (repeatable)", true},
+               {"exact", 0, "", "FILTER must match the whole name (or the stem)"},
+               {"no-fail-fast", 0, "", "Run every test, even after one failed"},
+               {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
+               {"junit", 0, "FILE", "Also write a JUnit XML report to FILE"},
+               {"list", 0, "", "Print the names of the tests, and run none"}})),
           "Arguments passed to ctest"},
          cmd_test},
-        {{"bench", "Build the benchmarks in benches/ (release profile) and run them", {},
+        {{"bench",
+          "Build the benchmarks in benches/ (release profile) and run them",
+          {},
           with_common(
               with_features({kProfile, kPlatform, kJobs, kLocked, {"bench", 0, "NAME", "Only run this benchmark"}})),
           "Arguments passed to each benchmark"},
          cmd_bench},
-        {{"clean", "Remove the target directory", {},
+        {{"clean",
+          "Remove the target directory",
+          {},
           with_common({{"release", 'r', "", "Only remove release artifacts"},
                        {"debug", 0, "", "Only remove debug artifacts"},
                        {"profile", 0, "NAME", "Only remove the artifacts of this profile"},
@@ -2772,53 +3237,104 @@ const std::vector<Entry>& commands() {
               {"no-default-features", 0, "", "Do not enable the dependency's `default` feature"},
               {"public", 0, "", "Part of the library's interface: users get its headers too"},
               {"build", 0, "", "Add to [build-dependencies]: a tool whose binaries `[[generate]]` runs"},
-              {"platform", 0, "COND",
-               "Only on these platforms: `cfg(...)` or a triple ([target.<COND>.dependencies])"},
+              {"platform", 0, "COND", "Only on these platforms: `cfg(...)` or a triple ([target.<COND>.dependencies])"},
           }),
           std::nullopt},
          cmd_add},
-        {{"remove", "Remove a dependency from cx.toml", {{"NAME", "Dependency name", true}},
-          with_common({{"dev", 0, "", "Remove from dev-dependencies"}}), std::nullopt},
+        {{"remove",
+          "Remove a dependency from cx.toml",
+          {{"NAME", "Dependency name", true}},
+          with_common({{"dev", 0, "", "Remove from dev-dependencies"}}),
+          std::nullopt},
          cmd_remove},
-        {{"update", "Update locked dependencies to the newest versions allowed by cx.toml", {},
+        {{"update",
+          "Update locked dependencies to the newest versions allowed by cx.toml",
+          {},
           with_common({{"resolution", 0, "STRATEGY", "Prefer `highest` (default) or `lowest` allowed versions"},
                        kPackage,
                        kWorkspace}),
           "Only update these packages (default: all)"},
          cmd_update},
-        {{"tree", "Display the dependency tree", {},
-          with_common(with_features({kLocked, {"target", 0, "TRIPLE", "Show the dependencies used for this target"}})),
+        {{"tree",
+          "Display the dependency tree",
+          {},
+          with_common(
+              with_features({kLocked,
+                             {"target", 0, "TRIPLE", "Show the dependencies used for this target"},
+                             {"invert", 'i', "NAME", "Show what depends on NAME, up to the root"},
+                             {"depth", 0, "N", "Show only N levels below the first line"},
+                             {"edges", 'e', "KIND", "`features`: also show which features each edge enables"}})),
           std::nullopt},
          cmd_tree},
-        {{"generate", "Write the CMake project for IDEs and print its path", {},
+        {{"why",
+          "Show why a package (or a feature, NAME[FEATURE]) is a dependency: the shortest path from the root",
+          {{"NAME[FEATURE]", "The package, optionally with one of its features", true}},
+          with_common(with_features({kLocked, {"target", 0, "TRIPLE", "Use the dependencies of this target"}})),
+          std::nullopt},
+         cmd_why},
+        {{"search",
+          "Search the registry for packages by name and description",
+          {{"QUERY", "Text to look for (an empty QUERY lists every package)", true}},
+          with_common({{"registry", 0, "NAME", "Registry to search (default: the default registry)"},
+                       {"limit", 0, "N", "Show at most N packages (default: 20)"},
+                       kMessageFormat}),
+          std::nullopt},
+         cmd_search},
+        {{"info",
+          "Show a package from the registry: versions, features, dependencies",
+          {{"NAME[@REQ]", "The package, and optionally a version or requirement (default: the newest)", true}},
+          with_common({{"registry", 0, "NAME", "Registry to look in (default: the default registry)"}, kMessageFormat}),
+          std::nullopt},
+         cmd_info},
+        {{"outdated",
+          "Show dependencies with newer versions: compatible with cx.toml, or not",
+          {},
+          with_common({{"depth", 0, "N", "Also show dependencies of dependencies, N levels deep (default: 1)"},
+                       kPackage,
+                       kWorkspace,
+                       kMessageFormat}),
+          std::nullopt},
+         cmd_outdated},
+        {{"generate",
+          "Write the CMake project for IDEs and print its path",
+          {},
           with_common(with_features({kLocked})),
           std::nullopt},
          cmd_generate},
-        {{"metadata", "Print the resolved packages, their targets and the build paths as JSON", {},
+        {{"metadata",
+          "Print the resolved packages, their targets and the build paths as JSON",
+          {},
           with_common({kRelease, kProfile, kPlatform, kLocked, kFeatures, kNoDefaultFeatures, kAllFeatures, kPackage,
                        kWorkspace}),
           std::nullopt},
          cmd_metadata},
         {{"index",
-          "Manage a static registry index: `keygen`, `sign` or `pubkey`",
-          {{"ACTION", "`keygen` (new signing key), `sign` (sign every index file) or `pubkey`", true},
-           {"DIR", "For `sign`: the index directory (default: .), or one file to sign", false}},
+          "Manage a static registry index: `keygen`, `sign`, `search` or `pubkey`",
+          {{"ACTION",
+            "`keygen` (new signing key), `sign` (sign every index file), `search` (write search.toml) or `pubkey`",
+            true},
+           {"DIR", "For `sign` and `search`: the index directory (default: .); `sign` also takes one file", false}},
           with_common({{"out", 0, "FILE", "Where `keygen` writes the secret key"},
-                       {"key", 0, "FILE", "The secret key for `sign` and `pubkey`"}}),
+                       {"key", 0, "FILE", "The secret key for `sign` and `pubkey` (and to sign `search`'s file)"}}),
           std::nullopt},
          cmd_index},
-        {{"fmt", "Format the package's sources with clang-format", {},
+        {{"fmt",
+          "Format the package's sources with clang-format",
+          {},
           with_common({{"check", 0, "", "Only list files that need formatting, and fail if there are any"},
                        kPackage,
                        kWorkspace}),
           std::nullopt},
          cmd_fmt},
-        {{"lint", "Build, then run clang-tidy on the package's sources", {},
+        {{"lint",
+          "Build, then run clang-tidy on the package's sources",
+          {},
           with_common(with_features(
               {kRelease, kProfile, kPlatform, kJobs, kLocked, {"fix", 0, "", "Apply clang-tidy's fixes"}})),
           std::nullopt},
          cmd_lint},
-        {{"doc", "Generate the API reference of the package and its dependencies with Doxygen into target/doc",
+        {{"doc",
+          "Generate the API reference of the package and its dependencies with Doxygen into target/doc",
           {},
           with_common(with_features({{"open", 0, "", "Open it in the browser"},
                                      {"no-deps", 0, "", "Don't document the dependencies"},
@@ -2826,12 +3342,17 @@ const std::vector<Entry>& commands() {
                                      kLocked})),
           std::nullopt},
          cmd_doc},
-        {{"audit", "Check cx.lock against an advisory database", {},
+        {{"audit",
+          "Check cx.lock against an advisory database",
+          {},
           with_common({{"db", 0, "URL", "Advisory database: a git URL or directory (default: `audit.database`)"},
                        {"deny", 0, "KIND", "Also fail on `warnings` (unmaintained packages and the like)", true}}),
           std::nullopt},
          cmd_audit},
-        {{"verify", "Download every locked package again and check it against cx.lock", {}, with_common({}),
+        {{"verify",
+          "Download every locked package again and check it against cx.lock",
+          {},
+          with_common({}),
           std::nullopt},
          cmd_verify},
         {{"install",
@@ -2855,20 +3376,28 @@ const std::vector<Entry>& commands() {
                        kPackage}),
           std::nullopt},
          cmd_install},
-        {{"uninstall", "Remove a package that `cx install` installed", {{"NAME", "The package", true}},
+        {{"uninstall",
+          "Remove a package that `cx install` installed",
+          {{"NAME", "The package", true}},
           with_common({{"root", 0, "DIR", "Where it was installed (default: $CX_INSTALL_ROOT, else ~/.local)"}}),
           std::nullopt},
          cmd_uninstall},
-        {{"vendor", "Copy the sources of every locked dependency into a directory, for offline builds", {},
+        {{"vendor",
+          "Copy the sources of every locked dependency into a directory, for offline builds",
+          {},
           with_common({{"dir", 0, "DIR", "Where to put them (default: `vendor`, next to cx.lock)"}, kLocked}),
           std::nullopt},
          cmd_vendor},
-        {{"package", "Build a package archive in target/package and check that it builds", {},
+        {{"package",
+          "Build a package archive in target/package and check that it builds",
+          {},
           with_common({{"no-verify", 0, "", "Don't build the unpacked archive"},
                        {"list", 0, "", "Print the files that would be packaged, and stop"}}),
           std::nullopt},
          cmd_package},
-        {{"publish", "Package the current package and upload it to a registry", {},
+        {{"publish",
+          "Package the current package and upload it to a registry",
+          {},
           with_common({{"registry", 0, "NAME", "Registry to publish to (default: the default registry)"},
                        {"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
                        {"dry-run", 0, "", "Do everything except uploading"},
@@ -2876,7 +3405,8 @@ const std::vector<Entry>& commands() {
                        {"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"}}),
           std::nullopt},
          cmd_publish},
-        {{"yank", "Mark a published version as yanked (or not, with --undo)",
+        {{"yank",
+          "Mark a published version as yanked (or not, with --undo)",
           {{"NAME@VERSION", "The version to yank", true}},
           with_common({{"undo", 0, "", "Undo a yank"},
                        {"registry", 0, "NAME", "Registry (default: the default registry)"},
@@ -2902,6 +3432,16 @@ const std::vector<Entry>& commands() {
           with_common({}),
           std::nullopt},
          cmd_tools},
+        {{"toolchain",
+          "List, download or remove the compilers cx manages (`toolchain.compiler`, e.g. \"clang@22\")",
+          {{"ACTION", "`list`, `install` or `remove`", true},
+           {"COMPILER",
+            "For `install` and `remove`: e.g. `clang@22` or `clang@22.1.8` (`install` defaults to the project's "
+            "`toolchain.compiler`)",
+            false}},
+          with_common({}),
+          std::nullopt},
+         cmd_toolchain},
         {{"self",
           "Update cx itself to the latest release (or another version), or show which cx this is",
           {{"ACTION", "`update` or `version`", true},
@@ -2909,11 +3449,15 @@ const std::vector<Entry>& commands() {
           with_common({{"dry-run", 0, "", "update: show what would be installed, and change nothing"}}),
           std::nullopt},
          cmd_self},
-        {{"login", "Store a registry token (read from standard input) with the registry's credential provider", {},
+        {{"login",
+          "Store a registry token (read from standard input) with the registry's credential provider",
+          {},
           with_common({{"registry", 0, "NAME", "Registry the token is for (default: the default registry)"}}),
           std::nullopt},
          cmd_login},
-        {{"logout", "Remove a registry token from the registry's credential provider", {},
+        {{"logout",
+          "Remove a registry token from the registry's credential provider",
+          {},
           with_common({{"registry", 0, "NAME", "Registry the token is for (default: the default registry)"}}),
           std::nullopt},
          cmd_logout},

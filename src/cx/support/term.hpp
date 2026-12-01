@@ -61,6 +61,18 @@ bool verbose();
 /// Cargo-style right-aligned, green status line: "   Compiling foo v0.1.0".
 void status(std::string_view verb, std::string_view message);
 
+/**
+ * @brief Shows a status line that the next call replaces, on an interactive stderr only.
+ *
+ * @param verb The status verb, as for `status`
+ * @param message The rest of the line
+ * @return Whether anything was shown (false when quiet or not on a terminal)
+ */
+bool progress(std::string_view verb, std::string_view message);
+
+/** Clears a line shown by `progress`. */
+void clear_progress();
+
 void warn(std::string_view message);
 /// Prints `note: <message>` (suppressed by --quiet).
 void note(std::string_view message);

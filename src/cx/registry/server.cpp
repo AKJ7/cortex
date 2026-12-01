@@ -21,6 +21,7 @@
 #include <print>
 #include <random>
 #include <ranges>
+#include <system_error>
 
 namespace cx::registry::server {
 namespace {
@@ -124,7 +125,10 @@ Result<HttpRequest> parse_head(std::string_view head) {
             }
             out.method = std::string{line.substr(0, a)};
             auto target = line.substr(a + 1, b - a - 1);
-            target = target.substr(0, target.find('?'));
+            if (const auto q = target.find('?'); q != std::string_view::npos) {
+                out.query = std::string{target.substr(q + 1)};
+                target = target.substr(0, q);
+            }
             out.target = std::string{target};
             continue;
         }
@@ -230,6 +234,32 @@ std::string generate_token() {
 
 // --- Registry -----------------------------------------------------------------
 
+std::optional<std::string> query_param(std::string_view query, std::string_view key) {
+    for (auto part : query | std::views::split('&')) {
+        const std::string_view item{part.begin(), part.end()};
+        const auto eq = item.find('=');
+        if (item.substr(0, eq) != key) {
+            continue;
+        }
+        const auto raw = eq == std::string_view::npos ? std::string_view{} : item.substr(eq + 1);
+        std::string out;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '+') {
+                out += ' ';
+            } else if (unsigned byte = 0;
+                       raw[i] == '%' && i + 2 < raw.size() &&
+                       std::from_chars(raw.data() + i + 1, raw.data() + i + 3, byte, 16).ptr == raw.data() + i + 3) {
+                out += static_cast<char>(byte);
+                i += 2;
+            } else {
+                out += raw[i];
+            }
+        }
+        return out;
+    }
+    return std::nullopt;
+}
+
 Result<Registry> Registry::open(Options options) {
     if (!fs::is_regular_file(options.root / "config.toml")) {
         return fail("`{}` has no config.toml; create the registry with `cx-registry init {}`",
@@ -238,13 +268,19 @@ Result<Registry> Registry::open(Options options) {
     if (options.tokens_file.empty()) {
         options.tokens_file = options.root / ".cx-registry" / "tokens.toml";
     }
-    return Index::open(options.root.string()).transform([&](Index index) {
-        return Registry{std::move(options), std::move(index)};
+    return Index::open(options.root.string()).and_then([&](Index index) {
+        // The search list, built once; publish and yank keep it current.
+        return collect_search_entries(options.root).transform([&](std::vector<SearchEntry> search) {
+            return Registry{std::move(options), std::move(index), std::move(search)};
+        });
     });
 }
 
 HttpResponse Registry::handle(const HttpRequest& request) {
     if (request.method == "GET" || request.method == "HEAD") {
+        if (request.target == "/api/v1/search") {
+            return search(request);
+        }
         return get_file(request); // HEAD: serialize() leaves the body out
     }
     const auto parts = split_path(request.target);
@@ -338,6 +374,36 @@ std::optional<HttpResponse> Registry::authorize(const HttpRequest& request, std:
         return text(403, std::format("token `{}` may not {} `{}`", token->name, scope, package));
     }
     return std::nullopt;
+}
+
+HttpResponse Registry::search(const HttpRequest& request) const {
+    const auto query = query_param(request.query, "q").value_or("");
+    std::size_t limit = 20;
+    if (const auto given = query_param(request.query, "limit")) {
+        unsigned long parsed = 0;
+        auto [ptr, ec] = std::from_chars(given->data(), given->data() + given->size(), parsed);
+        if (ec != std::errc{} || ptr != given->data() + given->size() || parsed == 0) {
+            return text(400, std::format("`limit` must be a positive number, not `{}`", *given));
+        }
+        limit = std::min<std::size_t>(parsed, 1000);
+    }
+    return {.status = 200,
+            .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
+            .body = serialize_search_file(rank(search_, query, limit))};
+}
+
+Result<void> Registry::refresh_search(const std::string& name) {
+    const auto file = options_.root / index_path(name);
+    return update_search_file(options_.root, name)
+        .and_then([&] { return sign(options_.root / kSearchFile); })
+        .and_then([&] { return fs::read_file(file); })
+        .and_then([&](const std::string& text) { return parse_index_file(text, name, file.string()); })
+        .transform([&](const std::vector<IndexVersion>& versions) {
+            std::erase_if(search_, [&](const SearchEntry& e) { return e.name == name; });
+            if (auto entry = search_entry(name, versions)) {
+                search_.push_back(std::move(*entry));
+            }
+        });
 }
 
 Result<void> Registry::sign(const path& file) {
@@ -434,7 +500,10 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
 
     const PackageArchive package{
         .path = prefix + ".tar.gz", .bytes = std::string{archive}, .checksum = checksum, .files = 0};
-    auto published = publish_static(index_, name, package, *expected).and_then([&] { return sign(index_file); });
+    auto published =
+        publish_static(index_, name, package, *expected).and_then([&] { return sign(index_file); }).and_then([&] {
+            return refresh_search(name);
+        });
     if (!published) {
         return text(500, published.error().message());
     }
@@ -456,7 +525,9 @@ HttpResponse Registry::yank(const HttpRequest& request, const std::string& name,
     if (!updated) {
         return text(404, updated.error().message());
     }
-    auto written = fs::write_file(file, *updated).and_then([&] { return sign(file); });
+    auto written = fs::write_file(file, *updated).and_then([&] { return sign(file); }).and_then([&] {
+        return refresh_search(name);
+    });
     if (!written) {
         return text(500, written.error().message());
     }

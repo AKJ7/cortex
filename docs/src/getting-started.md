@@ -11,7 +11,7 @@ This creates:
 
 ```
 hello/
-├── .gitignore      ignores /target
+├── .gitignore      ignores /target and /compile_commands.json
 ├── cx.toml         the manifest
 └── src/
     └── main.cpp
@@ -76,9 +76,14 @@ exits with status 0:
 $ cx test
      Testing hello v0.1.0
 100% tests passed, 0 tests failed out of 1
+    Finished 1 passed
 ```
 
-Arguments after `--` go to `ctest`, e.g. `cx test -- -R parser`.
+`cx test parser` runs the tests whose name contains `parser`, and
+`cx test --list` prints their names. cx stops at the first failed test
+unless you pass `--no-fail-fast`; `--timeout <SECS>` (or `[test] timeout`
+in `cx.toml`) limits how long each may run. Arguments after `--` go to
+`ctest`. See [`cx test`](reference/commands.md#cx-test).
 
 ## Inspect
 
@@ -87,6 +92,10 @@ $ cx tree
 hello v0.1.0 (/home/me/hello)
 └── fmt v11.1.4 [cmake]
 ```
+
+`cx why <NAME>` shows why a package is there: the shortest path from your
+package, with the requirement on each step. `cx tree --invert <NAME>` shows
+everything that depends on it.
 
 ## Examples
 

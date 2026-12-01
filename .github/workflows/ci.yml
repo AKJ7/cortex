@@ -40,8 +40,20 @@ jobs:
             # test); --no-install-recommends would leave them out.
             apt: clang-20 llvm-20 clang-tools-20
             werror: "ON"
+          # The release's linux-aarch64 build. The Arm runner image has fewer tools
+          # preinstalled than the x86-64 one, so the compiler, CMake and Ninja come from apt.
+          - name: linux-aarch64-gcc
+            os: ubuntu-24.04-arm
+            cc: gcc-14
+            cxx: g++-14
+            apt: gcc-14 g++-14 cmake ninja-build
+            werror: "ON"
           - name: macos
             os: macos-latest
+            werror: "OFF"
+          # The release's macos-x86_64 build.
+          - name: macos-x86_64
+            os: macos-15-intel
             werror: "OFF"
           - name: windows-msvc
             os: windows-latest
@@ -50,13 +62,28 @@ jobs:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # cl.exe, the Windows SDK and their environment, for CMake and for the
-      # projects cx builds during the end-to-end tests.
+      # projects cx builds during the end-to-end tests: what Visual Studio's own
+      # vcvars64.bat sets, exported for the later steps. (Done by hand because
+      # ilammy/msvc-dev-cmd still runs on the deprecated Node.js 20.)
       - name: MSVC developer environment
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $lines = cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
 
       # Compilers the runner image doesn't have, from Ubuntu's own archive (noble-updates).
       - name: Install the compiler
@@ -65,8 +92,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
 
+      # Configuring downloads the dependencies' release archives from GitHub.
+      # FetchContent only retries connection errors, not HTTP ones, so a
+      # transient 5xx would fail the job: try up to three times.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCX_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCX_WARNINGS_AS_ERRORS=${{ matrix.werror }} && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::configure attempt $attempt failed; retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
+          done
 
       - name: Build
         run: cmake --build build --config Debug --parallel 4
@@ -93,3 +130,45 @@ jobs:
         continue-on-error: true
         shell: bash
         run: bash tests/e2e.sh build/Debug/cx.exe
+
+  # Builds cortex with the latest released cx instead of CMakeLists.txt, as a user
+  # would build any cx package. This catches a cx.toml that the released cx can't
+  # read yet. cx still runs CMake underneath; `CX_CMAKE`/`CX_NINJA = managed` make it
+  # use its pinned downloads instead of the runner's. Only platforms that have a
+  # release build: install.sh fails on the others.
+  bootstrap:
+    name: bootstrap-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GCC 14: the runner's default GCC 13 has no <print>.
+          - name: linux
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+          - name: macos
+            os: macos-latest
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      CX_CMAKE: managed
+      CX_NINJA: managed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the released cx
+        run: |
+          CX_INSTALL_DIR="$RUNNER_TEMP/cx-release" sh scripts/install.sh
+          "$RUNNER_TEMP/cx-release/cx" --version
+
+      - name: Build and unit-test cortex with it
+        run: |
+          "$RUNNER_TEMP/cx-release/cx" build
+          "$RUNNER_TEMP/cx-release/cx" test
+          ./target/debug/cx --version
+
+      # The e2e tests use the runner's CMake (they set every tool to "system").
+      - name: End-to-end tests of the cx it built
+        run: bash tests/e2e.sh target/debug/cx

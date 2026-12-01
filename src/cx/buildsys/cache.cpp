@@ -1,3 +1,10 @@
+/**
+ * @file cache.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx cache`: scanning `<cache>`, recording last uses, and selecting entries to remove.
+ */
 #include "cx/buildsys/cache.hpp"
 
 #include "cx/buildsys/provision.hpp"
@@ -141,13 +148,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Git: return "git";
     case Kind::Artifacts: return "artifacts";
     case Kind::Tools: return "tools";
+    case Kind::Toolchains: return "toolchains";
     case Kind::Install: return "install";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
-    return {Kind::Registry, Kind::Index, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Install};
+    return {Kind::Registry, Kind::Index, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Toolchains, Kind::Install};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -156,7 +164,8 @@ Result<Kind> parse_kind(std::string_view text) {
             return kind;
         }
     }
-    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools or install)", text);
+    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains or install)",
+                text);
 }
 
 void touch(const path& entry) { touched().insert(entry); }
@@ -236,6 +245,11 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
         add(Kind::Tools, p);
         out.back().superseded = !pinned_tools.contains(p.filename().string());
     }
+    for (const auto& p : children(cache / "toolchains")) {
+        add(Kind::Toolchains, p);
+        // A dot entry is an install in progress, or one that was interrupted: a day later, the latter.
+        out.back().superseded = p.filename().string().starts_with('.') && mtime(p) < now() - 24 * 60 * 60;
+    }
     for (const auto& p : children(cache / "install")) {
         add(Kind::Install, p);
     }
@@ -262,13 +276,15 @@ Keep keep_for(const Lockfile& lock) {
 std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOptions& options, const Keep& keep) {
     auto kinds = options.kinds;
     if (kinds.empty()) {
-        kinds = {Kind::Registry, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Install};
+        kinds = {Kind::Registry, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Toolchains, Kind::Install};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {
             auto name = e.path.filename().string();
             if (name.ends_with(".tar.gz")) {
                 name.resize(name.size() - 7);
+            } else if (name.ends_with(".overlay")) {
+                name.resize(name.size() - 8); // a seed index's overlay files (roadmap 29)
             }
             return keep.registry.contains(name);
         }

@@ -1,9 +1,17 @@
+/**
+ * @file toolchain.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Resolves `[toolchain]` and `[target.<triple>]`, field by field, into a `Toolchain`.
+ */
 #include "cx/buildsys/toolchain.hpp"
 
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
 
 #include <cstdlib>
+#include <format>
 
 namespace cx {
 namespace {
@@ -48,12 +56,21 @@ std::filesystem::path Toolchain::output_dir(const std::filesystem::path& target_
 }
 
 Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& config,
-                                    const std::optional<std::string>& triple) {
+                                    const std::optional<std::string>& triple, compilers::Fetch fetch) {
     Toolchain out;
-    // cx.toml first, then the configuration files on top, field by field.
+    // cx.toml first, then the configuration files on top, field by field. `compiler`
+    // sets both compilers, so a file that sets it replaces the `cc`/`cxx` below it.
     auto cc = root.toolchain.cc;
     auto cxx = root.toolchain.cxx;
+    auto compiler = root.toolchain.compiler;
+    std::string compiler_origin = root.toolchain.compiler ? "`toolchain.compiler` in cx.toml" : "";
     out.min_version = config.toolchain.min_version ? config.toolchain.min_version : root.toolchain.min_version;
+    if (config.toolchain.compiler) {
+        compiler = config.toolchain.compiler;
+        compiler_origin = std::format("`toolchain.compiler` in {}", config.toolchain.compiler_origin);
+        cc.reset();
+        cxx.reset();
+    }
     if (config.toolchain.cc) {
         cc = config.toolchain.cc;
     }
@@ -118,6 +135,7 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
             return forward_error(found);
         }
         out.cc = std::move(*found);
+        out.cc_key = cc_key;
     }
     if (cxx) {
         auto found = find_compiler(*cxx, cxx_key);
@@ -125,6 +143,42 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
             return forward_error(found);
         }
         out.cxx = std::move(*found);
+        out.cxx_key = cxx_key;
+    }
+    if (compiler) {
+        auto spec = compilers::parse_spec(*compiler);
+        if (!spec) {
+            return forward_error(spec);
+        }
+        out.compiler = *spec;
+        out.compiler_origin = compiler_origin;
+    }
+    // A compiler both CC and CXX (or `cc` and `cxx`) override is never needed.
+    if (out.cc && out.cxx) {
+        return out;
+    }
+    if (out.compiler.family == compilers::Family::Msvc) {
+        // CMake's Visual Studio generator finds MSVC itself; cx only checks it is there.
+        auto vs = compilers::find_visual_studio();
+        if (!vs) {
+            return std::unexpected(Error{std::format("{} ({})", vs.error().message(), compiler_origin)});
+        }
+    } else if (out.compiler.managed()) {
+        auto release = compilers::resolve(out.compiler, fetch, compiler_origin);
+        if (!release) {
+            return forward_error(release);
+        }
+        if (*release) {
+            if (!out.cc) {
+                out.cc = compilers::c_compiler(**release);
+                out.cc_key = "toolchain.compiler";
+            }
+            if (!out.cxx) {
+                out.cxx = compilers::cxx_compiler(**release);
+                out.cxx_key = "toolchain.compiler";
+            }
+            out.managed = std::move(*release);
+        }
     }
     return out;
 }

@@ -6,7 +6,9 @@ add_executable(cx_unit_tests
     unit/test_cache.cpp
     unit/test_cfg.cpp
     unit/test_check.cpp
+    unit/test_compile_commands.cpp
     unit/test_credential.cpp
+    unit/test_discover.cpp
     unit/test_audit.cpp
     unit/test_config.cpp
     unit/test_doc.cpp
@@ -28,11 +30,14 @@ add_executable(cx_unit_tests
     unit/test_signing.cpp
     unit/test_solver.cpp
     unit/test_toml.cpp
+    unit/test_test_runner.cpp
     unit/test_toolchain.cpp
     unit/test_tools.cpp
+    unit/test_tree.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_workspace.cpp
+    unit/test_xz.cpp
 )
 target_link_libraries(cx_unit_tests PRIVATE cx_core)
 # The same warnings as cx_core (and as `cx build` of cortex gives its tests).

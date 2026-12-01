@@ -5,6 +5,7 @@
 #include "cx/resolve/version_set.hpp"
 #include "cx/support/error.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -153,6 +154,10 @@ struct ToolchainSpec {
     std::optional<std::string> cc;
     std::optional<std::string> cxx;
     std::optional<std::string> min_version; // of the C++ (else C) compiler
+    /** `compiler` (roadmap 30): "system", "msvc" or a managed "clang@22"; never set with `cc`/`cxx`. */
+    std::optional<std::string> compiler;
+    /** Where `compiler` was set, for messages: "cx.toml", or a configuration file's origin. */
+    std::string compiler_origin;
 };
 
 /// `[target.<triple>]`: how to build for another platform with `--target <triple>`.
@@ -173,6 +178,13 @@ struct ResolverSpec {
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
+};
+
+/// `[test]` (roadmap 33): settings for `cx test`. Like profiles, only the root's
+/// (the workspace root's) count.
+struct TestSpec {
+    /// Seconds each test program may run before it counts as timed out; nullopt: no limit.
+    std::optional<std::int64_t> timeout;
 };
 
 /// Orders language standards: C++98 < C++11 < ... and C90 < C99 < C11 ...
@@ -247,6 +259,7 @@ struct Manifest {
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
     std::vector<GeneratorSpec> generators;          // [[generate]]
     ResolverSpec resolver;                          // [resolver]
+    TestSpec test;                                  // [test]
 
     /// Whether building the package runs its own code: generators or a build.cmake.
     [[nodiscard]] bool has_build_scripts() const;

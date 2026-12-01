@@ -1,5 +1,14 @@
+/**
+ * @file test_toolchain.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for `[toolchain]`/`[target.*]` resolution and managed compilers.
+ */
 #include "test.hpp"
 
+#include "cx/buildsys/compilers.hpp"
+#include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/config/config.hpp"
 #include "cx/project/manifest.hpp"
@@ -39,14 +48,14 @@ config::Config config_of(std::string_view text) {
     return merged ? *merged : config::Config{};
 }
 
-/// Unsets an environment variable (CI sets CC and CXX) and restores it afterwards.
+/// Unsets (or sets) an environment variable (CI sets CC and CXX) and restores it afterwards.
 class Unset {
 public:
-    explicit Unset(std::string name) : name_(std::move(name)) {
+    explicit Unset(std::string name, const char* value = nullptr) : name_(std::move(name)) {
         if (const char* old = std::getenv(name_.c_str())) {
             old_ = old;
         }
-        set(nullptr);
+        set(value);
     }
     ~Unset() { set(old_ ? old_->c_str() : nullptr); }
     Unset(const Unset&) = delete;
@@ -140,4 +149,193 @@ TEST_CASE("toolchain: errors") {
     CHECK_ERR(load(dir, "[target.x]\ncmake-toolchain-file = \"missing.cmake\"\n").and_then([](const Manifest& m) {
         return resolve_toolchain(m, config::Config{}, "x");
     }));
+}
+
+TEST_CASE("compilers: specs and versions") {
+    auto system = compilers::parse_spec("system");
+    REQUIRE_OK(system);
+    CHECK(system->system());
+    CHECK(!system->managed());
+    auto msvc = compilers::parse_spec("msvc");
+    REQUIRE_OK(msvc);
+    CHECK(msvc->family == std::optional{compilers::Family::Msvc});
+    CHECK(!msvc->managed());
+    for (const auto* text : {"clang", "clang@22", "clang@22.1", "clang@22.1.8", "gcc@14"}) {
+        auto spec = compilers::parse_spec(text);
+        REQUIRE_OK(spec);
+        CHECK(spec->managed());
+        CHECK_EQ(spec->text(), std::string{text});
+    }
+    for (const auto* text : {"", "clang@", "clang@x", "clang@22.", "clang@1.2.3.4", "icc@1", "msvc@17", "Clang@22"}) {
+        CHECK_ERR(compilers::parse_spec(text));
+    }
+    CHECK(compilers::matches("", "22.1.8"));
+    CHECK(compilers::matches("22", "22.1.8"));
+    CHECK(compilers::matches("22.1", "22.1.8"));
+    CHECK(compilers::matches("22.1.8", "22.1.8"));
+    CHECK(!compilers::matches("2", "22.1.8"));
+    CHECK(!compilers::matches("22.1.80", "22.1.8"));
+    CHECK(!compilers::matches("22.1.8.1", "22.1.8"));
+    CHECK(compilers::older("9.0.1", "10.0.0"));
+    CHECK(compilers::older("22.1.7", "22.1.8"));
+    CHECK(!compilers::older("22.1.8", "22.1.8"));
+}
+
+TEST_CASE("compilers: choosing among installed and pinned releases") {
+    const auto release = [](compilers::Family family, std::string version, std::string platform) {
+        return compilers::Release{.family = family,
+                                  .version = std::move(version),
+                                  .platform = std::move(platform),
+                                  .url = "https://example.invalid/x.tar.xz",
+                                  .sha256 = std::string(64, '0'),
+                                  .min_glibc = ""};
+    };
+    const std::vector<compilers::Release> pinned{
+        release(compilers::Family::Clang, "21.1.8", "linux-x86_64"),
+        release(compilers::Family::Clang, "22.1.8", "linux-x86_64"),
+        release(compilers::Family::Clang, "23.1.5", "linux-x86_64"),
+        release(compilers::Family::Clang, "23.1.6", "macos-aarch64"),
+    };
+    const std::vector<compilers::Installed> installed{
+        {.family = compilers::Family::Clang, .version = "22.1.3", .dir = "/c/clang-22.1.3"},
+        {.family = compilers::Family::Clang, .version = "22.1.5", .dir = "/c/clang-22.1.5"},
+    };
+    const auto spec = [](std::string_view text) { return *compilers::parse_spec(text); };
+
+    // The newest installed release that matches wins over a newer pinned one.
+    auto chosen = compilers::choose(spec("clang@22"), installed, pinned, "linux-x86_64");
+    REQUIRE_OK(chosen);
+    REQUIRE(chosen->installed.has_value());
+    CHECK_EQ(chosen->installed->version, std::string{"22.1.5"});
+    // Else the newest pinned release for this platform.
+    auto download = compilers::choose(spec("clang"), {}, pinned, "linux-x86_64");
+    REQUIRE_OK(download);
+    REQUIRE(download->download.has_value());
+    CHECK_EQ(download->download->version, std::string{"23.1.5"});
+    auto exact = compilers::choose(spec("clang@21.1.8"), installed, pinned, "linux-x86_64");
+    REQUIRE_OK(exact);
+    REQUIRE(exact->download.has_value());
+    CHECK_EQ(exact->download->version, std::string{"21.1.8"});
+
+    // Nothing matches: the message lists what there is.
+    auto none = compilers::choose(spec("clang@19"), installed, pinned, "linux-x86_64");
+    REQUIRE(!none);
+    CHECK(none.error().message().find("23.1.5, 22.1.8, 21.1.8") != std::string::npos);
+    auto gcc = compilers::choose(spec("gcc@14"), installed, pinned, "linux-x86_64");
+    REQUIRE(!gcc);
+    CHECK(gcc.error().message().find("toolchain.compiler = \"system\"") != std::string::npos);
+    CHECK_ERR(compilers::choose(spec("clang@22"), {}, pinned, "freebsd-x86_64"));
+}
+
+TEST_CASE("compilers: the test table") {
+    auto table = compilers::parse_table(R"(
+[[release]]
+family = "gcc"
+version = "14.2.0"
+platform = "linux-x86_64"
+url = "http://127.0.0.1/gcc.tar.xz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+min-glibc = "2.17"
+)");
+    REQUIRE_OK(table);
+    REQUIRE(table->size() == 1);
+    CHECK((*table)[0].family == compilers::Family::Gcc);
+    CHECK_EQ((*table)[0].min_glibc, std::string{"2.17"});
+    CHECK_ERR(compilers::parse_table("[[release]]\nfamily = \"icc\"\n"));
+    CHECK_ERR(compilers::parse_table("[[release]]\nfamily = \"clang\"\nversion = \"1\"\nurl = \"u\"\n"));
+}
+
+TEST_CASE("compilers: `toolchain.compiler` in cx.toml") {
+    TempDir dir;
+    auto m = load(dir, "[toolchain]\ncompiler = \"clang@22\"\n");
+    REQUIRE_OK(m);
+    CHECK_EQ(m->toolchain.compiler, std::optional<std::string>{"clang@22"});
+    CHECK_ERR(load(dir, "[toolchain]\ncompiler = \"clang@twenty\"\n"));
+    auto both = load(dir, "[toolchain]\ncompiler = \"clang@22\"\ncxx = \"g++\"\n");
+    REQUIRE(!both);
+    CHECK(both.error().message().find("can't be set together") != std::string::npos);
+}
+
+TEST_CASE("compilers: precedence and installed releases") {
+    const auto platform = provision::host_platform();
+    if (!platform) {
+        return; // no managed compilers here
+    }
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    TempDir home;
+    const Unset cx_home{"CX_HOME", home.path.string().c_str()};
+    // A fake installed release: the marker and the two compilers are what counts.
+    const auto release = home.path / "toolchains" / std::format("clang-99.1.0-{}", *platform);
+    const std::string exe = platform->starts_with("windows") ? ".exe" : "";
+    REQUIRE_OK(fs::write_file(release / ".cx-toolchain.toml", "family = \"clang\"\n"));
+    REQUIRE_OK(fs::write_file(release / "bin" / ("clang" + exe), ""));
+    REQUIRE_OK(fs::write_file(release / "bin" / ("clang++" + exe), ""));
+    auto have = compilers::installed();
+    REQUIRE_OK(have);
+    REQUIRE(have->size() == 1);
+    CHECK_EQ((*have)[0].version, std::string{"99.1.0"});
+
+    TempDir dir;
+    const auto m = load(dir, "[toolchain]\ncompiler = \"clang@99\"\n");
+    REQUIRE_OK(m);
+    // Installed, so even `--locked` (CachedOnly) uses it.
+    auto managed = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly);
+    REQUIRE_OK(managed);
+    REQUIRE(managed->managed.has_value());
+    CHECK_EQ(managed->cc, std::optional{release / "bin" / ("clang" + exe)});
+    CHECK_EQ(managed->cxx, std::optional{release / "bin" / ("clang++" + exe)});
+    CHECK(managed->compiler_origin.find("cx.toml") != std::string::npos);
+
+    // The configuration wins over cx.toml: "system" turns the managed compiler off.
+    auto system = resolve_toolchain(*m, config_of("[toolchain]\ncompiler = \"system\"\n"), std::nullopt);
+    REQUIRE_OK(system);
+    CHECK(!system->managed);
+    CHECK(!system->cxx);
+    // Per field: a configured `cc` replaces only the C compiler.
+    auto cc_only = resolve_toolchain(*m, config_of(std::format("[toolchain]\ncc = \"{}\"\n", kProgram)), std::nullopt,
+                                     compilers::Fetch::CachedOnly);
+    REQUIRE_OK(cc_only);
+    CHECK_EQ(cc_only->cc_key, std::string{"toolchain.cc"});
+    CHECK_EQ(cc_only->cxx, std::optional{release / "bin" / ("clang++" + exe)});
+    // CC and CXX win over everything; with both, the managed compiler isn't even looked up.
+    const Unset env_cc{"CC", std::string{kProgram}.c_str()};
+    const Unset env_cxx{"CXX", std::string{kProgram}.c_str()};
+    const auto missing = load(dir, "[toolchain]\ncompiler = \"clang@98\"\n");
+    REQUIRE_OK(missing);
+    auto from_env = resolve_toolchain(*missing, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly);
+    REQUIRE_OK(from_env);
+    CHECK(!from_env->managed);
+    CHECK_EQ(from_env->cxx_key, std::string{"CXX"});
+}
+
+TEST_CASE("compilers: a release that isn't installed") {
+    const auto platform = provision::host_platform();
+    if (!platform) {
+        return;
+    }
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    TempDir home;
+    const Unset cx_home{"CX_HOME", home.path.string().c_str()};
+    TempDir dir;
+    const auto m = load(dir, "[toolchain]\ncompiler = \"clang@22\"\n");
+    REQUIRE_OK(m);
+    // `cx metadata` and `cx tools list` look, but never download.
+    auto ignored = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::Ignore);
+    REQUIRE_OK(ignored);
+    CHECK(!ignored->managed);
+    CHECK(!ignored->cxx);
+    // Looking never fails, even where cx has nothing to download (as for Clang on macOS x86-64).
+    const auto unknown = load(dir, "[toolchain]\ncompiler = \"clang@98\"\n");
+    REQUIRE_OK(unknown);
+    auto unknown_ignored = resolve_toolchain(*unknown, config::Config{}, std::nullopt, compilers::Fetch::Ignore);
+    REQUIRE_OK(unknown_ignored);
+    CHECK(!unknown_ignored->managed);
+    CHECK(!unknown_ignored->cxx);
+    CHECK(!resolve_toolchain(*unknown, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly));
+    // `--locked` fails with the command that installs it (or, where cx has no Clang 22
+    // for this platform, says so).
+    auto locked = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly);
+    CHECK(!locked);
 }

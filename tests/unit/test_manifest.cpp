@@ -5,6 +5,7 @@
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <random>
 
@@ -369,6 +370,21 @@ TEST_CASE("manifest: [resolver]") {
     CHECK(standard_year(Language::Cxx, 98) < standard_year(Language::Cxx, 11));
     CHECK(standard_year(Language::C, 99) < standard_year(Language::C, 11));
     CHECK(standard_year(Language::Cxx, 23) < standard_year(Language::Cxx, 26));
+}
+
+TEST_CASE("manifest: [test] timeout") {
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"p\"\n[test]\ntimeout = 120\n");
+    REQUIRE_OK(m);
+    CHECK_EQ(m->test.timeout, std::optional<std::int64_t>{120});
+    TempDir none;
+    const auto plain = load(none, "[package]\nname = \"p\"\n");
+    REQUIRE_OK(plain);
+    CHECK(!plain->test.timeout.has_value());
+    TempDir zero;
+    CHECK_ERR(load(zero, "[package]\nname = \"p\"\n[test]\ntimeout = 0\n"));
+    TempDir text;
+    CHECK_ERR(load(text, "[package]\nname = \"p\"\n[test]\ntimeout = \"1m\"\n"));
 }
 
 TEST_CASE("manifest: build-dependencies and {bin:...}") {

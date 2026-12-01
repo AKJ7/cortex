@@ -1,5 +1,6 @@
 #include "cx/project/manifest.hpp"
 
+#include "cx/buildsys/compilers.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
@@ -747,6 +748,24 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
         });
 }
 
+Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "test", {{"timeout", Kind::Integer}})
+        .and_then([&](const TableView& t) -> Result<void> {
+            if (const auto timeout = t.integer("timeout")) {
+                if (*timeout <= 0) {
+                    return fail("`test.timeout` must be a positive number of seconds, not {}; leave it out for no "
+                                "limit",
+                                *timeout);
+                }
+                manifest.test.timeout = *timeout;
+            }
+            return {};
+        });
+}
+
 Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1109,7 +1128,8 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     manifest.is_virtual = true;
     return parse_profiles(top.table("profile"), manifest)
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
-        .and_then([&] { return parse_resolver(top.table("resolver"), manifest); });
+        .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
+        .and_then([&] { return parse_test(top.table("test"), manifest); });
 }
 
 Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
@@ -1131,6 +1151,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"target", Kind::Table},
                                    {"generate", Kind::Any},
                                    {"resolver", Kind::Table},
+                                   {"test", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1168,6 +1189,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
+                .and_then([&] { return parse_test(top.table("test"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);
@@ -1265,11 +1287,26 @@ bool is_valid_triple(std::string_view triple) {
 }
 
 Result<ToolchainSpec> parse_toolchain(const toml::Table& table, std::string_view where) {
-    return TableView::validate(table, "toolchain",
-                               {{"cc", Kind::String}, {"cxx", Kind::String}, {"min-version", Kind::String}},
-                               where.empty() ? "manifest" : "config", where)
-        .and_then([](const TableView& t) -> Result<ToolchainSpec> {
-            ToolchainSpec out{.cc = t.string("cc"), .cxx = t.string("cxx"), .min_version = t.string("min-version")};
+    return TableView::validate(
+               table, "toolchain",
+               {{"cc", Kind::String}, {"cxx", Kind::String}, {"min-version", Kind::String}, {"compiler", Kind::String}},
+               where.empty() ? "manifest" : "config", where)
+        .and_then([&](const TableView& t) -> Result<ToolchainSpec> {
+            ToolchainSpec out{.cc = t.string("cc"),
+                              .cxx = t.string("cxx"),
+                              .min_version = t.string("min-version"),
+                              .compiler = t.string("compiler"),
+                              .compiler_origin = where.empty() ? std::string{"cx.toml"} : std::string{where}};
+            if (out.compiler) {
+                if (auto spec = compilers::parse_spec(*out.compiler); !spec) {
+                    return fail("`toolchain.compiler`: {}", spec.error().message());
+                }
+                if (out.cc || out.cxx) {
+                    return fail("`toolchain.compiler` picks both compilers, so it can't be set together with "
+                                "`toolchain.{}`; remove one of them",
+                                out.cc ? "cc" : "cxx");
+                }
+            }
             if (out.min_version) {
                 const bool numeric = !out.min_version->empty() && std::ranges::all_of(*out.min_version, [](char c) {
                     return (c >= '0' && c <= '9') || c == '.';

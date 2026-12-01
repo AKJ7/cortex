@@ -1,5 +1,13 @@
+/**
+ * @file sha256.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief SHA-256 (FIPS 180-4), at once or incrementally.
+ */
 #include "cx/formats/sha256.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -57,31 +65,50 @@ void compress(std::array<std::uint32_t, 8>& state, const unsigned char* block) {
 } // namespace
 
 std::string sha256_hex(std::string_view data) {
-    std::array<std::uint32_t, 8> state{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                                       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    Sha256 hash;
+    hash.update(data);
+    return hash.hex();
+}
+
+void Sha256::update(std::string_view data) {
     const auto* bytes = reinterpret_cast<const unsigned char*>(data.data());
-    std::size_t full = data.size() / 64;
-    for (std::size_t i = 0; i < full; ++i) {
-        compress(state, bytes + 64 * i);
+    std::size_t size = data.size();
+    length_ += size;
+    if (buffered_ > 0) {
+        const auto take = std::min(size, buffer_.size() - buffered_);
+        std::copy_n(bytes, take, buffer_.begin() + static_cast<std::ptrdiff_t>(buffered_));
+        buffered_ += take;
+        bytes += take;
+        size -= take;
+        if (buffered_ < buffer_.size()) {
+            return;
+        }
+        compress(state_, buffer_.data());
+        buffered_ = 0;
     }
+    for (; size >= 64; bytes += 64, size -= 64) {
+        compress(state_, bytes);
+    }
+    std::copy_n(bytes, size, buffer_.begin());
+    buffered_ = size;
+}
+
+std::string Sha256::hex() {
     // Padding: 0x80, zeros, then the bit length as a 64-bit big-endian number.
     std::array<unsigned char, 128> tail{};
-    const std::size_t rest = data.size() % 64;
-    for (std::size_t i = 0; i < rest; ++i) {
-        tail[i] = bytes[64 * full + i];
-    }
-    tail[rest] = 0x80;
-    const std::size_t tail_size = rest < 56 ? 64 : 128;
-    const std::uint64_t bits = static_cast<std::uint64_t>(data.size()) * 8;
+    std::copy_n(buffer_.begin(), buffered_, tail.begin());
+    tail[buffered_] = 0x80;
+    const std::size_t tail_size = buffered_ < 56 ? 64 : 128;
+    const std::uint64_t bits = length_ * 8;
     for (std::size_t i = 0; i < 8; ++i) {
         tail[tail_size - 1 - i] = static_cast<unsigned char>(bits >> (8 * i));
     }
-    compress(state, tail.data());
+    compress(state_, tail.data());
     if (tail_size == 128) {
-        compress(state, tail.data() + 64);
+        compress(state_, tail.data() + 64);
     }
     std::string out;
-    for (const auto word : state) {
+    for (const auto word : state_) {
         out += std::format("{:08x}", word);
     }
     return out;

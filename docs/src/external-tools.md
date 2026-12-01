@@ -12,7 +12,9 @@ cx runs programs it doesn't contain:
 - **make** and **autoreconf** build dependencies with a `configure` script.
 - **vcpkg** installs [vcpkg dependencies](dependencies.md#vcpkg).
 
-Each one is taken from `PATH` when it's installed there. When it isn't, cx
+The compiler itself is the project's choice: see
+[managed compilers](toolchains.md#managed-compilers) for letting cx download
+one. Each tool is taken from `PATH` when it's installed there. When it isn't, cx
 downloads a release it pins for CMake, Ninja, the LLVM tools, Doxygen, SCons
 and Python, checks its SHA-256 and unpacks it into its cache. So a machine needs
 only a compiler (and `git` for git dependencies) to use cx. cx never
@@ -21,6 +23,7 @@ dependency needs them.
 
 ```console
 $ cx tools list
+compiler      22.1.8    ~/.cache/cx/toolchains/clang-22.1.8-linux-x86_64/bin/clang++  (managed by cx; `toolchain.compiler` in cx.toml)
 cmake         3.28.3    /usr/bin/cmake  (from PATH)
 ninja         1.13.2    ~/.cache/cx/tools/ninja-1.13.2-linux-x86_64/ninja  (managed by cx)
 clang-format  23.1.5    not downloaded yet: cx downloads it when it's needed, or with `cx tools install clang-format`

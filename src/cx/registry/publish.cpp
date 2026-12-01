@@ -5,6 +5,7 @@
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest_edit.hpp"
+#include "cx/registry/search.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
@@ -314,6 +315,8 @@ Result<IndexVersion> make_index_entry(
     entry.language = std::string{to_string(m.language)};
     entry.standard = m.standard;
     entry.features = m.features;
+    entry.description = m.description;
+    entry.license = m.license;
     std::vector<std::pair<const Dependency*, bool>> declared; // (dependency, is a build-dependency)
     for (const auto& dep : m.dependencies) {
         declared.emplace_back(&dep, false);
@@ -378,7 +381,8 @@ Result<void> publish_static(const Index& index, const std::string& name, const P
             }
             text += serialize_index_version(entry);
             return fs::write_file(index_file, text);
-        });
+        })
+        .and_then([&] { return update_search_file(root, name); });
 }
 
 Result<void> publish_api(const Index& index, const std::string& name, const PackageArchive& archive,
@@ -462,7 +466,8 @@ Result<void> yank(const Index& index, const std::string& name, const Version& ve
         return fs::read_file(file)
             .and_then([&](const std::string& text) { return set_yanked(text, version, yanked); })
             .transform_error(context(std::format("`{}`", name)))
-            .and_then([&](const std::string& updated) { return fs::write_file(file, updated); });
+            .and_then([&](const std::string& updated) { return fs::write_file(file, updated); })
+            .and_then([&] { return update_search_file(index.local_root(), name); });
     }
     if (!index.api()) {
         return fail("the registry at `{}` has no `api` in its config.toml; yank in a local checkout of the index "

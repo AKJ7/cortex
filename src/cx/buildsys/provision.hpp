@@ -1,3 +1,10 @@
+/**
+ * @file provision.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The external tools cx runs: settings, pinned releases, PATH lookup and downloads.
+ */
 #pragma once
 
 // The external programs cx runs: CMake (and its ctest), Ninja, clang-format,
@@ -85,6 +92,17 @@ Result<Choice> choose(Tool tool);
 /// The program to run, downloading the pinned release if the setting calls for it.
 /// nullopt only for Ninja: use CMake's default generator. Results are kept for the run.
 Result<std::optional<Located>> locate(Tool tool);
+/**
+ * @brief Makes "auto" use `program` for `tool` instead of looking in PATH, for this run.
+ *
+ * `cx fmt` and `cx lint` pass the clang-format and clang-tidy of the project's managed
+ * compiler (roadmap 30), so formatting and linting match the compiler.
+ *
+ * @param tool The tool
+ * @param program The program to use while `tools.<name>` is "auto"
+ */
+void prefer(Tool tool, Located program);
+
 /// locate() for the tools that are always needed (all but Ninja).
 Result<Located> require(Tool tool);
 

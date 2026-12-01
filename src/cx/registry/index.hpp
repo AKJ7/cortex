@@ -46,6 +46,21 @@ struct IndexVersion {
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
     std::vector<IndexDependency> dependencies;
     std::map<std::string, std::vector<std::string>> features; // feature -> what it enables
+    /// `description` and `license` from the package's cx.toml, for `cx search` and `cx info`
+    /// (roadmap 31). Unset in older entries.
+    std::optional<std::string> description = std::nullopt;
+    std::optional<std::string> license = std::nullopt;
+    // Roadmap 29 (seed indexes of upstream libraries); usable by any registry.
+    /// `url`: where the archive is (absolute, or relative to the index), instead of `dl`.
+    std::optional<std::string> url = std::nullopt;
+    /// `strip-prefix`: the archive's top directory, which becomes the package root ("" for
+    /// none). Unset: the archive's single top directory, as in archives cx makes.
+    std::optional<std::string> strip_prefix = std::nullopt;
+    /// `options`: CMake options of a plain CMake package, set before the dependent's own.
+    std::map<std::string, std::string> options = {};
+    /// `[version.overlay]`: files laid over the unpacked sources (relative path ->
+    /// "sha256:<hex>"), served from `overlays/<name>/<version>/<path>` in the index.
+    std::map<std::string, std::string> overlay = {};
 };
 
 /// Parses the text of a package's index file (oldest version first). `source`
@@ -93,6 +108,8 @@ public:
     [[nodiscard]] const std::optional<std::string>& api() const { return api_; }
     /// The archive URL of a version (the `dl` template filled in).
     [[nodiscard]] std::string archive_url(const std::string& name, const Version& version) const;
+    /// The archive URL of an entry: its own `url`, else the `dl` template's.
+    [[nodiscard]] std::string archive_url(const std::string& name, const IndexVersion& version) const;
     /// A request for `url`, with the token when `url` is on the index's host. Fails when
     /// the registry's credential provider does.
     [[nodiscard]] Result<http::Request> request(std::string url) const;
@@ -106,6 +123,12 @@ public:
     /// With `allow_cached`, an HTTP index answers from its disk cache without asking the
     /// server (used for locked packages, so a fully locked build needs no network).
     Result<const std::vector<IndexVersion>*> versions(const std::string& name, bool allow_cached = false);
+
+    /// Another file of the index (such as `search.toml`), revalidated once per run and
+    /// signature-checked like package files; nullopt if the index has none.
+    Result<std::optional<std::string>> load_file(const std::string& relative) {
+        return vendored() ? Result<std::optional<std::string>>{std::nullopt} : load_text(relative, false);
+    }
 
     /// Re-reads a package from the server even if it was answered from the cache before.
     Result<const std::vector<IndexVersion>*> refresh(const std::string& name);
@@ -135,6 +158,13 @@ private:
     [[nodiscard]] std::filesystem::path cached_index_file(const std::string& name) const;
     [[nodiscard]] std::filesystem::path extracted_dir(const std::string& name, const Version& version) const;
     [[nodiscard]] std::filesystem::path cached_archive(const std::string& name, const Version& version) const;
+    /// Where an HTTP index's overlay files are cached (next to the archive).
+    [[nodiscard]] std::filesystem::path cached_overlay(const std::string& name, const Version& version) const;
+    /// The overlay files of one version, from the cache or downloaded (HTTP), or the index
+    /// directory (local), each checked against its checksum.
+    Result<void> fetch_overlays(const std::vector<ArchiveRequest>& requests);
+    /// Lays an entry's overlay files over `dir`, checking each one again.
+    Result<void> apply_overlay(const std::string& name, const IndexVersion& version, const std::filesystem::path& dir);
 
     /// Loads (and caches in memory) the text of one index file: from disk for a local
     /// index; for HTTP from the server with conditional requests, or from the disk cache.

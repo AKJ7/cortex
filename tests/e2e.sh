@@ -74,6 +74,39 @@ expect_eq "$("$CX" -q run 2>/dev/null)" "Hello, world!"
 [[ -x target/release/app ]] || fail "target/release/app missing"
 cd ..
 
+step "editors: compile_commands.json at the root follows the profile"
+cd app
+grep -qx '/compile_commands.json' .gitignore || fail ".gitignore doesn't ignore /compile_commands.json"
+"$CX" -q build >/dev/null
+cmp -s compile_commands.json target/debug/build/compile_commands.json || fail "the root file isn't the debug one"
+"$CX" -q build --release >/dev/null
+cmp -s compile_commands.json target/release/build/compile_commands.json || fail "the root file isn't the release one"
+if [[ -z "$WINDOWS" ]]; then
+    expect_eq "$(readlink compile_commands.json)" "target/release/build/compile_commands.json"
+fi
+# The user's own file stays, with one warning.
+rm compile_commands.json
+echo '[]' > compile_commands.json
+expect_contains "$("$CX" build 2>&1)" "\`compile_commands.json\` exists and wasn't written by cx"
+out="$("$CX" build 2>&1)"
+[[ "$out" != *"wasn't written by cx"* ]] || fail "the warning about compile_commands.json came twice"
+expect_eq "$(cat compile_commands.json)" "[]"
+# "none" writes nothing, and takes cx's own link away.
+rm compile_commands.json
+CX_BUILD_COMPILE_COMMANDS=none "$CX" -q build >/dev/null
+[[ ! -e compile_commands.json ]] || fail "build.compile-commands = none wrote compile_commands.json"
+"$CX" -q build >/dev/null
+[[ -e compile_commands.json ]] || fail "compile_commands.json wasn't linked again"
+CX_BUILD_COMPILE_COMMANDS=none "$CX" -q build >/dev/null
+[[ ! -e compile_commands.json ]] || fail "build.compile-commands = none kept cx's link"
+# Another directory, from the project's config.
+mkdir -p .cx
+printf '[build]\ncompile-commands = "editor"\n' > .cx/config.toml
+"$CX" -q build >/dev/null
+cmp -s editor/compile_commands.json target/debug/build/compile_commands.json || fail "editor/ has no link"
+rm -rf .cx editor
+cd ..
+
 step "C++ library package with tests"
 "$CX" -q new --lib mathlib --vcs none
 (cd mathlib && "$CX" -q test >/dev/null)
@@ -817,6 +850,40 @@ expect_contains "$tree_out" "greet v1.0.0"
 expect_contains "$tree_out" "mathx v1.5.0 ($local_mathx)"
 cd "$WORK"
 
+step "registry: cx tree --invert and cx why follow a three-level chain"
+# chain_a -> chain_b -> chain_c, each a header-only cx package declaring the next.
+make_chain() {
+    local dir="$WORK/src/$1"
+    mkdir -p "$dir/include/$1"
+    printf '[package]\nname = "%s"\nversion = "1.0.0"\n' "$1" > "$dir/cx.toml"
+    if [[ -n "$2" ]]; then printf '\n[dependencies]\n%s = "^1"\n' "$2" >> "$dir/cx.toml"; fi
+    echo '#pragma once' > "$dir/include/$1/$1.hpp"
+    echo "$dir"
+}
+publish chain_c 1.0.0 cx "$(make_chain chain_c "")"
+publish chain_b 1.0.0 cx "$(make_chain chain_b chain_c)" "chain_c=^1"
+publish chain_a 1.0.0 cx "$(make_chain chain_a chain_b)" "chain_b=^1"
+"$CX" -q new whyapp --vcs none
+cd whyapp
+"$CX" -q add chain_a
+expect_eq "$("$CX" why chain_c 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+└── chain_a v1.0.0 (chain_a = \"^1.0.0\", [dependencies] of whyapp)
+    └── chain_b v1.0.0 (chain_b = \"^1\", [dependencies] of chain_a v1.0.0)
+        └── chain_c v1.0.0 (chain_c = \"^1\", [dependencies] of chain_b v1.0.0)"
+expect_eq "$("$CX" tree --invert chain_c 2>/dev/null)" "chain_c v1.0.0
+└── chain_b v1.0.0
+    └── chain_a v1.0.0
+        └── whyapp v0.1.0"
+expect_eq "$("$CX" tree -i chain_c --depth 1 2>/dev/null)" "chain_c v1.0.0
+└── chain_b v1.0.0"
+expect_eq "$("$CX" tree --depth 1 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+└── chain_a v1.0.0"
+if out="$("$CX" why mathx 2>&1)"; then fail "cx why succeeded for a package that isn't a dependency"; fi
+expect_contains "$out" "\`mathx\` is not a dependency of \`whyapp\`"
+if out="$("$CX" why chain_c[nope] 2>&1)"; then fail "cx why succeeded for a feature that is off"; fi
+expect_contains "$out" "its feature \`nope\` is not enabled"
+cd "$WORK"
+
 # --- HTTP registry --------------------------------------------------------------
 # The same index, served by Python's http.server (which answers If-Modified-Since
 # with 304). The tampered mathx 1.3.0 from above is yanked first.
@@ -885,6 +952,90 @@ printf '#include <greet.hpp>\n#include <print>\nint main() { std::println("{}", 
 expect_eq "$("$CX" -q run 2>/dev/null)" "greet+1.2.0"
 expect_contains "$(cat cx.lock)" "source = \"registry+http://127.0.0.1:$PORT\""
 grep -q 'GET /gr/ee/greet' "$WORK/server.log" || fail "the index file was not fetched over HTTP"
+
+step "seed index: upstream archives (zip, strip-prefix, options) and overlays"
+# seedcm: a plain CMake project from its "upstream" zip, with a top directory of its own and
+# an option the index sets. seedcx: an archive without cx.toml, made native by an overlay.
+mkdir -p "$WORK/stage/seedcm-src-2.1/include" "$INDEX/upstream"
+cat > "$WORK/stage/seedcm-src-2.1/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(seedcm LANGUAGES CXX)
+if(NOT SEEDCM_GREETING)
+    message(FATAL_ERROR "SEEDCM_GREETING is not set")
+endif()
+add_library(seedcm INTERFACE)
+add_library(seedcm::seedcm ALIAS seedcm)
+target_include_directories(seedcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_definitions(seedcm INTERFACE "SEEDCM_GREETING=\"${SEEDCM_GREETING}\"")
+EOF
+echo 'inline const char* seedcm() { return SEEDCM_GREETING; }' > "$WORK/stage/seedcm-src-2.1/include/seedcm.hpp"
+(cd "$WORK/stage" && "$PYTHON" -I -c '
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for root, _, files in os.walk("seedcm-src-2.1"):
+        for f in files:
+            z.write(os.path.join(root, f))
+' "$INDEX/upstream/seedcm-2.1.zip")
+mkdir -p "$WORK/stage/seedcx-1.0.0/include/seedcx"
+echo 'namespace seedcx { inline int answer() { return 42; } }' > "$WORK/stage/seedcx-1.0.0/include/seedcx/seedcx.hpp"
+tar -czf "$INDEX/upstream/seedcx-1.0.0.tar.gz" -C "$WORK/stage" seedcx-1.0.0
+mkdir -p "$INDEX/overlays/seedcx/1.0.0"
+printf '[package]\nname = "seedcx"\nversion = "1.0.0"\n' > "$INDEX/overlays/seedcx/1.0.0/cx.toml"
+mkdir -p "$INDEX/$(dirname "$(index_file seedcm)")" "$INDEX/$(dirname "$(index_file seedcx)")"
+cat > "$INDEX/$(index_file seedcm)" <<EOF
+[[version]]
+version = "2.1.0"
+upstream-version = "2.1"
+build = "cmake"
+checksum = "sha256:$(sha256 "$INDEX/upstream/seedcm-2.1.zip")"
+url = "http://127.0.0.1:$PORT/upstream/seedcm-2.1.zip"
+strip-prefix = "seedcm-src-2.1"
+targets = ["seedcm::seedcm"]
+options = { SEEDCM_GREETING = "from the index" }
+EOF
+cat > "$INDEX/$(index_file seedcx)" <<EOF
+[[version]]
+version = "1.0.0"
+build = "cx"
+checksum = "sha256:$(sha256 "$INDEX/upstream/seedcx-1.0.0.tar.gz")"
+url = "upstream/seedcx-1.0.0.tar.gz"
+
+[version.overlay]
+"cx.toml" = "sha256:$(sha256 "$INDEX/overlays/seedcx/1.0.0/cx.toml")"
+EOF
+cd "$WORK"
+"$CX" -q new seedapp --vcs none
+cd seedapp
+"$CX" -q add seedcm
+"$CX" -q add seedcx
+expect_contains "$(cat cx.toml)" 'seedcm = "^2.1.0"'
+printf '#include <seedcm.hpp>\n#include <seedcx/seedcx.hpp>\n#include <print>\nint main() { std::println("{} {}", seedcm(), seedcx::answer()); }\n' > src/main.cpp
+expect_eq "$("$CX" -q run 2>/dev/null)" "from the index 42"
+grep -q 'GET /upstream/seedcm-2.1.zip' "$WORK/server.log" || fail "the archive's own url was not used"
+grep -q 'GET /overlays/seedcx/1.0.0/cx.toml' "$WORK/server.log" || fail "the overlay was not downloaded"
+# A dependent's own options win over the index's.
+edit 's/^seedcm = .*/seedcm = { version = "^2.1.0", options = ["SEEDCM_GREETING=mine"] }/' cx.toml
+expect_eq "$("$CX" -q run 2>/dev/null)" "mine 42"
+# Locked and cached: offline makes no request.
+requests="$(grep -c 'GET ' "$WORK/server.log")"
+rm -rf target
+expect_eq "$(CX_OFFLINE=1 "$CX" -q run 2>/dev/null)" "mine 42"
+expect_eq "$(grep -c 'GET ' "$WORK/server.log")" "$requests"
+# A changed upstream archive or overlay fails its checksum.
+rm -rf "$CX_HOME"/registry/*/src/seed* "$CX_HOME"/registry/*/archives/seed*
+(cd "$WORK/stage" && "$PYTHON" -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as z:
+    z.writestr("seedcm-src-2.1/extra.txt", "retagged")
+' "$INDEX/upstream/seedcm-2.1.zip")
+out="$("$CX" build 2>&1)" && fail "a changed upstream archive was accepted"
+expect_contains "$out" "checksum mismatch for \`seedcm\` 2.1.0"
+edit 's/^seedcm = .*//' cx.toml
+printf '#include <seedcx/seedcx.hpp>\nint main() { return seedcx::answer() == 42 ? 0 : 1; }\n' > src/main.cpp
+printf '\n[dependencies]\n' >> "$INDEX/overlays/seedcx/1.0.0/cx.toml"
+out="$("$CX" build 2>&1)" && fail "a changed overlay file was accepted"
+expect_contains "$out" "checksum mismatch for the overlay file \`cx.toml\` of \`seedcx\` 1.0.0"
+cd "$WORK"
 
 step "vendor: builds need neither the registry, git, nor the cache"
 cd "$WORK"
@@ -1352,6 +1503,43 @@ step "publish: yank and unyank"
 )
 cd "$WORK"
 
+step "discover: cx search, cx info and cx outdated"
+(
+    # A copy of the index, so the steps below still see pubmath 1.1.0 as the newest.
+    cp -r "$PUBINDEX" "$WORK/discindex"
+    export CX_REGISTRY="${FILE_URL}$WORK/discindex"
+    expect_contains "$(cat "$WORK/discindex/search.toml")" 'name = "pubmath"'
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "1.1.0"  # Math for tests'
+    cd "$WORK"
+    "$CX" -q new discuser --vcs none
+    cd discuser
+    "$CX" -q add pubmath@^1
+    for v in 1.2.0 2.0.0; do
+        (cd "$WORK" && make_pubmath "$v" && cd pubmath && "$CX" -q publish --index "$WORK/discindex" --no-verify)
+    done
+    lock="$(cat cx.lock)"
+    expect_contains "$("$CX" outdated 2>/dev/null)" "pubmath   1.1.0    1.2.0        2.0.0    normal"
+    expect_eq "$(cat cx.lock)" "$lock" # outdated never writes cx.lock
+    expect_contains "$("$CX" outdated --message-format json)" \
+        '"name":"pubmath","kind":"normal","locked":"1.1.0","compatible":"1.2.0","latest":"2.0.0"'
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+    out="$("$CX" info pubmath 2>/dev/null)"
+    expect_contains "$out" "pubmath 2.0.0"
+    expect_contains "$out" "license:     MIT"
+    expect_contains "$out" "  1.1.0"
+    expect_contains "$("$CX" info pubmath@^1 2>/dev/null)" "pubmath 1.2.0"
+    expect_contains "$("$CX" info pubmath --message-format json)" '"name":"pubmath","version":"2.0.0"'
+    "$CX" -q update
+    expect_contains "$("$CX" outdated 2>/dev/null)" "pubmath   1.2.0    1.2.0        2.0.0    normal"
+    # A registry without search.toml says so; `cx index search` writes it.
+    rm "$WORK/discindex/search.toml"
+    out="$("$CX" search pubm 2>&1)" && fail "searching an index without search.toml succeeded"
+    expect_contains "$out" "doesn't support search"
+    "$CX" -q index search "$WORK/discindex"
+    expect_eq "$("$CX" search pubm 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+)
+cd "$WORK"
+
 # --- build caches -------------------------------------------------------------------
 
 step "caches: a compiler launcher from build.compiler-cache"
@@ -1581,6 +1769,9 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
         > src/main.cpp
     "$CX" -q add pubmath --registry corp
     expect_eq "$("$CX" -q run 2>/dev/null)" "2.0.0"
+    # Search through the server's API; it keeps a signed search.toml for static mirrors too.
+    expect_eq "$("$CX" search pubm --registry corp 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+    [[ -f "$APIINDEX/search.toml.sig" ]] || fail "the server did not sign search.toml"
     # A locked build with a warm cache makes no requests, so it never runs the credential provider.
     printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = "%s/no-such-provider"\n' \
         "$(cat "$WORK/api.pub")" "$WORK" > "$XDG_CONFIG_HOME/cx/config.toml"
@@ -2011,6 +2202,88 @@ step "artifact store: compiled dependencies shared through a directory or HTTP"
 )
 cd "$WORK"
 
+step "managed compilers: download, --offline and --locked, checksums, cx toolchain"
+# A fake LLVM release: a .tar.xz whose clang and clang++ run the system compilers,
+# served over HTTP, with cx's pinned table replaced through CX_TEST_COMPILERS (which
+# only debug builds of cx read).
+(
+    cd "$WORK"
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped: the fake release's compilers are shell scripts)"
+        exit 0
+    fi
+    real_cc="$(command -v "${CC:-cc}")"
+    real_cxx="$(command -v "${CXX:-c++}")"
+    unset CC CXX
+    rm -rf fake-llvm compilers-served && mkdir -p fake-llvm/LLVM-99.1.0/bin compilers-served
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_cc" > fake-llvm/LLVM-99.1.0/bin/clang
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_cxx" > fake-llvm/LLVM-99.1.0/bin/clang++
+    printf '#!/bin/sh\necho unused\n' > fake-llvm/LLVM-99.1.0/bin/opt
+    chmod +x fake-llvm/LLVM-99.1.0/bin/*
+    "$PYTHON" -I -c 'import sys, tarfile
+with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99.1.0")' \
+        fake-llvm/LLVM-99.1.0 compilers-served/LLVM-99.1.0.tar.xz
+    start_server "$WORK/compilers-served"
+    sum="$(sha256 compilers-served/LLVM-99.1.0.tar.xz)"
+    printf '[[release]]\nfamily = "clang"\nversion = "99.1.0"\nurl = "http://127.0.0.1:%s/LLVM-99.1.0.tar.xz"\nsha256 = "%s"\n' \
+        "$PORT" "$sum" > compilers.toml
+    export CX_TEST_COMPILERS="$WORK/compilers.toml"
+    export CX_HOME="$WORK/compilers-home"
+    if ! "$CX" toolchain list 2>/dev/null | grep -q "99.1.0"; then
+        stop_server
+        echo "(skipped: a release build of cx ignores CX_TEST_COMPILERS)"
+        exit 0
+    fi
+    rm -rf mcapp && "$CX" -q new mcapp --vcs none && cd mcapp
+    printf '#include <cstdio>\nint main() { std::puts("managed"); }\n' > src/main.cpp
+    printf '\n[toolchain]\ncompiler = "clang@99"\n' >> cx.toml
+    # --offline and --locked never download a compiler.
+    if out="$("$CX" build --offline 2>&1)"; then fail "--offline downloaded a compiler"; fi
+    expect_contains "$out" "cx is offline"
+    expect_contains "$out" "cx toolchain install clang@99.1.0"
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked downloaded a compiler"; fi
+    expect_contains "$out" "never downloads a compiler"
+    # A checksum that doesn't match: nothing is installed.
+    printf '[[release]]\nfamily = "clang"\nversion = "99.1.0"\nurl = "http://127.0.0.1:%s/LLVM-99.1.0.tar.xz"\nsha256 = "%s"\n' \
+        "$PORT" "$(printf '0%.0s' $(seq 64))" > "$WORK/bad-compilers.toml"
+    if out="$(CX_TEST_COMPILERS="$WORK/bad-compilers.toml" "$CX" build 2>&1)"; then fail "a bad checksum was accepted"; fi
+    expect_contains "$out" "but cx expects sha256:000"
+    [[ ! -e "$CX_HOME/toolchains/clang-99.1.0-"* ]] || fail "a release with a bad checksum was installed"
+    # The first build downloads, unpacks and uses it.
+    out="$("$CX" build 2>&1)" || fail "the build with a managed compiler failed: $out"
+    expect_contains "$out" "Downloading clang v99.1.0"
+    expect_contains "$out" "Installed clang v99.1.0"
+    expect_eq "$(./target/debug/mcapp)" "managed"
+    grep -q "CMAKE_CXX_COMPILER:.*toolchains/clang-99.1.0-.*/bin/clang++" target/debug/build/CMakeCache.txt ||
+        fail "CMake does not use the managed clang++"
+    # Only what a compiler needs is unpacked.
+    [[ ! -e "$CX_HOME"/toolchains/clang-99.1.0-*/bin/opt ]] || fail "bin/opt was unpacked"
+    # Installed: offline and locked builds work, and no download happens again.
+    stop_server
+    "$CX" -q clean
+    out="$("$CX" build --offline --locked 2>&1)" || fail "an offline build with the compiler installed failed: $out"
+    [[ "$out" != *"Downloading"* ]] || fail "the compiler was downloaded again"
+    out="$("$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" "99.1.0"
+    expect_contains "$out" "managed by cx"
+    expect_contains "$("$CX" toolchain list 2>/dev/null)" "(used by this project)"
+    expect_contains "$("$CX" cache info 2>&1)" "toolchains"
+    # The configuration wins over cx.toml, and CXX over both.
+    mkdir -p .cx && printf '[toolchain]\ncompiler = "system"\n' > .cx/config.toml
+    out="$("$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" "CMake's default"
+    rm .cx/config.toml
+    out="$(CXX="$real_cxx" "$CX" tools list 2>/dev/null | head -1)"
+    expect_contains "$out" 'from `CXX`'
+    # Unknown families and versions say what there is.
+    printf '[package]\nname = "mcapp"\nversion = "0.1.0"\n[toolchain]\ncompiler = "clang@98"\n' > cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "clang@98 was accepted"; fi
+    expect_contains "$out" "cx can download Clang 99.1.0"
+    "$CX" toolchain remove clang@99 2>&1 | grep -q "Removed clang v99.1.0" || fail "cx toolchain remove failed"
+    expect_contains "$("$CX" toolchain list 2>/dev/null)" "cx toolchain install clang@99.1.0"
+)
+cd "$WORK"
+
 step "build-dependencies: a generator runs a binary built from a package, for the host when cross-compiling"
 (
     cd "$WORK"
@@ -2191,6 +2464,41 @@ EOF
     else
         echo "(skipped the SCons dependency: scons is not installed)"
     fi
+)
+cd "$WORK"
+
+step "cx test: filters, fail-fast, timeouts, JUnit, JSON events and --list"
+(
+    "$CX" -q new testrunner --lib --vcs none
+    cd testrunner
+    rm tests/*
+    echo 'int main() { return 0; }' > tests/pass_one.cpp
+    printf '#include <cstdio>\nint main() { std::puts("failing output"); return 1; }\n' > tests/fail_one.cpp
+    printf '#include <chrono>\n#include <thread>\nint main() { std::this_thread::sleep_for(std::chrono::seconds(3)); }\n' \
+        > tests/sleep_one.cpp
+    expect_eq "$("$CX" test --list 2>/dev/null)" "fail_one
+pass_one
+sleep_one"
+    expect_eq "$("$CX" test --list one --test pass_one 2>/dev/null)" "pass_one"
+    out="$("$CX" test pass 2>&1)" || fail "cx test pass failed: $out"
+    expect_contains "$out" "Finished 1 passed"
+    [[ "$out" != *"Start "*": fail_one"* ]] || fail "the filter ran other tests: $out"
+    if out="$("$CX" test --exact pass 2>&1)"; then fail "--exact matched a substring"; fi
+    expect_contains "$out" "no test matches \`pass\` (tests: fail_one, pass_one, sleep_one)"
+    # Fail fast (the default): fail_one runs first and stops the run.
+    if out="$("$CX" test 2>&1)"; then fail "cx test succeeded with a failing test"; fi
+    expect_contains "$out" "failing output"
+    expect_contains "$out" "Finished 0 passed, 1 failed (fail_one), 2 not run"
+    # [test] timeout, then --timeout wins over it.
+    printf '\n[test]\ntimeout = 1\n' >> cx.toml
+    if out="$("$CX" test --no-fail-fast --junit reports/junit.xml 2>&1)"; then fail "cx test succeeded"; fi
+    expect_contains "$out" "Finished 1 passed, 1 failed (fail_one), 1 timed out (sleep_one)"
+    expect_contains "$(cat reports/junit.xml)" "<testsuite"
+    "$CX" test --timeout 20 sleep >/dev/null 2>&1 || fail "--timeout 20 did not override test.timeout = 1"
+    json="$("$CX" test --message-format json --test pass_one 2>/dev/null)" || fail "cx test --test pass_one failed"
+    expect_contains "$json" '{"reason":"test-started","format_version":1,"name":"pass_one"}'
+    expect_contains "$json" '"reason":"test-finished","format_version":1,"name":"pass_one","outcome":"passed"'
+    [[ "$json" != *"failing output"* ]] || fail "ctest's output went to stdout with --message-format json"
 )
 cd "$WORK"
 

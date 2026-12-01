@@ -12,7 +12,10 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <format>
 #include <fstream>
+#include <ranges>
+#include <string_view>
 
 #ifndef _WIN32
 extern char** environ;
@@ -82,9 +85,10 @@ Result<std::vector<std::string>> provider_value(const toml::Value& value, std::s
 constexpr std::string_view kKnownKeys =
     "`registries.<name>`, `net.offline`, `net.retries`, `build.jobs`, `build.compiler-cache`, `build.artifact-cache`, "
     "`term.color`, `source.vendor`, `audit.database`, `tools.cmake`, `tools.ninja`, `tools.clang-format`, "
-    "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, "
+    "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, "
+    "`tools.autoreconf`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
-    "`build.artifact-signing-key`";
+    "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
 
 /// The external tools of provision.hpp, as `tools.<name>` keys.
 constexpr std::array<std::string_view, 10> kToolNames{"cmake", "ninja", "clang-format", "clang-tidy", "doxygen",
@@ -139,6 +143,13 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
     if (key == "build.compiler-cache") {
         if (!value.is_string() || value.as_string().empty()) {
             return fail("`build.compiler-cache` must be \"auto\", \"ccache\", \"sccache\", \"none\" or a program");
+        }
+        return {};
+    }
+    if (key == "build.compile-commands") {
+        if (!value.is_string() || value.as_string().empty()) {
+            return fail("`build.compile-commands` must be \"root\", \"none\" or a directory relative to the project "
+                        "root");
         }
         return {};
     }
@@ -286,6 +297,10 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                 take(out.toolchain.cc, parsed->cc);
                 take(out.toolchain.cxx, parsed->cxx);
                 take(out.toolchain.min_version, parsed->min_version);
+                if (parsed->compiler) {
+                    out.toolchain.compiler = parsed->compiler;
+                    out.toolchain.compiler_origin = parsed->compiler_origin;
+                }
             }
             if (const auto* targets = top.table("target")) {
                 for (const auto& [triple, value] : *targets) {
@@ -382,7 +397,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
-            return section(top, "net",{{"offline", Kind::Bool}, {"retries", Kind::Integer}})
+            return section(top, "net", {{"offline", Kind::Bool}, {"retries", Kind::Integer}})
                 .and_then([&] {
                     return section(top, "build",
                                    {{"jobs", Kind::Integer},
@@ -391,7 +406,8 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                     {"artifact-store", Kind::String},
                                     {"artifact-store-write", Kind::Bool},
                                     {"artifact-keys", Kind::StringArray},
-                                    {"artifact-signing-key", Kind::String}});
+                                    {"artifact-signing-key", Kind::String},
+                                    {"compile-commands", Kind::String}});
                 })
                 .and_then([&] { return section(top, "term", {{"color", Kind::String}}); })
                 .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); });
@@ -544,6 +560,14 @@ std::string Config::compiler_cache() const {
     }
     const auto* entry = find("build.compiler-cache");
     return entry != nullptr ? entry->value.as_string() : std::string{"auto"};
+}
+
+std::string Config::compile_commands() const {
+    if (auto value = env("CX_BUILD_COMPILE_COMMANDS")) {
+        return *value;
+    }
+    const auto* entry = find("build.compile-commands");
+    return entry != nullptr ? entry->value.as_string() : std::string{"root"};
 }
 
 bool Config::artifact_cache() const {
@@ -730,8 +754,8 @@ Result<void> check_key(std::string_view key) {
     if (key == "net.offline" || key == "net.retries" || key == "build.jobs" || key == "term.color" ||
         key == "source.vendor" || key == "audit.database" || key == "build.compiler-cache" ||
         key == "build.artifact-cache" || key == "cache.auto-gc" || key == "build.artifact-store" ||
-        key == "build.artifact-store-write" || key == "build.artifact-signing-key" || is_tools_key(key) ||
-        key.starts_with("token.")) {
+        key == "build.artifact-store-write" || key == "build.artifact-keys" || key == "build.artifact-signing-key" ||
+        key == "build.compile-commands" || is_tools_key(key) || key.starts_with("token.")) {
         return {};
     }
     return fail("unknown configuration key `{}`; the known keys are {}", key, kKnownKeys);
@@ -767,6 +791,32 @@ Result<toml::Value> parse_setting(std::string_view key, std::string_view text) {
                 return fail("`build.artifact-cache` must be `true` or `false`, not `{}`", text);
             }
             return toml::Value{text == "true"};
+        }
+        if (key == "build.artifact-keys") {
+            // A TOML list as it would be written in the file, or comma-separated keys (base64
+            // has no commas): `cx config set build.artifact-keys ed25519:a,ed25519:b`.
+            const auto first = text.find_first_not_of(" \t");
+            if (first != std::string_view::npos && text[first] == '[') {
+                return toml::parse(std::format("v = {}", text), "the value")
+                    .and_then([&](const toml::Table& doc) -> Result<toml::Value> {
+                        const auto* v = toml::find(doc, "v");
+                        if (v == nullptr) {
+                            return fail("`build.artifact-keys` must be a list of \"ed25519:<base64>\" keys");
+                        }
+                        return *v;
+                    });
+            }
+            toml::Array keys;
+            for (auto part : text | std::views::split(',')) {
+                std::string_view item{part.begin(), part.end()};
+                const auto start = item.find_first_not_of(" \t");
+                if (start == std::string_view::npos) {
+                    continue;
+                }
+                item = item.substr(start, item.find_last_not_of(" \t") - start + 1);
+                keys.emplace_back(std::string{item});
+            }
+            return toml::Value{std::move(keys)};
         }
         return toml::Value{std::string{text}};
     }();
@@ -877,12 +927,14 @@ std::vector<Listed> list(const Config& config) {
             key = "build.artifact-store";
         } else if (name == "CX_ARTIFACT_STORE_WRITE") {
             key = "build.artifact-store-write";
+        } else if (name == "CX_BUILD_COMPILE_COMMANDS") {
+            key = "build.compile-commands";
         } else if (name == "CX_CACHE_AUTO_GC") {
             key = "cache.auto-gc";
         } else if (name == "CX_TOOLS_MIRROR") {
             key = "tools.mirror";
-        } else if (const auto tool = std::ranges::find_if(kToolNames,
-                                                           [&](std::string_view t) { return name == tool_variable(t); });
+        } else if (const auto tool =
+                       std::ranges::find_if(kToolNames, [&](std::string_view t) { return name == tool_variable(t); });
                    tool != kToolNames.end()) {
             key = "tools." + std::string{*tool};
         } else {

@@ -5,7 +5,30 @@
 
 #include <cstddef>
 
+#if defined(__GLIBC__)
+#include <gnu/libc-version.h>
+#endif
+
 namespace cx::process {
+
+std::optional<std::string> glibc_version() {
+#if defined(__GLIBC__)
+    return std::string{gnu_get_libc_version()};
+#elif defined(__linux__)
+    // Prints "glibc 2.39"; fails where the C library isn't glibc.
+    auto out = run({"getconf", "GNU_LIBC_VERSION"}, {.capture_stdout = true, .silence_stderr = true});
+    if (!out || !out->ok() || !out->stdout_text.starts_with("glibc ")) {
+        return std::nullopt;
+    }
+    auto version = out->stdout_text.substr(6);
+    while (!version.empty() && (version.back() == '\n' || version.back() == '\r' || version.back() == ' ')) {
+        version.pop_back();
+    }
+    return version.empty() ? std::nullopt : std::optional{version};
+#else
+    return std::nullopt;
+#endif
+}
 
 std::string to_display(const std::vector<std::string>& argv) {
     std::string out;

@@ -23,10 +23,10 @@ jobs:
       - name: Install cx
         run: |
           # a pinned release (checked against its SHA-256); or build cx from source with CMake
-          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.0.0 sh
+          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.1.0 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: cx build --locked --all-targets
-      - run: cx test --locked
+      - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
       - run: cx lint --locked
 ```
@@ -38,6 +38,11 @@ Why each flag matters:
   `cx.lock`.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
+- **`cx test --no-fail-fast`** runs every test and names all failures in the
+  final `Finished ...` line (the default stops at the first). `--timeout`
+  (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,
+  and `--junit FILE` writes a report CI systems can show
+  (`--message-format json` adds `test-finished` events).
 - **`cx fmt --check`** lists unformatted files and exits non-zero; `cx lint`
   builds first and fails on any clang-tidy finding. Both use the project's
   `.clang-format` / `.clang-tidy` when present.
@@ -55,6 +60,11 @@ Why each flag matters:
     env:
       CXX: ${{ matrix.cxx }}            # CC/CXX win over [toolchain] in cx.toml
 ```
+
+Or let cx provide the compiler: with `[toolchain] compiler = "clang@22"` in
+cx.toml, the runner needs no compiler package. Cache `~/.cache/cx/toolchains`
+(the release is ~1.5 GB unpacked) and run `cx toolchain install` before a
+`--locked` build, which never downloads a compiler.
 
 C++23 code that uses `std::expected` needs Clang 19 or newer on Linux: with
 Clang 18 (Ubuntu 24.04's default), libstdc++ hides it ("no template named

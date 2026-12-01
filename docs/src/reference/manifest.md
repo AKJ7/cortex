@@ -27,6 +27,7 @@ exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
 
 [features]
 # feature = ["what it enables", ...], see Features
+cli = []                        # used by required-features below
 
 [build]
 defines = ["MY_FLAG=1"]         # compile definitions
@@ -45,7 +46,7 @@ path = "tools/tool.cpp"
 required-features = ["cli"]
 
 [toolchain]                     # see Toolchains
-cxx = "clang++"
+cxx = "clang++"                 # or `compiler = "clang@22"`: a compiler cx downloads (not with cc/cxx)
 min-version = "17"
 
 [target.aarch64-linux-gnu]      # `--target aarch64-linux-gnu`
@@ -70,6 +71,9 @@ sanitizers = ["address", "undefined"]
 [resolver]                      # see Dependencies
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
+
+[test]                          # see `cx test`
+timeout = 120                   # seconds per test program (default: no limit)
 ```
 
 `standard` also accepts strings such as `"c++20"` or `"c17"`.
@@ -86,8 +90,9 @@ fmt = "^11.1"
 ```
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
-`[profile.*]`, `[toolchain]`, `[target.*]` toolchains and `[resolver]` are
-allowed.
+`[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]` and
+`[test]` are allowed. Like profiles, only the workspace root's `[test]`
+counts.
 
 ## Authors
 

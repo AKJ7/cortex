@@ -26,18 +26,22 @@ run/test. The first line of the error usually says which:
 | `cx: ...` inside CMake output | cx's generated checks | the message says what to set |
 | compiler/linker errors | build | normal C/C++ debugging; see Step 4 |
 | ctest output with `Failed` | tests | the test's own output (`--output-on-failure` is on) |
+| editor can't find dependency headers | editor | run `cx build` once (it links `compile_commands.json` into the root); a warning that the file `wasn't written by cx` means an old one is in the way |
 
 ## Step 2: get more information
 
 - **`-v`** (`cx -v build`) prints every command cx runs and the full CMake
   output, which shows the progress bar's hidden lines.
-- **`cx tree`** shows the resolved graph; **`cx metadata`** shows targets,
+- **`cx tree`** shows the resolved graph, **`cx why <NAME>`** why a package
+  (or `NAME[FEATURE]`) is in it, and **`cx tree --invert <NAME>`** what
+  depends on it; **`cx metadata`** shows targets,
   sources, features and the build and `compile_commands.json` paths.
 - **`cx config list`** shows every setting and where it came from (user file,
   project `.cx/config.toml`, environment). Surprising behavior is often a
   setting from another file or an exported `CX_*` variable.
-- **`cx tools list`** shows which CMake, Ninja, clang-format and clang-tidy cx
-  uses, and where they come from.
+- **`cx tools list`** shows which compiler, CMake, Ninja, clang-format and
+  clang-tidy cx uses, and where they come from (`CXX`, `toolchain.cxx`, a
+  managed `toolchain.compiler`, PATH).
 - **`--message-format json`** gives diagnostics as structured data.
 
 ## Step 3: resolution failures

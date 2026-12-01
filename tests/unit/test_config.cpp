@@ -2,10 +2,12 @@
 
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
+#include "cx/formats/signing.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest_edit.hpp"
 
 #include <cstdlib>
+#include <format>
 #include <optional>
 #include <string>
 
@@ -150,6 +152,22 @@ TEST_CASE("config: parse_setting") {
     CHECK_ERR(config::parse_setting("bogus.key", "1"));
     CHECK_OK(config::check_key("token.internal"));
     CHECK_ERR(config::check_key("nope"));
+
+    // build.artifact-keys is a list: as TOML, or comma-separated.
+    const auto a = signing::format_public_key(signing::public_key(signing::generate()));
+    const auto b = signing::format_public_key(signing::public_key(signing::generate()));
+    CHECK_OK(config::check_key("build.artifact-keys"));
+    for (const auto& text : {std::format("{}, {}", a, b), std::format("[\"{}\", \"{}\"]", a, b)}) {
+        const auto keys = config::parse_setting("build.artifact-keys", text);
+        REQUIRE_OK(keys);
+        REQUIRE(keys->is_array());
+        REQUIRE(keys->as_array().size() == 2u);
+        CHECK_EQ(keys->as_array()[1].as_string(), b);
+        CHECK_EQ(config::to_toml(*keys), std::format("[\"{}\", \"{}\"]", a, b));
+    }
+    CHECK_ERR(config::parse_setting("build.artifact-keys", "not-a-key"));
+    CHECK_ERR(config::parse_setting("build.artifact-keys", "[\"ed25519:x\""));
+    CHECK_ERR(config::parse_setting("build.artifact-keys", "[1]"));
 }
 
 TEST_CASE("config: values round-trip through to_toml") {

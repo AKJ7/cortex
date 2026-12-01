@@ -55,6 +55,8 @@ add_library(cx_core STATIC
     src/cx/buildsys/build_output.cpp
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp
+    src/cx/buildsys/compile_commands.cpp
+    src/cx/buildsys/compilers.cpp
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
@@ -65,9 +67,12 @@ add_library(cx_core STATIC
     src/cx/cli/cli.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
+    src/cx/commands/discover.cpp
     src/cx/commands/doc.cpp
     src/cx/commands/self_update.cpp
+    src/cx/commands/test_runner.cpp
     src/cx/commands/tools.cpp
+    src/cx/commands/tree.cpp
     src/cx/commands/vendor.cpp
     src/cx/config/config.cpp
     src/cx/config/credential.cpp
@@ -81,6 +86,7 @@ add_library(cx_core STATIC
     src/cx/formats/signing.cpp
     src/cx/formats/toml.cpp
     src/cx/formats/toml_schema.cpp
+    src/cx/formats/xz.cpp
     src/cx/formats/zip.cpp
     src/cx/project/cfg.cpp
     src/cx/project/importer.cpp
@@ -93,6 +99,7 @@ add_library(cx_core STATIC
     src/cx/registry/index.cpp
     src/cx/registry/provider.cpp
     src/cx/registry/publish.cpp
+    src/cx/registry/search.cpp
     src/cx/registry/server.cpp
     src/cx/resolve/lockfile.cpp
     src/cx/resolve/resolver.cpp
