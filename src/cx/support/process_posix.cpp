@@ -17,10 +17,13 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <ranges>
 #include <string_view>
+#include <thread>
 
 #include <cstdint>
 #include <mutex>
@@ -310,6 +313,137 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
     result.exit_code = decode_status(status);
     return result;
 }
+
+// --- Child (roadmap 41) --------------------------------------------------------
+
+struct Child::State {
+    pid_t pid = -1;
+    std::optional<int> exit_code;
+};
+
+Child::Child(std::unique_ptr<State> state) : state_(std::move(state)) {}
+Child::Child(Child&& other) noexcept = default;
+Child& Child::operator=(Child&& other) noexcept {
+    if (this != &other) {
+        if (state_ && !state_->exit_code) {
+            (void)terminate();
+        }
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+Child::~Child() {
+    if (state_ && !state_->exit_code) {
+        (void)terminate();
+    }
+}
+
+Result<Child> Child::spawn(const std::vector<std::string>& argv) {
+    if (argv.empty()) {
+        return fail("internal error: empty command line");
+    }
+    if (term::verbose()) {
+        term::status("Running", "`{}`", to_display(argv));
+    }
+    std::vector<char*> c_argv;
+    for (const auto& arg : argv) {
+        c_argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    c_argv.push_back(nullptr);
+    posix_spawnattr_t attr;
+    ::posix_spawnattr_init(&attr);
+    // A process group of its own, so terminate() reaches what it starts; and the default
+    // handling of the signals cx may catch.
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGINT);
+    sigaddset(&defaults, SIGTERM);
+    ::posix_spawnattr_setsigdefault(&attr, &defaults);
+    ::posix_spawnattr_setpgroup(&attr, 0);
+    ::posix_spawnattr_setflags(&attr, static_cast<short>(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF));
+    pid_t pid = 0;
+#ifdef CX_NO_PIPE2
+    std::unique_lock spawn_lock{spawn_mutex()};
+#endif
+    const int rc = ::posix_spawnp(&pid, c_argv[0], nullptr, &attr, c_argv.data(), environ);
+    ::posix_spawnattr_destroy(&attr);
+    if (rc != 0) {
+        return fail("failed to run `{}`: {}", argv[0], std::strerror(rc));
+    }
+    auto state = std::make_unique<State>();
+    state->pid = pid;
+    return Child{std::move(state)};
+}
+
+std::optional<int> Child::poll() {
+    if (!state_) {
+        return 1;
+    }
+    if (state_->exit_code) {
+        return state_->exit_code;
+    }
+    // Look without reaping: until it is reaped, the finished leader keeps its group's id from
+    // being reused, so what it left running in the group can be stopped safely.
+    siginfo_t info{};
+    int rc = 0;
+    while ((rc = ::waitid(P_PID, static_cast<id_t>(state_->pid), &info, WEXITED | WNOHANG | WNOWAIT)) < 0 &&
+           errno == EINTR) {
+    }
+    if (rc < 0) {
+        state_->exit_code = 1; // not our child any more
+        return state_->exit_code;
+    }
+    if (info.si_pid != state_->pid) {
+        return std::nullopt;
+    }
+    ::kill(-state_->pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(state_->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    state_->exit_code = decode_status(status);
+    return state_->exit_code;
+}
+
+int Child::terminate(std::chrono::milliseconds grace) {
+    if (!state_) {
+        return 1;
+    }
+    if (const auto code = poll()) {
+        return *code;
+    }
+    ::kill(-state_->pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + grace;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (const auto code = poll()) {
+            return *code;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    ::kill(-state_->pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(state_->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    state_->exit_code = decode_status(status);
+    return *state_->exit_code;
+}
+
+namespace {
+
+volatile std::sig_atomic_t g_interrupted = 0;
+
+extern "C" void on_interrupt(int) { g_interrupted = 1; }
+
+} // namespace
+
+void catch_interrupts() {
+    struct sigaction action{};
+    action.sa_handler = on_interrupt;
+    sigemptyset(&action.sa_mask);
+    ::sigaction(SIGINT, &action, nullptr);
+    ::sigaction(SIGTERM, &action, nullptr);
+}
+
+bool interrupted() { return g_interrupted != 0; }
 
 } // namespace cx::process
 

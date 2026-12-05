@@ -86,6 +86,10 @@ Hello, world!
 - `cx check` for fast error checking, `cx cache gc` to keep the cache small.
 - `cx test --coverage` (GCC or Clang; summary, HTML, lcov, Cobertura) and
   `cx fuzz` for libFuzzer targets in `fuzz/`.
+- `cx watch` re-runs a command on every change; precompiled headers and unity
+  builds from `cx.toml`.
+- Single-file programs: `cx run hello.cpp` with dependencies declared in the
+  file itself, and `#!/usr/bin/env -S cx run --script`.
 - Tools from packages (`[build-dependencies]`) for code generators, built for
   the host when cross-compiling; resolution that avoids versions needing a
   newer language standard.
@@ -112,8 +116,9 @@ Hello, world!
 (libraries and tests, C, workspaces, features, CMake and system dependencies,
 code generation, profiles, shared libraries, platform-specific dependencies,
 modules, dependencies from git, vcpkg and configure scripts, popular
-libraries together, and a CMake project migrated with `cx init --from`).
-Each `cx.toml` starts with the commands to try.
+libraries together, a CMake project migrated with `cx init --from`,
+coverage and fuzzing, and a single-file program). Each `cx.toml` starts with
+the commands to try.
 
 ## Installing cx
 
@@ -166,6 +171,8 @@ dependencies, and the version in `cx.toml`.
 | `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more) |
 | `cx check` | Check the sources for errors without generating code or linking |
 | `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
+| `cx run hello.cpp [-- args]` | Build and run a single-file program (dependencies in a `// /// cx` block) |
+| `cx watch [command]` | Run `cx check` (or another command) again whenever a source file changes |
 | `cx test [-r] [-- ctest args]` | Build, then run every file in `tests/` as a test |
 | `cx test --coverage [--report html\|lcov\|cobertura]` | Run the tests with coverage instrumentation and report the package's coverage |
 | `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them |

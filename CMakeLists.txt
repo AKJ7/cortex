@@ -77,6 +77,7 @@ add_library(cx_core STATIC
     src/cx/commands/tools.cpp
     src/cx/commands/tree.cpp
     src/cx/commands/vendor.cpp
+    src/cx/commands/watch.cpp
     src/cx/config/config.cpp
     src/cx/config/credential.cpp
     src/cx/config/keychain.cpp
@@ -98,6 +99,7 @@ add_library(cx_core STATIC
     src/cx/project/manifest_edit.cpp
     src/cx/project/profile.cpp
     src/cx/project/scaffold.cpp
+    src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/index.cpp
     src/cx/registry/provider.cpp

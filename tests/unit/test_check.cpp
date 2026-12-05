@@ -1,3 +1,10 @@
+/**
+ * @file test_check.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for `cx check`: compile commands, syntax-only arguments and depfiles.
+ */
 #include "test.hpp"
 
 #include "cx/buildsys/check.hpp"
@@ -45,6 +52,16 @@ TEST_CASE("check: syntax-only commands") {
                                             "/s/a.cpp"}));
     const auto msvc = check::syntax_only({"C:/VC/bin/cl.exe", "/nologo", "/FoCMakeFiles/a.obj", "/c", "a.cpp"}, "x.d");
     CHECK_EQ(msvc, (std::vector<std::string>{"C:/VC/bin/cl.exe", "/Zs", "/nologo", "/c", "a.cpp"}));
+    // Precompiled headers (roadmap 39): the PCH file may not exist yet, the header does.
+    const auto clang =
+        check::syntax_only({"/usr/bin/clang++", "-Xclang", "-include-pch", "-Xclang", "/b/cmake_pch.hxx.pch", "-Xclang",
+                            "-include", "-Xclang", "/b/cmake_pch.hxx", "-c", "/s/a.cpp"},
+                           "k.d");
+    CHECK_EQ(clang, (std::vector<std::string>{"/usr/bin/clang++", "-fsyntax-only", "-MD", "-MF", "k.d", "-Xclang",
+                                              "-include", "-Xclang", "/b/cmake_pch.hxx", "-c", "/s/a.cpp"}));
+    const auto msvc_pch = check::syntax_only(
+        {"cl.exe", "/Yucmake_pch.hxx", "/FpCMakeFiles/a.pch", "/FIcmake_pch.hxx", "/c", "a.cpp"}, "x.d");
+    CHECK_EQ(msvc_pch, (std::vector<std::string>{"cl.exe", "/Zs", "/FIcmake_pch.hxx", "/c", "a.cpp"}));
     CHECK(check::is_msvc("clang-cl.exe"));
     CHECK(check::is_msvc("/x/CL.EXE"));
     CHECK(!check::is_msvc("/usr/bin/clang++"));

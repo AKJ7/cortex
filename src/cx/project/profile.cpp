@@ -47,6 +47,12 @@ void apply(Profile& profile, const ProfileSpec& s) {
     if (s.sanitizers) {
         profile.sanitizers = *s.sanitizers;
     }
+    if (s.unity) {
+        profile.unity = *s.unity;
+    }
+    if (s.unity_batch_size) {
+        profile.unity_batch_size = *s.unity_batch_size;
+    }
     profile.defines.insert(profile.defines.end(), s.defines.begin(), s.defines.end());
     profile.flags.insert(profile.flags.end(), s.flags.begin(), s.flags.end());
     profile.link_flags.insert(profile.link_flags.end(), s.link_flags.begin(), s.link_flags.end());
@@ -77,6 +83,9 @@ std::string Profile::describe() const {
     }
     if (fuzz) {
         out += " + fuzzer";
+    }
+    if (unity) {
+        out += " + unity";
     }
     return out;
 }
@@ -139,6 +148,7 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
     profile.optimized_base = chain.back() == "release";
     profile.opt_level = std::string{base_opt_level(profile.optimized_base)};
     profile.debug = !profile.optimized_base;
+    profile.unity = manifest.build.unity;
     profile.coverage = std::ranges::contains(chain, "coverage");
     profile.fuzz = std::ranges::contains(chain, "fuzz");
     // Apply from the built-in profile down to `name`: a built-in's own settings first,

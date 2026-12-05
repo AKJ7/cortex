@@ -1116,6 +1116,8 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_eq "$(run_in 08-profiles "$CX" -q run)" "profiles: assertions on"
     expect_eq "$(run_in 08-profiles "$CX" -q run --release)" "profiles: assertions off"
     expect_eq "$(run_in 08-profiles "$CX" -q run --profile fast)" "profiles: assertions off, fast path"
+    expect_eq "$(run_in 08-profiles "$CX" -q run --profile ci)" "profiles: assertions off"
+    grep -q 'UNITY_BUILD ON' 08-profiles/target/cx/CMakeLists.txt || fail "08-profiles: no unity build"
     # MSVC has no UBSan, and some compilers lack the runtimes (CI's clang-20 has no ASan), as in
     # the profiles step above.
     if [[ -n "$WINDOWS" ]]; then
@@ -1163,6 +1165,24 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         fail "16-migrate-cmake: cx init --from failed"
     expect_eq "$(sed -n '/^\[package\]/,$p' <<<"$draft")" "$(sed -n '/^\[package\]/,$p' 16-migrate-cmake/cx.toml)"
     rm -rf "$WORK/migrate-draft"
+    # 17: coverage with whichever compiler has its tools; fuzzing only with Clang's libFuzzer.
+    run_in 17-coverage-fuzzing "$CX" -q test >/dev/null || fail "17-coverage-fuzzing: cx test failed"
+    expect_eq "$(run_in 17-coverage-fuzzing "$CX" fuzz list)" "parse"
+    if command -v gcov >/dev/null; then
+        out="$(cd 17-coverage-fuzzing && CC=gcc CXX=g++ "$CX" test --coverage 2>&1)" ||
+            fail "17-coverage-fuzzing: cx test --coverage failed: $out"
+        expect_contains "$out" "src/roman.cpp"
+    fi
+    printf 'int main() {}\n' > "$WORK/fuzzprobe17.cpp"
+    if command -v clang++ >/dev/null && clang++ -fsanitize=fuzzer-no-link,address -c "$WORK/fuzzprobe17.cpp" \
+        -o "$WORK/fuzzprobe17.o" >/dev/null 2>&1; then
+        (cd 17-coverage-fuzzing && CC=clang CXX=clang++ "$CX" -q fuzz run parse --time 3 >/dev/null 2>&1) ||
+            fail "17-coverage-fuzzing: the fuzzer found a problem"
+    fi
+    # 18: a script with its manifest inside, using a path dependency next to it.
+    expect_eq "$(printf 'the cat and the dog and the bird\n' | run_in 18-single-file "$CX" -q run top-words.cpp -- 2)" \
+        $'   3 the\n   2 and'
+    [[ ! -e 18-single-file/target ]] || fail "18-single-file: the script was built next to itself"
 )
 cd "$WORK"
 
@@ -2735,6 +2755,108 @@ step "cx semver-check: abidiff compares shared libraries"
     out="$("$CX" semver-check 2>&1)" || fail "an added function needed more than a minor release: $out"
     expect_contains "$out" "1 Added function"
     expect_contains "$out" "a minor release needed, and v1.1.0 is fine"
+)
+cd "$WORK"
+
+step "precompiled headers and unity builds"
+(
+    cd "$WORK"
+    rm -rf pchlib
+    "$CX" -q new --lib pchlib --vcs none
+    cd pchlib
+    printf '#pragma once\n#include <string>\n' > src/pch.hpp
+    edit 's/^\[dependencies\]/[build]\nprecompiled-headers = ["<vector>", "src\/pch.hpp"]\n\n[profile.ci]\ninherits = "release"\nunity = true\n\n[dependencies]/' cx.toml
+    printf '#include <vector>\nint one() { std::vector<int> v{1}; return v[0]; }\n' > src/one.cpp
+    printf '#include <vector>\nint two() { std::vector<int> v{2}; return v[0]; }\n' > src/two.cpp
+    printf 'int one();\nint two();\nint main() { return one() + two() == 3 ? 0 : 1; }\n' > tests/sum.cpp
+    rm -f tests/pchlib.cpp
+    "$CX" -q test >/dev/null 2>&1 || fail "a package with precompiled headers didn't build"
+    grep -q 'target_precompile_headers(cx_pchlib PRIVATE' target/cx/CMakeLists.txt || fail "no PCH in the CMake"
+    out="$("$CX" test --profile ci 2>&1)" || fail "the unity build failed: $out"
+    expect_contains "$out" "[optimized + unity]"
+    "$CX" -q check --all-targets >/dev/null 2>&1 || fail "cx check failed with precompiled headers"
+    # Unity builds put sources together: two `static` helpers with one name clash.
+    printf 'static int helper() { return 1; }\nint one() { return helper(); }\n' > src/one.cpp
+    printf 'static int helper() { return 2; }\nint two() { return helper(); }\n' > src/two.cpp
+    "$CX" -q build >/dev/null 2>&1 || fail "the clashing helpers failed without unity"
+    if out="$("$CX" build --profile ci 2>&1)"; then fail "the unity build with clashing helpers succeeded"; fi
+    expect_contains "$out" "helper"
+    edit 's/^precompiled-headers = .*/precompiled-headers = ["src\/missing.hpp"]/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "a missing precompiled header was accepted"; fi
+    expect_contains "$out" '`build.precompiled-headers`: `src/missing.hpp` is not a file of the package'
+)
+cd "$WORK"
+
+step "single-file programs: cx run hello.cpp, a shebang, cx add --script, a lockfile"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf scripts
+    mkdir scripts
+    cd scripts
+    {
+        echo '#!/usr/bin/env -S cx -q run --script'
+        echo '// /// cx'
+        echo '// [dependencies]'
+        echo '// mathx = "=1.1.0"'
+        echo '// ///'
+        echo '#include <mathx/mathx.hpp>'
+        echo '#include <cstdio>'
+        echo 'int main(int argc, char** argv) { std::printf("%s %s\n", mathx::version(), argc > 1 ? argv[1] : "-"); }'
+    } > hello.cpp
+    expect_eq "$("$CX" run hello.cpp -- arg 2>/dev/null)" "1.1.0 arg"
+    [[ "$(ls)" == "hello.cpp" ]] || fail "a script run left files next to it: $(ls)"
+    stamp="$(ls "$CX_HOME"/scripts/hello-*/target/debug/build/cx-configure.stamp)"
+    touch -t 200001010000 "$stamp"
+    expect_eq "$("$CX" run hello.cpp 2>/dev/null)" "1.1.0 -"
+    [[ "$(find "$stamp" -newer hello.cpp)" == "" ]] || fail "the second run configured again"
+    if [[ -z "$WINDOWS" ]]; then
+        mkdir -p "$WORK/script-bin"
+        ln -sf "$CX" "$WORK/script-bin/cx"
+        chmod +x hello.cpp
+        expect_eq "$(PATH="$WORK/script-bin:$PATH" ./hello.cpp -v 2>/dev/null)" "1.1.0 -v"
+    fi
+    # cx add --script edits the embedded manifest; cx update --script writes hello.cpp.lock.
+    "$CX" -q add mathx@=1.0.0 --script hello.cpp
+    expect_contains "$(cat hello.cpp)" '// mathx = "=1.0.0"'
+    expect_eq "$("$CX" run hello.cpp 2>/dev/null)" "1.0.0 -"
+    [[ -z "$WINDOWS" ]] && { [[ -x hello.cpp ]] || fail "cx add lost the script's executable bit"; }
+    "$CX" -q update --script hello.cpp
+    expect_contains "$(cat hello.cpp.lock)" 'name = "mathx"'
+    # A compile error points at the script's own line.
+    printf '#!/usr/bin/env cx\nint main() {\n    return undefined_name;\n}\n' > bad.cpp
+    if out="$("$CX" run bad.cpp 2>&1)"; then fail "a broken script ran"; fi
+    expect_contains "$out" "bad.cpp:3:"
+    printf '// /// cx\n// [lib]\n// kind = "shared"\n// ///\nint main() {}\n' > lib.cpp
+    if out="$("$CX" run lib.cpp 2>&1)"; then fail "a script with [lib] ran"; fi
+    expect_contains "$out" "\`[lib]\` can't be in a script's manifest"
+    expect_contains "$("$CX" cache info 2>&1)" "scripts"
+)
+cd "$WORK"
+
+step "cx watch: a change runs the command again"
+(
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: background jobs and signals)"
+        exit 0
+    fi
+    cd "$WORK"
+    rm -rf watched
+    "$CX" -q new watched --vcs none
+    cd watched
+    "$CX" watch --no-clear build > "$WORK/watch.log" 2>&1 &
+    watcher=$!
+    for _ in $(seq 1 300); do grep -q "Watching" "$WORK/watch.log" && break; sleep 0.1; done
+    expect_contains "$(cat "$WORK/watch.log")" "Watching"
+    echo '// changed' >> src/main.cpp
+    for _ in $(seq 1 300); do [[ "$(grep -c 'Finished' "$WORK/watch.log")" -ge 2 ]] && break; sleep 0.1; done
+    [[ "$(grep -c 'Finished' "$WORK/watch.log")" -ge 2 ]] || fail "no second build after a change: $(cat "$WORK/watch.log")"
+    kill -INT "$watcher"
+    for _ in $(seq 1 50); do kill -0 "$watcher" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$watcher" 2>/dev/null; then kill -9 "$watcher"; fail "cx watch didn't stop on Ctrl-C"; fi
+    wait "$watcher" || fail "cx watch exited with an error after Ctrl-C"
+    if out="$("$CX" watch build -x 'cx test' 2>&1)"; then fail "a command and -x were both accepted"; fi
+    expect_contains "$out" "not both"
 )
 cd "$WORK"
 

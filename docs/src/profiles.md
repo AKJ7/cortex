@@ -61,6 +61,8 @@ ones. A cycle in `inherits` is an error.
 | `debug` | boolean | root package | debug info (`-g` / `/Zi`) |
 | `lto` | boolean | every package | link-time optimization, checked with CMake's `CheckIPOSupported` |
 | `sanitizers` | `"address"`, `"undefined"`, `"thread"`, `"memory"`, `"leak"` | every package | `-fsanitize=...`; MSVC only supports `address` |
+| `unity` | boolean | root package | unity builds (default: `[build] unity`); see [Build caches](build-cache.md#precompiled-headers-and-unity-builds) |
+| `unity-batch-size` | 1 to 1000 | root package | sources per unity file (default: CMake's, 8) |
 | `defines` | list | root package | added to `[build] defines` |
 | `flags` | list | root package | added to `[build] flags` |
 | `link-flags` | list | root package | added to `[build] link-flags` |

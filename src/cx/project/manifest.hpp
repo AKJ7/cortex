@@ -136,6 +136,10 @@ struct BuildSettings {
     std::vector<std::string> link_libraries; // extra libraries (e.g. "m", "pthread")
     std::vector<std::string> include_dirs;  // extra include directories (relative to package root)
     bool warnings = true;                   // enable a sensible warning set
+    /** Headers to precompile (roadmap 39): `<vector>` as written, or paths relative to the package. */
+    std::vector<std::string> precompiled_headers = {};
+    /** Unity builds by default (`[build] unity`); a profile's `unity` wins. */
+    bool unity = false;
 };
 
 /// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
@@ -211,6 +215,9 @@ struct ProfileSpec {
     std::optional<bool> debug;            // debug info
     std::optional<bool> lto;
     std::optional<std::vector<std::string>> sanitizers;
+    /** Unity builds (roadmap 39), and how many sources go into one (CMake's default: 8). */
+    std::optional<bool> unity = std::nullopt;
+    std::optional<int> unity_batch_size = std::nullopt;
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
     std::vector<std::string> flags;

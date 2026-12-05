@@ -1,10 +1,20 @@
+/**
+ * @file test_process.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for running programs: Windows quoting, standard input and background children.
+ */
 #include "test.hpp"
 
 #include "cx/support/process.hpp"
 
+#include <chrono>
 #include <cstddef>
+#include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace cx;
@@ -95,5 +105,26 @@ TEST_CASE("process: standard input") {
     const auto ignored = process::run({"true"}, {.input = std::string(1U << 20U, 'x')});
     REQUIRE_OK(ignored);
     CHECK(ignored->ok());
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("process: a background child, stopped with what it started (roadmap 41)") {
+    auto quick = process::Child::spawn({"sh", "-c", "exit 3"});
+    REQUIRE_OK(quick);
+    std::optional<int> code;
+    for (int i = 0; i < 500 && !code; ++i) {
+        code = quick->poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    CHECK(code == std::optional<int>{3});
+    // A shell that started a grandchild: terminating it stops both, without waiting for them.
+    auto slow = process::Child::spawn({"sh", "-c", "sleep 30 & sleep 30; wait"});
+    REQUIRE_OK(slow);
+    CHECK(!slow->poll().has_value());
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_EQ(slow->terminate(std::chrono::milliseconds{2000}), 128 + 15); // SIGTERM
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds{5});
+    CHECK_ERR(process::Child::spawn({"cx-no-such-program-anywhere"}));
 }
 #endif

@@ -37,6 +37,8 @@ link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m"]          # extra libraries to link
 include-dirs = ["third_party"]  # extra include directories, relative to the package
 warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only
+precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
+unity = false                   # unity builds by default; a profile's `unity` wins
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
@@ -118,7 +120,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | --- | --- |
 | everything not listed | 1.0 |
 | `toolchain.compiler`, `test.timeout` | 1.1 |
-| `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license` | 1.2 |
+| `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 
 ## Authors
 
@@ -180,7 +182,7 @@ these fit together.
 ## Profile keys
 
 `[profile.<name>]` takes `inherits`, `opt-level`, `debug`, `lto`,
-`sanitizers`, `defines`, `flags` and `link-flags`. See
+`sanitizers`, `unity`, `unity-batch-size`, `defines`, `flags` and `link-flags`. See
 [Profiles](../profiles.md). Profile names follow the rules for package names;
 `cx` and `package` are reserved. `debug`, `release`, `coverage` and `fuzz`
 are built in; a section with one of their names adjusts it.

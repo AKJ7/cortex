@@ -334,6 +334,12 @@ function(cx_profile_settings target)
   if(CX_COVERAGE STREQUAL "ROOT")
     target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
   endif()
+  if(CX_UNITY)
+    set_target_properties("${target}" PROPERTIES UNITY_BUILD ON)
+    if(CX_UNITY_BATCH_SIZE)
+      set_target_properties("${target}" PROPERTIES UNITY_BUILD_BATCH_SIZE "${CX_UNITY_BATCH_SIZE}")
+    endif()
+  endif()
 endfunction()
 
 )cmake";
@@ -924,6 +930,16 @@ private:
         if (m.import_std) {
             line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
         }
+        // Roadmap 39: module units never take part in unity builds or precompiled headers.
+        line("set_source_files_properties({} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)",
+             join_quoted([&] {
+                 std::vector<std::string> files;
+                 for (const auto& f : layout.module_units) {
+                     files.push_back(f.generic_string());
+                 }
+                 return files;
+             }())
+                 .substr(1));
         // Importers need the module's interface compiled first, even for `cx check`.
         line("add_dependencies({} {})", kCheckTarget, lib);
     }
@@ -1048,8 +1064,29 @@ private:
             emit_settings(lib, "PRIVATE", "PUBLIC", m, is_member);
             if (is_member) {
                 line("cx_profile_settings({})", lib);
+                emit_precompiled_headers(lib, m);
             }
         });
+    }
+
+    /// `[build] precompiled-headers` (roadmap 39), for the package's language only: a C++
+    /// package's C sources don't get `<vector>`.
+    void emit_precompiled_headers(const std::string& target, const Manifest& m) {
+        if (m.build.precompiled_headers.empty()) {
+            return;
+        }
+        const auto language = m.language == Language::C ? "C" : "CXX";
+        std::string entries;
+        for (const auto& header : m.build.precompiled_headers) {
+            const bool angle = header.starts_with('<') && header.ends_with('>');
+            const auto text =
+                angle ? header.substr(0, header.size() - 1) : (m.root / header).lexically_normal().generic_string();
+            auto quoted = q(text); // "..." with $, ; and quotes escaped
+            quoted = quoted.substr(1, quoted.size() - 2);
+            // `>` would end the generator expression: CMake's $<ANGLE-R> stands for it.
+            entries += std::format(" \"$<$<COMPILE_LANGUAGE:{}>:{}{}>\"", language, quoted, angle ? "$<ANGLE-R>" : "");
+        }
+        line("target_precompile_headers({} PRIVATE{})", target, entries);
     }
 
     Result<void> emit_library(const std::string& name, const Manifest& m, const PackageLayout& layout,
@@ -1397,6 +1434,17 @@ private:
         return std::move(linked).transform([&] {
             emit_settings(target, "PRIVATE", "PRIVATE", m, true);
             line("cx_profile_settings({})", target);
+            if (!m.build.precompiled_headers.empty()) {
+                // The static library's PCH serves its programs too, so they get the library's
+                // -fPIC (not -fPIE, which Clang rejects). A shared library's flags differ.
+                if (layout.compiles_library() && m.library_kind == LibraryKind::Static) {
+                    line("target_compile_options({} PRIVATE ${{CMAKE_{}_COMPILE_OPTIONS_PIC}})", target,
+                         m.language == Language::C ? "C" : "CXX");
+                    line("target_precompile_headers({} REUSE_FROM {})", target, library_target(name));
+                } else {
+                    emit_precompiled_headers(target, m);
+                }
+            }
             if (!has_lib) {
                 emit_features(name, target, "PRIVATE", features);
             }

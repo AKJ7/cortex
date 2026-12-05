@@ -150,12 +150,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Tools: return "tools";
     case Kind::Toolchains: return "toolchains";
     case Kind::Install: return "install";
+    case Kind::Scripts: return "scripts";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
-    return {Kind::Registry, Kind::Index, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Toolchains, Kind::Install};
+    return {Kind::Registry, Kind::Index,      Kind::Git,     Kind::Artifacts,
+            Kind::Tools,    Kind::Toolchains, Kind::Install, Kind::Scripts};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -164,7 +166,8 @@ Result<Kind> parse_kind(std::string_view text) {
             return kind;
         }
     }
-    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains or install)",
+    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install or "
+                "scripts)",
                 text);
 }
 
@@ -253,6 +256,10 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     for (const auto& p : children(cache / "install")) {
         add(Kind::Install, p);
     }
+    // Builds of single-file programs (roadmap 40), one per script.
+    for (const auto& p : children(cache / "scripts")) {
+        add(Kind::Scripts, p);
+    }
     std::ranges::sort(out, {}, &Entry::key);
     return out;
 }
@@ -276,7 +283,8 @@ Keep keep_for(const Lockfile& lock) {
 std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOptions& options, const Keep& keep) {
     auto kinds = options.kinds;
     if (kinds.empty()) {
-        kinds = {Kind::Registry, Kind::Git, Kind::Artifacts, Kind::Tools, Kind::Toolchains, Kind::Install};
+        kinds = {Kind::Registry,   Kind::Git,     Kind::Artifacts, Kind::Tools,
+                 Kind::Toolchains, Kind::Install, Kind::Scripts};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {

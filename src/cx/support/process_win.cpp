@@ -21,7 +21,9 @@
 
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string_view>
@@ -305,6 +307,116 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
     result.exit_code = static_cast<int>(code);
     return result;
 }
+
+// --- Child (roadmap 41) --------------------------------------------------------
+
+struct Child::State {
+    Handle process;
+    Handle job; // everything the child starts is in it, so terminate() stops that too
+    std::optional<int> exit_code;
+};
+
+Child::Child(std::unique_ptr<State> state) : state_(std::move(state)) {}
+Child::Child(Child&& other) noexcept = default;
+Child& Child::operator=(Child&& other) noexcept {
+    if (this != &other) {
+        if (state_ && !state_->exit_code) {
+            (void)terminate();
+        }
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+Child::~Child() {
+    if (state_ && !state_->exit_code) {
+        (void)terminate();
+    }
+}
+
+Result<Child> Child::spawn(const std::vector<std::string>& argv) {
+    if (argv.empty()) {
+        return fail("internal error: empty command line");
+    }
+    if (term::verbose()) {
+        term::status("Running", "`{}`", to_display(argv));
+    }
+    const auto program = find_program(argv[0]);
+    if (!program) {
+        return fail("failed to run `{}`: it was not found in PATH", argv[0]);
+    }
+    Handle job{::CreateJobObjectW(nullptr, nullptr)};
+    if (job.get() == nullptr) {
+        return fail("failed to run `{}`: {}", argv[0], last_error_message());
+    }
+    // Closing the job (when cx ends) stops whatever is left in it.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    ::SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    auto command_line = widen(windows_command_line(argv));
+    const auto application = program->wstring();
+    PROCESS_INFORMATION info{};
+    // Suspended until it is in the job, so nothing it starts escapes.
+    if (::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
+                         nullptr, &startup, &info) == 0) {
+        return fail("failed to run `{}`: {}", argv[0], last_error_message());
+    }
+    Handle process{info.hProcess};
+    Handle thread{info.hThread};
+    ::AssignProcessToJobObject(job.get(), process.get());
+    ::ResumeThread(thread.get());
+    auto state = std::make_unique<State>();
+    state->process = std::move(process);
+    state->job = std::move(job);
+    return Child{std::move(state)};
+}
+
+std::optional<int> Child::poll() {
+    if (!state_) {
+        return 1;
+    }
+    if (!state_->exit_code && ::WaitForSingleObject(state_->process.get(), 0) == WAIT_OBJECT_0) {
+        DWORD code = 1;
+        ::GetExitCodeProcess(state_->process.get(), &code);
+        state_->exit_code = static_cast<int>(code);
+        ::TerminateJobObject(state_->job.get(), 1); // what it left running
+    }
+    return state_->exit_code;
+}
+
+int Child::terminate(std::chrono::milliseconds) {
+    if (!state_) {
+        return 1;
+    }
+    if (const auto code = poll()) {
+        return *code;
+    }
+    ::TerminateJobObject(state_->job.get(), 1);
+    ::WaitForSingleObject(state_->process.get(), INFINITE);
+    DWORD code = 1;
+    ::GetExitCodeProcess(state_->process.get(), &code);
+    state_->exit_code = static_cast<int>(code);
+    return *state_->exit_code;
+}
+
+namespace {
+
+volatile LONG g_interrupted = 0;
+
+BOOL WINAPI on_interrupt(DWORD type) {
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
+        ::InterlockedExchange(&g_interrupted, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+} // namespace
+
+void catch_interrupts() { ::SetConsoleCtrlHandler(on_interrupt, TRUE); }
+
+bool interrupted() { return ::InterlockedCompareExchange(&g_interrupted, 0, 0) != 0; }
 
 } // namespace cx::process
 

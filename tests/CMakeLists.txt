@@ -6,6 +6,7 @@ add_executable(cx_unit_tests
     unit/test_cache.cpp
     unit/test_cfg.cpp
     unit/test_check.cpp
+    unit/test_cmake_gen.cpp
     unit/test_compile_commands.cpp
     unit/test_credential.cpp
     unit/test_discover.cpp
@@ -29,6 +30,7 @@ add_executable(cx_unit_tests
     unit/test_sbom.cpp
     unit/test_semver.cpp
     unit/test_semver_check.cpp
+    unit/test_script.cpp
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
@@ -39,6 +41,7 @@ add_executable(cx_unit_tests
     unit/test_tree.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
+    unit/test_watch.cpp
     unit/test_workspace.cpp
     unit/test_xz.cpp
 )

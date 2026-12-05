@@ -152,3 +152,30 @@ TEST_CASE("profile: the coverage and fuzz profiles (roadmaps 35 and 36)") {
     CHECK(is_builtin_profile("coverage"));
     CHECK(!is_builtin_profile("bench"));
 }
+
+TEST_CASE("profile: unity builds (roadmap 39)") {
+    TempDir dir;
+    const auto m = load(dir, "[build]\nunity = true\nprecompiled-headers = [\"<vector>\"]\n"
+                             "[profile.ci]\ninherits = \"release\"\nunity-batch-size = 16\n"
+                             "[profile.dev]\ninherits = \"debug\"\nunity = false\n");
+    REQUIRE_OK(m);
+    CHECK(m->build.precompiled_headers == std::vector<std::string>{"<vector>"});
+    const auto debug = resolve_profile(*m, "debug");
+    REQUIRE_OK(debug);
+    CHECK(debug->unity); // [build] unity is every profile's default
+    CHECK_EQ(debug->unity_batch_size, 0);
+    const auto ci = resolve_profile(*m, "ci");
+    REQUIRE_OK(ci);
+    CHECK(ci->unity);
+    CHECK_EQ(ci->unity_batch_size, 16);
+    CHECK_EQ(ci->describe(), "optimized + unity");
+    const auto dev = resolve_profile(*m, "dev");
+    REQUIRE_OK(dev);
+    CHECK(!dev->unity);
+    TempDir bad;
+    CHECK_ERR(load(bad, "[profile.x]\ninherits = \"debug\"\nunity-batch-size = 0\n"));
+    TempDir wrong_type;
+    CHECK_ERR(load(wrong_type, "[build]\nunity = \"yes\"\n"));
+    TempDir missing;
+    CHECK_ERR(load(missing, "[build]\nprecompiled-headers = [\"src/nope.hpp\"]\n"));
+}

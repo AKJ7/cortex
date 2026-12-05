@@ -1,0 +1,6 @@
+# A header-only library that top-words.cpp depends on by path.
+[package]
+name = "wordtools"
+version = "0.1.0"
+language = "c++"
+standard = 23

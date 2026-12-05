@@ -632,8 +632,12 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"link-libraries", Kind::StringArray},
                                    {"include-dirs", Kind::StringArray},
                                    {"warnings", Kind::Bool},
+                                   {"precompiled-headers", Kind::StringArray},
+                                   {"unity", Kind::Bool},
                                })
         .transform([&](const TableView& b) {
+            build.precompiled_headers = b.strings("precompiled-headers");
+            build.unity = b.boolean("unity").value_or(false);
             build.defines = b.strings("defines");
             build.flags = b.strings("flags");
             build.link_flags = b.strings("link-flags");
@@ -695,6 +699,8 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"debug", Kind::Bool},
                                             {"lto", Kind::Bool},
                                             {"sanitizers", Kind::StringArray},
+                                            {"unity", Kind::Bool},
+                                            {"unity-batch-size", Kind::Integer},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
@@ -717,6 +723,13 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         }
         spec.debug = view->boolean("debug");
         spec.lto = view->boolean("lto");
+        spec.unity = view->boolean("unity");
+        if (const auto batch = view->integer("unity-batch-size")) {
+            if (*batch < 1 || *batch > 1000) {
+                return fail("`{}.unity-batch-size` must be between 1 and 1000, not {}", where, *batch);
+            }
+            spec.unity_batch_size = static_cast<int>(*batch);
+        }
         if (view->get("sanitizers") != nullptr) {
             spec.sanitizers = view->strings("sanitizers");
             if (auto checked = check_sanitizers(*spec.sanitizers, where); !checked) {
@@ -1241,6 +1254,19 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 })
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] { return parse_build(top.table("build"), manifest.build); })
+                .and_then([&]() -> Result<void> {
+                    // Roadmap 39: `<header>` as written; anything else is a file of the package.
+                    for (const auto& header : manifest.build.precompiled_headers) {
+                        const bool angle = header.size() > 2 && header.starts_with('<') && header.ends_with('>');
+                        if (!angle && (std::filesystem::path{header}.is_absolute() ||
+                                       !fs::is_regular_file(manifest.root / header))) {
+                            return fail("`build.precompiled-headers`: `{}` is not a file of the package; write a "
+                                        "path relative to `{}`, or a system header as `\"<vector>\"`",
+                                        header, manifest.root.string());
+                        }
+                    }
+                    return {};
+                })
                 .and_then([&] { return parse_features(top.table("features"), manifest); })
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
@@ -1371,6 +1397,13 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
               {1, 2, 0, {}, {}},
               m.resolver.incompatible_cx_versions != ResolverSpec::Policy::Fallback},
         Entry{"[[fuzz]]", {1, 2, 0, {}, {}}, !m.fuzz_targets.empty()},
+        Entry{"build.precompiled-headers", {1, 2, 0, {}, {}}, !m.build.precompiled_headers.empty()},
+        Entry{"build.unity", {1, 2, 0, {}, {}}, m.build.unity},
+        Entry{"profile.<name>.unity",
+              {1, 2, 0, {}, {}},
+              std::ranges::any_of(
+                  m.profiles,
+                  [](const auto& p) { return p.second.unity.has_value() || p.second.unity_batch_size.has_value(); })},
         Entry{"dependencies.<name>.license",
               {1, 2, 0, {}, {}},
               std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.license.has_value(); }) ||

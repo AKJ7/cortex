@@ -41,6 +41,27 @@ All notable changes to cx are listed here. The format follows
   provided by the environment. Deterministic, with a timestamp only from
   `SOURCE_DATE_EPOCH`. Dependencies take a `license` key for plain CMake
   sources. ([Security](docs/src/security.md#software-bill-of-materials))
+- **Precompiled headers and unity builds.** `[build] precompiled-headers =
+  ["<vector>", "src/pch.hpp"]` precompiles headers for the package's own
+  targets (programs and tests reuse the library's), and `unity = true` in
+  `[build]` or a profile (with `unity-batch-size`) turns on CMake's unity
+  builds, e.g. only for a CI profile. `cx check` works without the PCH
+  being built. ([Build caches](docs/src/build-cache.md#precompiled-headers-and-unity-builds))
+- **Single-file programs.** `cx run hello.cpp` builds and runs a C or C++
+  file with a manifest embedded between `// /// cx` and `// ///` lines
+  (dependencies, features, build settings), cached in `<cache>/scripts/`, with
+  diagnostics pointing at the file. `#!/usr/bin/env -S cx run --script` makes
+  it executable; `cx add/remove --script` edit the embedded manifest, and
+  `cx update --script` writes `<file>.lock`. ([Single-file programs](docs/src/scripts.md))
+- **`cx watch`** runs `cx check` (or any cx command, or several with `-x`)
+  whenever the package's sources, headers or manifests change, cancelling a
+  run that a change overtakes; `cx watch run` restarts the program.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#cx-watch))
+- **Examples `17-coverage-fuzzing` and `18-single-file`:** a Roman-numeral
+  library with `cx test --coverage` and a libFuzzer target with seed inputs,
+  and a word-counting script with its manifest inside and a path dependency.
+  `08-profiles` gained precompiled headers and a unity-build `ci` profile, and
+  `02-library` a `cx-version`. ([examples/README.md](examples/README.md))
 - **API checks before publishing: `cx semver-check`.** Clang's AST of the
   public headers is compared with the newest older version in the registry:
   removed or changed functions, types, variables and enumerators, lost default

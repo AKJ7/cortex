@@ -79,7 +79,12 @@ Compiles the package and its dependencies.
 
 ```
 cx run [OPTIONS] [-- <ARGS>...]
+cx run [OPTIONS] <FILE> [-- <ARGS>...]
 ```
+
+With a C or C++ `FILE` (`--script` for any other name), builds and runs that
+single-file program with its embedded manifest; see
+[Single-file programs](../scripts.md). Otherwise:
 
 Builds the package and runs one of its binaries with `ARGS`. Accepts
 `--release`, `--profile`, `--jobs` and `--locked`. The exit code is the
@@ -89,6 +94,7 @@ program's.
 | --- | --- |
 | `--bin <NAME>` | the binary to run (default: the only one, or `package.default-run`) |
 | `--example <NAME>` | build and run an example from `examples/` instead; only that example is built |
+| `--script` | the first argument is a single-file program, and everything after it is the program's (for `#!` lines) |
 | `--coverage` | build with the `coverage` profile, run the program, then report its coverage (as for `cx test`) |
 | `--report <KIND>`, `--output <PATH>`, `--include-deps` | with `--coverage`, as for `cx test` |
 
@@ -156,6 +162,21 @@ non-zero one.
 | Option | Meaning |
 | --- | --- |
 | `--bench <NAME>` | only run this benchmark |
+
+## cx watch
+
+```
+cx watch [-x <COMMAND>]... [--no-clear] [COMMAND [ARGS...]]
+```
+
+Runs a cx command (default: `check`) whenever the package's files change, and
+again when they change during a run. See
+[Formatting, linting and documentation](../dev-tools.md#cx-watch).
+
+| Option | Meaning |
+| --- | --- |
+| `-x`, `--exec <COMMAND>` | a cx command to run, such as `'cx test'` (repeatable; in order, stopping at the first failure) |
+| `--no-clear` | don't clear the screen before each run |
 
 ## cx fuzz
 
@@ -249,6 +270,7 @@ version>"`.
 | `--public` | part of the library's interface: users get its headers too (`public = true`) |
 | `--platform <COND>` | only on these platforms: add to `[target.<COND>.dependencies]`, where `COND` is `cfg(...)` or a triple |
 | `--build` | add to `[build-dependencies]`: a tool whose binaries `[[generate]]` runs |
+| `--script <FILE>` | edit the manifest embedded in this [single-file program](../scripts.md) instead of `cx.toml` |
 
 Adding a dependency that already exists replaces its entry. A dependency
 declared in another section (say, a platform's) must be removed first.
@@ -261,6 +283,8 @@ cx remove [OPTIONS] <NAME>
 
 Removes a dependency (`--dev` for a dev-dependency) and resolves again. A
 platform-specific dependency is removed from its `[target.*]` section.
+`--script <FILE>` edits a [single-file program](../scripts.md)'s embedded
+manifest instead.
 
 ## cx update
 
@@ -274,6 +298,7 @@ them), and writes `cx.lock`.
 | Option | Meaning |
 | --- | --- |
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
+| `--script <FILE>` | resolve this [single-file program](../scripts.md), and write `<FILE>.lock` next to it |
 
 ## cx search
 
@@ -447,7 +472,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains` or `install` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install` or `scripts` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
