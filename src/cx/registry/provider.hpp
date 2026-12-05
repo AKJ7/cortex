@@ -1,3 +1,10 @@
+/**
+ * @file provider.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The solver's view of registry, git and path sources.
+ */
 #pragma once
 
 #include "cx/project/manifest.hpp"
@@ -72,6 +79,7 @@ private:
         Index* index = nullptr;                // registry packages
         bool missing_from_registry = false;    // the index has no entry for it
         bool standard_filtered = false;        // `deny` left out versions that need a newer standard
+        bool cx_version_filtered = false;      // `deny` left out versions that need a newer cx (roadmap 34)
 
         // Git and path packages have exactly one candidate.
         bool located = false;
@@ -115,6 +123,8 @@ private:
     [[nodiscard]] const LockedPackage* locked(const Package& pkg) const;
     /// Whether a version needs a newer language standard than the root allows (roadmap 24).
     [[nodiscard]] bool too_new(std::optional<std::string_view> language, std::optional<int> standard) const;
+    /** Whether a version needs a newer cx than this one (roadmap 34), unless `allow`. */
+    [[nodiscard]] bool needs_newer_cx(const IndexVersion& version) const;
     /// "C++17": the newest standard dependencies may need.
     [[nodiscard]] std::string ceiling_name() const;
     [[nodiscard]] static VersionSet range_of(const Dependency& dep);

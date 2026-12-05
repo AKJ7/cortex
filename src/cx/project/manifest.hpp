@@ -1,3 +1,10 @@
+/**
+ * @file manifest.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The parsed `cx.toml`: packages, dependencies, settings, and their validation.
+ */
 #pragma once
 
 #include "cx/formats/toml.hpp"
@@ -106,6 +113,8 @@ struct Dependency {
     /// Declared in `[target.<platform>.dependencies]`: only used when building for a
     /// platform that `<platform>` (a `cfg(...)` or a triple) applies to (roadmap 18).
     std::optional<std::string> platform;
+    /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom` (roadmap 37). */
+    std::optional<std::string> license;
 
     /// System and vcpkg packages are found by find_package(): they never enter the
     /// solver or cx.lock.
@@ -129,7 +138,7 @@ struct BuildSettings {
     bool warnings = true;                   // enable a sensible warning set
 };
 
-/// A `[[bin]]`, `[[example]]` or `[[bench]]` entry: a target the layout conventions
+/// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
 /// can't express, or extra settings for one they found.
 struct TargetSpec {
     std::string name;
@@ -171,10 +180,15 @@ struct PlatformSpec {
 
 /// `[resolver]` in the root manifest (roadmap 24).
 struct ResolverSpec {
+    /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
+    enum class Policy { Fallback, Deny, Allow };
+    using Standards = Policy;
     /// What to do with dependency versions that need a newer language standard than
     /// the root uses: prefer older versions that fit (`fallback`, the default), never
     /// pick them (`deny`), or ignore standards (`allow`).
-    enum class Standards { Fallback, Deny, Allow } incompatible_standards = Standards::Fallback;
+    Policy incompatible_standards = Policy::Fallback;
+    /** The same choice for versions that need a newer cx than this one (roadmap 34). */
+    Policy incompatible_cx_versions = Policy::Fallback;
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
@@ -239,6 +253,8 @@ struct Manifest {
     std::optional<std::string> default_run;
     Language language = Language::Cxx;
     int standard = 23; // C++ standard, or C standard when language == C
+    /** `package.cx-version` (roadmap 34): the oldest cx that can build the package. */
+    std::optional<Version> cx_version;
 
     std::vector<Dependency> dependencies;
     std::vector<Dependency> dev_dependencies; // only used for tests
@@ -253,6 +269,8 @@ struct Manifest {
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
     std::vector<TargetSpec> benches;
+    /** `[[fuzz]]` (roadmap 36): libFuzzer targets outside `fuzz/`, or their `required-features`. */
+    std::vector<TargetSpec> fuzz_targets;
     /// [profile.<name>]: only the root package's count.
     std::map<std::string, ProfileSpec> profiles;
     ToolchainSpec toolchain;
@@ -277,6 +295,50 @@ struct Manifest {
     [[nodiscard]] std::filesystem::path lockfile_path() const { return root / kLockfileName; }
     [[nodiscard]] std::filesystem::path target_dir() const { return root / "target"; }
 };
+
+/**
+ * @brief Parses a `package.cx-version`: `major.minor[.patch]`, meaning that version or newer.
+ *
+ * @param text The value as written, such as "1.2"
+ * @return The version (missing parts are 0), or an error for anything else (ranges too)
+ */
+Result<Version> parse_cx_version(std::string_view text);
+
+/**
+ * @brief The version of the running cx (`CX_VERSION`), without pre-release parts.
+ *
+ * @return The running cx's release version
+ */
+Version running_cx_version();
+
+/**
+ * @brief Formats a `cx-version` the way users write it: "1.2", or "1.2.3" with a patch.
+ *
+ * @param version The minimum cx version
+ * @return The short form
+ */
+std::string cx_version_text(const Version& version);
+
+/**
+ * @brief Checks that the running cx is at least the version a package asks for.
+ *
+ * @param package The package's name, for the message
+ * @param required Its `package.cx-version`
+ * @param running The running cx's version
+ * @return Nothing, or an error telling the user to update cx
+ */
+Result<void> check_cx_version(std::string_view package, const Version& required, const Version& running);
+
+/**
+ * @brief The newest cx version that introduced a `cx.toml` key the manifest uses.
+ *
+ * Built from a table of "key -> the cx version that introduced it"; keys older than
+ * that table count as 1.0.
+ *
+ * @param manifest The parsed manifest
+ * @return The version, and the key that needs it ("" when nothing newer than 1.0 is used)
+ */
+std::pair<Version, std::string> needed_cx_version(const Manifest& manifest);
 
 /// Parses `<dir>/cx.toml`.
 Result<Manifest> load_manifest(const std::filesystem::path& dir);

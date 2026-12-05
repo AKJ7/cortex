@@ -1,0 +1,116 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "cx build",
+            "type": "process",
+            "detail": "Build the current cx project",
+            "icon": {
+                "id": "rocket",
+                "color": "terminal.ansiGreen"
+            },
+            "command": "cx",
+            "args": [
+                "build"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ]
+            }
+        },
+        {
+            "label": "cx test",
+            "type": "process",
+            "command": "cx",
+            "detail": "Perform tests on the current cx project",
+            "icon": {
+                "id": "test-view-icon",
+                "color": "terminal.ansiBlue"
+            },
+            "args": [
+                "test"
+            ],
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ]
+            }
+        },
+        {
+            "label": "cx check",
+            "type": "process",
+            "command": "cx",
+            "detail": "Run validation check on the current cx project",
+            "icon": {
+                "id": "check",
+                "color": "terminal.ansiBlue"
+            },
+            "args": [
+                "check"
+            ],
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "cx run",
+            "type": "process",
+            "detail": "Pick one of the executables cx built under target/ and run it",
+            "icon": {
+                "id": "play",
+                "color": "terminal.ansiGreen"
+            },
+            "command": "bash",
+            "args": [
+                "${workspaceFolder}/.vscode/cx-run.sh",
+                "${workspaceFolder}",
+                "${input:runExecutable}",
+                "--",
+                "${input:runArgs}"
+            ],
+            "presentation": {
+                "focus": true,
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            // Needs the "Tasks Shell Input" extension (augustocdias.tasks-shell-input):
+            // each line the script prints becomes an entry of the dropdown.
+            "id": "runExecutable",
+            "type": "command",
+            "command": "shellCommand.execute",
+            "args": {
+                "command": "bash .vscode/cx-run.sh --list .",
+                "cwd": "${workspaceFolder}",
+                "description": "Executable to run",
+                "rememberPrevious": true,
+                "taskId": "cxRunExecutable"
+            }
+        },
+        {
+            "id": "runArgs",
+            "type": "promptString",
+            "description": "Arguments for the program (leave empty for none)",
+            "default": ""
+        }
+    ]
+}

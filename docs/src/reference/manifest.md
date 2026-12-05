@@ -13,6 +13,7 @@ authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # optional, se
 license = "MIT"           # optional (required by `cx publish`)
 default-run = "tool"      # optional: the binary `cx run` runs when there are several
 import-std = false        # optional: `import std;` (C++23, see C++20 modules)
+cx-version = "1.2"        # optional: the oldest cx that can build this package (see below)
 include = ["data/**"]     # optional: extra files for `cx package`
 exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
 
@@ -40,7 +41,7 @@ warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for thi
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
 
-[[bin]]                         # also [[example]] and [[bench]]; see Package layout
+[[bin]]                         # also [[example]], [[bench]] and [[fuzz]]; see Package layout
 name = "tool"
 path = "tools/tool.cpp"
 required-features = ["cli"]
@@ -71,6 +72,7 @@ sanitizers = ["address", "undefined"]
 [resolver]                      # see Dependencies
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
+incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback", "deny" or "allow"
 
 [test]                          # see `cx test`
 timeout = 120                   # seconds per test program (default: no limit)
@@ -93,6 +95,30 @@ Without `[package]`, it is a virtual workspace: only `[workspace]`,
 `[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]` and
 `[test]` are allowed. Like profiles, only the workspace root's `[test]`
 counts.
+
+## Minimum cx version
+
+`cx-version` is the oldest cx that can build the package: `"1.2"` means 1.2.0
+or newer. Only `major.minor` or `major.minor.patch`, no ranges.
+
+- **Building:** an older cx stops before it reads anything else, with
+  `` error: `app` needs cx 1.2 or newer (this is cx 1.1.0) ``, instead of
+  warning about the keys it doesn't know and building something different.
+- **Resolution:** index entries carry `cx-version`, and versions that need a
+  newer cx are treated like versions that need a newer language standard:
+  `[resolver] incompatible-cx-versions` is `"fallback"` (prefer an older
+  version that this cx can build), `"deny"` (never pick them; the failure
+  report says why) or `"allow"`.
+- **`cx new`** writes the running cx's version. **`cx publish`** fills in the
+  index entry's `cx-version` from the newest key the manifest uses when it
+  isn't set, and says so; `cx package` warns when it is lower than that.
+- **Workspace members** each have their own; the root's applies to the build.
+
+| Key | Since |
+| --- | --- |
+| everything not listed | 1.0 |
+| `toolchain.compiler`, `test.timeout` | 1.1 |
+| `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license` | 1.2 |
 
 ## Authors
 
@@ -143,6 +169,7 @@ authors = [
 | `default-features` | registry, git, path, vcpkg | `false` to not enable the dependency's `default` feature (vcpkg: the port's default features) |
 | `public` | all but dev | `true`: part of the library's interface, so its users get the dependency's headers too; `false`: private. Unset: public only if the package's `include/` headers include it |
 | `workspace` | members | `true`: use the declaration from `[workspace.dependencies]`; only `features`, `optional`, `default-features` and `public` may be added |
+| `license` | all | the SPDX license expression `cx sbom` reports, for sources without a `cx.toml` (a cx package's own `license` is used otherwise) |
 
 `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
 take the same keys. `<platform>` is a `cfg(...)` condition or a target triple;
@@ -155,4 +182,5 @@ these fit together.
 `[profile.<name>]` takes `inherits`, `opt-level`, `debug`, `lto`,
 `sanitizers`, `defines`, `flags` and `link-flags`. See
 [Profiles](../profiles.md). Profile names follow the rules for package names;
-`cx` and `package` are reserved.
+`cx` and `package` are reserved. `debug`, `release`, `coverage` and `fuzz`
+are built in; a section with one of their names adjusts it.

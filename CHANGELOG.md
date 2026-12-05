@@ -7,6 +7,48 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Minimum cx version.** `package.cx-version = "1.2"` names the oldest cx
+  that can build a package. An older cx stops with `` `app` needs cx 1.2 or
+  newer (this is cx 1.1.0) `` before reading anything else, instead of
+  warning about keys it doesn't know. Index entries carry it, and resolution
+  avoids versions that need a newer cx like those that need a newer standard
+  (`[resolver] incompatible-cx-versions = "fallback" | "deny" | "allow"`).
+  `cx new` writes it; `cx publish` fills it in from the newest key the
+  manifest uses, and `cx package` warns when it is too low.
+  ([cx.toml](docs/src/reference/manifest.md#minimum-cx-version))
+- **Code coverage: `cx test --coverage`.** Builds with the new built-in
+  `coverage` profile (Clang's source-based coverage or GCC's `--coverage`),
+  runs the tests, merges every program's results and prints a summary of the
+  package's own code (`--include-deps` for everything). `--report html`,
+  `lcov` or `cobertura` (`--output`), written by cx itself; `cx run
+  --coverage` for programs tested by scripts. `llvm-profdata`, `llvm-cov` and
+  `gcov` are found next to the compiler first, so they match it
+  (`tools.llvm-cov` and friends choose others).
+  ([Coverage and fuzzing](docs/src/testing.md#coverage))
+- **Fuzz targets: `cx fuzz`.** Each file in `fuzz/` is a libFuzzer target
+  (`[[fuzz]]` for others or `required-features`). `cx fuzz run NAME [--time
+  SECS]` builds them with the new `fuzz` profile (Clang, ASan and UBSan,
+  every package instrumented) and fuzzes, seeded from `fuzz/corpus/NAME/`;
+  crashes go to `target/fuzz/artifacts/NAME/` with the `cx fuzz reproduce`
+  command to replay them. `cx fuzz list`, `minimize`, and `run --all --time
+  60` for CI. ([Coverage and fuzzing](docs/src/testing.md#fuzzing))
+- **`cx sbom`:** a software bill of materials as CycloneDX 1.6 or SPDX 2.3
+  JSON, from the resolution after the feature pass (`--target`,
+  `--include-dev`, `--with-vulnerabilities`): versions, licenses, package
+  URLs, checksums, commits and dependencies, with system packages marked as
+  provided by the environment. Deterministic, with a timestamp only from
+  `SOURCE_DATE_EPOCH`. Dependencies take a `license` key for plain CMake
+  sources. ([Security](docs/src/security.md#software-bill-of-materials))
+- **API checks before publishing: `cx semver-check`.** Clang's AST of the
+  public headers is compared with the newest older version in the registry:
+  removed or changed functions, types, variables and enumerators, lost default
+  arguments, and class layout (ABI, counted for shared libraries, which are
+  also compared with `abidiff` when it is installed). `cx package` and `cx
+  publish` refuse a version bump that's too small (`--no-semver-check` skips
+  it). ([Publishing](docs/src/publishing.md#api-checks-cx-semver-check))
+
 ## [1.1.0] - 2026-11-29
 
 ### Added

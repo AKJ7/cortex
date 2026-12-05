@@ -1,3 +1,10 @@
+/**
+ * @file cmake_gen.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Generating `target/cx/CMakeLists.txt` from a resolution, and the names of its targets.
+ */
 #pragma once
 
 #include "cx/project/layout.hpp"
@@ -27,6 +34,8 @@ std::string executable_target(std::string_view package, const Target& target, bo
 inline constexpr std::string_view kTestsTarget = "cx_tests";
 inline constexpr std::string_view kExamplesTarget = "cx_examples";
 inline constexpr std::string_view kBenchesTarget = "cx_benches";
+/** Groups the fuzz targets (roadmap 36), which only exist in builds with the `fuzz` profile. */
+inline constexpr std::string_view kFuzzTarget = "cx_fuzz";
 /// What `cx check` builds before checking sources (roadmap 23): generated files and
 /// module interfaces, never objects of ordinary sources.
 inline constexpr std::string_view kCheckTarget = "cx_check_prepare";

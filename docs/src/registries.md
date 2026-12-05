@@ -105,6 +105,7 @@ yanked = false                  # true: only used when cx.lock already pins it
 build-script = false            # true: building it runs [[generate]] or build.cmake
 language = "c++"                # with standard: what its cx.toml asks for (cx packages)
 standard = 20
+cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 
 [version.dependencies]
 some-dep = "^1.0"

@@ -1,3 +1,10 @@
+/**
+ * @file cli.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The command table and the implementation of every `cx` command.
+ */
 #include "cx/cli/cli.hpp"
 
 #include "cx/buildsys/build.hpp"
@@ -12,9 +19,12 @@
 #include "cx/cli/args.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/coverage.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
+#include "cx/commands/sbom.hpp"
 #include "cx/commands/self_update.hpp"
+#include "cx/commands/semver_check.hpp"
 #include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
 #include "cx/commands/tree.hpp"
@@ -46,12 +56,15 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <print>
 #include <ranges>
 #include <set>
@@ -77,6 +90,12 @@ const Option kProfile{"profile", 0, "NAME", "Build with the given profile (defau
 const Option kPlatform{"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"};
 const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
+// Roadmap 35: `cx test --coverage` and `cx run --coverage`.
+const Option kCoverage{"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"};
+const Option kCoverageReport{"report", 0, "KIND",
+                             "With --coverage: `summary` (default), `html`, `lcov` or `cobertura`"};
+const Option kCoverageOutput{"output", 0, "PATH", "With --report: where to write it (default: in target/coverage/)"};
+const Option kCoverageDeps{"include-deps", 0, "", "With --coverage: measure the dependencies too"};
 const Option kOffline{"offline", 0, "", "Never use the network; use cached registry data and git clones"};
 const Option kFeatures{"features", 'F', "LIST", "Features to enable (comma-separated, repeatable)", true};
 const Option kNoDefaultFeatures{"no-default-features", 0, "", "Do not enable the `default` feature"};
@@ -484,8 +503,10 @@ Result<int> cmd_build(const Matches& m) {
 
 /// Runs a built executable with `args`, showing its path relative to the current directory.
 /// `runner` (from `[target.<triple>]`, e.g. qemu) goes in front of the program.
+/// Runs a built program. `env` (such as `cmake -E env VAR=...`) goes before the runner and
+/// isn't shown.
 Result<int> run_executable(const path& program, const std::vector<std::string>& args,
-                           const std::vector<std::string>& runner = {}) {
+                           const std::vector<std::string>& runner = {}, const std::vector<std::string>& env = {}) {
     std::vector<std::string> argv = runner;
     argv.push_back(program.string());
     argv.insert(argv.end(), args.begin(), args.end());
@@ -497,7 +518,148 @@ Result<int> run_executable(const path& program, const std::vector<std::string>& 
     }
     term::status("Running", "`{}`", process::to_display(shown));
     std::fflush(stderr);
+    argv.insert(argv.begin(), env.begin(), env.end());
     return process::run(argv).transform([](const process::Output& out) { return out.exit_code; });
+}
+
+// --- coverage (roadmap 35) --------------------------------------------------
+
+/// `--coverage`: the `coverage` profile, unless `--profile` names one built on it.
+Result<void> use_coverage_profile(const Matches& m, const Manifest& root, BuildOptions& options) {
+    if (!m.flag("coverage")) {
+        if (m.value("report") || m.flag("include-deps")) {
+            return fail("`--report` and `--include-deps` only apply with `--coverage`");
+        }
+        return {};
+    }
+    if (m.flag("release")) {
+        return fail("`--coverage` builds with the `coverage` profile; it cannot be combined with `--release`");
+    }
+    if (!m.value("profile")) {
+        options.profile = "coverage";
+    }
+    if (const auto report = m.value("report");
+        report && *report != "summary" && *report != "html" && *report != "lcov" && *report != "cobertura") {
+        return fail("unknown `--report {}` (expected `summary`, `html`, `lcov` or `cobertura`)", *report);
+    }
+    options.coverage_dependencies = m.flag("include-deps");
+    return resolve_profile(root, options.profile).and_then([&](const Profile& profile) -> Result<void> {
+        if (!profile.coverage) {
+            return fail("`--coverage` needs a profile built on `coverage`, and `{0}` isn't one; add "
+                        "`inherits = \"coverage\"` to `[profile.{0}]`, or leave out `--profile`",
+                        profile.name);
+        }
+        return {};
+    });
+}
+
+/// The `cmake -E env LLVM_PROFILE_FILE=...` prefix that makes Clang's programs write their
+/// profiles where cx reads them (nothing for GCC, whose files go next to the objects).
+Result<std::vector<std::string>> coverage_env(const coverage::BuildInfo& info, const path& profiles_dir) {
+    if (info.backend != coverage::Backend::Llvm) {
+        return std::vector<std::string>{};
+    }
+    return provision::require(provision::Tool::CMake).transform([&](const provision::Located& cmake) {
+        return std::vector<std::string>{cmake.program.string(), "-E", "env",
+                                        "LLVM_PROFILE_FILE=" + coverage::profile_pattern(profiles_dir)};
+    });
+}
+
+/// The instrumented programs and shared libraries of the built packages, for `llvm-cov`.
+std::vector<path> coverage_objects(const BuildResult& result) {
+    const bool qualify = result.resolution.root.workspace_members.size() > 1;
+    std::vector<path> out;
+    for (const auto& p : result.packages) {
+        for (const auto& t : p.layout.targets) {
+            if (!features_enabled(t, p.features)) {
+                continue;
+            }
+            if (t.kind == Target::Kind::Bin) {
+                out.push_back(executable_path(result.output_dir, t));
+            } else if (t.kind == Target::Kind::Test) {
+                const auto file = executable_target(p.manifest.name, t, qualify) + std::string{executable_suffix()};
+                out.push_back(result.build_dir / file);
+                out.push_back(result.build_dir / std::string{result.profile.cmake_build_type()} / file);
+            }
+        }
+        if (p.manifest.library_kind != LibraryKind::Static && p.layout.compiles_library()) {
+            for (const auto& file :
+                 {"lib" + p.manifest.name + ".so", "lib" + p.manifest.name + ".dylib", p.manifest.name + ".dll"}) {
+                out.push_back(result.output_dir / file);
+            }
+        }
+    }
+    std::erase_if(out, [](const path& p) { return !fs::is_regular_file(p); });
+    return out;
+}
+
+/// Reads what the programs wrote, then prints the summary and writes the `--report`.
+Result<void> report_coverage(const Matches& m, const BuildResult& result, const coverage::BuildInfo& info) {
+    const auto profiles = result.output_dir / "profiles";
+    const auto under = [](const path& file, const path& dir) {
+        const auto relative = file.lexically_relative(dir);
+        return !relative.empty() && *relative.begin() != "..";
+    };
+    const bool include_deps = m.flag("include-deps");
+    // Only the package's own code, unless --include-deps: tests, examples and generated files never.
+    const auto keep = [&](const path& file) {
+        for (const auto& p : result.packages) {
+            if (under(file, p.manifest.root / "src") || under(file, p.manifest.root / "include")) {
+                return true;
+            }
+        }
+        if (include_deps) {
+            for (const auto& pkg : result.resolution.packages) {
+                if (!pkg.source_dir.empty() && under(file, pkg.source_dir)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    return coverage::collect(info, result.build_dir, profiles, coverage_objects(result))
+        .transform([&](const coverage::Report& all) { return coverage::filter(all, keep); })
+        .and_then([&](const coverage::Report& report) -> Result<void> {
+            const auto& root = result.resolution.root.root;
+            if (report.files.empty()) {
+                term::warn("the coverage data has no lines of the package's own sources (`src/`, `include/`)");
+            }
+            const auto lines = coverage::summary(report, root);
+            term::status("Coverage", "{}", lines.front());
+            if (!term::quiet()) {
+                for (std::size_t i = 1; i < lines.size(); ++i) {
+                    std::println(stderr, "{:13}{}", "", lines[i]);
+                }
+            }
+            if (messages::json_mode()) {
+                const auto totals = coverage::totals(report);
+                auto msg = messages::message("coverage");
+                for (const auto& [name, counts] :
+                     {std::pair{"lines", totals.lines}, std::pair{"functions", totals.functions},
+                      std::pair{"branches", totals.branches}}) {
+                    msg.set(name, json::Object{{"covered", counts.covered}, {"total", counts.total}});
+                }
+                messages::emit(msg);
+            }
+            const auto kind = m.value("report").value_or("summary");
+            if (kind == "summary") {
+                return {};
+            }
+            const auto default_output = kind == "html"   ? result.output_dir / "report"
+                                        : kind == "lcov" ? result.output_dir / "lcov.info"
+                                                         : result.output_dir / "cobertura.xml";
+            const path output = m.value("output") ? path{*m.value("output")} : default_output;
+            Result<void> written;
+            if (kind == "html") {
+                written = coverage::write_html(report, root, output);
+            } else if (kind == "lcov") {
+                written = fs::write_file(output, coverage::to_lcov(report));
+            } else {
+                written = fs::write_file(output, coverage::to_cobertura(report, root, kVersion));
+            }
+            return written.transform(
+                [&] { term::status("Wrote", "{}", (kind == "html" ? output / "index.html" : output).string()); });
+        });
 }
 
 std::string names_of(const std::vector<const Target*>& targets) {
@@ -682,15 +844,36 @@ Result<int> cmd_run(const Matches& m) {
                     if (located.target.kind == Target::Kind::Example) {
                         add_example(options, located);
                     }
-                    return build(ctx.root, options);
+                    return use_coverage_profile(m, ctx.root, options).and_then([&] {
+                        return build(ctx.root, options);
+                    });
                 })
                 .and_then([&](const BuildResult& result) -> Result<int> {
                     const auto* built = find_built(result, located.package);
                     const auto& features = built != nullptr ? built->features : result.resolution.root_features;
-                    return check_features(located.target, features).and_then([&] {
-                        return run_executable(executable_path(result.output_dir, located.target), m.trailing(),
-                                              result.toolchain.runner);
-                    });
+                    const auto program = executable_path(result.output_dir, located.target);
+                    if (!m.flag("coverage")) {
+                        return check_features(located.target, features).and_then([&] {
+                            return run_executable(program, m.trailing(), result.toolchain.runner);
+                        });
+                    }
+                    // Roadmap 35: for programs whose tests are scripts.
+                    return check_features(located.target, features)
+                        .and_then([&] { return coverage::read_build_info(result.build_dir); })
+                        .and_then([&](const coverage::BuildInfo& info) -> Result<int> {
+                            const auto profiles = result.output_dir / "profiles";
+                            auto env = coverage::clear(info, result.build_dir, profiles).and_then([&] {
+                                return coverage_env(info, profiles);
+                            });
+                            if (!env) {
+                                return forward_error(env);
+                            }
+                            auto code = run_executable(program, m.trailing(), result.toolchain.runner, *env);
+                            if (!code) {
+                                return code;
+                            }
+                            return report_coverage(m, result, info).transform([&] { return *code; });
+                        });
                 });
         });
     });
@@ -747,8 +930,11 @@ Result<int> cmd_test(const Matches& m) {
         return fail("`--exact` needs a FILTER: `cx test --exact <NAME>`");
     }
     return load_context(m).and_then([&](const Context& ctx) {
-        return context_build_options(m, ctx).and_then([&](BuildOptions options) {
+        return context_build_options(m, ctx).and_then([&](BuildOptions options) -> Result<int> {
             options.build_tests = true;
+            if (auto checked = use_coverage_profile(m, ctx.root, options); !checked) {
+                return forward_error(checked);
+            }
             return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
                 const bool has_tests = std::ranges::any_of(result.packages, [](const BuiltPackage& p) {
                     return !p.layout.of(Target::Kind::Test).empty();
@@ -817,6 +1003,23 @@ Result<int> cmd_test(const Matches& m) {
                     ctest.insert(ctest.end(), {"--parallel", std::to_string(*options.jobs)});
                 }
                 ctest.insert(ctest.end(), m.trailing().begin(), m.trailing().end());
+                // Roadmap 35: start from no data, and tell Clang's programs where to write it.
+                std::optional<coverage::BuildInfo> coverage_info;
+                if (m.flag("coverage")) {
+                    auto prepared = coverage::read_build_info(result.build_dir).and_then([&](coverage::BuildInfo info) {
+                        const auto profiles = result.output_dir / "profiles";
+                        return coverage::clear(info, result.build_dir, profiles)
+                            .and_then([&] { return coverage_env(info, profiles); })
+                            .transform([&](const std::vector<std::string>& env) {
+                                ctest.insert(ctest.begin(), env.begin(), env.end());
+                                return info;
+                            });
+                    });
+                    if (!prepared) {
+                        return forward_error(prepared);
+                    }
+                    coverage_info = *prepared;
+                }
                 if (result.packages.size() == 1) {
                     const auto& p = result.packages.front().manifest;
                     term::status("Testing", "{} v{}", p.name, p.version);
@@ -847,7 +1050,199 @@ Result<int> cmd_test(const Matches& m) {
                 // Extra ctest arguments may run fewer tests than cx selected.
                 const auto expected = m.trailing().empty() ? selected.size() : collector.finished().size();
                 term::status("Finished", "{}", test_runner::summary(collector.finished(), expected));
+                if (coverage_info) {
+                    if (auto reported = report_coverage(m, result, *coverage_info); !reported) {
+                        return forward_error(reported);
+                    }
+                }
                 return run->exit_code;
+            });
+        });
+    });
+}
+
+// --- fuzz (roadmap 36) ------------------------------------------------------
+
+/// A fuzz target and the package it belongs to.
+struct FuzzTarget {
+    const Manifest* package;
+    Target target;
+};
+
+Result<std::vector<FuzzTarget>> find_fuzz_targets(const Context& ctx) {
+    std::vector<FuzzTarget> out;
+    for (const auto* p : ctx.packages()) {
+        auto layout = scan_layout(*p);
+        if (!layout) {
+            return forward_error(layout);
+        }
+        for (const auto* t : layout->of(Target::Kind::Fuzz)) {
+            out.push_back({p, *t});
+        }
+    }
+    return out;
+}
+
+/// The files in a directory, to tell which ones a run added.
+std::set<path> files_in(const path& dir) {
+    auto files = fs::list_files(dir, false);
+    return files ? std::set<path>(files->begin(), files->end()) : std::set<path>{};
+}
+
+Result<int> cmd_fuzz(const Matches& m) {
+    const auto action = *m.positional(0);
+    if (action != "list" && action != "run" && action != "reproduce" && action != "minimize") {
+        return fail("unknown `cx fuzz` action `{}` (expected `list`, `run`, `reproduce` or `minimize`)", action);
+    }
+    auto time = m.value("time") ? positive_number(m, "time", 1) : Result<std::size_t>{0};
+    if (!time) {
+        return forward_error(time);
+    }
+    return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+        auto found = find_fuzz_targets(ctx);
+        if (!found) {
+            return forward_error(found);
+        }
+        if (action == "list") {
+            for (const auto& f : *found) {
+                std::println("{}", ctx.is_workspace() && ctx.packages().size() > 1
+                                       ? std::format("{} ({})", f.target.name, f.package->name)
+                                       : f.target.name);
+            }
+            return 0;
+        }
+        if (found->empty()) {
+            return fail("there are no fuzz targets: add one to `fuzz/`, e.g. `fuzz/parse.cpp` with\n"
+                        "    extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {{ ... }}");
+        }
+        std::vector<FuzzTarget> selected;
+        if (m.flag("all")) {
+            if (action != "run") {
+                return fail("`--all` only applies to `cx fuzz run`");
+            }
+            if (*time == 0) {
+                return fail("`cx fuzz run --all` runs the targets one after the other, so it needs `--time SECS`");
+            }
+            selected = *found;
+        } else {
+            const auto name = m.positional(1);
+            std::string names;
+            for (const auto& f : *found) {
+                names += (names.empty() ? "" : ", ") + f.target.name;
+            }
+            if (!name) {
+                return fail("name the fuzz target: `cx fuzz {} <NAME>` (available: {})", action, names);
+            }
+            for (const auto& f : *found) {
+                if (f.target.name == *name) {
+                    selected.push_back(f);
+                }
+            }
+            if (selected.empty()) {
+                return fail("there is no fuzz target `{}` (available: {})", *name, names);
+            }
+            if (selected.size() > 1) {
+                return fail("several members have a fuzz target `{}`; choose one with `-p <MEMBER>`", *name);
+            }
+        }
+        if (action == "reproduce" && !m.positional(2)) {
+            return fail("give the input to run: `cx fuzz reproduce {} <FILE>`", selected.front().target.name);
+        }
+        return context_build_options(m, ctx).and_then([&](BuildOptions options) -> Result<int> {
+            if (!m.value("profile")) {
+                options.profile = "fuzz";
+            }
+            auto profile = resolve_profile(ctx.root, options.profile);
+            if (!profile) {
+                return forward_error(profile);
+            }
+            if (!profile->fuzz) {
+                return fail("fuzz targets need a profile built on `fuzz`, and `{0}` isn't one; add `inherits = "
+                            "\"fuzz\"` to `[profile.{0}]`, or leave out `--profile`",
+                            profile->name);
+            }
+            options.build_fuzz = true;
+            return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
+                for (const auto& [package, target] : selected) {
+                    const auto* built = find_built(result, package->name);
+                    const auto& features = built != nullptr ? built->features : result.resolution.root_features;
+                    if (auto enabled = check_features(target, features); !enabled) {
+                        return forward_error(enabled);
+                    }
+                    const auto program = executable_path(result.output_dir, target);
+                    const auto seeds = package->root / "fuzz" / "corpus" / target.name;
+                    // New inputs go to the first corpus directory: keep them out of the checked-in seeds.
+                    const auto corpus = result.output_dir / "corpus" / target.name;
+                    const auto artifacts = result.output_dir / "artifacts" / target.name;
+                    for (const auto& dir : {corpus, artifacts}) {
+                        if (auto made = fs::create_directories(dir); !made) {
+                            return forward_error(made);
+                        }
+                    }
+                    std::vector<std::string> argv = result.toolchain.runner;
+                    argv.push_back(program.string());
+                    if (action == "reproduce") {
+                        argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                        argv.emplace_back(*m.positional(2));
+                        term::status("Reproducing", "`{}` with `{}`", target.name, *m.positional(2));
+                        std::fflush(stderr);
+                        return process::run(argv, {.forward_interrupt = true}).transform([](const process::Output& o) {
+                            return o.exit_code;
+                        });
+                    }
+                    if (action == "minimize") {
+                        const auto minimized = result.output_dir / "corpus" / (target.name + ".min");
+                        (void)fs::remove_all(minimized);
+                        if (auto made = fs::create_directories(minimized); !made) {
+                            return forward_error(made);
+                        }
+                        const auto before = files_in(corpus).size();
+                        argv.insert(argv.end(), {"-merge=1", minimized.string(), corpus.string()});
+                        if (fs::is_directory(seeds)) {
+                            argv.push_back(seeds.string());
+                        }
+                        argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                        term::status("Minimizing", "the corpus of `{}`", target.name);
+                        std::fflush(stderr);
+                        auto merged = process::run_checked(argv, {.forward_interrupt = true})
+                                          .and_then([&](const process::Output&) { return fs::remove_all(corpus); })
+                                          .and_then([&](std::uintmax_t) { return fs::rename(minimized, corpus); });
+                        if (!merged) {
+                            return forward_error(merged);
+                        }
+                        term::status("Minimized", "`{}`: {} inputs (from {} plus the seeds in `{}`)", corpus.string(),
+                                     files_in(corpus).size(), before, seeds.string());
+                        return 0;
+                    }
+                    // run
+                    argv.push_back(std::format("-artifact_prefix={}/", artifacts.generic_string()));
+                    if (*time > 0) {
+                        argv.push_back(std::format("-max_total_time={}", *time));
+                    }
+                    argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                    argv.push_back(corpus.string());
+                    if (fs::is_directory(seeds)) {
+                        argv.push_back(seeds.string());
+                    }
+                    const auto old_artifacts = files_in(artifacts);
+                    term::status("Fuzzing", "`{}`{}", target.name,
+                                 *time > 0 ? std::format(" for {}s", *time) : std::string{" (Ctrl-C stops it)"});
+                    std::fflush(stderr);
+                    auto run = process::run(argv, {.forward_interrupt = true});
+                    if (!run) {
+                        return forward_error(run);
+                    }
+                    for (const auto& file : files_in(artifacts)) {
+                        if (!old_artifacts.contains(file)) {
+                            term::note(std::format("`{}` found `{}`; run it again with `cx fuzz reproduce {} {}`",
+                                                   target.name, file.filename().string(), target.name, file.string()));
+                        }
+                    }
+                    if (run->exit_code != 0) {
+                        return run->exit_code;
+                    }
+                }
+                return 0;
             });
         });
     });
@@ -900,7 +1295,7 @@ Result<int> clean_stale(const Manifest& root) {
     const auto target = root.target_dir();
     const auto is_profile_dir = [](const path& dir) { return fs::is_directory(dir / "build"); };
     const auto known = [&](const std::string& name) {
-        return name == "debug" || name == "release" || root.profiles.contains(name);
+        return is_builtin_profile(name) || root.profiles.contains(name);
     };
     std::vector<path> stale;
     const auto now = cache::now();
@@ -2074,6 +2469,71 @@ Result<int> cmd_audit(const Matches& m) {
     });
 }
 
+Result<int> cmd_sbom(const Matches& m) {
+    auto format = sbom::parse_format(m.value("format").value_or("cyclonedx"));
+    if (!format) {
+        return forward_error(format);
+    }
+    sbom::Options options{
+        .format = *format, .include_dev = m.flag("include-dev"), .tool_version = std::string{kVersion}};
+    // Reproducible builds set SOURCE_DATE_EPOCH; without it the document has no timestamp.
+    if (const char* epoch = std::getenv("SOURCE_DATE_EPOCH"); epoch != nullptr && *epoch != '\0') {
+        std::int64_t value = 0;
+        const std::string_view text{epoch};
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) {
+            return fail("`SOURCE_DATE_EPOCH` must be a number of seconds since 1970, not `{}`", text);
+        }
+        options.epoch = value;
+    }
+    return load_context(m).and_then([&](const Context& ctx) {
+        auto resolve_with = resolve_options(m);
+        ctx.adjust(resolve_with);
+        return resolve(ctx.root, resolve_with).and_then([&](const Resolution& res) -> Result<int> {
+            if (m.flag("with-vulnerabilities")) {
+                auto advisories =
+                    advisory_database(m).and_then([](const path& dir) { return audit::load_database(dir); });
+                if (!advisories) {
+                    return forward_error(advisories);
+                }
+                for (const auto& f : audit::check(res.lockfile, *advisories)) {
+                    if (f.is_warning()) {
+                        continue;
+                    }
+                    std::string affected;
+                    for (const auto& r : f.advisory->affected_text) {
+                        affected += (affected.empty() ? "" : " or ") + r;
+                    }
+                    std::string patched;
+                    for (const auto& r : f.advisory->patched) {
+                        patched += (patched.empty() ? "" : " or ") + r;
+                    }
+                    options.vulnerabilities.push_back({.id = f.advisory->id,
+                                                       .package = f.package->name,
+                                                       .title = f.advisory->title,
+                                                       .url = f.advisory->url,
+                                                       .affected = std::move(affected),
+                                                       .patched = std::move(patched)});
+                }
+            }
+            for (const auto& warning : sbom::license_warnings(sbom::components(res, options.include_dev))) {
+                term::warn(warning);
+            }
+            return sbom::generate(res, options).and_then([&](const std::string& text) -> Result<int> {
+                if (const auto output = m.value("output")) {
+                    return fs::write_file(*output, text).transform([&] {
+                        term::status("Wrote", "{} ({})", *output,
+                                     options.format == sbom::Format::Spdx ? "SPDX 2.3" : "CycloneDX 1.6");
+                        return 0;
+                    });
+                }
+                std::print("{}", text);
+                return 0;
+            });
+        });
+    });
+}
+
 /// The configured registry name for an index URL (nullopt: the default), for its
 /// token and keys.
 std::optional<std::string> registry_name_for(const std::string& url) {
@@ -2485,6 +2945,13 @@ Result<void> verify_package(const Manifest& manifest, const registry::PackageArc
 
 Result<registry::PackageArchive> make_package(const Project& project, const Manifest& manifest, bool verify) {
     term::status("Packaging", "{} v{} ({})", manifest.name, manifest.version, manifest.root.string());
+    // Roadmap 34: an older cx would pick this version and then fail on keys it doesn't know.
+    if (const auto [needed, key] = needed_cx_version(manifest); manifest.cx_version && *manifest.cx_version < needed) {
+        term::warn(std::format("`package.cx-version` is \"{}\", but `{}` needs cx {}; set `cx-version = \"{}\"` in "
+                               "[package]",
+                               cx_version_text(*manifest.cx_version), key, cx_version_text(needed),
+                               cx_version_text(needed)));
+    }
     // A workspace member's archive goes to the workspace's target/.
     return registry::build_archive(manifest, project.root_manifest().target_dir())
         .and_then([&](registry::PackageArchive archive) -> Result<registry::PackageArchive> {
@@ -2498,6 +2965,244 @@ Result<registry::PackageArchive> make_package(const Project& project, const Mani
                          static_cast<double>(archive.bytes.size()) / 1024.0, archive.path.string());
             return archive;
         });
+}
+
+// --- semver-check (roadmap 38) ---------------------------------------------
+
+Result<registry::Index> target_index(const Matches& m);
+
+/// What comparing a package with its baseline found.
+struct SemverOutcome {
+    Version baseline;
+    std::vector<semver_check::Change> changes;
+    semver_check::Verdict verdict;
+    bool abi_matters = false;
+};
+
+/// Builds a shared library for `abidiff`: the package at `manifest`, debug profile.
+Result<path> shared_library_of(const Manifest& manifest) {
+    return build(manifest, {}).and_then([&](const BuildResult& result) -> Result<path> {
+        for (const auto& file :
+             {"lib" + manifest.name + ".so", "lib" + manifest.name + ".dylib", manifest.name + ".dll"}) {
+            if (fs::is_regular_file(result.output_dir / file)) {
+                return result.output_dir / file;
+            }
+        }
+        return fail("building `{}` v{} made no shared library", manifest.name, manifest.version);
+    });
+}
+
+/// libabigail's comparison of the built shared libraries, when `abidiff` is installed.
+Result<std::optional<semver_check::Change>> compare_abi(const Manifest& current, const path& baseline_dir,
+                                                        const path& work_dir) {
+    const auto abidiff = process::find_program("abidiff");
+    if (!abidiff) {
+        term::note("`abidiff` (libabigail) is not installed, so the shared libraries' ABI is not compared");
+        return std::optional<semver_check::Change>{};
+    }
+    // A copy, so building it leaves the cached sources alone.
+    const auto copy = work_dir / "src";
+    (void)fs::remove_all(copy);
+    std::error_code ec;
+    std::filesystem::copy(baseline_dir, copy, std::filesystem::copy_options::recursive, ec);
+    if (ec) {
+        return fail("could not copy `{}`: {}", baseline_dir.string(), ec.message());
+    }
+    return load_manifest(copy)
+        .and_then([](const Manifest& m) { return shared_library_of(m); })
+        .and_then([&](const path& old_lib) {
+            return shared_library_of(current).and_then([&](const path& new_lib) {
+                return process::run({abidiff->string(), old_lib.string(), new_lib.string()}, {.capture_stdout = true})
+                    .and_then([&](const process::Output& out) -> Result<std::optional<semver_check::Change>> {
+                        auto level = semver_check::abidiff_level(out.exit_code, out.stdout_text);
+                        if (!level) {
+                            return forward_error(level);
+                        }
+                        if (!*level) {
+                            return std::optional<semver_check::Change>{};
+                        }
+                        const auto summary = semver_check::abidiff_summary(out.stdout_text);
+                        return std::optional{semver_check::Change{
+                            .level = **level,
+                            .what = "changed",
+                            .text = std::format("the shared library (abidiff: {}; `abidiff {} {}` shows the details)",
+                                                summary.empty() ? "changes" : summary, old_lib.string(),
+                                                new_lib.string()),
+                            .file = ""}};
+                    });
+            });
+        });
+}
+
+/// Compares `manifest` with the newest older version in `index` (or `baseline`); nullopt
+/// when there is nothing to compare with.
+Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, registry::Index& index,
+                                                    const std::optional<std::string>& baseline, const path& target_dir,
+                                                    const Resolution& res) {
+    auto current = Version::parse(manifest.version);
+    if (!current) {
+        return forward_error(current);
+    }
+    auto published = index.versions(manifest.name);
+    if (!published) {
+        return forward_error(published);
+    }
+    const registry::IndexVersion* chosen = nullptr;
+    for (const auto& v : **published) {
+        if (baseline) {
+            if (v.version.to_string() == *baseline) {
+                chosen = &v;
+            }
+        } else if (v.version < *current && !v.yanked && v.cx_package &&
+                   (!v.version.is_prerelease() || current->is_prerelease())) {
+            chosen = &v; // oldest first: the last one is the newest
+        }
+    }
+    if (baseline && chosen == nullptr) {
+        return fail("`{}` v{} is not in the registry at `{}`", manifest.name, *baseline, index.url());
+    }
+    if (chosen == nullptr) {
+        return std::optional<SemverOutcome>{};
+    }
+    term::status("Checking", "the API of `{}` v{} against v{}", manifest.name, manifest.version, chosen->version);
+    auto baseline_dir = index.fetch(manifest.name, *chosen);
+    if (!baseline_dir) {
+        return forward_error(baseline_dir);
+    }
+    auto baseline_manifest = load_manifest(*baseline_dir);
+    if (!baseline_manifest) {
+        return forward_error(baseline_manifest);
+    }
+    // What the headers need: the dependencies as this project resolves them.
+    auto toolchain = resolve_toolchain(manifest, config::current(), std::nullopt, compilers::Fetch::Ignore);
+    std::optional<path> compiler;
+    if (toolchain) {
+        compiler = manifest.language == Language::C ? toolchain->cc : toolchain->cxx;
+        if (toolchain->managed && toolchain->managed->family == compilers::Family::Clang) {
+            compiler = compilers::program(*toolchain->managed, manifest.language == Language::C ? "clang" : "clang++");
+        }
+    }
+    auto clang = semver_check::find_clang(manifest.language, compiler);
+    if (!clang) {
+        return forward_error(clang);
+    }
+    semver_check::HeaderSetup setup{.clang = *clang};
+    std::vector<std::string> current_features = res.root_features;
+    for (const auto& p : res.packages) {
+        if (p.name == manifest.name) {
+            current_features = p.features;
+            continue;
+        }
+        if (!p.source_dir.empty()) {
+            setup.include_dirs.push_back(fs::is_directory(p.source_dir / "include") ||
+                                                 p.kind == ResolvedPackage::Kind::Native
+                                             ? p.source_dir / "include"
+                                             : p.source_dir);
+        }
+        if (p.kind == ResolvedPackage::Kind::Native) {
+            setup.export_headers.push_back(p.name);
+        }
+        for (const auto& f : p.features) {
+            setup.defines.push_back(std::format("-D{}=1", feature_macro(p.name, f)));
+        }
+    }
+    // The baseline's default features (the ones that are features, not dependencies).
+    std::vector<std::string> baseline_features;
+    if (const auto defaults = baseline_manifest->features.find("default");
+        defaults != baseline_manifest->features.end()) {
+        for (const auto& item : defaults->second) {
+            if (baseline_manifest->features.contains(item)) {
+                baseline_features.push_back(item);
+            }
+        }
+    }
+    const auto work = target_dir / "semver-check";
+    return semver_check::extract(*baseline_manifest, baseline_features, setup, work / chosen->version.to_string())
+        .and_then([&](const semver_check::Api& before) {
+            return semver_check::extract(manifest, current_features, setup, work / manifest.version)
+                .transform([&](const semver_check::Api& after) { return semver_check::compare(before, after); });
+        })
+        .and_then([&](std::vector<semver_check::Change> changes) -> Result<std::optional<SemverOutcome>> {
+            const bool abi_matters = manifest.library_kind != LibraryKind::Static;
+            if (abi_matters) {
+                auto abi = compare_abi(manifest, *baseline_dir, work / chosen->version.to_string());
+                if (!abi) {
+                    term::warn(std::format("the shared libraries' ABI was not compared: {}", abi.error().message()));
+                } else if (*abi) {
+                    changes.push_back(**abi);
+                }
+            }
+            auto verdict = semver_check::judge(manifest.name, chosen->version, *current, changes, abi_matters);
+            return std::optional{SemverOutcome{.baseline = chosen->version,
+                                               .changes = std::move(changes),
+                                               .verdict = std::move(verdict),
+                                               .abi_matters = abi_matters}};
+        });
+}
+
+/// `cx package` and `cx publish` (roadmap 38): refuses a version whose API changes need a
+/// bigger version bump. A check that can't run is a warning.
+Result<void> check_semver(const Matches& m, const Manifest& manifest, registry::Index& index, const path& target_dir) {
+    if (m.flag("no-semver-check")) {
+        return {};
+    }
+    const auto skipped = [](const Error& error) {
+        term::warn(std::format("the API was not compared with the last published version: {}", error.message()));
+        return Result<void>{};
+    };
+    auto res = resolve_project();
+    if (!res) {
+        return skipped(res.error());
+    }
+    auto outcome = semver_compare(manifest, index, std::nullopt, target_dir, *res);
+    if (!outcome) {
+        return skipped(outcome.error());
+    }
+    if (!*outcome) {
+        return {};
+    }
+    const auto& o = **outcome;
+    if (!o.verdict.ok) {
+        return fail("{}\n  (or skip this check with `--no-semver-check`)", o.verdict.message);
+    }
+    term::status("Checked", "{} API change{} since v{} ({} release needed)", o.changes.size(),
+                 o.changes.size() == 1 ? "" : "s", o.baseline, o.verdict.needed);
+    return {};
+}
+
+Result<int> cmd_semver_check(const Matches& m) {
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        auto current = current_package(project, "semver-check");
+        if (!current) {
+            return forward_error(current);
+        }
+        const Manifest& manifest = *current;
+        return target_index(m)
+            .and_then([&](registry::Index index) {
+                return resolve_project().and_then([&](const Resolution& res) {
+                    return semver_compare(manifest, index, m.value("baseline"), project.root_manifest().target_dir(),
+                                          res);
+                });
+            })
+            .and_then([&](const std::optional<SemverOutcome>& outcome) -> Result<int> {
+                if (!outcome) {
+                    term::status("Checked", "`{}` has no published version older than v{}: nothing to compare",
+                                 manifest.name, manifest.version);
+                    return 0;
+                }
+                for (const auto& line : semver_check::describe(outcome->changes, outcome->abi_matters)) {
+                    std::println("{}", line);
+                }
+                std::fflush(stdout);
+                if (!outcome->verdict.ok) {
+                    return fail("{}\n  {}", outcome->verdict.headline, outcome->verdict.help);
+                }
+                term::status("Checked", "{} API change{} since v{}: {} release needed, and v{} is fine",
+                             outcome->changes.size(), outcome->changes.size() == 1 ? "" : "s", outcome->baseline,
+                             outcome->verdict.needed, manifest.version);
+                return 0;
+            });
+    });
 }
 
 Result<int> cmd_package(const Matches& m) {
@@ -2514,6 +3219,18 @@ Result<int> cmd_package(const Matches& m) {
                 }
                 return 0;
             });
+        }
+        // Roadmap 38: against the default registry's versions, if there is one.
+        if (!m.flag("no-semver-check")) {
+            auto url = registry::registry_url(std::nullopt);
+            auto index = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
+                             : Result<registry::Index>{std::unexpected(url.error())};
+            if (!index) {
+                term::note("no registry to compare the API with; set `CX_REGISTRY` or `registries.default`");
+            } else if (auto checked = check_semver(m, manifest, *index, project.root_manifest().target_dir());
+                       !checked) {
+                return forward_error(checked);
+            }
         }
         return make_package(project, manifest, !m.flag("no-verify")).transform([](const registry::PackageArchive&) {
             return 0;
@@ -2579,12 +3296,21 @@ Result<int> cmd_publish(const Matches& m) {
                     !checked) {
                     return forward_error(checked);
                 }
+                if (auto checked = check_semver(m, manifest, index, project.root_manifest().target_dir()); !checked) {
+                    return forward_error(checked);
+                }
                 return make_package(project, manifest, !m.flag("no-verify"))
                     .and_then([&](const registry::PackageArchive& archive) -> Result<int> {
                         auto entry = registry::make_index_entry(manifest, archive.checksum, target_url,
                                                                 registry::registry_url);
                         if (!entry) {
                             return forward_error(entry);
+                        }
+                        if (!manifest.cx_version) {
+                            term::warn(std::format("`package.cx-version` is not set; the index entry says cx {} "
+                                                   "(the newest key this cx.toml uses); add `cx-version = \"{}\"` to "
+                                                   "[package] to choose it yourself",
+                                                   *entry->cx_version, *entry->cx_version));
                         }
                         if (m.flag("dry-run")) {
                             term::warn("aborting the upload because of --dry-run");
@@ -3163,7 +3889,11 @@ const std::vector<Entry>& commands() {
                kLocked,
                {"bin", 0, "NAME", "Binary to run (default: the only one, or `default-run`; no NAME lists them)", false,
                 true},
-               {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true}})),
+               {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true},
+               kCoverage,
+               kCoverageReport,
+               kCoverageOutput,
+               kCoverageDeps})),
           "Arguments passed to the program"},
          cmd_run},
         {{"test",
@@ -3180,9 +3910,26 @@ const std::vector<Entry>& commands() {
                {"no-fail-fast", 0, "", "Run every test, even after one failed"},
                {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
                {"junit", 0, "FILE", "Also write a JUnit XML report to FILE"},
-               {"list", 0, "", "Print the names of the tests, and run none"}})),
+               {"list", 0, "", "Print the names of the tests, and run none"},
+               kCoverage,
+               kCoverageReport,
+               kCoverageOutput,
+               kCoverageDeps})),
           "Arguments passed to ctest"},
          cmd_test},
+        {{"fuzz",
+          "Build the libFuzzer targets in fuzz/ (the `fuzz` profile, with Clang) and run them",
+          {{"ACTION", "`list`, `run`, `reproduce` or `minimize`", true},
+           {"NAME", "The fuzz target", false},
+           {"INPUT", "For `reproduce`: the input to run once", false}},
+          with_common(
+              with_features({kProfile,
+                             kJobs,
+                             kLocked,
+                             {"time", 0, "SECS", "`run`: stop after SECS seconds (default: until Ctrl-C or a crash)"},
+                             {"all", 0, "", "`run`: every fuzz target, one after the other (needs --time)"}})),
+          "Arguments passed to libFuzzer"},
+         cmd_fuzz},
         {{"bench",
           "Build the benchmarks in benches/ (release profile) and run them",
           {},
@@ -3349,6 +4096,19 @@ const std::vector<Entry>& commands() {
                        {"deny", 0, "KIND", "Also fail on `warnings` (unmaintained packages and the like)", true}}),
           std::nullopt},
          cmd_audit},
+        {{"sbom",
+          "Write a software bill of materials (CycloneDX or SPDX JSON) for the package",
+          {},
+          with_common(with_features(
+              {kLocked,
+               {"format", 0, "FORMAT", "`cyclonedx` (CycloneDX 1.6, default) or `spdx` (SPDX 2.3)"},
+               {"output", 'o', "FILE", "Write the document to FILE instead of stdout"},
+               {"target", 0, "TRIPLE", "List the dependencies used for this target"},
+               {"include-dev", 0, "", "Also list dev- and build-dependencies (marked as such)"},
+               {"with-vulnerabilities", 0, "", "Add `cx audit`'s vulnerabilities (CycloneDX only)"},
+               {"db", 0, "URL", "Advisory database for --with-vulnerabilities (default: `audit.database`)"}})),
+          std::nullopt},
+         cmd_sbom},
         {{"verify",
           "Download every locked package again and check it against cx.lock",
           {},
@@ -3392,9 +4152,19 @@ const std::vector<Entry>& commands() {
           "Build a package archive in target/package and check that it builds",
           {},
           with_common({{"no-verify", 0, "", "Don't build the unpacked archive"},
+                       {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
                        {"list", 0, "", "Print the files that would be packaged, and stop"}}),
           std::nullopt},
          cmd_package},
+        {{"semver-check",
+          "Compare the public API with the last published version, and check the version bump",
+          {},
+          with_common(
+              {{"baseline", 0, "VERSION", "Compare with this published version (default: the newest older one)"},
+               {"registry", 0, "NAME", "Registry to compare with (default: the default registry)"},
+               {"index", 0, "DIR", "Compare with the versions in this local index directory"}}),
+          std::nullopt},
+         cmd_semver_check},
         {{"publish",
           "Package the current package and upload it to a registry",
           {},
@@ -3402,6 +4172,7 @@ const std::vector<Entry>& commands() {
                        {"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
                        {"dry-run", 0, "", "Do everything except uploading"},
                        {"no-verify", 0, "", "Don't build the unpacked archive"},
+                       {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
                        {"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"}}),
           std::nullopt},
          cmd_publish},

@@ -9,13 +9,15 @@ $ cx package                          # target/package/mylib-1.2.0.tar.gz, built
 $ cx publish                          # package and publish to the default registry
 $ cx publish --registry internal --dry-run
 $ cx yank mylib@1.2.0                 # and `cx yank mylib@1.2.0 --undo`
+$ cx semver-check                     # compare the API with the last published version
 ```
 
 ## What goes into a package
 
 - **Always:** `cx.toml`.
-- **By default:** `include/`, `src/`, `tests/`, `examples/`, `benches/`, the
-  files of `[[bin]]`, `[[example]]` and `[[bench]]` paths, and top-level
+- **By default:** `include/`, `src/`, `tests/`, `examples/`, `benches/`,
+  `fuzz/`, the files of `[[bin]]`, `[[example]]`, `[[bench]]` and `[[fuzz]]`
+  paths, and top-level
   `LICENSE*`, `README*` and `COPYING*` files.
 - **Never:** `target/`, `.git/`, `.cx/` and `cx.lock`.
 
@@ -43,6 +45,51 @@ input (not on a zlib version), about as small as `gzip -6`.
 would: with its registry dependencies and without dev-dependencies. A
 package that only builds because of a file that isn't in the archive fails
 here, not on someone else's machine. `--no-verify` skips the build.
+
+## API checks: `cx semver-check`
+
+The solver trusts `^1.2` to mean "compatible", so a version that breaks its
+users in a patch release breaks every dependent build. `cx package` and
+`cx publish` compare the public API with the newest older version in the
+registry, and refuse a version bump that's too small:
+
+```
+error: `mylib` 1.4.1 has breaking changes for a patch release
+  removed:  `mylib::parse(std::string_view)` (include/mylib/parse.hpp)
+  help: publish it as 2.0.0, or restore the declarations
+```
+
+```console
+$ cx semver-check                     # the changes since the newest older version, and the verdict
+$ cx semver-check --baseline 1.4.0    # since this version
+$ cx publish --no-semver-check        # skip the check
+```
+
+- **What's allowed** depends on the bump: anything for a major one (or a
+  `0.x` minor bump, or any `0.0.x` bump), additions for a minor one (or a
+  `0.x` patch bump), nothing visible for a patch. Pre-releases allow
+  anything.
+- **How:** Clang compiles a file that includes every header in `include/`
+  into a JSON AST (`-Xclang -ast-dump=json`), once for each version; the
+  baseline's archive comes from the registry like a dependency's. Clang is
+  the project's compiler if it is Clang, else `clang++` in PATH. Dependencies'
+  headers come from the current resolution, and cx writes stand-ins for the
+  generated `<name>/export.h(pp)`.
+- **What counts:** removed functions, types, variables and enumerators;
+  changed parameter or return types; lost default arguments; class layout
+  (members added before others, reordered or retyped; new bases; virtual
+  functions added or reordered) and enumerator values. Template definitions,
+  function bodies and anything in a `detail` or anonymous namespace are not
+  compared; templates count by name. Macros are not compared yet.
+- **API and ABI:** layout and enumerator values only change the ABI. That
+  only counts for `[lib] kind = "shared"` or `"both"`: a static library is
+  rebuilt by its users. For shared libraries, cx also builds both versions
+  and runs libabigail's `abidiff` on them when it is installed: removed or
+  changed functions and variables (such as one that takes a struct whose
+  layout changed) are an ABI break, added ones an addition.
+- **Not a hard gate:** when the check can't run (no Clang, no registry, the
+  baseline's headers don't compile on their own, offline), `cx package` and
+  `cx publish` warn and go on. `cx semver-check` itself fails then.
 
 ## What a registry requires
 

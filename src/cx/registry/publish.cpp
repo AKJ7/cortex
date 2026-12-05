@@ -1,3 +1,10 @@
+/**
+ * @file publish.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Package archives, index entries, and publishing to static and API registries.
+ */
 #include "cx/registry/publish.hpp"
 
 #include "cx/fetch/http.hpp"
@@ -99,7 +106,7 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
     return walk(m.root).transform([&](const std::vector<std::string>& all) {
         // Directories that explicit targets live in (a main.* brings its directory along).
         std::vector<std::string> target_paths;
-        for (const auto* specs : {&m.bins, &m.examples, &m.benches}) {
+        for (const auto* specs : {&m.bins, &m.examples, &m.benches, &m.fuzz_targets}) {
             for (const auto& spec : *specs) {
                 if (!spec.path) {
                     continue;
@@ -117,7 +124,7 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
                 target_paths.push_back(path{g.command.front()}.lexically_normal().generic_string());
             }
         }
-        constexpr std::array kDirs{"include", "src", "tests", "examples", "benches"};
+        constexpr std::array kDirs{"include", "src", "tests", "examples", "benches", "fuzz"};
         std::vector<std::string> out;
         for (const auto& file : all) {
             const auto first = file.substr(0, file.find('/'));
@@ -317,6 +324,8 @@ Result<IndexVersion> make_index_entry(
     entry.features = m.features;
     entry.description = m.description;
     entry.license = m.license;
+    // Roadmap 34: without `package.cx-version`, the newest key the manifest uses says.
+    entry.cx_version = cx_version_text(m.cx_version.value_or(needed_cx_version(m).first));
     std::vector<std::pair<const Dependency*, bool>> declared; // (dependency, is a build-dependency)
     for (const auto& dep : m.dependencies) {
         declared.emplace_back(&dep, false);

@@ -1,3 +1,10 @@
+/**
+ * @file provider.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The solver's view of registry, git and path sources, and the feature pass after solving.
+ */
 #include "cx/registry/provider.hpp"
 
 #include "cx/buildsys/foreign.hpp"
@@ -417,6 +424,7 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
         const auto* lock = locked(p);
         std::vector<Version> out;
         const bool deny = root_.resolver.incompatible_standards == ResolverSpec::Standards::Deny;
+        const bool deny_cx = root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Deny;
         for (auto it = list->rbegin(); it != list->rend(); ++it) {
             const bool is_locked = lock != nullptr && lock->version == it->version.to_string();
             if ((it->yanked || (it->version.is_prerelease() && !p.allow_prerelease)) && !is_locked) {
@@ -424,6 +432,11 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
             }
             if (deny && !is_locked && too_new(it->language, it->standard)) {
                 packages_[package].standard_filtered = true;
+                continue;
+            }
+            // A version that needs a newer cx can't be built even when locked.
+            if (deny_cx && needs_newer_cx(*it)) {
+                packages_[package].cx_version_filtered = true;
                 continue;
             }
             out.push_back(it->version);
@@ -702,24 +715,42 @@ std::string Provider::ceiling_name() const {
                        root_.resolver.max_standard.value_or(root_.standard));
 }
 
+bool Provider::needs_newer_cx(const IndexVersion& version) const {
+    if (root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Allow || !version.cx_version) {
+        return false;
+    }
+    auto required = parse_cx_version(*version.cx_version);
+    return required && *required > running_cx_version();
+}
+
 std::optional<Version> Provider::choose(PackageId package, const std::vector<Version>& allowed) {
-    if (root_.resolver.incompatible_standards != ResolverSpec::Standards::Fallback || package == kRoot ||
-        packages_[package].base || !packages_[package].declaration ||
-        packages_[package].declaration->kind != Dependency::Kind::Registry) {
+    const bool standards = root_.resolver.incompatible_standards == ResolverSpec::Policy::Fallback;
+    const bool cx_versions = root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Fallback;
+    if ((!standards && !cx_versions) || package == kRoot || packages_[package].base ||
+        !packages_[package].declaration || packages_[package].declaration->kind != Dependency::Kind::Registry) {
         return std::nullopt;
     }
-    // `fallback`: the first allowed version whose standard fits; if none does, the solver's usual choice.
+    // `fallback`: the first allowed version whose standard and cx version fit; if none does, the
+    // first one that fits the cx version (it can't be built otherwise), else the solver's usual choice.
     auto list = index_versions(package);
     if (!list) {
         return std::nullopt;
     }
+    std::optional<Version> buildable;
     for (const auto& v : allowed) {
         const auto entry = std::ranges::find(**list, v, &IndexVersion::version);
-        if (entry != (*list)->end() && !too_new(entry->language, entry->standard)) {
+        if (entry == (*list)->end()) {
+            continue;
+        }
+        const bool cx_fits = !cx_versions || !needs_newer_cx(*entry);
+        if (cx_fits && (!standards || !too_new(entry->language, entry->standard))) {
             return v;
         }
+        if (cx_fits && !buildable) {
+            buildable = v;
+        }
     }
-    return std::nullopt;
+    return buildable;
 }
 
 std::optional<std::string> Provider::note(PackageId package) const {
@@ -745,6 +776,11 @@ std::optional<std::string> Provider::note(PackageId package) const {
                 return std::format("`{}` is not in the vendored sources; run `cx vendor` again", pkg.name);
             }
             return std::format("`{}` is not in the registry at `{}`", pkg.name, pkg.index->url());
+        }
+        if (pkg.cx_version_filtered) {
+            return std::format("versions of `{}` that need a newer cx than {} are left out "
+                               "(`resolver.incompatible-cx-versions = \"deny\"`); update cx with `cx self update`",
+                               pkg.name, running_cx_version());
         }
         if (pkg.standard_filtered) {
             return std::format("versions of `{}` that need a newer standard than {} are left out "
@@ -1174,6 +1210,14 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
             rp.kind = pkg.manifest ? ResolvedPackage::Kind::Native : foreign::package_kind(pkg.build_system);
             rp.manifest = pkg.manifest;
         }
+        // For `cx sbom` (roadmap 37): what the dependent says wins over what the package says.
+        rp.license = rp.declaration.license;
+        if (!rp.license && rp.manifest) {
+            rp.license = rp.manifest->license;
+        }
+        if (!rp.license && iv != nullptr) {
+            rp.license = iv->license;
+        }
         resolved.emplace(name, std::move(rp));
     }
     // Edges last: activating registry packages' system dependencies may have added some.
@@ -1208,6 +1252,7 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         rp.kind = decl.first.kind == Dependency::Kind::Vcpkg ? ResolvedPackage::Kind::Vcpkg
                                                               : ResolvedPackage::Kind::System;
         rp.declaration = decl.first;
+        rp.license = rp.declaration.license;
         resolved.emplace(name, std::move(rp));
     }
 

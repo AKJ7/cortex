@@ -10,6 +10,21 @@ sanitizers and extra flags. Each profile builds into its own directory,
 | --- | --- | --- | --- |
 | `debug` | (default) | `Debug` | `opt-level = 0`, `debug = true` |
 | `release` | `--release` or `--profile release` | `Release` | `opt-level = 3`, `debug = false` |
+| `coverage` | `cx test --coverage`, `cx run --coverage` | `Debug` | `debug`, plus coverage instrumentation of the root package (see [Testing](testing.md#coverage)) |
+| `fuzz` | `cx fuzz` | `Debug` | `opt-level = 1`, `sanitizers = ["address", "undefined"]`, every package built for libFuzzer (see [Testing](testing.md#fuzzing)) |
+
+`coverage` and `fuzz` build on `debug`. `[profile.coverage]` and
+`[profile.fuzz]` adjust them without `inherits`, and a custom profile that
+inherits from one of them keeps its instrumentation:
+
+```toml
+[profile.fuzz]
+sanitizers = ["address"]          # without UBSan
+
+[profile.coverage-opt]
+inherits = "coverage"
+opt-level = 1
+```
 
 ## Custom profiles
 

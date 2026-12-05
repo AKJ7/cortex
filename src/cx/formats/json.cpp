@@ -1,3 +1,10 @@
+/**
+ * @file json.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The JSON writer and reader.
+ */
 #include "cx/formats/json.hpp"
 
 #include "cx/support/number.hpp"
@@ -62,6 +69,26 @@ std::string Value::dump() const {
     return std::visit(Visitor{}, data_);
 }
 
+std::string Value::pretty(int indent) const {
+    const auto pad = [](int n) { return std::string(static_cast<std::size_t>(n), ' '); };
+    if (const auto* array = as_array(); array != nullptr && !array->empty()) {
+        std::string out = "[\n";
+        for (std::size_t i = 0; i < array->size(); ++i) {
+            out += pad(indent + 2) + (*array)[i].pretty(indent + 2) + (i + 1 < array->size() ? ",\n" : "\n");
+        }
+        return out + pad(indent) + "]";
+    }
+    if (const auto* object = as_object(); object != nullptr && !object->empty()) {
+        std::string out = "{\n";
+        for (std::size_t i = 0; i < object->size(); ++i) {
+            out += pad(indent + 2) + quote((*object)[i].first) + ": " + (*object)[i].second.pretty(indent + 2) +
+                   (i + 1 < object->size() ? ",\n" : "\n");
+        }
+        return out + pad(indent) + "}";
+    }
+    return dump();
+}
+
 Value& Value::set(std::string key, Value value) {
     if (auto* object = std::get_if<Object>(&data_)) {
         object->emplace_back(std::move(key), std::move(value));
@@ -72,6 +99,17 @@ Value& Value::set(std::string key, Value value) {
 std::optional<bool> Value::as_bool() const {
     if (const auto* b = std::get_if<bool>(&data_)) {
         return *b;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::int64_t> Value::as_integer() const {
+    if (const auto* i = std::get_if<std::int64_t>(&data_)) {
+        return *i;
+    }
+    if (const auto* d = std::get_if<double>(&data_);
+        d != nullptr && *d >= -9.0e18 && *d <= 9.0e18 && static_cast<double>(static_cast<std::int64_t>(*d)) == *d) {
+        return static_cast<std::int64_t>(*d);
     }
     return std::nullopt;
 }

@@ -199,7 +199,10 @@ std::span<const Download> downloads(Tool tool) {
     case Tool::SCons: return kSConsDownloads;
     case Tool::Vcpkg:
     case Tool::Make:
-    case Tool::Autoreconf: return {}; // only found, never downloaded
+    case Tool::Autoreconf:
+    case Tool::LlvmProfdata:
+    case Tool::LlvmCov:
+    case Tool::Gcov: return {}; // only found, never downloaded
     }
     return {};
 }
@@ -233,6 +236,11 @@ std::string_view install_hint(Tool tool) {
     case Tool::Autoreconf:
         return "install Autoconf, Automake and Libtool (e.g. `apt install autoconf automake libtool`), or depend on "
                "a release archive that ships a `configure` script";
+    case Tool::LlvmProfdata:
+    case Tool::LlvmCov:
+        return "install the LLVM tools of your Clang (e.g. `apt install llvm`), or use a managed Clang "
+               "(`[toolchain] compiler = \"clang@22\"`), which comes with them";
+    case Tool::Gcov: return "install the gcov of your GCC (it comes with GCC, e.g. `apt install gcc`)";
     }
     return "";
 }
@@ -249,6 +257,9 @@ std::string_view display_name(Tool tool) {
     case Tool::Vcpkg: return "vcpkg";
     case Tool::Make: return "make";
     case Tool::Autoreconf: return "autoreconf";
+    case Tool::LlvmProfdata: return "llvm-profdata";
+    case Tool::LlvmCov: return "llvm-cov";
+    case Tool::Gcov: return "gcov";
     }
     return "";
 }
@@ -392,6 +403,9 @@ std::string_view name(Tool tool) {
     case Tool::Vcpkg: return "vcpkg";
     case Tool::Make: return "make";
     case Tool::Autoreconf: return "autoreconf";
+    case Tool::LlvmProfdata: return "llvm-profdata";
+    case Tool::LlvmCov: return "llvm-cov";
+    case Tool::Gcov: return "gcov";
     }
     return "";
 }
@@ -416,7 +430,10 @@ std::string_view pinned_version(Tool tool) {
     case Tool::SCons: return kSConsVersion;
     case Tool::Vcpkg:
     case Tool::Make:
-    case Tool::Autoreconf: return "";
+    case Tool::Autoreconf:
+    case Tool::LlvmProfdata:
+    case Tool::LlvmCov:
+    case Tool::Gcov: return "";
     }
     return "";
 }

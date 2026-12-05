@@ -1,7 +1,14 @@
+/**
+ * @file index.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Registry indexes and their package archives.
+ *
+ * A registry index: one TOML file per package listing every published version.
+ * Indexes are local directories (file:// or a path) or HTTP(S) servers.
+ */
 #pragma once
-
-// A registry index: one TOML file per package listing every published version.
-// Indexes are local directories (file:// or a path) or HTTP(S) servers.
 
 #include "cx/fetch/http.hpp"
 #include "cx/formats/signing.hpp"
@@ -43,6 +50,8 @@ struct IndexVersion {
     /// and `standard` in the index. Unset in older entries and plain CMake packages.
     std::optional<std::string> language = std::nullopt; // "c" or "c++"
     std::optional<int> standard = std::nullopt;
+    /** `cx-version` (roadmap 34): the oldest cx that can build this version, as written ("1.2"). */
+    std::optional<std::string> cx_version = std::nullopt;
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
     std::vector<IndexDependency> dependencies;
     std::map<std::string, std::vector<std::string>> features; // feature -> what it enables

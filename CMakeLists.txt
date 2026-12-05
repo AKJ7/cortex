@@ -67,8 +67,11 @@ add_library(cx_core STATIC
     src/cx/cli/cli.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
+    src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
     src/cx/commands/doc.cpp
+    src/cx/commands/sbom.cpp
+    src/cx/commands/semver_check.cpp
     src/cx/commands/self_update.cpp
     src/cx/commands/test_runner.cpp
     src/cx/commands/tools.cpp

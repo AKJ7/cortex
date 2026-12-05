@@ -64,10 +64,14 @@ Hello, world!
 **Sharing**
 
 - `cx package` (reproducible archives, verified by a build) and `cx publish`
-  to static or API registries; `cx yank`.
+  to static or API registries; `cx yank`. Both compare the public API with the
+  last published version (`cx semver-check`) and refuse a version bump that's
+  too small; `package.cx-version` keeps older cx versions away from packages
+  they can't build.
 - `cx-registry`, a small self-hosted registry server with publish tokens.
 - Ed25519-signed registry indexes, dependency-confusion protection,
-  `cx audit` against advisory databases, and `cx verify`.
+  `cx audit` against advisory databases, `cx verify`, and `cx sbom`
+  (CycloneDX or SPDX).
 - `cx install` / `cx uninstall` for binaries; `cx install --lib` exports a
   CMake package so plain CMake projects can `find_package()` a cx library.
 
@@ -80,6 +84,8 @@ Hello, world!
   compiled dependencies shared between projects, and between machines
   through an artifact store.
 - `cx check` for fast error checking, `cx cache gc` to keep the cache small.
+- `cx test --coverage` (GCC or Clang; summary, HTML, lcov, Cobertura) and
+  `cx fuzz` for libFuzzer targets in `fuzz/`.
 - Tools from packages (`[build-dependencies]`) for code generators, built for
   the host when cross-compiling; resolution that avoids versions needing a
   newer language standard.
@@ -161,7 +167,9 @@ dependencies, and the version in `cx.toml`.
 | `cx check` | Check the sources for errors without generating code or linking |
 | `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
 | `cx test [-r] [-- ctest args]` | Build, then run every file in `tests/` as a test |
+| `cx test --coverage [--report html\|lcov\|cobertura]` | Run the tests with coverage instrumentation and report the package's coverage |
 | `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them |
+| `cx fuzz list/run/reproduce/minimize` | Build and run the libFuzzer targets in `fuzz/` (Clang) |
 | `cx add <name>[@req]` | Add a registry dependency (pins `^<newest>` if no requirement is given) |
 | `cx add <name> --git URL [--tag T]` | Add a git dependency |
 | `cx add <name> --path ../dir` | Add a local dependency |
@@ -183,6 +191,8 @@ dependencies, and the version in `cx.toml`.
 | `cx config get/set/unset/list` | Show or change settings in the configuration files |
 | `cx vendor` | Copy every locked dependency's sources into `vendor/`, for offline builds |
 | `cx audit` / `cx verify` | Check `cx.lock` against advisories / re-download and re-check every locked package |
+| `cx sbom [--format spdx]` | Write a software bill of materials (CycloneDX or SPDX JSON) |
+| `cx semver-check` | Compare the public API with the last published version, and check the version bump |
 | `cx index keygen/sign/search/pubkey` | Sign a static registry index (Ed25519), and write its `search.toml` |
 | `cx fmt [--check]` / `cx lint` | clang-format and clang-tidy over the package's own files |
 | `cx doc [--open] [--no-deps]` | API reference of the package and its dependencies (Doxygen), in `target/doc/` |
@@ -222,6 +232,7 @@ src/bin/<name>.cpp       more binaries (or src/bin/<name>/main.cpp)
 src/**.cpp               library sources
 examples/<name>.cpp      examples (`cx run --example <name>`)
 benches/<name>.cpp       benchmarks (`cx bench`)
+fuzz/<name>.cpp          libFuzzer targets (`cx fuzz run <name>`)
 tests/*.cpp              one test executable per file (or tests/<name>/main.cpp)
 ```
 

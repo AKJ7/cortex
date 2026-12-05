@@ -11,6 +11,8 @@ cx runs programs it doesn't contain:
   [SCons dependencies](dependencies.md#projects-built-with-configure-or-scons).
 - **make** and **autoreconf** build dependencies with a `configure` script.
 - **vcpkg** installs [vcpkg dependencies](dependencies.md#vcpkg).
+- **llvm-profdata** and **llvm-cov** (Clang), or **gcov** (GCC), read
+  [coverage](testing.md#coverage) data.
 
 The compiler itself is the project's choice: see
 [managed compilers](toolchains.md#managed-compilers) for letting cx download
@@ -18,8 +20,8 @@ one. Each tool is taken from `PATH` when it's installed there. When it isn't, cx
 downloads a release it pins for CMake, Ninja, the LLVM tools, Doxygen, SCons
 and Python, checks its SHA-256 and unpacks it into its cache. So a machine needs
 only a compiler (and `git` for git dependencies) to use cx. cx never
-downloads make, autoreconf or vcpkg; it only looks for them, and only when a
-dependency needs them.
+downloads make, autoreconf, vcpkg or the coverage tools; it only looks for
+them, and only when a dependency (or `cx test --coverage`) needs them.
 
 ```console
 $ cx tools list
@@ -34,6 +36,9 @@ scons         4.11.1    not downloaded yet: cx downloads it when it's needed, or
 vcpkg         2025.12.16  /opt/vcpkg/vcpkg  (from PATH)
 make          4.3       /usr/bin/make  (from PATH)
 autoreconf    2.71      /usr/bin/autoreconf  (from PATH)
+llvm-profdata 18.1.3    /usr/bin/llvm-profdata  (from PATH)
+llvm-cov      18.1.3    /usr/bin/llvm-cov  (from PATH)
+gcov          13.3.0    /usr/bin/gcov  (from PATH)
 ```
 
 ## The pinned releases
@@ -80,6 +85,9 @@ environment variable, which wins over the files:
 | `tools.vcpkg` | `CX_VCPKG` |
 | `tools.make` | `CX_MAKE` |
 | `tools.autoreconf` | `CX_AUTORECONF` |
+| `tools.llvm-profdata` | `CX_LLVM_PROFDATA` |
+| `tools.llvm-cov` | `CX_LLVM_COV` |
+| `tools.gcov` | `CX_GCOV` |
 
 Its value is one of these:
 
@@ -94,12 +102,14 @@ Its value is one of these:
   - **vcpkg** is `$VCPKG_ROOT/vcpkg` before the one in `PATH`.
   - **make** is `gmake`, `make` or `mingw32-make`, the first in `PATH`.
   - **make, autoreconf and vcpkg** have no pinned release: when they're
-    missing, the error says how to install them.
+    missing, the error says how to install them. Neither do the coverage
+    tools, which `cx test --coverage` first looks for next to the compiler,
+    so that they match it.
 - **`"system"`:** only the program in `PATH`, and an error if it's missing.
   Ninja is the exception: if it's missing, CMake picks its default generator
   (Make, or Visual Studio).
 - **`"managed"`:** always the pinned release, even when `PATH` has one (not
-  for make, autoreconf and vcpkg).
+  for make, autoreconf, vcpkg and the coverage tools).
 - **A program:** a path such as `"/opt/llvm-19/bin/clang-format"` (in a
   project's `.cx/config.toml`, relative to the project), or a name looked up
   in `PATH` such as `"clang-format-19"`.

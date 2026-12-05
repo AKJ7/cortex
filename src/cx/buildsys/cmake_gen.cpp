@@ -1,3 +1,10 @@
+/**
+ * @file cmake_gen.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Generating `target/cx/CMakeLists.txt` from a resolution.
+ */
 #include "cx/buildsys/cmake_gen.hpp"
 
 #include "cx/buildsys/foreign.hpp"
@@ -291,7 +298,8 @@ list(APPEND CMAKE_FIND_ROOT_PATH "${CX_VCPKG_PREFIX}")
 
 // The profile's root-only settings, from the cache variables cx passes at configure
 // time (see build.cpp). Later options win, so -O<n> here overrides the build type's.
-constexpr std::string_view kProfileHelpers = R"cmake(# Applies the profile's opt-level, debug info, defines and flags to a root target.
+constexpr std::string_view kProfileHelpers =
+    R"cmake(# Applies the profile's opt-level, debug info, defines and flags to a root target.
 function(cx_profile_settings target)
   if(NOT "${CX_OPT_LEVEL}" STREQUAL "")
     if(MSVC)
@@ -322,6 +330,9 @@ function(cx_profile_settings target)
   endif()
   if(CX_PROFILE_LINK_FLAGS)
     target_link_options("${target}" PRIVATE ${CX_PROFILE_LINK_FLAGS})
+  endif()
+  if(CX_COVERAGE STREQUAL "ROOT")
+    target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
   endif()
 endfunction()
 
@@ -392,6 +403,50 @@ if(CX_LTO)
   endif()
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
+if(CMAKE_CXX_COMPILER_LOADED)
+  set(_cx_compiler_id "${CMAKE_CXX_COMPILER_ID}")
+  set(_cx_compiler_path "${CMAKE_CXX_COMPILER}")
+  set(_cx_compiler_version "${CMAKE_CXX_COMPILER_VERSION}")
+else()
+  set(_cx_compiler_id "${CMAKE_C_COMPILER_ID}")
+  set(_cx_compiler_path "${CMAKE_C_COMPILER}")
+  set(_cx_compiler_version "${CMAKE_C_COMPILER_VERSION}")
+endif()
+# --- profile: coverage (roadmap 35). ROOT instruments the root's (members') targets in
+# cx_profile_settings(), ALL every package; every program links the runtime.
+if(CX_COVERAGE)
+  if(MSVC)
+    message(FATAL_ERROR "cx: coverage needs Clang or GCC; MSVC isn't supported. Choose one with `[toolchain]` "
+                        "or CC/CXX.")
+  elseif(_cx_compiler_id MATCHES "Clang")
+    set(_cx_coverage_backend llvm)
+    set(_cx_coverage_flags -fprofile-instr-generate -fcoverage-mapping)
+    add_link_options(-fprofile-instr-generate)
+  elseif(_cx_compiler_id STREQUAL "GNU")
+    set(_cx_coverage_backend gcc)
+    set(_cx_coverage_flags --coverage)
+    add_link_options(--coverage)
+  else()
+    message(FATAL_ERROR "cx: coverage needs Clang or GCC, not ${_cx_compiler_id}. Choose one with `[toolchain]` "
+                        "or CC/CXX.")
+  endif()
+  if(CX_COVERAGE STREQUAL "ALL")
+    add_compile_options(${_cx_coverage_flags})
+  endif()
+  # How cx reads the results: the back end and the compiler its tools must match.
+  file(WRITE "${CMAKE_BINARY_DIR}/cx-coverage.txt"
+    "backend=${_cx_coverage_backend}\ncompiler=${_cx_compiler_path}\nversion=${_cx_compiler_version}\n")
+endif()
+# --- profile: fuzzing (roadmap 36). Every package is instrumented for libFuzzer; only the
+# fuzz targets link its main().
+if(CX_FUZZ)
+  if(NOT _cx_compiler_id MATCHES "Clang" OR MSVC)
+    message(FATAL_ERROR "cx: fuzz targets need Clang's libFuzzer, but the compiler is ${_cx_compiler_id}. "
+                        "Use Clang: `[toolchain] compiler = \"clang@22\"` or `cxx = \"clang++\"` in cx.toml, "
+                        "or CC=clang CXX=clang++.")
+  endif()
+  add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 
 )cmake";
     return out;
@@ -419,7 +474,7 @@ if(CX_ARTIFACT_CACHE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CX_INSTALL_LIB)
     "${CMAKE_CXX_COMPILER_ID}" "${CMAKE_CXX_COMPILER_VERSION}" "${CMAKE_CXX_COMPILER}"
     "${CMAKE_C_COMPILER_ID}" "${CMAKE_C_COMPILER_VERSION}" "${CMAKE_C_COMPILER}"
     "${CMAKE_BUILD_TYPE}" "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_${_cx_build_type}}"
-    "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}"
+    "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}" "${CX_COVERAGE}" "${CX_FUZZ}"
     "${CMAKE_SYSROOT}" "${_cx_toolchain_file_hash}" "${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
     "${_CX_CXX_STANDARD_LIBRARY}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_C_COMPILER_TARGET}"
     "${CMAKE_CXX_LIBRARY_ARCHITECTURE}")
@@ -545,6 +600,7 @@ public:
         line("add_custom_target({})", kTestsTarget);
         line("add_custom_target({})", kExamplesTarget);
         line("add_custom_target({})", kBenchesTarget);
+        line("add_custom_target({})", kFuzzTarget);
         line("add_custom_target({})", kCheckTarget);
         line("");
         out_ += kHelpers;
@@ -1283,6 +1339,11 @@ private:
             return {};
         }
         const bool in_all = t.kind == Target::Kind::Bin;
+        // libFuzzer's main() only exists in fuzz builds, so other builds have no fuzz targets.
+        const bool fuzz = t.kind == Target::Kind::Fuzz;
+        if (fuzz) {
+            line("if(CX_FUZZ)");
+        }
         line("add_executable({}{}", target, in_all ? "" : " EXCLUDE_FROM_ALL");
         for (const auto& src : t.sources) {
             line("  {}", q(src));
@@ -1290,6 +1351,7 @@ private:
         line(")");
         const std::string_view subdir = t.kind == Target::Kind::Example ? "/examples"
                                         : t.kind == Target::Kind::Bench ? "/benches"
+                                        : t.kind == Target::Kind::Fuzz  ? "/fuzz"
                                                                         : "";
         if (t.kind != Target::Kind::Test) {
             line("set_target_properties({} PROPERTIES OUTPUT_NAME {} RUNTIME_OUTPUT_DIRECTORY "
@@ -1341,6 +1403,11 @@ private:
             switch (t.kind) {
             case Target::Kind::Example: line("add_dependencies({} {})", kExamplesTarget, target); break;
             case Target::Kind::Bench: line("add_dependencies({} {})", kBenchesTarget, target); break;
+            case Target::Kind::Fuzz:
+                line("target_link_options({} PRIVATE -fsanitize=fuzzer)", target);
+                line("add_dependencies({} {})", kFuzzTarget, target);
+                line("endif()");
+                break;
             case Target::Kind::Test:
                 line("add_dependencies({} {})", kTestsTarget, target);
                 line("add_test(NAME {} COMMAND {} WORKING_DIRECTORY {})", q(test_name(name, t)), target, q(m.root));
@@ -1647,7 +1714,7 @@ private:
                 continue;
             }
             if (!any) {
-                line("# --- {}: examples, benches and tests", name);
+                line("# --- {}: examples, benches, tests and fuzz targets", name);
                 any = true;
             }
             emitted = std::move(emitted).and_then([&] {
@@ -1721,6 +1788,7 @@ std::string executable_target(std::string_view package, const Target& t, bool qu
     case Target::Kind::Bin: return t.is_main ? binary_target(package) : std::format("cx_{}_bin_{}", id, tid);
     case Target::Kind::Example: return std::format("cx_{}_example_{}", id, tid);
     case Target::Kind::Bench: return std::format("cx_{}_bench_{}", id, tid);
+    case Target::Kind::Fuzz: return std::format("cx_{}_fuzz_{}", id, tid);
     case Target::Kind::Test:
         return qualify_tests ? std::format("cx_test_{}_{}", id, tid) : std::format("cx_test_{}", tid);
     }

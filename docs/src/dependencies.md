@@ -292,6 +292,24 @@ max-standard = 20                     # accept dependencies up to C++20 (default
 
 `cx.lock` doesn't depend on your compiler, only on the manifests.
 
+## Versions that need a newer cx
+
+Index entries also record `cx-version`, the oldest cx that can build a
+version (see [cx.toml](reference/manifest.md#minimum-cx-version)). Versions
+that need a newer cx than the one running are handled the same way:
+
+```toml
+[resolver]
+incompatible-cx-versions = "fallback"   # the default: prefer a version this cx can build
+# "deny":  never pick them; the failure report says why
+# "allow": ignore cx-version
+```
+
+With `fallback`, a version that needs a newer cx is only picked when nothing
+else fits, and then building it stops with `` `fmt` needs cx 1.3 or newer
+(this is cx 1.2.0) ``. Unlike standards, `deny` leaves such versions out even
+when `cx.lock` pins one, since this cx can't build it anyway.
+
 ## Overriding a registry package
 
 A git or path dependency in **your own** `cx.toml` replaces that package

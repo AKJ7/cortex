@@ -4,7 +4,7 @@
 # dependencies (cmake/Dependencies.cmake) and this file's version.
 [package]
 name = "cx"
-version = "1.1.0"
+version = "1.2.0"
 description = "A package manager and build tool for C and C++"
 license = "Apache-2.0"
 language = "c++"
@@ -17,4 +17,4 @@ third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher"
 
 [build]
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.
-defines = ['CX_VERSION="1.1.0"']
+defines = ['CX_VERSION="1.2.0"']

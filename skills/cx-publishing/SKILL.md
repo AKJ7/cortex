@@ -17,12 +17,21 @@ server (API registry).
   dependency must be published first and replaced with `name = "^x.y"`.
   Dev-dependencies don't matter (they're not published).
 - A new `package.version`: published versions can never be replaced. Bump it
-  (semver: breaking changes → major).
+  (semver: breaking changes → major). `cx package`/`cx publish` check this:
+  with Clang installed they compare the public headers (`include/`) with the
+  newest older version in the registry and refuse a bump that's too small
+  (`has breaking changes for a patch release`; `--no-semver-check` skips it).
+  `cx semver-check` shows the changes on their own (`--baseline 1.4.0`).
+- `cx-version = "1.2"` in `[package]`: the oldest cx that can build it. Older
+  cx versions then pick an older version of the package instead of failing on
+  it. Without it, `cx publish` fills in the index entry's from the newest key
+  the manifest uses, with a warning.
 
 ## The workflow
 
 ```console
-$ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, LICENSE*, README*)
+$ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, fuzz/, LICENSE*, README*)
+$ cx semver-check            # API changes since the last published version, and whether the bump allows them
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
 $ cx publish --dry-run       # all checks, no upload
 $ cx publish                 # to the default registry (or --registry NAME)
@@ -124,3 +133,5 @@ with a CMake config so plain CMake projects can `find_package()` it.
 | `HTTP 401` / `403` | `cx login --registry NAME` or set `CX_TOKEN_<NAME>` |
 | `does not build on its own` | a file is missing from the archive: `package.include`, or move it under `src/`/`include/` |
 | `is static (its config.toml has no api)` | publish into a checkout with `--index <dir>` |
+| `has breaking changes for a patch release` / `adds to the API` | bump the major (or minor) version as the help line says, or restore the declarations |
+| `the API was not compared` (warning) | install Clang, or make the public headers compile on their own |

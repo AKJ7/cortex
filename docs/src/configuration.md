@@ -78,7 +78,7 @@ keys = ["ed25519:…"]
 | `registries.<name>.keys` | list of `"ed25519:<base64>"` | | none ([Security](security.md)) |
 | `registries.<name>.credential-provider` | string or list (a provider) | | none ([Credential providers](#credential-providers)) |
 | `registry.global-credential-providers` | list of providers | | `["cx:token"]` ([Credential providers](#credential-providers)) |
-| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF` | `"auto"` ([External tools](external-tools.md)) |
+| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV` | `"auto"` ([External tools](external-tools.md)) |
 | `tools.mirror` | URL or directory | `CX_TOOLS_MIRROR` | none ([External tools](external-tools.md)) |
 
 A relative registry path (and a relative `tools.*` path) is relative to the directory that contains `.cx/`

@@ -11,6 +11,7 @@ add_executable(cx_unit_tests
     unit/test_discover.cpp
     unit/test_audit.cpp
     unit/test_config.cpp
+    unit/test_coverage.cpp
     unit/test_doc.cpp
     unit/test_foreign.cpp
     unit/test_importer.cpp
@@ -25,7 +26,9 @@ add_executable(cx_unit_tests
     unit/test_provision.cpp
     unit/test_self_update.cpp
     unit/test_publish.cpp
+    unit/test_sbom.cpp
     unit/test_semver.cpp
+    unit/test_semver_check.cpp
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp

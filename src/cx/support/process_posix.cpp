@@ -1,5 +1,10 @@
-// The POSIX implementation of process.hpp: posix_spawn, pipes and waitpid.
-
+/**
+ * @file process_posix.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The POSIX implementation of process.hpp: posix_spawn, pipes and waitpid.
+ */
 // Only on POSIX systems; process_win.cpp is the Windows counterpart. (Both files are
 // compiled everywhere when cx builds itself, so each guards its own platform.)
 #ifndef _WIN32
@@ -283,11 +288,24 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         ::close(out_pipe[0]);
     }
 
+    // Ignored only after the spawn: a child inherits ignored signals.
+    struct sigaction previous{};
+    if (options.forward_interrupt) {
+        struct sigaction ignore{};
+        ignore.sa_handler = SIG_IGN;
+        sigemptyset(&ignore.sa_mask);
+        ::sigaction(SIGINT, &ignore, &previous);
+    }
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            return fail("failed to wait for `{}`: {}", argv[0], std::strerror(errno));
-        }
+    int waited = 0;
+    while ((waited = ::waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+    }
+    const int wait_errno = errno;
+    if (options.forward_interrupt) {
+        ::sigaction(SIGINT, &previous, nullptr);
+    }
+    if (waited < 0) {
+        return fail("failed to wait for `{}`: {}", argv[0], std::strerror(wait_errno));
     }
     result.exit_code = decode_status(status);
     return result;

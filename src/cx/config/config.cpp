@@ -1,3 +1,10 @@
+/**
+ * @file config.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reading, merging and editing the configuration files and `credentials.toml`.
+ */
 #include "cx/config/config.hpp"
 
 #include "cx/buildsys/cache.hpp"
@@ -86,13 +93,14 @@ constexpr std::string_view kKnownKeys =
     "`registries.<name>`, `net.offline`, `net.retries`, `build.jobs`, `build.compiler-cache`, `build.artifact-cache`, "
     "`term.color`, `source.vendor`, `audit.database`, `tools.cmake`, `tools.ninja`, `tools.clang-format`, "
     "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, "
-    "`tools.autoreconf`, "
+    "`tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
     "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
 
 /// The external tools of provision.hpp, as `tools.<name>` keys.
-constexpr std::array<std::string_view, 10> kToolNames{"cmake", "ninja", "clang-format", "clang-tidy", "doxygen",
-                                                      "python", "scons", "vcpkg", "make", "autoreconf"};
+constexpr std::array<std::string_view, 13> kToolNames{
+    "cmake", "ninja", "clang-format", "clang-tidy",    "doxygen",  "python", "scons",
+    "vcpkg", "make",  "autoreconf",   "llvm-profdata", "llvm-cov", "gcov"};
 
 /// "clang-format" -> "CX_CLANG_FORMAT".
 std::string tool_variable(std::string_view name) { return "CX_" + env_suffix(name); }
@@ -377,6 +385,9 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                                  {"vcpkg", Kind::String},
                                                  {"make", Kind::String},
                                                  {"autoreconf", Kind::String},
+                                                 {"llvm-profdata", Kind::String},
+                                                 {"llvm-cov", Kind::String},
+                                                 {"gcov", Kind::String},
                                                  {"mirror", Kind::String}},
                                                 "config", layer.origin);
                 if (!view) {

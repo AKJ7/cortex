@@ -1,3 +1,10 @@
+/**
+ * @file index.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Registry indexes: reading, caching and signature checks of index files, and package archives.
+ */
 #include "cx/registry/index.hpp"
 
 #include "cx/buildsys/cache.hpp"
@@ -175,6 +182,7 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.language = text("language");
     out.description = text("description");
     out.license = text("license");
+    out.cx_version = text("cx-version");
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
@@ -349,6 +357,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.language && v.standard) {
         out += std::format("language = {}\nstandard = {}\n", toml::quote(*v.language), *v.standard);
+    }
+    if (v.cx_version) {
+        out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
     }
     if (v.yanked) {
         out += "yanked = true\n";

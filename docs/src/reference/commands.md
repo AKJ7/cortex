@@ -89,6 +89,8 @@ program's.
 | --- | --- |
 | `--bin <NAME>` | the binary to run (default: the only one, or `package.default-run`) |
 | `--example <NAME>` | build and run an example from `examples/` instead; only that example is built |
+| `--coverage` | build with the `coverage` profile, run the program, then report its coverage (as for `cx test`) |
+| `--report <KIND>`, `--output <PATH>`, `--include-deps` | with `--coverage`, as for `cx test` |
 
 As in Cargo, `--bin` or `--example` without a name lists the binaries or
 examples (and exits with an error), and so does a name that doesn't exist.
@@ -127,11 +129,16 @@ matches nothing is an error that lists the tests there are.
 | `--junit <FILE>` | also write a JUnit XML report (ctest's) to `FILE` |
 | `--list` | print the names of the selected tests, and run none |
 | `--message-format json` | adds `test-started` and `test-finished` [messages](../output.md); ctest's output goes to stderr |
+| `--coverage` | build with the `coverage` profile (in `target/coverage/`), run the tests and print their coverage; see [Coverage and fuzzing](../testing.md#coverage) |
+| `--report <KIND>` | with `--coverage`: `summary` (default), `html` (`target/coverage/report/`), `lcov` (`target/coverage/lcov.info`) or `cobertura` (`target/coverage/cobertura.xml`) |
+| `--output <PATH>` | with `--report`: where to write it |
+| `--include-deps` | with `--coverage`: measure the dependencies too |
 
 ```console
 $ cx test parser                  # tests whose name contains "parser"
 $ cx test --test parser_tests     # exactly this program
 $ cx test --no-fail-fast --timeout 60 --junit target/junit.xml
+$ cx test --coverage --report lcov --output coverage.info
 ```
 
 ## cx bench
@@ -149,6 +156,29 @@ non-zero one.
 | Option | Meaning |
 | --- | --- |
 | `--bench <NAME>` | only run this benchmark |
+
+## cx fuzz
+
+```
+cx fuzz list
+cx fuzz run <NAME> [--time <SECS>] [-- <ARGS>...]
+cx fuzz run --all --time <SECS>
+cx fuzz reproduce <NAME> <INPUT>
+cx fuzz minimize <NAME>
+```
+
+Builds the libFuzzer targets in `fuzz/` with the `fuzz` profile (Clang only)
+into `target/fuzz/`, and runs one. `ARGS` go to libFuzzer. Crashes are
+written to `target/fuzz/artifacts/<NAME>/`, new inputs to
+`target/fuzz/corpus/<NAME>/` (the seeds in `fuzz/corpus/<NAME>/` stay as they
+are). The exit code is libFuzzer's. Accepts `--profile` (one built on `fuzz`),
+`--jobs`, `--locked`, the feature options and `-p`. See
+[Coverage and fuzzing](../testing.md#fuzzing).
+
+| Option | Meaning |
+| --- | --- |
+| `--time <SECS>` | `run`: stop after this many seconds (libFuzzer's `-max_total_time`) |
+| `--all` | `run`: every fuzz target, one after the other; needs `--time` |
 
 ## cx fmt
 
@@ -453,6 +483,26 @@ Checks `cx.lock` against an advisory database (`--db`, `audit.database` or
 `CX_AUDIT_DB`). Fails on vulnerabilities, and with `--deny warnings` on
 informational advisories too. See [Security](../security.md#auditing).
 
+## cx sbom
+
+```
+cx sbom [OPTIONS]
+```
+
+Writes a software bill of materials for the package: what its build uses on
+this platform (or `--target`'s), from `cx.lock` and the manifests. See
+[Security](../security.md#software-bill-of-materials). Accepts `--locked`,
+the feature options, `-p` and `--workspace`.
+
+| Option | Meaning |
+| --- | --- |
+| `--format <FORMAT>` | `cyclonedx` (CycloneDX 1.6, the default) or `spdx` (SPDX 2.3) |
+| `-o`, `--output <FILE>` | write the document to `FILE` instead of stdout |
+| `--target <TRIPLE>` | the dependencies used for this target |
+| `--include-dev` | also list dev- and build-dependencies, marked as such |
+| `--with-vulnerabilities` | add `cx audit`'s vulnerabilities (CycloneDX only) |
+| `--db <URL>` | the advisory database for `--with-vulnerabilities` (default: `audit.database`) |
+
 ## cx verify
 
 ```
@@ -523,6 +573,7 @@ archive to check it. See [Publishing](../publishing.md).
 | --- | --- |
 | `--list` | print the files that would be packaged, and stop |
 | `--no-verify` | don't build the unpacked archive |
+| `--no-semver-check` | don't compare the API with the default registry's last version (see `cx semver-check`) |
 
 ## cx publish
 
@@ -539,7 +590,30 @@ the registry's API.
 | `--index <DIR>` | publish into this local index directory (a checkout of a static registry) |
 | `--dry-run` | do everything except publishing |
 | `--no-verify` | don't build the unpacked archive |
+| `--no-semver-check` | don't compare the API with the last published version (see `cx semver-check`) |
 | `--sign-key <FILE>` | sign the changed index file (static registries) |
+
+Without `package.cx-version`, the index entry gets the version of the newest
+`cx.toml` key the manifest uses, with a warning. See
+[cx.toml](manifest.md#minimum-cx-version).
+
+## cx semver-check
+
+```
+cx semver-check [OPTIONS]
+```
+
+Compares the public API (`include/`) with the newest older version in the
+registry, prints the changes, and fails when the version bump is too small
+for them. Needs Clang. `cx package` and `cx publish` run the same check
+(`--no-semver-check` skips it). See
+[Publishing](../publishing.md#api-checks-cx-semver-check).
+
+| Option | Meaning |
+| --- | --- |
+| `--baseline <VERSION>` | compare with this published version |
+| `--registry <NAME>` | the registry to compare with (default: the default registry) |
+| `--index <DIR>` | compare with the versions in this local index directory |
 
 ## cx yank
 

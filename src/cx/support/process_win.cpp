@@ -1,7 +1,14 @@
-// The Windows implementation of process.hpp: CreateProcessW with a quoted command
-// line, anonymous pipes, and WaitForSingleObject. Strings are UTF-8 inside cx and
-// converted to UTF-16 only here, at the OS boundary.
-
+/**
+ * @file process_win.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The Windows implementation of process.hpp.
+ *
+ * CreateProcessW with a quoted command line, anonymous pipes, and
+ * WaitForSingleObject. Strings are UTF-8 inside cx and converted to UTF-16 only
+ * here, at the OS boundary.
+ */
 // Only on Windows; process_posix.cpp is the POSIX counterpart. (Both files are
 // compiled everywhere when cx builds itself, so each guards its own platform.)
 #ifdef _WIN32
@@ -285,7 +292,14 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
             }
         }
     }
+    // The child gets Ctrl-C from the console too; cx outlives it to report its exit code.
+    if (options.forward_interrupt) {
+        ::SetConsoleCtrlHandler(nullptr, TRUE);
+    }
     ::WaitForSingleObject(process.get(), INFINITE);
+    if (options.forward_interrupt) {
+        ::SetConsoleCtrlHandler(nullptr, FALSE);
+    }
     DWORD code = 1;
     ::GetExitCodeProcess(process.get(), &code);
     result.exit_code = static_cast<int>(code);

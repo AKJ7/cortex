@@ -1474,6 +1474,9 @@ step "publish: into a static index, then install from it"
     "$CX" -q publish
     [[ -f "$PUBINDEX/archives/pubmath-1.0.0.tar.gz" ]] || fail "the archive was not copied"
     expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" 'version = "1.0.0"'
+    # The cx-version `cx new` wrote goes into the index entry (roadmap 34).
+    grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
+        fail "the index entry has no cx-version"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
     expect_contains "$out" "already in the registry"
     cd "$WORK"
@@ -2154,6 +2157,42 @@ step "resolution: versions that need a newer language standard are avoided"
 )
 cd "$WORK"
 
+step "minimum cx version: newer manifests stop, newer index versions are avoided"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf future cxuser
+    "$CX" -q new future --vcs none
+    grep -q '^cx-version = "' future/cx.toml || fail "cx new didn't write cx-version"
+    edit 's/^cx-version = .*/cx-version = "99.0"\nfuture-key = 1/' future/cx.toml
+    if out="$(cd future && "$CX" build 2>&1)"; then fail "a manifest for cx 99 built"; fi
+    expect_contains "$out" '`future` needs cx 99.0 or newer (this is cx '
+    [[ "$out" != *"future-key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
+    rm -rf future
+    for spec in 1.0.0:1.0 2.0.0:99.0; do
+        version="${spec%%:*}"
+        dir="$WORK/src/cxpick-$version"
+        mkdir -p "$dir/include/cxpick"
+        printf '[package]\nname = "cxpick"\nversion = "%s"\n' "$version" > "$dir/cx.toml"
+        printf 'inline const char* cxpick() { return "%s"; }\n' "$version" > "$dir/include/cxpick/cxpick.hpp"
+        publish cxpick "$version" cx "$dir"
+        edit "s/^(version = \"$version\")\$/\$1\ncx-version = \"${spec##*:}\"/" "$INDEX/$(index_file cxpick)"
+    done
+    "$CX" -q new cxuser --vcs none
+    cd cxuser
+    printf '#include <cxpick/cxpick.hpp>\n#include <cstdio>\nint main() { std::puts(cxpick()); }\n' > src/main.cpp
+    "$CX" -q add cxpick@'>=1'
+    expect_contains "$(cat cx.lock)" 'version = "1.0.0"'
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.0.0"
+    # deny never picks it, and the failure report says why.
+    edit 's/^cxpick = .*/cxpick = ">=2"/' cx.toml
+    printf '\n[resolver]\nincompatible-cx-versions = "deny"\n' >> cx.toml
+    rm cx.lock
+    if out="$("$CX" build 2>&1)"; then fail "deny picked a version that needs cx 99"; fi
+    expect_contains "$out" "versions of \`cxpick\` that need a newer cx than"
+)
+cd "$WORK"
+
 step "artifact store: compiled dependencies shared through a directory or HTTP"
 (
     export CX_ARTIFACT_CACHE=1
@@ -2499,6 +2538,203 @@ sleep_one"
     expect_contains "$json" '{"reason":"test-started","format_version":1,"name":"pass_one"}'
     expect_contains "$json" '"reason":"test-finished","format_version":1,"name":"pass_one","outcome":"passed"'
     [[ "$json" != *"failing output"* ]] || fail "ctest's output went to stdout with --message-format json"
+)
+cd "$WORK"
+
+step "cx test --coverage: GCC and Clang, summary and reports"
+(
+    cd "$WORK"
+    rm -rf covlib
+    "$CX" -q new --lib covlib --vcs none
+    cd covlib
+    printf '#pragma once\nint covered(int x);\nint uncovered();\n' > include/covlib/covlib.hpp
+    printf '#include <covlib/covlib.hpp>\nint covered(int x) { return x > 0 ? 1 : 2; }\nint uncovered() { return 3; }\n' \
+        > src/covlib.cpp
+    rm -f tests/*.cpp
+    printf '#include <covlib/covlib.hpp>\nint main() { return covered(1) == 1 ? 0 : 1; }\n' > tests/covlib.cpp
+    ran=""
+    for compiler in gcc clang; do
+        if [[ "$compiler" == gcc ]]; then
+            if ! command -v g++ >/dev/null || ! command -v gcov >/dev/null; then continue; fi
+            export CC=gcc CXX=g++
+        else
+            if ! command -v clang++ >/dev/null || ! command -v llvm-profdata >/dev/null ||
+                ! command -v llvm-cov >/dev/null; then
+                continue
+            fi
+            export CC=clang CXX=clang++
+        fi
+        ran=1
+        out="$("$CX" test --coverage 2>&1)" || fail "cx test --coverage ($compiler) failed: $out"
+        summary="$(printf '%s\n' "$out" | sed -n '/ Coverage /,$p')"
+        expect_contains "$summary" "functions 50.0% (1/2)"
+        expect_contains "$summary" "src/covlib.cpp"
+        [[ "$summary" != *"tests/"* ]] || fail "the tests were measured ($compiler): $summary"
+        "$CX" -q test --coverage --report lcov --output "$WORK/cov.info" >/dev/null 2>&1 ||
+            fail "--report lcov ($compiler)"
+        expect_contains "$(cat "$WORK/cov.info")" "FNF:2"$'\n'"FNH:1"
+        "$CX" -q test --coverage --report cobertura >/dev/null 2>&1 || fail "--report cobertura ($compiler)"
+        expect_contains "$(cat target/coverage/cobertura.xml)" 'filename="src/covlib.cpp"'
+        "$CX" -q test --coverage --report html >/dev/null 2>&1 || fail "--report html ($compiler)"
+        [[ -f target/coverage/report/index.html ]] || fail "no HTML report ($compiler)"
+    done
+    unset CC CXX
+    [[ -n "$ran" ]] || echo "(skipped: neither GCC with gcov nor Clang with llvm-cov is installed)"
+    if out="$("$CX" test --report html 2>&1)"; then fail "--report without --coverage was accepted"; fi
+    expect_contains "$out" "only apply with \`--coverage\`"
+)
+cd "$WORK"
+
+step "cx fuzz: libFuzzer finds a crash, and reproduce fails the same way"
+(
+    cd "$WORK"
+    rm -rf fuzzlib
+    "$CX" -q new --lib fuzzlib --vcs none
+    cd fuzzlib
+    mkdir -p fuzz/corpus/crash
+    printf 'c' > fuzz/corpus/crash/seed
+    printf '%s\n' '#include <cstddef>' '#include <cstdint>' '#include <cstdlib>' \
+        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {' \
+        '    if (size >= 2 && data[0] == '"'c'"' && data[1] == '"'x'"') {' '        std::abort();' '    }' \
+        '    return 0;' '}' > fuzz/crash.cpp
+    expect_eq "$("$CX" fuzz list 2>/dev/null)" "crash"
+    "$CX" -q build >/dev/null 2>&1 || fail "fuzz targets broke a normal build"
+    printf 'int main() {}\n' > "$WORK/fuzzprobe.cpp"
+    if ! command -v clang++ >/dev/null || ! clang++ -fsanitize=fuzzer-no-link,address -c "$WORK/fuzzprobe.cpp" \
+        -o "$WORK/fuzzprobe.o" >/dev/null 2>&1; then
+        echo "(skipped: Clang with libFuzzer is not installed)"
+        exit 0
+    fi
+    export CC=clang CXX=clang++
+    if out="$("$CX" fuzz run crash --time 30 2>&1)"; then fail "the fuzzer found nothing: $out"; fi
+    expect_contains "$out" "cx fuzz reproduce crash "
+    artifact="$(ls target/fuzz/artifacts/crash/crash-* | head -1)"
+    [[ -f "$artifact" ]] || fail "no crash was written to target/fuzz/artifacts/crash/"
+    [[ ! -e "fuzz/corpus/crash/$(basename "$artifact")" ]] || fail "the crash went into the checked-in corpus"
+    if out="$("$CX" fuzz reproduce crash "$artifact" 2>&1)"; then fail "reproduce passed: $out"; fi
+    expect_contains "$out" "deadly signal"
+    if out="$("$CX" fuzz run --all 2>&1)"; then fail "--all without --time was accepted"; fi
+    expect_contains "$out" "needs \`--time SECS\`"
+    unset CC CXX
+    if command -v g++ >/dev/null; then
+        if out="$(CC=gcc CXX=g++ "$CX" fuzz run crash --time 1 2>&1)"; then fail "GCC built a fuzz target"; fi
+        expect_contains "$out" "fuzz targets need Clang's libFuzzer"
+    fi
+)
+cd "$WORK"
+
+step "cx sbom: registry, git, path and system dependencies in CycloneDX and SPDX"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf sbomapp sbomgit sbompath
+    "$CX" -q new --lib sbomgit --vcs none
+    edit 's/^(name = .*)$/$1\nlicense = "Zlib"/' sbomgit/cx.toml
+    git -C sbomgit init -q -b main
+    git -C sbomgit add -A
+    git -C sbomgit commit -qm v1
+    git -C sbomgit tag v1
+    "$CX" -q new --lib sbompath --vcs none
+    "$CX" -q new sbomapp --vcs none
+    cd sbomapp
+    edit 's/^(name = .*)$/$1\nlicense = "MIT"/' cx.toml
+    "$CX" -q add mathx@^1
+    "$CX" -q add sbomgit --git "${FILE_URL}$WORK/sbomgit" --tag v1
+    "$CX" -q add sbompath --path ../sbompath
+    printf 'zlib = { system = "ZLIB" }\n' >> cx.toml
+    out="$("$CX" sbom 2>"$WORK/sbom.err")" || fail "cx sbom failed: $(cat "$WORK/sbom.err")"
+    printf '%s' "$out" | "$PYTHON" -m json.tool >/dev/null || fail "cx sbom wrote invalid JSON"
+    for name in mathx sbomgit sbompath zlib; do expect_contains "$out" "\"name\": \"$name\""; done
+    expect_contains "$out" '"bomFormat": "CycloneDX"'
+    expect_contains "$out" '"value": "environment"'
+    expect_contains "$out" '"expression": "Zlib"'
+    expect_contains "$out" "pkg:generic/sbomgit@0.1.0?vcs_url="
+    # Deterministic: no timestamp unless SOURCE_DATE_EPOCH gives one.
+    [[ "$out" != *'"timestamp"'* ]] || fail "an SBOM without SOURCE_DATE_EPOCH has a timestamp"
+    expect_eq "$("$CX" sbom 2>/dev/null)" "$out"
+    expect_contains "$(SOURCE_DATE_EPOCH=0 "$CX" sbom 2>/dev/null)" '"timestamp": "1970-01-01T00:00:00Z"'
+    # mathx's index entry has no license: NOASSERTION, and a warning with the fix.
+    expect_contains "$(cat "$WORK/sbom.err")" '`mathx` has no license in its index entry'
+    "$CX" -q sbom --format spdx --output app.spdx.json
+    "$PYTHON" -m json.tool app.spdx.json >/dev/null || fail "the SPDX document is invalid JSON"
+    expect_contains "$(cat app.spdx.json)" '"spdxVersion": "SPDX-2.3"'
+    expect_contains "$(cat app.spdx.json)" '"relationshipType": "DEPENDS_ON"'
+)
+cd "$WORK"
+
+step "cx semver-check: a removed function needs a major version"
+(
+    if ! command -v clang++ >/dev/null; then
+        echo "(skipped: Clang is not installed)"
+        exit 0
+    fi
+    SVINDEX="$WORK/svindex"
+    rm -rf "$SVINDEX" "$WORK/svlib"
+    mkdir -p "$SVINDEX"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$SVINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$SVINDEX"
+    cd "$WORK"
+    "$CX" -q new --lib svlib --vcs none
+    cd svlib
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "API check"\nlicense = "MIT"/' cx.toml
+    printf '#pragma once\nnamespace svlib {\nint parse(const char* text);\nint keep(int x);\n}\n' \
+        > include/svlib/svlib.hpp
+    printf '#include <svlib/svlib.hpp>\nnamespace svlib {\nint parse(const char*) { return 1; }\nint keep(int x) { return x; }\n}\n' \
+        > src/svlib.cpp
+    rm -f tests/*.cpp
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing svlib 1.0.0 failed"
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    expect_contains "$("$CX" semver-check 2>&1)" "0 API changes since v1.0.0"
+    printf '#pragma once\nnamespace svlib {\nint keep(int x);\n}\n' > include/svlib/svlib.hpp
+    printf '#include <svlib/svlib.hpp>\nnamespace svlib {\nint keep(int x) { return x; }\n}\n' > src/svlib.cpp
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a removed function in a patch release"; fi
+    expect_contains "$out" "removed:  \`svlib::parse(const char *)\` (include/svlib/svlib.hpp)"
+    expect_contains "$out" "\`svlib\` 1.0.1 has breaking changes for a patch release"
+    if out="$("$CX" publish 2>&1)"; then fail "cx publish published a breaking patch release"; fi
+    expect_contains "$out" "help: publish it as 2.0.0, or restore the declarations"
+    [[ ! -f "$SVINDEX/archives/svlib-1.0.1.tar.gz" ]] || fail "the refused version was uploaded"
+    "$CX" -q publish --no-semver-check --dry-run >/dev/null 2>&1 || fail "--no-semver-check did not skip the check"
+    edit 's/^version = "1.0.1"/version = "2.0.0"/' cx.toml
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing svlib 2.0.0 failed"
+    [[ -f "$SVINDEX/archives/svlib-2.0.0.tar.gz" ]] || fail "svlib 2.0.0 was not published"
+)
+cd "$WORK"
+
+step "cx semver-check: abidiff compares shared libraries"
+(
+    if ! command -v clang++ >/dev/null || ! command -v abidiff >/dev/null; then
+        echo "(skipped: Clang or abidiff is not installed)"
+        exit 0
+    fi
+    ABINDEX="$WORK/abindex"
+    rm -rf "$ABINDEX" "$WORK/ablib"
+    mkdir -p "$ABINDEX"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$ABINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$ABINDEX"
+    cd "$WORK"
+    "$CX" -q new --lib ablib --vcs none
+    cd ablib
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "ABI check"\nlicense = "MIT"/' cx.toml
+    printf '\n[lib]\nkind = "shared"\n' >> cx.toml
+    printf '#pragma once\n#include <ablib/export.hpp>\nnamespace ablib {\nstruct Options { int a = 1; long timeout = 0; };\nABLIB_EXPORT int use(const Options& o);\n}\n' \
+        > include/ablib/ablib.hpp
+    printf '#include <ablib/ablib.hpp>\nnamespace ablib {\nint use(const Options& o) { return o.a + static_cast<int>(o.timeout); }\n}\n' \
+        > src/ablib.cpp
+    rm -f tests/*.cpp
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing ablib 1.0.0 failed"
+    # A layout change of a type an exported function takes: abidiff sees a changed function.
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    edit 's/int a = 1; long timeout/int a = 1; int b = 0; long timeout/' include/ablib/ablib.hpp
+    if out="$("$CX" semver-check 2>&1)"; then fail "a layout change of a shared library passed: $out"; fi
+    expect_contains "$out" "the shared library (abidiff: Functions changes summary: 0 Removed, 1 Changed"
+    # An added function is compatible: a minor release.
+    edit 's/int a = 1; int b = 0; long timeout/int a = 1; long timeout/' include/ablib/ablib.hpp
+    printf 'namespace ablib { ABLIB_EXPORT int extra(); }\n' >> include/ablib/ablib.hpp
+    printf 'namespace ablib { int extra() { return 2; } }\n' >> src/ablib.cpp
+    edit 's/^version = "1.0.1"/version = "1.1.0"/' cx.toml
+    out="$("$CX" semver-check 2>&1)" || fail "an added function needed more than a minor release: $out"
+    expect_contains "$out" "1 Added function"
+    expect_contains "$out" "a minor release needed, and v1.1.0 is fine"
 )
 cd "$WORK"
 

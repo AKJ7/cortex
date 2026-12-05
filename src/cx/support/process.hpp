@@ -1,3 +1,10 @@
+/**
+ * @file process.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Running programs with an argv vector, never through a shell.
+ */
 #pragma once
 
 #include "cx/support/error.hpp"
@@ -25,6 +32,8 @@ struct Options {
     /// Written to the child's standard input (then closed) instead of inheriting cx's.
     /// Meant for small inputs, such as a credential provider's request.
     std::optional<std::string> input = std::nullopt;
+    /** The child handles Ctrl-C itself (libFuzzer): cx ignores it meanwhile and returns the child's exit code. */
+    bool forward_interrupt = false;
 };
 
 struct Output {

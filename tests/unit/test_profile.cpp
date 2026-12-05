@@ -1,3 +1,10 @@
+/**
+ * @file test_profile.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for resolving profiles.
+ */
 #include "test.hpp"
 
 #include "cx/project/manifest.hpp"
@@ -111,4 +118,37 @@ TEST_CASE("profile: invalid profiles") {
     CHECK_ERR(load(dir, "[profile.a]\ninherits = \"debug\"\nlto = \"yes\"\n"));
     // Unknown keys are only warnings.
     CHECK_OK(load(dir, "[profile.a]\ninherits = \"debug\"\nturbo = true\n"));
+}
+
+TEST_CASE("profile: the coverage and fuzz profiles (roadmaps 35 and 36)") {
+    TempDir dir;
+    const auto m = load(dir, "[profile.cov-fast]\ninherits = \"coverage\"\nopt-level = \"1\"\n"
+                             "[profile.fuzz]\nsanitizers = [\"address\"]\n");
+    REQUIRE_OK(m);
+    const auto coverage = resolve_profile(*m, "coverage");
+    REQUIRE_OK(coverage);
+    CHECK(coverage->coverage);
+    CHECK(!coverage->fuzz);
+    CHECK(!coverage->optimized_base);
+    CHECK_EQ(coverage->opt_level, "0");
+    CHECK_EQ(coverage->describe(), "unoptimized + debuginfo + coverage");
+    const auto derived = resolve_profile(*m, "cov-fast");
+    REQUIRE_OK(derived);
+    CHECK(derived->coverage);
+    CHECK_EQ(derived->opt_level, "1");
+    // [profile.fuzz] adjusts the built-in one, which needs no `inherits`.
+    const auto fuzz = resolve_profile(*m, "fuzz");
+    REQUIRE_OK(fuzz);
+    CHECK(fuzz->fuzz);
+    CHECK_EQ(fuzz->opt_level, "1");
+    CHECK(fuzz->sanitizers == std::vector<std::string>{"address"});
+    TempDir plain;
+    const auto defaults = load(plain, "");
+    REQUIRE_OK(defaults);
+    const auto builtin_fuzz = resolve_profile(*defaults, "fuzz");
+    REQUIRE_OK(builtin_fuzz);
+    CHECK(builtin_fuzz->sanitizers == std::vector<std::string>{"address", "undefined"});
+    CHECK(!resolve_profile(*defaults, "debug")->coverage);
+    CHECK(is_builtin_profile("coverage"));
+    CHECK(!is_builtin_profile("bench"));
 }
