@@ -49,7 +49,9 @@ $ cx run --coverage -- input.txt         # a program whose tests are scripts
 The tools must match the compiler: a mismatched `llvm-cov` misreads the data.
 cx looks next to the compiler first (`llvm-cov-21`, then `llvm-cov`, in the
 directory of `clang++`; likewise `gcov-15`), then for the versioned name in
-PATH, then for the plain one. A [managed Clang](toolchains.md#managed-compilers)
+PATH, then for the plain one. On macOS, Apple Clang's tools aren't in PATH,
+so cx asks `xcrun --find` for them (they come with Xcode or its Command Line
+Tools; note that `gcc`/`g++` there are Apple Clang too). A [managed Clang](toolchains.md#managed-compilers)
 comes with its own. `tools.llvm-cov`, `tools.llvm-profdata` and `tools.gcov`
 (or `CX_LLVM_COV`, ...) choose others; cx never downloads them.
 

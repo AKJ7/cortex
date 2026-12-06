@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-06
+
 ### Added
 
 - **Minimum cx version.** `package.cx-version = "1.2"` names the oldest cx
@@ -581,6 +583,7 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AKJ7/cortex/releases/tag/v1.0.0

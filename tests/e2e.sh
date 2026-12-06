@@ -1190,11 +1190,16 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     else
         echo "(skipped 17-coverage-fuzzing --coverage: needs gcov and a GCC with <print>)"
     fi
-    printf 'int main() {}\n' > "$WORK/fuzzprobe17.cpp"
-    if command -v clang++ >/dev/null && clang++ -fsanitize=fuzzer-no-link,address -c "$WORK/fuzzprobe17.cpp" \
-        -o "$WORK/fuzzprobe17.o" >/dev/null 2>&1; then
-        (cd 17-coverage-fuzzing && CC=clang CXX=clang++ "$CX" -q fuzz run parse --time 3 >/dev/null 2>&1) ||
-            fail "17-coverage-fuzzing: the fuzzer found a problem"
+    # Linked, not only compiled: Apple Clang accepts -fsanitize=fuzzer-no-link but has no
+    # libFuzzer runtime, so only linking a target with -fsanitize=fuzzer tells.
+    printf '#include <cstddef>\n#include <cstdint>\nextern "C" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }\n' \
+        > "$WORK/fuzzprobe17.cpp"
+    if command -v clang++ >/dev/null && clang++ -fsanitize=fuzzer,address,undefined "$WORK/fuzzprobe17.cpp" \
+        -o "$WORK/fuzzprobe17" >/dev/null 2>&1; then
+        out="$(cd 17-coverage-fuzzing && CC=clang CXX=clang++ "$CX" -q fuzz run parse --time 3 2>&1)" ||
+            fail "17-coverage-fuzzing: cx fuzz run failed (or the fuzzer found a problem): $out"
+    else
+        echo "(skipped 17-coverage-fuzzing fuzz run: clang++ has no libFuzzer runtime)"
     fi
     # 18: a script with its manifest inside, using a path dependency next to it.
     expect_eq "$(printf 'the cat and the dog and the bird\n' | run_in 18-single-file "$CX" -q run top-words.cpp -- 2)" \
@@ -2620,11 +2625,18 @@ step "cx test --coverage: GCC and Clang, summary and reports"
     ran=""
     for compiler in gcc clang; do
         if [[ "$compiler" == gcc ]]; then
-            if ! command -v g++ >/dev/null || ! command -v gcov >/dev/null; then continue; fi
+            # On macOS, g++ and gcov are Apple Clang and LLVM in disguise: that's the Clang pass's job.
+            if ! command -v g++ >/dev/null || ! command -v gcov >/dev/null ||
+                g++ --version 2>/dev/null | grep -qi clang; then
+                continue
+            fi
             export CC=gcc CXX=g++
         else
-            if ! command -v clang++ >/dev/null || ! command -v llvm-profdata >/dev/null ||
-                ! command -v llvm-cov >/dev/null; then
+            if ! command -v clang++ >/dev/null; then continue; fi
+            # cx finds Apple Clang's LLVM tools through xcrun, outside PATH.
+            if ! { command -v llvm-profdata >/dev/null && command -v llvm-cov >/dev/null; } &&
+                ! { [[ "$(uname -s)" == Darwin ]] && xcrun --find llvm-profdata >/dev/null 2>&1 &&
+                    xcrun --find llvm-cov >/dev/null 2>&1; }; then
                 continue
             fi
             export CC=clang CXX=clang++
@@ -2664,9 +2676,9 @@ step "cx fuzz: libFuzzer finds a crash, and reproduce fails the same way"
         '    return 0;' '}' > fuzz/crash.cpp
     expect_eq "$("$CX" fuzz list 2>/dev/null)" "crash"
     "$CX" -q build >/dev/null 2>&1 || fail "fuzz targets broke a normal build"
-    printf 'int main() {}\n' > "$WORK/fuzzprobe.cpp"
-    if ! command -v clang++ >/dev/null || ! clang++ -fsanitize=fuzzer-no-link,address -c "$WORK/fuzzprobe.cpp" \
-        -o "$WORK/fuzzprobe.o" >/dev/null 2>&1; then
+    # Linked, not only compiled: Apple Clang accepts -fsanitize=fuzzer-no-link but has no libFuzzer runtime.
+    if ! command -v clang++ >/dev/null ||
+        ! clang++ -fsanitize=fuzzer,address,undefined fuzz/crash.cpp -o "$WORK/fuzzprobe" >/dev/null 2>&1; then
         echo "(skipped: Clang with libFuzzer is not installed)"
         exit 0
     fi

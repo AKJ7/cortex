@@ -94,7 +94,7 @@ so reports are trustworthy. `address` can't be combined with `thread` or
 ```
 
 Coverage works with GCC (needs `gcov`) or Clang (needs `llvm-profdata` and
-`llvm-cov` of the same version); only `src/` and `include/` count
+`llvm-cov` of the same version; on macOS cx finds Apple's through `xcrun`); only `src/` and `include/` count
 (`--include-deps` adds dependencies). Fuzzing needs Clang's libFuzzer;
 crashes land in `target/fuzz/artifacts/<name>/` (upload them as artifacts),
 and `cx fuzz reproduce <name> <file>` replays one.

@@ -620,6 +620,22 @@ void prefer_matching_tools(const BuildInfo& info) {
         if (!found && !major.empty()) {
             found = process::find_program(versioned);
         }
+#ifdef __APPLE__
+        // Apple Clang's LLVM tools aren't in PATH (`/usr/bin/clang++` is an `xcrun` shim), but
+        // `xcrun` finds the ones of the active developer directory, which match that Clang.
+        if (!found && info.backend == Backend::Llvm && !process::find_program(name)) {
+            auto xcrun = process::run({"xcrun", "--find", name}, {.capture_stdout = true, .silence_stderr = true});
+            if (xcrun && xcrun->ok()) {
+                auto text = xcrun->stdout_text;
+                while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+                    text.pop_back();
+                }
+                if (!text.empty() && fs::is_regular_file(path{text})) {
+                    found = path{text};
+                }
+            }
+        }
+#endif
         if (found) {
             provision::prefer(tool, {.program = *found, .version = info.version, .source = provision::Source::System});
         }
