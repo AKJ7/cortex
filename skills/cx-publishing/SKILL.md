@@ -86,6 +86,15 @@ To run a private API registry, use `cx-registry` (installed next to cx):
 an HTTPS reverse proxy. It checks every upload against its cx.toml, and
 answers `cx search` (`GET <api>/v1/search`).
 
+Package owners, so publishers decide who else may publish:
+`cx-registry user add DIR alice` (prints alice's token), `cx-registry team add
+DIR infra --member alice`. A user's first publish makes them the owner; then
+`cx owner list|add|remove <pkg> [user | team:infra]`. Owners can't remove the
+last owner; the administrator uses `cx-registry owner add|remove DIR <pkg>
+<owner>`, also for packages published before owners existed. Tokens without
+a user keep working as before. `DIR/.cx-registry/log.toml` records every
+publish, yank and owner change.
+
 ## Yanking
 
 ```console

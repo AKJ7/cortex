@@ -13,16 +13,21 @@ add_executable(cx_unit_tests
     unit/test_audit.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
+    unit/test_diff.cpp
     unit/test_doc.cpp
+    unit/test_external.cpp
     unit/test_foreign.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
+    unit/test_mirror.cpp
     unit/test_number.cpp
+    unit/test_pkg_config.cpp
     unit/test_process.cpp
     unit/test_output.cpp
+    unit/test_owners.cpp
     unit/test_profile.cpp
     unit/test_provision.cpp
     unit/test_self_update.cpp

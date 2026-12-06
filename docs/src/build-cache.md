@@ -168,7 +168,8 @@ $ cx clean --gc                    # in a project: stale target/ directories
   be rebuilt without the network.
 - **Kinds:** `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`
   ([managed compilers](toolchains.md#managed-compilers)), `install`,
-  `scripts` ([single-file programs](scripts.md)).
+  `scripts` ([single-file programs](scripts.md)), `patched`
+  ([patched dependencies](dependencies.md#patching-a-dependency)).
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

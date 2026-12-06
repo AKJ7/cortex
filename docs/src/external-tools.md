@@ -13,6 +13,7 @@ cx runs programs it doesn't contain:
 - **vcpkg** installs [vcpkg dependencies](dependencies.md#vcpkg).
 - **llvm-profdata** and **llvm-cov** (Clang), or **gcov** (GCC), read
   [coverage](testing.md#coverage) data.
+- **pkg-config** (or pkgconf) finds [pkg-config dependencies](dependencies.md#pkg-config).
 
 The compiler itself is the project's choice: see
 [managed compilers](toolchains.md#managed-compilers) for letting cx download
@@ -20,8 +21,9 @@ one. Each tool is taken from `PATH` when it's installed there. When it isn't, cx
 downloads a release it pins for CMake, Ninja, the LLVM tools, Doxygen, SCons
 and Python, checks its SHA-256 and unpacks it into its cache. So a machine needs
 only a compiler (and `git` for git dependencies) to use cx. cx never
-downloads make, autoreconf, vcpkg or the coverage tools; it only looks for
-them, and only when a dependency (or `cx test --coverage`) needs them.
+downloads make, autoreconf, vcpkg, pkg-config or the coverage tools; it only
+looks for them, and only when a dependency (or `cx test --coverage`) needs
+them.
 
 ```console
 $ cx tools list
@@ -39,6 +41,7 @@ autoreconf    2.71      /usr/bin/autoreconf  (from PATH)
 llvm-profdata 18.1.3    /usr/bin/llvm-profdata  (from PATH)
 llvm-cov      18.1.3    /usr/bin/llvm-cov  (from PATH)
 gcov          13.3.0    /usr/bin/gcov  (from PATH)
+pkg-config    2.1.0     /usr/bin/pkg-config  (from PATH)
 ```
 
 ## The pinned releases

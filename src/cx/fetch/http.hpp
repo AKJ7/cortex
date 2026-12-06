@@ -30,7 +30,7 @@ struct Request {
     /// Sent as `Authorization: Bearer <token>`. curl drops it on redirects to another
     /// host. It never appears in messages or verbose output.
     std::optional<std::string> token = std::nullopt;
-    /// "GET" (default) or "PUT"; a PUT sends `body` with `content_type`.
+    /// "GET" (default), "PUT" or "DELETE"; PUT and DELETE send `body` with `content_type`.
     std::string method = "GET";
     std::string body = {};
     std::string content_type = "application/octet-stream";

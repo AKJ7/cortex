@@ -1,3 +1,10 @@
+/**
+ * @file importer.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reading CMakeLists.txt and vcpkg.json, and drafting a cx.toml from them (roadmap 28).
+ */
 #include "cx/project/importer.hpp"
 
 #include "cx/formats/json.hpp"
@@ -663,6 +670,8 @@ private:
     std::set<std::string> test_names_; ///< Executables run by add_test() and friends.
     std::set<std::string> functions_;
     std::map<std::string, std::size_t> deps_; ///< normalized name -> index in draft_.dependencies
+    /// `pkg_check_modules(<PREFIX> ...)`: PREFIX -> the key in deps_, so `PkgConfig::<PREFIX>` finds it.
+    std::map<std::string, std::string> pkg_prefixes_;
     /// Which dependency each target links: (target, dependency index, linked in a test-only
     /// block). Sorted out in finish(), once add_test() has said which targets are tests.
     struct Link {
@@ -844,6 +853,7 @@ private:
     void project(Frame& frame, const CMakeCommand& command);
     void set_variable(Frame& frame, const CMakeCommand& command);
     void find_package(const Frame& frame, const CMakeCommand& command, const Context& ctx);
+    void pkg_check_modules(const Frame& frame, const CMakeCommand& command, const Context& ctx);
     void fetch_content(const Frame& frame, const CMakeCommand& command, const Context& ctx);
     void cpm_add_package(const Frame& frame, const CMakeCommand& command, const Context& ctx);
     Result<void> add_subdirectory(Frame& frame, const CMakeCommand& command, const Context& ctx);
@@ -913,13 +923,28 @@ Result<void> CMakeScanner::run(Frame& frame, const CMakeCommand& command) {
     }
     const auto ctx = context(frame);
     static const std::set<std::string, std::less<>> kRelevant{
-        "find_package",           "fetchcontent_declare",    "cpmaddpackage",
-        "add_subdirectory",       "add_executable",          "add_library",
-        "target_sources",         "target_link_libraries",   "target_compile_definitions",
-        "target_compile_options", "target_compile_features", "target_include_directories",
-        "target_link_options",    "add_compile_definitions", "add_definitions",
-        "add_compile_options",    "add_link_options",        "include_directories",
-        "link_libraries",         "set_target_properties",
+        "find_package",
+        "fetchcontent_declare",
+        "cpmaddpackage",
+        "pkg_check_modules",
+        "pkg_search_module",
+        "add_subdirectory",
+        "add_executable",
+        "add_library",
+        "target_sources",
+        "target_link_libraries",
+        "target_compile_definitions",
+        "target_compile_options",
+        "target_compile_features",
+        "target_include_directories",
+        "target_link_options",
+        "add_compile_definitions",
+        "add_definitions",
+        "add_compile_options",
+        "add_link_options",
+        "include_directories",
+        "link_libraries",
+        "set_target_properties",
     };
     if (ctx.skip) {
         if (kRelevant.contains(name)) {
@@ -935,7 +960,8 @@ Result<void> CMakeScanner::run(Frame& frame, const CMakeCommand& command) {
     }
     // Inside `if(WIN32)` and the like, only dependencies can be platform-specific in cx.
     if (ctx.platform && kRelevant.contains(name) && name != "find_package" && name != "fetchcontent_declare" &&
-        name != "cpmaddpackage" && name != "target_link_libraries") {
+        name != "cpmaddpackage" && name != "target_link_libraries" && name != "pkg_check_modules" &&
+        name != "pkg_search_module") {
         note(frame, command,
              std::format("`{}(...)` for `cfg({})` was not imported: cx has no platform-specific build settings; "
                          "use a toolchain file or `[target.<triple>]`",
@@ -949,6 +975,8 @@ Result<void> CMakeScanner::run(Frame& frame, const CMakeCommand& command) {
         set_variable(frame, command);
     } else if (name == "find_package") {
         find_package(frame, command, ctx);
+    } else if (name == "pkg_check_modules" || name == "pkg_search_module") {
+        pkg_check_modules(frame, command, ctx);
     } else if (name == "fetchcontent_declare") {
         fetch_content(frame, command, ctx);
     } else if (name == "cpmaddpackage") {
@@ -1251,6 +1279,9 @@ void CMakeScanner::find_package(const Frame& frame, const CMakeCommand& command,
         return;
     }
     const auto& package = words.front();
+    if (package == "PkgConfig") {
+        return; // cx finds pkg-config itself for `pkg-config` dependencies (roadmap 46)
+    }
     auto& dep = dependency(package, DependencyDraft::Source::System, ctx);
     dep.package = package;
     if (const auto* known = known_package(package); known != nullptr && known->test) {
@@ -1277,6 +1308,50 @@ void CMakeScanner::find_package(const Frame& frame, const CMakeCommand& command,
             add_unique(dep.components, w);
             components = true;
         }
+    }
+}
+
+void CMakeScanner::pkg_check_modules(const Frame& frame, const CMakeCommand& command, const Context& ctx) {
+    const auto words = values(frame, command);
+    if (words.size() < 2) {
+        return;
+    }
+    static const std::set<std::string, std::less<>> kKeywords{
+        "REQUIRED", "QUIET", "NO_CMAKE_PATH", "NO_CMAKE_ENVIRONMENT_PATH", "IMPORTED_TARGET", "GLOBAL"};
+    std::vector<std::string> modules;
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        if (!kKeywords.contains(words[i])) {
+            modules.push_back(words[i]);
+        }
+    }
+    const bool imported = std::ranges::contains(words, std::string{"IMPORTED_TARGET"});
+    if (command.name == "pkg_search_module" || modules.size() != 1) {
+        note(frame, command,
+             std::format("`{}({} ...)` was not imported: cx takes one pkg-config module per dependency; add each as "
+                         "`<name> = {{ system = true, pkg-config = \"<module>\" }}`",
+                         command.name, words.front()));
+        return;
+    }
+    // "gtk4>=4.10" or "gtk4 >= 4.10": the module, then cx's requirement.
+    auto module = modules.front();
+    std::optional<std::string> version;
+    if (const auto op = module.find_first_of("<>="); op != std::string::npos) {
+        version = module.substr(op);
+        module = module.substr(0, op);
+        if (version->starts_with('=') && !version->starts_with("==")) {
+            *version = "=" + version->substr(1);
+        }
+    }
+    auto& dep = dependency(module, DependencyDraft::Source::System, ctx);
+    dep.pkg_config = module;
+    dep.package.clear();
+    dep.version = version;
+    pkg_prefixes_[words.front()] = normalized(module);
+    if (!imported) {
+        note(frame, command,
+             std::format("`pkg_check_modules({} ...)` has no IMPORTED_TARGET; cx links `{}` itself, so uses of "
+                         "`${{{}_LIBRARIES}}` and friends were not imported",
+                         words.front(), module, words.front()));
     }
 }
 
@@ -1574,6 +1649,15 @@ void CMakeScanner::link_libraries(const Frame& frame, const CMakeCommand& comman
         const auto colons = item.find("::");
         const auto owner = colons == std::string::npos ? item : item.substr(0, colons);
         auto it = deps_.find(normalized(owner));
+        // PkgConfig::<PREFIX> is the module pkg_check_modules(<PREFIX> ...) found.
+        if (owner == "PkgConfig") {
+            const auto prefix = pkg_prefixes_.find(item.substr(colons + 2));
+            it = prefix != pkg_prefixes_.end() ? deps_.find(prefix->second) : deps_.end();
+            if (it != deps_.end()) {
+                links_.push_back({.target = target, .dependency = it->second, .test = test});
+                continue;
+            }
+        }
         if (it == deps_.end()) {
             it = std::ranges::find_if(deps_, [&](const auto& entry) {
                 const auto& dep = draft_.dependencies[entry.second];
@@ -1917,8 +2001,12 @@ std::string dependency_line(const DependencyDraft& dep) {
         break;
     case Source::Path: fields.push_back("path = " + toml::quote(dep.url)); break;
     case Source::System:
-        fields.push_back(dep.package.empty() || dep.package == dep.name ? "system = true"
-                                                                        : "system = " + toml::quote(dep.package));
+        fields.push_back(dep.pkg_config || dep.package.empty() || dep.package == dep.name
+                             ? "system = true"
+                             : "system = " + toml::quote(dep.package));
+        if (dep.pkg_config) {
+            fields.push_back("pkg-config = " + toml::quote(*dep.pkg_config));
+        }
         if (dep.version) {
             fields.push_back("version = " + toml::quote(*dep.version));
         }

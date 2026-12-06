@@ -1,0 +1,15 @@
+diff --git a/src/textstats.cpp b/src/textstats.cpp
+index 63dba18..3ac9eec 100644
+--- a/src/textstats.cpp
++++ b/src/textstats.cpp
+@@ -17,7 +17,9 @@ double median(std::vector<double> values) {
+         return 0;
+     }
+     std::ranges::sort(values);
+-    return values[values.size() / 2];
++    const auto middle = values.size() / 2;
++    // An even count has two middle values: the median is their mean.
++    return values.size() % 2 == 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle];
+ }
+ 
+ } // namespace textstats

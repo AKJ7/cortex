@@ -8,6 +8,7 @@
 #include "cx/buildsys/cmake_gen.hpp"
 
 #include "cx/buildsys/foreign.hpp"
+#include "cx/buildsys/pkg_config.hpp"
 #include "cx/buildsys/visibility.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
@@ -686,6 +687,8 @@ private:
     std::map<std::string, std::optional<std::string>> identities_;
     std::string out_;
     bool host_ = false;
+    /** find_package(PkgConfig) was emitted already. */
+    bool pkg_config_found_ = false;
     std::set<std::string> tools_;        // build-dependencies, whose binaries generators run
     std::set<std::string> host_closure_; // the tools and everything they need
     std::set<std::string> bin_vars_;     // `{bin:...}` variables already defined
@@ -710,6 +713,10 @@ private:
                                            locked->source, locked->checksum.value_or(locked->commit.value_or("")));
             for (const auto& f : pkg.features) {
                 text += "feature " + f + "\n";
+            }
+            // Roadmap 45: a patched build never matches an unpatched cache entry.
+            for (const auto& p : locked->patches) {
+                text += "patch " + p + "\n";
             }
             for (const auto& o : pkg.declaration.options) {
                 text += "option " + o + "\n";
@@ -790,6 +797,10 @@ private:
 
     void emit_system(const ResolvedPackage& pkg) {
         const auto& sys = pkg.declaration.system;
+        if (sys.pkg_config) {
+            emit_pkg_config(pkg);
+            return;
+        }
         if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
             line("# --- {} (vcpkg port {})", pkg.name, pkg.declaration.vcpkg.port);
         } else {
@@ -804,6 +815,28 @@ private:
             args += " COMPONENTS" + join_quoted(sys.components);
         }
         line("find_package({})", args);
+        line("");
+    }
+
+    /// A pkg-config module (roadmap 46), as the imported target PkgConfig::CX_PC_<ID>.
+    void emit_pkg_config(const ResolvedPackage& pkg) {
+        const auto& sys = pkg.declaration.system;
+        line("# --- {} (system, pkg-config module {})", pkg.name, *sys.pkg_config);
+        if (!pkg_config_found_) {
+            pkg_config_found_ = true;
+            // Cross-compiling: the target's .pc files, never the host's.
+            line("if(CMAKE_CROSSCOMPILING AND CMAKE_SYSROOT AND NOT DEFINED ENV{{PKG_CONFIG_LIBDIR}})");
+            line("  set(ENV{{PKG_CONFIG_SYSROOT_DIR}} \"${{CMAKE_SYSROOT}}\")");
+            line("  set(ENV{{PKG_CONFIG_LIBDIR}} \"${{CMAKE_SYSROOT}}/usr/lib/pkgconfig:${{CMAKE_SYSROOT}}/usr/share/"
+                 "pkgconfig:${{CMAKE_SYSROOT}}/usr/lib/${{CMAKE_LIBRARY_ARCHITECTURE}}/pkgconfig:${{CMAKE_SYSROOT}}/"
+                 "usr/local/lib/pkgconfig\")");
+            line("endif()");
+            line("find_package(PkgConfig REQUIRED)");
+        }
+        // The manifest checked the requirement, so this can't fail here.
+        if (const auto check = pkg_config::check(pkg.name, *sys.pkg_config, sys.version)) {
+            out_ += pkg_config::find_module(*check);
+        }
         line("");
     }
 
@@ -873,6 +906,8 @@ private:
                 // A scope in a variable may be the helper's LINK_ONLY.
                 line("{}({} {} {}::{})", chosen.starts_with('$') ? "cx_link_item" : "target_link_libraries", target,
                      chosen, dep->name, dep->name);
+            } else if (dep->declaration.system.pkg_config && dep->kind == ResolvedPackage::Kind::System) {
+                line("cx_link_item({} {} PkgConfig::{})", target, chosen, pkg_config::prefix(dep->name));
             } else if (!dep->declaration.targets.empty()) {
                 line("cx_link_exact({} {} {}{})", target, chosen, q(dep->name), join_quoted(dep->declaration.targets));
             } else {
@@ -1344,7 +1379,16 @@ private:
         line("  install(EXPORT {} NAMESPACE {}:: DESTINATION \"{}\" COMPONENT lib)", q(name + "-targets"), name,
              config_dir);
         std::string config = "include(CMakeFindDependencyMacro)\n";
+        std::ranges::sort(systems, {}, &ResolvedPackage::name);
         for (const auto* sys : systems) {
+            if (sys->declaration.system.pkg_config) {
+                // Users find it the same way, as the imported target the library links.
+                if (const auto check = pkg_config::check(sys->name, *sys->declaration.system.pkg_config,
+                                                         sys->declaration.system.version)) {
+                    config += "find_dependency(PkgConfig)\n" + pkg_config::find_module(*check);
+                }
+                continue;
+            }
             config += std::format("find_dependency({}{}{})\n", sys->declaration.system.package,
                                   sys->declaration.system.version ? " " + *sys->declaration.system.version : "",
                                   sys->declaration.system.components.empty()
@@ -1361,8 +1405,63 @@ private:
         line("  install(FILES \"{0}/{1}Config.cmake\" \"{0}/{1}ConfigVersion.cmake\" DESTINATION \"{2}\" COMPONENT "
              "lib)",
              build_config, name, config_dir);
+        emit_pc_file(name, m, layout, deps, bundled, systems, build_config);
         line("endif()");
         line("");
+    }
+
+    /// `<libdir>/pkgconfig/<name>.pc` for `cx install --lib` (roadmap 46), with paths relative
+    /// to the file, so the installed tree can be moved.
+    void emit_pc_file(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                      const std::vector<std::string>& deps, const std::vector<const ResolvedPackage*>& bundled,
+                      const std::vector<const ResolvedPackage*>& systems, const std::string& build_config) {
+        pkg_config::PcFile pc{.name = name,
+                              .description = m.description.value_or(name),
+                              .version = m.version,
+                              .requires_public = {},
+                              .requires_private = {},
+                              .libs = {},
+                              .libs_private = {},
+                              .defines = {}};
+        const bool compiled = layout.compiles_library();
+        const bool is_static = m.library_kind == LibraryKind::Static;
+        if (compiled) {
+            pc.libs.push_back(to_identifier(name));
+            if (is_static) {
+                pc.defines.push_back(upper(to_identifier(name)) + "_STATIC_DEFINE");
+            }
+        }
+        // Bundled dependencies are static libraries; a static library needs them to link.
+        for (const auto* dep : bundled) {
+            if (layout_of(dep->name).compiles_library()) {
+                pc.defines.push_back(upper(to_identifier(dep->name)) + "_STATIC_DEFINE");
+                if (is_static || !compiled) {
+                    pc.libs_private.push_back(to_identifier(dep->name));
+                }
+            }
+        }
+        // The library's own pkg-config dependencies: public ones (in its headers) in Requires.
+        const auto public_deps = public_dependencies(name, m, layout, deps).value_or(std::set<std::string>{});
+        for (const auto* sys : systems) {
+            if (!sys->declaration.system.pkg_config) {
+                continue;
+            }
+            const auto check =
+                pkg_config::check(sys->name, *sys->declaration.system.pkg_config, sys->declaration.system.version);
+            if (!check) {
+                continue;
+            }
+            const bool direct = std::ranges::contains(deps, sys->name);
+            auto& list =
+                direct && (public_deps.contains(sys->name) || !compiled) ? pc.requires_public : pc.requires_private;
+            list.push_back(pkg_config::requires_entry(*check));
+        }
+        std::ranges::sort(pc.defines);
+        line("  file(RELATIVE_PATH CX_PC_PREFIX \"/cx/${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" \"/cx\")");
+        line("  string(CONFIGURE {} _cx_pc @ONLY)", cmake_bracket(pkg_config::pc_template(pc)));
+        line("  file(WRITE \"{}/{}.pc\" \"${{_cx_pc}}\")", build_config, name);
+        line("  install(FILES \"{}/{}.pc\" DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" COMPONENT lib)",
+             build_config, name);
     }
 
     /// One executable of a member: a binary, example, bench or test.

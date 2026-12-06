@@ -11,6 +11,7 @@
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/git.hpp"
+#include "cx/fetch/patch.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
@@ -201,10 +202,23 @@ Result<std::string> Provider::source_id(const Dependency& dep) {
                 dep.kind == Dependency::Kind::Vcpkg ? "vcpkg" : "system", dep.name);
 }
 
-Result<PackageId> Provider::declare(const Dependency& dep, PackageId by) {
-    if (dep.name == root_.name) {
-        return fail("package `{}` depends on itself (required by `{}`)", dep.name, packages_[by].name);
+Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
+    if (declared.name == root_.name) {
+        return fail("package `{}` depends on itself (required by `{}`)", declared.name, packages_[by].name);
     }
+    // Roadmap 45: `[patch.<name>] path/git` replaces the source wherever the name is declared,
+    // without making it a dependency of the root. Requirements keep their ranges (require()).
+    std::optional<Dependency> replaced;
+    const auto patch_spec = root_.patches.find(declared.name);
+    const bool patched_source = patch_spec != root_.patches.end() && patch_spec->second.source.has_value();
+    if (patched_source) {
+        replaced = declared;
+        replaced->kind = patch_spec->second.source->kind;
+        replaced->git = patch_spec->second.source->git;
+        replaced->path = patch_spec->second.source->path;
+        replaced->provided_version = patch_spec->second.source->provided_version;
+    }
+    const Dependency& dep = replaced ? *replaced : declared;
     return source_id(dep).and_then([&](std::string source) -> Result<PackageId> {
         const PackageId id = intern(dep.name);
         Package& pkg = packages_[id];
@@ -221,7 +235,7 @@ Result<PackageId> Provider::declare(const Dependency& dep, PackageId by) {
             pkg.declaration = dep;
             pkg.source = source;
             pkg.declared_by = by;
-            pkg.root_override = by == kRoot && dep.kind != Dependency::Kind::Registry;
+            pkg.root_override = patched_source || (by == kRoot && dep.kind != Dependency::Kind::Registry);
             if (dep.kind == Dependency::Kind::Registry) {
                 auto index = index_for(dep.registry.registry);
                 if (!index) {
@@ -1121,6 +1135,17 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         if (iv != nullptr) {
             lock_entry.checksum = iv->checksum;
         }
+        // Roadmap 45: a changed patch file is a lockfile change, so --locked notices it.
+        const auto patch_spec = root_.patches.find(name);
+        std::vector<std::string> patch_hashes;
+        if (patch_spec != root_.patches.end() && !patch_spec->second.files.empty()) {
+            auto hashed = patch::hashes(patch_spec->second);
+            if (!hashed) {
+                return forward_error(hashed);
+            }
+            patch_hashes = std::move(*hashed);
+        }
+        lock_entry.patches = patch_hashes;
         for (const auto* list : {&m->dependencies, &m->build_dependencies}) {
             for (const auto& dep : *list) {
                 if (selected.contains(dep.name) && !std::ranges::contains(lock_entry.dependencies, dep.name)) {
@@ -1210,6 +1235,31 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
             rp.kind = pkg.manifest ? ResolvedPackage::Kind::Native : foreign::package_kind(pkg.build_system);
             rp.manifest = pkg.manifest;
         }
+        if (!patch_hashes.empty()) {
+            if (pkg.declaration->kind == Dependency::Kind::Path) {
+                return fail("`[patch.{0}] files` can't apply to `{0}`, a path dependency at `{1}`: edit its files "
+                            "directly",
+                            name, pkg.declaration->path.path.string());
+            }
+            auto patched = patch::apply({.name = name,
+                                         .version = version.to_string(),
+                                         .source = rp.source_dir,
+                                         .identity = iv != nullptr ? iv->checksum : pkg.commit.value_or(pkg.source),
+                                         .spec = patch_spec->second,
+                                         .hashes = patch_hashes});
+            if (!patched) {
+                return forward_error(patched);
+            }
+            rp.source_dir = std::move(*patched);
+            if (rp.manifest) {
+                // The same cx.toml (patches can't change it), at the patched copy's place.
+                auto manifest = load_manifest(rp.source_dir);
+                if (!manifest) {
+                    return forward_error(manifest);
+                }
+                rp.manifest = std::move(*manifest);
+            }
+        }
         // For `cx sbom` (roadmap 37): what the dependent says wins over what the package says.
         rp.license = rp.declaration.license;
         if (!rp.license && rp.manifest) {
@@ -1254,6 +1304,13 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         rp.declaration = decl.first;
         rp.license = rp.declaration.license;
         resolved.emplace(name, std::move(rp));
+    }
+
+    // Roadmap 45: a patch for a name nothing depends on is most likely a typo.
+    for (const auto& [name, _] : root_.patches) {
+        if (!selected.contains(name)) {
+            term::warn(std::format("`[patch.{0}]` was not used: no dependency is named `{0}`", name));
+        }
     }
 
     Resolution res;

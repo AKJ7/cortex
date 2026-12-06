@@ -12,8 +12,10 @@
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest_edit.hpp"
+#include "cx/registry/owners.hpp"
 #include "cx/registry/search.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/term.hpp"
 
 #include <algorithm>
 #include <array>
@@ -91,8 +93,13 @@ Result<void> send(const Index& index, http::Request request, std::string_view wh
             if (response.ok()) {
                 return {};
             }
-            if (response.status == 401 || response.status == 403) {
+            if (response.status == 401) {
                 return std::unexpected(index.status_error(response.status, request.url));
+            }
+            // 403: the token is valid but may not do this; the server says why (scope, package, owner).
+            if (response.status == 403) {
+                return fail("registry `{}` refused `{}` (HTTP 403){}", index.url(), request.url,
+                            response_detail(response, request.token));
             }
             return fail("{} failed: `{}` answered HTTP {}{}", what, request.url, response.status,
                         response_detail(response, request.token));
@@ -174,7 +181,12 @@ Result<std::string> inline_dependency(const Dependency& dep) {
         }
         break;
     case Dependency::Kind::System:
-        fields.push_back("system = " + toml::quote(dep.system.package));
+        if (dep.system.pkg_config) {
+            fields.push_back("system = true");
+            fields.push_back("pkg-config = " + toml::quote(*dep.system.pkg_config));
+        } else {
+            fields.push_back("system = " + toml::quote(dep.system.package));
+        }
         if (dep.system.version) {
             fields.push_back("version = " + toml::quote(*dep.system.version));
         }
@@ -236,7 +248,35 @@ Result<std::string> inline_dependency(const Dependency& dep) {
 namespace {
 
 /// cx.toml as it goes into the archive: `workspace = true` replaced by the declaration.
+/// The manifest text without its `[patch]` tables (roadmap 45): they only count in the root,
+/// and their diff files needn't be in the package.
+std::string without_patch_tables(std::string_view text) {
+    std::string out;
+    bool skipping = false;
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        const auto line = text.substr(0, end == std::string_view::npos ? text.size() : end + 1);
+        text.remove_prefix(line.size());
+        const auto start = line.find_first_not_of(" \t");
+        if (start != std::string_view::npos && line[start] == '[') {
+            auto inner = line.substr(start + 1);
+            inner = inner.substr(0, inner.find(']'));
+            const auto first = inner.find_first_not_of(" \t");
+            inner = first == std::string_view::npos ? std::string_view{} : inner.substr(first);
+            const auto key_end = inner.find_first_of(" \t.");
+            skipping = !line.substr(start).starts_with("[[") && inner.substr(0, key_end) == "patch";
+        }
+        if (!skipping) {
+            out += line;
+        }
+    }
+    return out;
+}
+
 Result<std::string> packaged_manifest(const Manifest& m, std::string text) {
+    if (!m.patches.empty()) {
+        text = without_patch_tables(text);
+    }
     for (const auto& [section, deps] : {std::pair{0, &m.dependencies}, std::pair{1, &m.dev_dependencies},
                                         std::pair{2, &m.build_dependencies}}) {
         for (const auto& dep : *deps) {
@@ -261,6 +301,16 @@ Result<std::string> packaged_manifest(const Manifest& m, std::string text) {
 } // namespace
 
 Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) {
+    if (!m.patches.empty()) {
+        // Like Cargo's [patch]: only the root's count, so the package's users don't get them.
+        std::string names;
+        for (const auto& [name, _] : m.patches) {
+            names += (names.empty() ? "`" : ", `") + name + "`";
+        }
+        term::warn(std::format("`{}` patches {} with `[patch]`, which only applies when it is the root: its users "
+                               "build the unpatched dependencies",
+                               m.name, names));
+    }
     return package_files(m).and_then([&](const std::vector<std::string>& files) -> Result<PackageArchive> {
         const auto prefix = std::format("{}-{}", m.name, m.version);
         std::vector<archive::File> entries;
@@ -486,6 +536,62 @@ Result<void> yank(const Index& index, const std::string& name, const Version& ve
     return index.api_request(std::format("{}/v1/packages/{}/{}/{}", *index.api(), name, version, yanked ? "yank" : "unyank"))
         .and_then([&](http::Request request) {
             return send(index, std::move(request), yanked ? "yanking" : "un-yanking");
+        });
+}
+
+namespace {
+
+/// `<api>/v1/packages/<name>/owners`, or an error for a registry without a server.
+Result<std::string> owners_url(const Index& index, const std::string& name) {
+    if (!index.api()) {
+        return fail("the registry at `{}` is static (its config.toml has no `api`), so it has no package owners; "
+                    "owners need a `cx-registry` server",
+                    index.url());
+    }
+    return std::format("{}/v1/packages/{}/owners", *index.api(), name);
+}
+
+} // namespace
+
+Result<std::vector<std::string>> list_owners(const Index& index, const std::string& name) {
+    return owners_url(index, name)
+        .and_then([&](std::string url) { return index.api_request(std::move(url)); })
+        .and_then([&](const http::Request& request) {
+            return http::get(request).and_then([&](const http::Response& response) -> Result<std::vector<std::string>> {
+                if (response.status == 404) {
+                    return fail("`{}` is not in the registry at `{}`", name, index.url());
+                }
+                if (!response.ok()) {
+                    return fail("listing the owners of `{}` failed: `{}` answered HTTP {}{}", name, request.url,
+                                response.status, response_detail(response, request.token));
+                }
+                return owners::parse_owner_list(response.body, true)
+                    .transform_error(context(std::format("the answer of `{}`", request.url)));
+            });
+        });
+}
+
+Result<void> change_owners(const Index& index, const std::string& name, const std::vector<std::string>& names,
+                           bool add) {
+    return owners_url(index, name)
+        .and_then([&](std::string url) { return index.api_request(std::move(url)); })
+        .and_then([&](http::Request request) -> Result<void> {
+            if (!request.token) {
+                return fail("changing the owners of `{}` needs a token: run `cx login` (with `--registry <NAME>` for "
+                            "a named registry), or set CX_TOKEN",
+                            name);
+            }
+            request.method = add ? "PUT" : "DELETE";
+            request.body = owners::format_owner_list(names);
+            request.content_type = "application/toml";
+            return http::get(request).and_then([&](const http::Response& response) -> Result<void> {
+                if (response.ok()) {
+                    return {};
+                }
+                return fail("{} the owners of `{}` failed: `{}` answered HTTP {}{}",
+                            add ? "adding to" : "removing from", name, request.url, response.status,
+                            response_detail(response, request.token));
+            });
         });
 }
 

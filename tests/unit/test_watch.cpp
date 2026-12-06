@@ -27,7 +27,9 @@ struct TempDir {
     TempDir() {
         std::random_device rd;
         std::error_code ec;
-        path = std::filesystem::temp_directory_path(ec) / std::format("cx-test-{:x}", rd());
+        // Canonical, like the manifest's root: Windows' temp path may be an 8.3 short name.
+        path = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec) /
+               std::format("cx-test-{:x}", rd());
         (void)fs::create_directories(path);
     }
     ~TempDir() { (void)fs::remove_all(path); }

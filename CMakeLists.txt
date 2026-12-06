@@ -60,11 +60,13 @@ add_library(cx_core STATIC
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
+    src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
     src/cx/buildsys/toolchain.cpp
     src/cx/buildsys/visibility.cpp
     src/cx/cli/args.cpp
     src/cx/cli/cli.cpp
+    src/cx/cli/external.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
     src/cx/commands/coverage.cpp
@@ -83,8 +85,10 @@ add_library(cx_core STATIC
     src/cx/config/keychain.cpp
     src/cx/fetch/git.cpp
     src/cx/fetch/http.cpp
+    src/cx/fetch/patch.cpp
     src/cx/formats/archive.cpp
     src/cx/formats/deflate.cpp
+    src/cx/formats/diff.cpp
     src/cx/formats/json.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
@@ -102,6 +106,7 @@ add_library(cx_core STATIC
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/index.cpp
+    src/cx/registry/owners.cpp
     src/cx/registry/provider.cpp
     src/cx/registry/publish.cpp
     src/cx/registry/search.cpp

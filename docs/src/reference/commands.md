@@ -12,13 +12,18 @@ the terminal.
 | `--color <WHEN>` | `auto` (default), `always` or `never` |
 | `--offline` | never use the network; use cached registry data and git clones |
 | `-h`, `--help` | print help |
-| `-V`, `--version` | print the version (before the command name) |
+| `-V`, `--version` | print cx's own version (before the command name); `cx version` prints the package's |
+| `--list` | list the built-in commands, [aliases and external commands](../extending.md) (before the command name) |
+
+A name that isn't a built-in command runs an alias from `[alias]`, else a
+`cx-<name>` program (see [Aliases and external commands](../extending.md));
+`cx help <name>` explains an alias or runs `cx-<name> --help`.
 
 ## Feature and workspace options
 
-These apply to `build`, `check`, `run`, `test`, `bench`, `lint`, `doc`,
-`tree`, `why` and `generate` (`metadata` and `install` take the feature options and
-`-p`, `metadata` also `--workspace`):
+These apply to `build`, `check`, `run`, `test`, `fuzz`, `bench`, `lint`,
+`doc`, `tree`, `why`, `generate` and `sbom`. `metadata` and `install` take the
+feature options and `-p` (`metadata` also `--workspace`):
 
 | Option | Meaning |
 | --- | --- |
@@ -29,8 +34,10 @@ These apply to `build`, `check`, `run`, `test`, `bench`, `lint`, `doc`,
 | `--workspace` | in a workspace: every member, even inside a member's directory |
 | `--message-format <FMT>` | `human` (default) or `json`: [JSON lines](../output.md) on stdout |
 
-`cx update`, `cx fmt` and `cx outdated` also take `-p` and `--workspace`;
-`search`, `info` and `outdated` also take `--message-format`.
+`cx update`, `cx outdated`, `cx version` and `cx fmt` also take `-p` and
+`--workspace`; `search`, `info` and `outdated` also take `--message-format`.
+(On `cx add`, `--package` and `--features` mean the dependency's
+`find_package` name and features instead.)
 
 ## cx new / cx init
 
@@ -65,7 +72,7 @@ Compiles the package and its dependencies.
 | --- | --- |
 | `-r`, `--release` | build with optimizations (the `release` profile) |
 | `--profile <NAME>` | build with a [profile](../profiles.md) (default: `debug`); output goes to `target/<NAME>/` |
-| `--target <TRIPLE>` | cross-compile with `[target.<TRIPLE>]` (see [Toolchains](../toolchains.md)); output goes to `target/<TRIPLE>/<profile>/`. Also on `run`, `test`, `bench`, `lint`, `metadata` and `clean` |
+| `--target <TRIPLE>` | cross-compile with `[target.<TRIPLE>]` (see [Toolchains](../toolchains.md)); output goes to `target/<TRIPLE>/<profile>/`. Also on `check`, `run`, `test`, `bench`, `lint`, `tree`, `why`, `metadata`, `sbom` and `clean` |
 | `-j`, `--jobs <N>` | parallel jobs (default: `build.jobs` from the configuration, else the number of CPUs) |
 | `--locked` | fail if `cx.lock` needs to change |
 | `--bins` | build the binaries (they're always built) |
@@ -257,6 +264,7 @@ version>"`.
 | `--path <PATH>` | path dependency |
 | `--system` with `--package <NAME>`, `--component <NAME>` | system dependency |
 | `--vcpkg` with `--package <NAME>`, `--component <NAME>` | vcpkg dependency: the port `NAME` (`vcpkg = true`) |
+| `--pkg-config <MODULE>` (with `--version <REQ>`) | system dependency found with [pkg-config](../dependencies.md#pkg-config) |
 | `--build-system <SYSTEM>` | with `--git`/`--path`: `cmake`, `configure` or `scons` |
 | `--lib <NAME>` | a library a configure or SCons project builds (repeatable; `libs`) |
 | `--registry <NAME>` | registry to use (default: the default registry) |
@@ -472,7 +480,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install` or `scripts` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts` or `patched` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -497,6 +505,24 @@ Resolves without building and prints the packages, their targets and the
 build directories as one JSON document. See
 [Build output and JSON](../output.md#cx-metadata). Accepts `--profile`,
 `--release`, `--locked`, the feature options, `-p` and `--workspace`.
+
+## cx version
+
+```
+cx version [OPTIONS]
+```
+
+Prints the current package's version from its `cx.toml`, like `uv version`:
+`mylib 1.2.0`. In a workspace it prints one line per member (at the root
+every member, inside a member that member; `-p` and `--workspace` as
+usual). For cx's own version, use `cx --version`, or `cx self version` for
+its platform and path too.
+
+| Option | Meaning |
+| --- | --- |
+| `--short` | print only the version number (`1.2.0`); needs a single package |
+| `-p <NAME>` | the workspace member |
+| `--workspace` | every member, even inside a member's directory |
 
 ## cx audit
 
@@ -655,6 +681,23 @@ Marks a published version as yanked, so new resolutions skip it.
 | `--index <DIR>` | yank in this local index directory |
 | `--sign-key <FILE>` | sign the changed index file |
 
+## cx owner
+
+```
+cx owner list <NAME>
+cx owner add <NAME> <OWNER>
+cx owner remove <NAME> <OWNER>
+```
+
+Lists, adds or removes the [owners](../publishing.md#package-owners) of a
+package on a `cx-registry` server. An owner is a user or `team:<name>`.
+Adding and removing need a user's token of an owner; the last owner can't be
+removed. Static registries have no owners.
+
+| Option | Meaning |
+| --- | --- |
+| `--registry <NAME>` | registry (default: the default registry) |
+
 ## cx config
 
 ```
@@ -668,9 +711,11 @@ Shows or changes settings in the [configuration files](../configuration.md).
 `list` shows every setting with where it came from. `set` and `unset` edit
 `~/.config/cx/config.toml`, or with `--project` the project's
 `.cx/config.toml`. Keys: `registries.<name>`, `net.offline`, `net.retries`,
-`build.jobs`, `term.color`, `tools.<name>`, `tools.mirror`, and the others in
-[Configuration](../configuration.md). A list (`build.artifact-keys`) is given
-comma-separated or as a TOML list.
+`build.jobs`, `term.color`, `tools.<name>`, `tools.mirror`, `alias.<name>`,
+and the others in [Configuration](../configuration.md). A list
+(`build.artifact-keys`) is given comma-separated or as a TOML list. `get
+registries.<name>` notes the registry's [mirror](../registries.md#mirrors) on
+stderr; the mirror settings themselves are edited in the file.
 
 ## cx tools
 
@@ -756,6 +801,13 @@ cx-registry serve <ROOT> [--listen <HOST:PORT>] [--tokens <FILE>] [--signing-key
 cx-registry token add <ROOT> --name <NAME> [--scope <SCOPE>]... [--package <GLOB>]... [--tokens <FILE>]
 cx-registry token list <ROOT> [--tokens <FILE>]
 cx-registry token remove <ROOT> <NAME> [--tokens <FILE>]
+cx-registry user add|remove <ROOT> <NAME> [--tokens <FILE>]
+cx-registry user list <ROOT>
+cx-registry team add <ROOT> <NAME> [--member <USER>]...
+cx-registry team list <ROOT>
+cx-registry team remove <ROOT> <NAME>
+cx-registry owner list <ROOT> <PACKAGE>
+cx-registry owner add|remove <ROOT> <PACKAGE> <OWNER>
 ```
 
 A separate program, installed next to `cx`: a small registry server. See
@@ -769,5 +821,10 @@ A separate program, installed next to `cx`: a small registry server. See
 | `--tokens <FILE>` | the tokens file (default `<ROOT>/.cx-registry/tokens.toml`) |
 | `--max-upload <MIB>` | the largest accepted upload (default 64) |
 | `--name <NAME>` | the new token's name |
-| `--scope <SCOPE>` | `publish` or `yank` (repeatable; default both) |
+| `--scope <SCOPE>` | `publish`, `yank` or `owners` (repeatable; default `publish` and `yank`, all three with `--user`) |
 | `--package <GLOB>` | only for matching packages (repeatable; default all) |
+| `--user <USER>` | `token add`: the token's user, who may then only publish and yank packages they own (see [Package owners](../publishing.md#package-owners)) |
+| `--member <USER>` | `team add`: a member (repeatable; added to an existing team's members) |
+
+`user add` creates a user and prints their first token (named after them).
+`owner` changes any package's owners as the administrator, and is logged.

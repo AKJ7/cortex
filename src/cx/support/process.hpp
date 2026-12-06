@@ -36,6 +36,8 @@ struct Options {
     std::optional<std::string> input = std::nullopt;
     /** The child handles Ctrl-C itself (libFuzzer): cx ignores it meanwhile and returns the child's exit code. */
     bool forward_interrupt = false;
+    /** Variables set in the child's environment (replacing cx's values), as (name, value) pairs. */
+    std::vector<std::pair<std::string, std::string>> env = {};
 };
 
 struct Output {
@@ -115,6 +117,28 @@ bool interrupted();
 
 /// Looks up an executable in PATH.
 std::optional<std::filesystem::path> find_program(const std::string& name);
+
+/**
+ * @brief Looks up an executable in the given directories only.
+ *
+ * Unlike find_program(), it never looks in the current directory, so a file there can't
+ * pose as a cx subcommand. On Windows, the extensions of `PATHEXT` are tried.
+ *
+ * @param name The program's file name, without a directory
+ * @param dirs The directories to search, in order
+ * @return The first executable found, or nullopt
+ */
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs);
+
+/**
+ * @brief The absolute directories of `PATH`, in order.
+ *
+ * Empty and relative entries are left out: they would mean the current directory.
+ *
+ * @return The directories
+ */
+std::vector<std::filesystem::path> path_directories();
 
 /**
  * @brief The version of the GNU C library cx runs with, on Linux.

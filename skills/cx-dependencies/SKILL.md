@@ -22,6 +22,7 @@ $ cx add json --git https://github.com/nlohmann/json --tag v3.11.3
 $ cx add mylib --path ../mylib
 $ cx add ZLIB --system                       # find_package(ZLIB)
 $ cx add boost --system --package Boost --component filesystem --component system
+$ cx add gtk --pkg-config gtk4 --version ">=4.10"   # a library with only a .pc file
 $ cx add catch2 --dev                        # only tests, examples, benches
 $ cx add fmt --features color --no-default-features
 $ cx add json --optional                     # only when a feature enables it
@@ -35,7 +36,7 @@ Which source to choose:
 | in the configured registry | `cx add <name>`; find it with `cx search <text>`, check it with `cx info <name>` |
 | on GitHub or another git host | `--git <url>` with `--tag` (reproducible) rather than `--branch` |
 | next to your project / a local fork | `--path` |
-| installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile) |
+| installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile); `--pkg-config <module>` when it ships only a `.pc` file (GTK, libdrm, most freedesktop libraries) |
 | a vcpkg port | `--vcpkg` (cx runs `vcpkg install`; never in the lockfile) |
 
 A git or path dependency with a `cx.toml` is a cx package; one with only a
@@ -141,6 +142,34 @@ name is only ever looked up in its own registry. Private registries need a
 token: `echo "$TOKEN" | cx login --registry internal`, or `CX_TOKEN_INTERNAL`
 in CI. `cx config list` shows every setting and where it came from.
 
+Behind a company proxy (Artifactory, Nexus, a static copy), keep the registry
+and add a mirror, so `cx.lock` stays the same inside and outside:
+
+```toml
+[registries.default]
+index = "https://index.cx.dev"
+mirror = "https://artifacts.corp.example/cx/index"   # or CX_REGISTRY_MIRROR
+```
+
+cx never falls back to the registry when the mirror is down (it uses the cache
+with a warning); the mirror only gets a token from `mirror-credential-provider`.
+
+## Fixing a dependency without forking it
+
+```toml
+# your cx.toml (the workspace root's in a workspace)
+[patch.zlib]
+files = ["patches/zlib-fix.patch"]     # `git diff` output, relative to zlib's top directory
+
+[patch.fmt]
+path = "../fmt"                        # or git = "...", tag/branch/rev: swaps the source only
+```
+
+The patch applies to whichever version is resolved; `cx.lock` records its
+SHA-256 (an edited patch fails `--locked`). "hunk #N ... doesn't apply" means
+the dependency's version moved: check `cx tree -i zlib`. Patches can't change
+the dependency's `cx.toml`, and only the root's `[patch]` counts.
+
 ## Offline and air-gapped builds
 
 - `--offline` (or `net.offline = true`) never touches the network; cached
@@ -152,7 +181,8 @@ in CI. `cx config list` shows every setting and where it came from.
   $ mkdir -p .cx && printf '[source]\nvendor = "vendor"\n' >> .cx/config.toml
   ```
   Then builds need no network, cache or registry config. Edited vendored files
-  are detected; to patch a dependency, use a `path` override instead.
+  are detected; to patch a dependency, use `[patch.<name>] files` (applied on
+  top of the vendored copy) instead.
 
 ## Features of dependencies
 

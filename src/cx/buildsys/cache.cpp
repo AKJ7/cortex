@@ -151,13 +151,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Toolchains: return "toolchains";
     case Kind::Install: return "install";
     case Kind::Scripts: return "scripts";
+    case Kind::Patched: return "patched";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
-    return {Kind::Registry, Kind::Index,      Kind::Git,     Kind::Artifacts,
-            Kind::Tools,    Kind::Toolchains, Kind::Install, Kind::Scripts};
+    return {Kind::Registry,   Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,
+            Kind::Toolchains, Kind::Install, Kind::Scripts, Kind::Patched};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -166,8 +167,8 @@ Result<Kind> parse_kind(std::string_view text) {
             return kind;
         }
     }
-    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install or "
-                "scripts)",
+    return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
+                "scripts or patched)",
                 text);
 }
 
@@ -260,6 +261,10 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     for (const auto& p : children(cache / "scripts")) {
         add(Kind::Scripts, p);
     }
+    // Dependencies with [patch] files applied (roadmap 45), one per source and set of patches.
+    for (const auto& p : children(cache / "patched")) {
+        add(Kind::Patched, p);
+    }
     std::ranges::sort(out, {}, &Entry::key);
     return out;
 }
@@ -269,7 +274,11 @@ Keep keep_for(const Lockfile& lock) {
     for (const auto& p : lock.packages) {
         if (p.source.starts_with("registry+")) {
             keep.registry.insert(std::format("{}-{}", p.name, p.version));
-        } else if (p.source.starts_with("git+")) {
+        }
+        if (!p.patches.empty()) {
+            keep.patched.insert(std::format("{}-{}", p.name, p.version));
+        }
+        if (p.source.starts_with("git+")) {
             const auto repo = std::format("{}-{}", p.name, fs::hex(fs::fnv1a(git_url(p.source))).substr(0, 12));
             keep.git.insert("db/" + repo);
             if (p.commit) {
@@ -284,7 +293,7 @@ std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOpti
     auto kinds = options.kinds;
     if (kinds.empty()) {
         kinds = {Kind::Registry,   Kind::Git,     Kind::Artifacts, Kind::Tools,
-                 Kind::Toolchains, Kind::Install, Kind::Scripts};
+                 Kind::Toolchains, Kind::Install, Kind::Scripts,   Kind::Patched};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {
@@ -299,6 +308,12 @@ std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOpti
         if (e.kind == Kind::Git) {
             const auto key = e.key.substr(e.key.find('/') + 1); // without "git/"
             return keep.git.contains(key);
+        }
+        if (e.kind == Kind::Patched) {
+            // "<name>-<version>-<hash>": the hash says which patches, the lockfile only which package.
+            const auto name = e.path.filename().string();
+            const auto dash = name.rfind('-');
+            return dash != std::string::npos && keep.patched.contains(name.substr(0, dash));
         }
         return false;
     };

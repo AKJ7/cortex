@@ -1,18 +1,23 @@
+/**
+ * @file publish.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx package`, `cx publish`, `cx yank` and `cx owner` (roadmaps 02 and 42).
+ *
+ * A static registry (a directory, or a checkout of one) is published to by
+ * appending the version's `[[version]]` block to the package's index file and
+ * copying the archive next to it; index files only ever grow, except for the
+ * `yanked` line of a version. An API registry (`api = "https://..."` in its
+ * config.toml) takes the same block and archive over HTTP:
+ *
+ *   PUT <api>/v1/packages/<name>/<version>         body: u32 LE length, the block,
+ *                                                  u32 LE length, the archive
+ *   PUT <api>/v1/packages/<name>/<version>/yank    (and /unyank), empty body
+ *
+ * with `Authorization: Bearer <token>`.
+ */
 #pragma once
-
-// `cx package`, `cx publish` and `cx yank` (roadmap 02).
-//
-// A static registry (a directory, or a checkout of one) is published to by
-// appending the version's `[[version]]` block to the package's index file and
-// copying the archive next to it; index files only ever grow, except for the
-// `yanked` line of a version. An API registry (`api = "https://..."` in its
-// config.toml) takes the same block and archive over HTTP:
-//
-//   PUT <api>/v1/packages/<name>/<version>         body: u32 LE length, the block,
-//                                                  u32 LE length, the archive
-//   PUT <api>/v1/packages/<name>/<version>/yank    (and /unyank), empty body
-//
-// with `Authorization: Bearer <token>`.
 
 #include "cx/project/manifest.hpp"
 #include "cx/registry/index.hpp"
@@ -74,5 +79,27 @@ Result<std::string> set_yanked(std::string_view index_text, const Version& versi
 
 /// Yanks or un-yanks a version: in place for a local index, through the API otherwise.
 Result<void> yank(const Index& index, const std::string& name, const Version& version, bool yanked);
+
+/**
+ * @brief The owners of a package on a `cx-registry` server (roadmap 42).
+ *
+ * @param index The registry; it needs an `api`
+ * @param name The package
+ * @return Its owners (users and `team:<name>`), or an error for a static registry or a
+ *         package the registry doesn't have
+ */
+Result<std::vector<std::string>> list_owners(const Index& index, const std::string& name);
+
+/**
+ * @brief Adds or removes owners of a package on a `cx-registry` server.
+ *
+ * @param index The registry; it needs an `api`
+ * @param name The package
+ * @param owners Users and `team:<name>`
+ * @param add Add them (else remove them)
+ * @return Nothing, or the server's refusal
+ */
+Result<void> change_owners(const Index& index, const std::string& name, const std::vector<std::string>& owners,
+                           bool add);
 
 } // namespace cx::registry

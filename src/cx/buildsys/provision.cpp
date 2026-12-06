@@ -202,7 +202,8 @@ std::span<const Download> downloads(Tool tool) {
     case Tool::Autoreconf:
     case Tool::LlvmProfdata:
     case Tool::LlvmCov:
-    case Tool::Gcov: return {}; // only found, never downloaded
+    case Tool::Gcov:
+    case Tool::PkgConfig: return {}; // only found, never downloaded
     }
     return {};
 }
@@ -241,6 +242,8 @@ std::string_view install_hint(Tool tool) {
         return "install the LLVM tools of your Clang (e.g. `apt install llvm`), or use a managed Clang "
                "(`[toolchain] compiler = \"clang@22\"`), which comes with them";
     case Tool::Gcov: return "install the gcov of your GCC (it comes with GCC, e.g. `apt install gcc`)";
+    case Tool::PkgConfig:
+        return "install pkg-config or pkgconf, e.g. `apt install pkg-config` or `brew install pkgconf`";
     }
     return "";
 }
@@ -260,6 +263,7 @@ std::string_view display_name(Tool tool) {
     case Tool::LlvmProfdata: return "llvm-profdata";
     case Tool::LlvmCov: return "llvm-cov";
     case Tool::Gcov: return "gcov";
+    case Tool::PkgConfig: return "pkg-config";
     }
     return "";
 }
@@ -270,6 +274,7 @@ std::vector<std::string> path_names(Tool tool) {
     case Tool::Python: return {"python3", "python"};
     // gmake first: on the BSDs, `make` is not GNU make.
     case Tool::Make: return {"gmake", "make", "mingw32-make"};
+    case Tool::PkgConfig: return {"pkg-config", "pkgconf"};
     default: return {std::string{name(tool)}};
     }
 }
@@ -406,6 +411,7 @@ std::string_view name(Tool tool) {
     case Tool::LlvmProfdata: return "llvm-profdata";
     case Tool::LlvmCov: return "llvm-cov";
     case Tool::Gcov: return "gcov";
+    case Tool::PkgConfig: return "pkg-config";
     }
     return "";
 }
@@ -433,7 +439,8 @@ std::string_view pinned_version(Tool tool) {
     case Tool::Autoreconf:
     case Tool::LlvmProfdata:
     case Tool::LlvmCov:
-    case Tool::Gcov: return "";
+    case Tool::Gcov:
+    case Tool::PkgConfig: return "";
     }
     return "";
 }

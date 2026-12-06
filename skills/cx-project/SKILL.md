@@ -66,6 +66,7 @@ link it. A test is a program; exit code 0 means pass.
 | IDE project | `cx generate` prints the generated CMakeLists.txt |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
+| shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |
 
 Output lands in `target/<profile>/` (`debug`, `release`, `coverage`, `fuzz`,
 or a custom one).

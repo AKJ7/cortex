@@ -2,9 +2,10 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file: its commands are at its top). 01–11,
-14 and 16–18 build offline: their dependencies are path
-dependencies inside their own directory, or come from the system. 12, 13 and
-15 fetch real libraries, so their first build needs the network.
+14 and 16–21 build offline: their dependencies are path
+dependencies inside their own directory, come from the system, or (19) from a
+registry mirror kept in the example. 12, 13 and 15 fetch real libraries, so
+their first build needs the network.
 
 ```sh
 cd examples/01-hello
@@ -31,11 +32,15 @@ cx run
 | [16-migrate-cmake](16-migrate-cmake) | A CMake project moved to cx: its `CMakeLists.txt` (with a vendored CMake library) next to the `cx.toml` that `cx init --from CMakeLists.txt` drafted from it. Both builds work |
 | [17-coverage-fuzzing](17-coverage-fuzzing) | `cx test --coverage` (a summary, or HTML, lcov or Cobertura reports) and a libFuzzer target in `fuzz/` with seed inputs (`cx fuzz run`, Clang only) |
 | [18-single-file](18-single-file) | A single-file program: `cx run top-words.cpp`, its manifest in a comment block, a path dependency next to it, and a `#!` line |
+| [19-mirror-and-patch](19-mirror-and-patch) | A registry dependency downloaded from a mirror (`[registries.demo] mirror` in `.cx/config.toml`, a static index in `mirror/`), with its bug fixed by `[patch.textstats] files` |
+| [20-pkg-config](20-pkg-config) | zlib found through pkg-config (`pkg-config = "zlib"` with a version range), and the `.pc` file `cx install --lib` writes. Needs pkg-config and zlib |
+| [21-aliases-and-commands](21-aliases-and-commands) | `[alias]` in `.cx/config.toml`, an external command (`tools/cx-stats`, run as `cx stats`), `cx --list` and `cx version` |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
 - **Tested:** `tests/e2e.sh` builds and runs every example that works
   offline (14 only where Autotools is installed; 17's coverage and fuzzing
-  only where gcov or Clang's libFuzzer is), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`. 12, 13 and 15 can't be part of an offline test.
+  only where gcov or Clang's libFuzzer is; 20 only where pkg-config finds zlib;
+  21's external command not on Windows), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`. 12, 13 and 15 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

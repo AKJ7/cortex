@@ -156,14 +156,17 @@ The API, for anyone writing a registry server:
 | `PUT <api>/v1/packages/<name>/<version>/yank` | empty | yank |
 | `PUT <api>/v1/packages/<name>/<version>/unyank` | empty | undo a yank |
 | `GET <api>/v1/search?q=<text>&limit=<n>` | | [search](registries.md#search): a `search.toml` of the matches, best first (optional) |
+| `GET <api>/v1/packages/<name>/owners` | | the package's [owners](#package-owners): `owners = ["alice", "team:infra"]` (optional) |
+| `PUT <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | add owners |
+| `DELETE <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | remove owners |
 
 - **The index entry** is the exact `[[version]]` block to append to the
   package's index file, including the archive's `checksum`. The server should
   check that the checksum matches the archive and that the version is new.
 - **A relative `api`** (`api = "api"`) is relative to the index URL.
-- **Answers:** any 2xx is success. 401 and 403 mean the token was missing or
-  refused. For any other status, cx shows the start of the response body as
-  the reason.
+- **Answers:** any 2xx is success. 401 means the token was missing or not
+  accepted. For 403 (a valid token that may not do this) and any other
+  status, cx shows the start of the response body as the reason.
 
 ## Running a registry: `cx-registry`
 
@@ -190,9 +193,10 @@ Clients use it like any HTTP registry (`registries.company =
   `config.toml`.
 - **`token add <ROOT> --name <NAME>`** prints a new token once and stores
   only its SHA-256 hash in `<ROOT>/.cx-registry/tokens.toml` (mode `0600`;
-  `--tokens <FILE>` puts it elsewhere). `--scope` is `publish` or `yank`
-  (repeatable; default both), and `--package <GLOB>` limits a token to some
-  packages. `token list` and `token remove <ROOT> <NAME>` manage them. The
+  `--tokens <FILE>` puts it elsewhere). `--scope` is `publish`, `yank` or
+  `owners` (repeatable; default `publish` and `yank`, and all three with
+  `--user`), `--package <GLOB>` limits a token to some packages, and `--user
+  <USER>` makes it a [user's token](#package-owners). `token list` and `token remove <ROOT> <NAME>` manage them. The
   server reads the file on every upload, so changes need no restart.
 - **`serve <ROOT>`** listens on `--listen HOST:PORT` (default
   `127.0.0.1:8080`; port `0` picks a free one). Index files and archives are
@@ -215,6 +219,46 @@ be served by any static web server, copied with `rsync`, or published to with
 `cx publish --index`. The server handles one request at a time: run one per
 directory. It has no TLS; put it behind a reverse proxy such as Caddy or nginx
 for `https://`.
+
+### Package owners
+
+In a larger company, asking the administrator for a token change for every
+new package doesn't scale, and nobody records who owns what. `cx-registry`
+can let the people who publish a package decide who else may:
+
+```console
+$ cx-registry user add /srv/cx alice                  # prints alice's first token
+$ cx-registry team add /srv/cx infra --member alice --member carol
+$ cx-registry token add /srv/cx --user alice --name laptop   # another token for alice
+```
+
+```console
+$ cx owner list fmt-extras
+alice
+$ cx owner add fmt-extras bob            # bob may now publish and yank it
+$ cx owner add fmt-extras team:infra     # every member of the team, too
+$ cx owner remove fmt-extras bob
+```
+
+- **The first publish** with a user's token makes that user the package's
+  only owner.
+- **Publishing and yanking** with a user's token need that user to be an
+  owner, directly or through a team, in addition to the token's scopes and
+  package globs. Changing owners needs a user's token with the `owners` scope
+  (which `user add` and `token add --user` give by default).
+- **Owners can't remove the last owner.** The administrator can change
+  anything with `cx-registry owner list|add|remove <ROOT> <PACKAGE> [OWNER]`,
+  and has to give owners to packages published before owners existed: a
+  user's token can't claim a package nobody owns.
+- **Opt-in:** tokens without a user work as before (their scopes and package
+  globs only), and can't change owners. `cx-registry user remove` removes a
+  user, their tokens and their team memberships.
+- **Files:** `<ROOT>/.cx-registry/users.toml` (users and teams) and
+  `owners.toml` (package → owners), sorted and never served. Every publish,
+  yank and owner change is appended to `<ROOT>/.cx-registry/log.toml` (time,
+  action, package, version or owners, user and token name), so an
+  administrator can answer "who published this?".
+- **Static registries** have no server, so `cx owner` says so and fails.
 
 ## Yanking
 

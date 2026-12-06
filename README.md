@@ -47,9 +47,11 @@ Hello, world!
 
 **Dependencies**
 
-- Registry, git, local path, system (`find_package`) and vcpkg dependencies;
-  any CMake, Autotools (`configure`) or SCons project works as a git or path
-  dependency.
+- Registry, git, local path, system (`find_package` or pkg-config) and vcpkg
+  dependencies; any CMake, Autotools (`configure`) or SCons project works as a
+  git or path dependency.
+- `[patch]` fixes a dependency without forking it: unified diffs applied to
+  whatever version is resolved (recorded in `cx.lock`), or another source.
 - Private dependencies by default (`public = true` for those in a library's
   interface), and platform-specific ones with `[target.'cfg(windows)'.dependencies]`.
 - Version solving with PubGrub, one version per package, and failure reports
@@ -58,7 +60,8 @@ Hello, world!
   CI; `cx update` for some or all packages.
 - Registries over HTTPS, HTTP or a directory, with caching, conditional
   requests, retries and `--offline`. Tokens with `cx login`, from the OS
-  keychain, or from a credential helper.
+  keychain, or from a credential helper. Registry mirrors (Artifactory, a
+  static copy) that leave `cx.lock` unchanged.
 - Vendoring for builds with no network at all.
 
 **Sharing**
@@ -68,12 +71,14 @@ Hello, world!
   last published version (`cx semver-check`) and refuse a version bump that's
   too small; `package.cx-version` keeps older cx versions away from packages
   they can't build.
-- `cx-registry`, a small self-hosted registry server with publish tokens.
+- `cx-registry`, a small self-hosted registry server with publish tokens,
+  users and teams, package owners (`cx owner`) and an audit log.
 - Ed25519-signed registry indexes, dependency-confusion protection,
   `cx audit` against advisory databases, `cx verify`, and `cx sbom`
   (CycloneDX or SPDX).
 - `cx install` / `cx uninstall` for binaries; `cx install --lib` exports a
-  CMake package so plain CMake projects can `find_package()` a cx library.
+  CMake package (and a pkg-config `.pc` file) so plain CMake, Meson or
+  Makefile projects can use a cx library.
 
 **Day to day**
 
@@ -95,7 +100,10 @@ Hello, world!
   newer language standard.
 - A progress display, `--message-format json` for editors and CI, and
   `cx metadata` for IDEs; `cx generate` for any CMake-aware IDE.
-- Configuration files for team and personal settings (`cx config`).
+- Configuration files for team and personal settings (`cx config`), with
+  `[alias]` shortcuts; any `cx-<name>` program in `PATH` runs as `cx <name>`.
+- `cx tree --invert` and `cx why` explain why a package (or feature) is in
+  the graph.
 - cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons,
   or downloads pinned releases when they're missing (`cx tools`).
 - Managed compilers: `[toolchain] compiler = "clang@22"` downloads the
@@ -117,8 +125,9 @@ Hello, world!
 code generation, profiles, shared libraries, platform-specific dependencies,
 modules, dependencies from git, vcpkg and configure scripts, popular
 libraries together, a CMake project migrated with `cx init --from`,
-coverage and fuzzing, and a single-file program). Each `cx.toml` starts with
-the commands to try.
+coverage and fuzzing, a single-file program, a registry mirror with a patched
+dependency, pkg-config, and aliases with an external command). Each `cx.toml`
+starts with the commands to try.
 
 ## Installing cx
 
@@ -181,11 +190,13 @@ dependencies, and the version in `cx.toml`.
 | `cx add <name> --git URL [--tag T]` | Add a git dependency |
 | `cx add <name> --path ../dir` | Add a local dependency |
 | `cx add <name> --system [--package P]` | Add an installed package (found with `find_package`) |
+| `cx add <name> --pkg-config M [--version R]` | Add an installed library found through its pkg-config module |
 | `cx add <name> --vcpkg [--package P]` | Add a vcpkg port (cx runs `vcpkg install`) |
 | `cx add <name> --features a,b [--optional]` | Enable features of the dependency, or make it optional |
 | `cx remove <name>` | Remove a dependency |
 | `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest) |
-| `cx tree` | Show the dependency tree |
+| `cx tree [--invert NAME]` | Show the dependency tree (or what depends on a package) |
+| `cx why <name>` (or `<name>[feature]`) | Show the shortest path to a package or a feature, with each declaration |
 | `cx search <text>` / `cx info <name>[@req]` | Find packages in the registry / show one's versions, features and dependencies |
 | `cx outdated` | Show locked, compatible and latest versions of the registry dependencies |
 | `cx generate` | Write the generated CMake project, for IDEs |
@@ -194,6 +205,7 @@ dependencies, and the version in `cx.toml`.
 | `cx package` | Build a reproducible `.tar.gz` of the package and check that it builds |
 | `cx publish [--registry R \| --index DIR]` | Publish to a registry (static directory or HTTP API) |
 | `cx yank <name>@<version> [--undo]` | Hide a published version from new resolutions |
+| `cx owner list/add/remove <name> [owner]` | Manage who may publish a package on a `cx-registry` server |
 | `cx login [--registry R]` / `cx logout` | Store or remove a registry token |
 | `cx config get/set/unset/list` | Show or change settings in the configuration files |
 | `cx vendor` | Copy every locked dependency's sources into `vendor/`, for offline builds |
@@ -207,7 +219,9 @@ dependencies, and the version in `cx.toml`.
 | `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
 | `cx tools list/install` | Show or download the external tools cx runs |
 | `cx toolchain list/install/remove` | Manage the compilers `toolchain.compiler = "clang@22"` downloads |
-| `cx self update` / `cx self version` | Update cx itself, or show which cx this is |
+| `cx version [--short]` | Print the package's version (each member's in a workspace) |
+| `cx self update` / `cx self version` | Update cx itself, or show which cx this is (`cx --version` prints cx's version) |
+| `cx <name>` / `cx --list` | Run an `[alias]` or a `cx-<name>` program / list commands, aliases and external commands |
 
 Common options:
 
@@ -260,6 +274,7 @@ spdlog = "^1.14"                                                  # from the reg
 fmt    = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }
 mylib  = { path = "../mylib" }
 zlib   = { system = "ZLIB", version = "1.2" }
+gtk    = { system = true, pkg-config = "gtk4", version = ">=4.10" }
 
 [dev-dependencies]     # only linked into tests
 # ...
@@ -278,6 +293,9 @@ warnings = true        # -Wall -Wextra -Wpedantic (/W4 on MSVC)
 [profile.asan]         # cx test --profile asan
 inherits = "debug"
 sanitizers = ["address", "undefined"]
+
+[patch.spdlog]         # fix a dependency in place: unified diffs, or `path`/`git`
+files = ["patches/spdlog-fix.patch"]
 ```
 
 Several packages can share one `cx.lock` and `target/` as a
@@ -295,7 +313,8 @@ Dependency keys:
   use another location.
 - **`path`**: a directory relative to the manifest.
 - **`system`**: `true`, or a `find_package()` name. You can add `version` and
-  `components`.
+  `components`; or, with `system = true`, `pkg-config = "<module>"` to find it
+  with pkg-config instead (`version` is then a requirement like `"1.6"`).
 - **`vcpkg`**: `true`, or a vcpkg port name; cx installs it with vcpkg and
   finds it like a system package (`package`, `version`, `components`).
 - **`build-system`**, **`libs`**, **`include-dirs`**: for git and path
@@ -330,11 +349,15 @@ error: failed to resolve dependencies
   `cx update`.
 - **Overrides:** a `path` or `git` dependency in your own `cx.toml` overrides
   the registry version of that package everywhere in the graph. Use it to test
-  a local fork.
+  a local fork. `[patch.<name>]` changes a dependency without depending on it
+  yourself: diffs applied to the resolved version, or another source
+  ([Patching a dependency](docs/src/dependencies.md#patching-a-dependency)).
 - **Registries:** name them in `.cx/config.toml` (`[registries] default =
   "https://..."`) or with `CX_REGISTRY` and `CX_REGISTRY_<NAME>`. URLs can be
   `https://`, `http://`, `file://` or a plain path. Tokens for private
-  registries are stored with `cx login`. The index layout is described in
+  registries are stored with `cx login`. A `mirror` downloads a registry from
+  another URL while `cx.lock` keeps the registry's
+  ([Mirrors](docs/src/registries.md#mirrors)). The index layout is described in
   [Registries](docs/src/registries.md#hosting-a-registry).
 - **Caching:** index files are cached and revalidated with conditional
   requests. A build whose dependencies are all locked doesn't touch the

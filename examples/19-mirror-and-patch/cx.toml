@@ -1,0 +1,21 @@
+# A registry dependency downloaded from a mirror, with a bug fixed by a patch:
+#   - .cx/config.toml points the registry `demo` at a mirror: the static index in mirror/
+#     (made with `cx publish --index mirror`). cx.lock says `registry+https://registry.example.com/index`.
+#   - textstats 1.0.0 computes the median of an even count wrongly. [patch.textstats] applies
+#     patches/textstats-median.patch (written with `git diff`) to a copy of its sources, and
+#     cx.lock records the patch's SHA-256.
+#
+#   cx run -- 1 2 3 4                # mean 2.5, median 2.5 (3 without the patch)
+#   cx tree                          # textstats v1.0.0 from the registry `demo`
+#   cat cx.lock                      # the registry's URL (not the mirror's) and the patch's hash
+[package]
+name = "mirror_and_patch"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+textstats = { version = "^1", registry = "demo" }
+
+[patch.textstats]
+files = ["patches/textstats-median.patch"]

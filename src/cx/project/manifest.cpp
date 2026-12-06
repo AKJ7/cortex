@@ -232,6 +232,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto version = t.string("version");
     const auto package = t.string("package");
     const auto registry = t.string("registry");
+    const auto pkg_config = t.string("pkg-config");
 
     const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0);
     if (sources > 1) {
@@ -252,6 +253,40 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     if (system == nullptr && vcpkg == nullptr && package) {
         return fail("dependency `{}` sets `package`, which is only valid with `system` or `vcpkg`", name);
+    }
+    if (pkg_config) {
+        if (system == nullptr) {
+            return fail("dependency `{0}` sets `pkg-config`, which is only valid with `system = true`, e.g.\n"
+                        "    {0} = {{ system = true, pkg-config = \"{1}\" }}",
+                        name, *pkg_config);
+        }
+        if (pkg_config->empty() || pkg_config->find_first_of(" \t<>=,") != std::string::npos) {
+            return fail("`{}.pkg-config` must be a pkg-config module name, e.g. \"libpng16\" (versions go in "
+                        "`version`)",
+                        t.context());
+        }
+        if (!system->is_bool()) {
+            return fail("dependency `{}` sets `pkg-config`, so `system` must be `true` (the module name is in "
+                        "`pkg-config`)",
+                        name);
+        }
+        if (package || !t.strings("components").empty()) {
+            return fail("dependency `{}` sets `pkg-config`, which doesn't take `package` or `components` (they are "
+                        "for find_package)",
+                        name);
+        }
+        if (version) {
+            auto range = VersionSet::parse_requirement(*version);
+            if (!range) {
+                return fail("dependency `{}`: with `pkg-config`, `version` is a requirement like \"1.6\" or "
+                            "\">=4.10\"; {}",
+                            name, range.error().message());
+            }
+            if (range->ranges().size() != 1) {
+                return fail("dependency `{}`: pkg-config can only check one range of versions, not `{}`", name,
+                            *version);
+            }
+        }
     }
     if (vcpkg == nullptr && !t.strings("components").empty() && system == nullptr) {
         return fail("dependency `{}` sets `components`, which is only valid with `system` or `vcpkg`", name);
@@ -351,6 +386,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     dep.system.version = version;
     dep.system.components = t.strings("components");
+    dep.system.pkg_config = pkg_config;
     return finish(std::move(dep));
 }
 
@@ -444,6 +480,7 @@ Result<Dependency> parse_dependency(const std::string& name, const toml::Value& 
                                    {"version", Kind::String},
                                    {"registry", Kind::String},
                                    {"components", Kind::StringArray},
+                                   {"pkg-config", Kind::String},
                                    {"targets", Kind::StringArray},
                                    {"options", Kind::StringArray},
                                    {"optional", Kind::Bool},
@@ -1161,6 +1198,97 @@ WorkspaceLookup workspace_lookup(const Manifest& manifest) {
     };
 }
 
+/// `[patch.<name>]` (roadmap 45).
+Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    for (const auto& [name, value] : *table) {
+        const auto where = std::format("patch.{}", name);
+        if (!is_valid_package_name(name)) {
+            return fail("`[{}]`: `{}` is not a package name", where, name);
+        }
+        if (!value.is_table()) {
+            return fail("`{0}` must be a table, e.g.\n    [{0}]\n    files = [\"patches/{1}.patch\"]", where, name);
+        }
+        auto view = TableView::validate(value.as_table(), where,
+                                        {{"files", Kind::StringArray},
+                                         {"path", Kind::String},
+                                         {"git", Kind::String},
+                                         {"tag", Kind::String},
+                                         {"branch", Kind::String},
+                                         {"rev", Kind::String},
+                                         {"version", Kind::String}});
+        if (!view) {
+            return forward_error(view);
+        }
+        PatchSpec patch{.name = name, .files = {}, .files_as_written = view->strings("files"), .source = {}};
+        const auto path = view->string("path");
+        const auto git = view->string("git");
+        const auto tag = view->string("tag");
+        const auto branch = view->string("branch");
+        const auto rev = view->string("rev");
+        if (path && git) {
+            return fail("`[{}]` sets both `path` and `git`; a patch replaces the source with one of them", where);
+        }
+        if (path && !patch.files_as_written.empty()) {
+            return fail("`[{}]` sets `path` and `files`; a path source is yours to edit, so change it directly "
+                        "instead of patching it",
+                        where);
+        }
+        if (!path && !git && patch.files_as_written.empty()) {
+            return fail("`[{}]` needs `files` (diffs to apply), `path` or `git` (a source to use instead)", where);
+        }
+        if (!git && (tag || branch || rev)) {
+            return fail("`[{}]` sets `tag`/`branch`/`rev` without `git`", where);
+        }
+        if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
+            return fail("`[{}]` may only set one of `tag`, `branch` or `rev`", where);
+        }
+        if (view->string("version") && !path && !git) {
+            return fail("`[{}]` sets `version`, which only says what a `path` or `git` source provides", where);
+        }
+        for (const auto& file : patch.files_as_written) {
+            patch.files.push_back((manifest.root / file).lexically_normal());
+        }
+        if (path || git) {
+            Dependency dep;
+            dep.name = name;
+            if (const auto version = view->string("version")) {
+                auto provided = Version::parse(*version);
+                if (!provided) {
+                    return fail("`{}.version` is the exact version the source provides (e.g. \"1.2.3\"); {}", where,
+                                provided.error().message());
+                }
+                dep.provided_version = std::move(*provided);
+            }
+            if (git) {
+                dep.kind = Dependency::Kind::Git;
+                dep.git = {.url = *git, .tag = tag, .branch = branch, .rev = rev};
+            } else {
+                dep.kind = Dependency::Kind::Path;
+                auto absolute = fs::weakly_canonical(manifest.root / *path);
+                if (!absolute) {
+                    return forward_error(absolute);
+                }
+                dep.path.path = std::move(*absolute);
+            }
+            patch.source = std::move(dep);
+        }
+        // A replacement source and the root's own git/path declaration would be two answers.
+        for (const auto* list : {&manifest.dependencies, &manifest.dev_dependencies, &manifest.build_dependencies}) {
+            const auto it = std::ranges::find(*list, name, &Dependency::name);
+            if (patch.source && it != list->end() &&
+                (it->kind == Dependency::Kind::Git || it->kind == Dependency::Kind::Path)) {
+                return fail("`{}` is a {} dependency of this package and has a source in `[{}]`; keep one of them",
+                            name, it->kind == Dependency::Kind::Git ? "git" : "path", where);
+            }
+        }
+        manifest.patches.insert_or_assign(name, std::move(patch));
+    }
+    return {};
+}
+
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
                                  "bin", "example", "bench", "fuzz", "generate"}) {
@@ -1172,6 +1300,7 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     }
     manifest.is_virtual = true;
     return parse_profiles(top.table("profile"), manifest)
+        .and_then([&] { return parse_patches(top.table("patch"), manifest); })
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
         .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
         .and_then([&] { return parse_test(top.table("test"), manifest); });
@@ -1221,6 +1350,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"generate", Kind::Any},
                                    {"resolver", Kind::Table},
                                    {"test", Kind::Table},
+                                   {"patch", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1272,6 +1402,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
+                .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);
@@ -1404,6 +1535,13 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
               std::ranges::any_of(
                   m.profiles,
                   [](const auto& p) { return p.second.unity.has_value() || p.second.unity_batch_size.has_value(); })},
+        Entry{"[patch.<name>]", {1, 2, 0, {}, {}}, !m.patches.empty()},
+        Entry{
+            "dependencies.<name>.pkg-config",
+            {1, 2, 0, {}, {}},
+            std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.system.pkg_config.has_value(); }) ||
+                std::ranges::any_of(m.dev_dependencies,
+                                    [](const Dependency& d) { return d.system.pkg_config.has_value(); })},
         Entry{"dependencies.<name>.license",
               {1, 2, 0, {}, {}},
               std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.license.has_value(); }) ||

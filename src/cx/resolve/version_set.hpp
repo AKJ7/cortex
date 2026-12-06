@@ -1,3 +1,10 @@
+/**
+ * @file version_set.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Version sets as breakpoints of half-open intervals, and Cargo-style requirements.
+ */
 #pragma once
 
 #include "cx/resolve/semver.hpp"
@@ -44,6 +51,24 @@ public:
     [[nodiscard]] VersionSet minus(const VersionSet& other) const { return intersect(other.complement()); }
     [[nodiscard]] bool is_subset_of(const VersionSet& other) const { return intersect(other) == *this; }
     [[nodiscard]] bool is_disjoint(const VersionSet& other) const { return intersect(other).is_empty(); }
+
+    /** @brief One interval of a set, as tools outside cx (pkg-config) understand it. */
+    struct Range {
+        /** Inclusive; nullopt: no lower bound. */
+        std::optional<Version> lower;
+        /** Exclusive; nullopt: no upper bound. */
+        std::optional<Version> upper;
+    };
+
+    /**
+     * @brief The set's intervals, lowest first.
+     *
+     * cx keeps `<2.0.0` as `<2.0.0-0` so pre-releases of 2.0.0 stay out; here such
+     * bounds are given as the release (2.0.0).
+     *
+     * @return The intervals (none for the empty set)
+     */
+    [[nodiscard]] std::vector<Range> ranges() const;
 
     /// Human-readable form for error messages: "^1.2.0" style ranges are shown as
     /// ">=1.2.0, <2.0.0"; a single version as "1.2.3"; everything as "*".

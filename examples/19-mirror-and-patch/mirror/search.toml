@@ -1,0 +1,6 @@
+# The packages in this index, for `cx search`. Written by cx; regenerate it with `cx index search`.
+
+[[package]]
+name = "textstats"
+version = "1.0.0"
+description = "Small statistics over lists of numbers"

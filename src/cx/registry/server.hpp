@@ -1,24 +1,30 @@
+/**
+ * @file server.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx-registry`: a small self-hosted registry server (roadmap 20).
+ *
+ * It serves a static index directory (the same layout `cx publish --index` writes
+ * and any static web server can serve) and implements the publish API of
+ * docs/src/publishing.md on top of it:
+ *
+ *   GET/HEAD /<index file>, /<file>.sig, /config.toml, /archives/...   (ETag + 304)
+ *   PUT /api/v1/packages/<name>/<version>              publish (token scope `publish`)
+ *   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
+ *   GET /api/v1/search?q=<text>&limit=<n>             search (roadmap 31), answered as
+ *                                                      a search.toml (see search.hpp)
+ *   GET|PUT|DELETE /api/v1/packages/<name>/owners      package owners (roadmap 42, see owners.hpp)
+ *
+ * Uploads are checked before anything is written: the checksum, the archive's
+ * cx.toml (name and version as in the URL) and an index entry that matches what
+ * that cx.toml says. A published version is never replaced. With a signing key,
+ * every changed index file is signed again. Tokens are stored as SHA-256 hashes.
+ *
+ * Requests are handled one at a time, which also makes writes sequential; run one
+ * server per index directory. There is no TLS: put it behind a reverse proxy.
+ */
 #pragma once
-
-// `cx-registry`: a small self-hosted registry server (roadmap 20).
-//
-// It serves a static index directory (the same layout `cx publish --index` writes
-// and any static web server can serve) and implements the publish API of
-// docs/src/publishing.md on top of it:
-//
-//   GET/HEAD /<index file>, /<file>.sig, /config.toml, /archives/...   (ETag + 304)
-//   PUT /api/v1/packages/<name>/<version>              publish (token scope `publish`)
-//   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
-//   GET /api/v1/search?q=<text>&limit=<n>             search (roadmap 31), answered as
-//                                                      a search.toml (see search.hpp)
-//
-// Uploads are checked before anything is written: the checksum, the archive's
-// cx.toml (name and version as in the URL) and an index entry that matches what
-// that cx.toml says. A published version is never replaced. With a signing key,
-// every changed index file is signed again. Tokens are stored as SHA-256 hashes.
-//
-// Requests are handled one at a time, which also makes writes sequential; run one
-// server per index directory. There is no TLS: put it behind a reverse proxy.
 
 #include "cx/formats/signing.hpp"
 #include "cx/registry/index.hpp"
@@ -27,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -65,8 +72,10 @@ std::string serialize(const HttpResponse& response, bool include_body = true);
 struct Token {
     std::string name;
     std::string sha256;               // of the token, hex
-    std::vector<std::string> scopes;  // "publish", "yank"
+    std::vector<std::string> scopes;  // "publish", "yank", "owners"
     std::vector<std::string> packages = {}; // globs; empty: every package
+    /** The user it belongs to (roadmap 42): then only that user's packages, too. */
+    std::optional<std::string> user = std::nullopt;
 };
 
 /// Reads a tokens file (`[[token]]` tables). `origin` names it in errors.
@@ -107,9 +116,16 @@ private:
     Result<void> refresh_search(const std::string& name);
     HttpResponse publish(const HttpRequest& request, const std::string& name, const Version& version);
     HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
-    /// nullopt if the request's token may use `scope` on `package`, else the error response.
-    std::optional<HttpResponse> authorize(const HttpRequest& request, std::string_view scope,
-                                          const std::string& package);
+    /** GET, PUT (add) and DELETE (remove) of a package's owners (roadmap 42). */
+    HttpResponse owners(const HttpRequest& request, const std::string& name);
+    /// The request's token if it may use `scope` on `package`, else the error response.
+    std::expected<Token, HttpResponse> authorize(const HttpRequest& request, std::string_view scope,
+                                                 const std::string& package);
+    /** nullopt if the token's user may change `package` (or it has no user), else the error response. */
+    std::optional<HttpResponse> check_owner(const Token& token, const std::string& package, bool exists);
+    /** Records an action in `.cx-registry/log.toml`; a failure is only a warning. */
+    void log(std::string action, const std::string& package, std::string detail, const Token& token);
+    [[nodiscard]] std::filesystem::path data_dir() const { return options_.root / ".cx-registry"; }
     Result<void> sign(const std::filesystem::path& file);
 
     Options options_;

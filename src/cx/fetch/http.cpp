@@ -177,8 +177,9 @@ Result<std::unique_ptr<Transfer>> prepare(const Request& request) {
     curl_easy_setopt(e, CURLOPT_HEADERDATA, t.get());
     // Credentials stay with the host they are meant for, even across redirects.
     curl_easy_setopt(e, CURLOPT_UNRESTRICTED_AUTH, 0L);
-    if (t->method == "PUT") {
-        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, "PUT");
+    const bool sends_body = t->method == "PUT" || t->method == "DELETE";
+    if (sends_body) {
+        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method.c_str());
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body.data());
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(t->body.size()));
     } else if (t->method != "GET") {
@@ -201,7 +202,7 @@ Result<std::unique_ptr<Transfer>> prepare(const Request& request) {
     if (request.token) {
         headers = curl_slist_append(headers, std::format("Authorization: Bearer {}", *request.token).c_str());
     }
-    if (t->method == "PUT") {
+    if (sends_body) {
         headers = curl_slist_append(headers, std::format("Content-Type: {}", request.content_type).c_str());
     }
     t->headers.reset(headers);

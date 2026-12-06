@@ -1,3 +1,10 @@
+/**
+ * @file lockfile.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx.lock`: what a resolution used (written as version 2, version 1 still read).
+ */
 #pragma once
 
 #include "cx/support/error.hpp"
@@ -17,6 +24,8 @@ struct LockedPackage {
     std::optional<std::string> commit = std::nullopt;   // git
     std::optional<std::string> checksum = std::nullopt; // registry: "sha256:<hex>"
     std::vector<std::string> dependencies = {};         // names of the packages it depends on (sorted)
+    /** `[patch.<name>] files` of the root (roadmap 45): "sha256:<hex>" of each diff, in the order they apply. */
+    std::vector<std::string> patches = {};
 
     bool operator==(const LockedPackage&) const = default;
 };

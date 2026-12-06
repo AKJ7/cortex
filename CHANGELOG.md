@@ -69,6 +69,58 @@ All notable changes to cx are listed here. The format follows
   also compared with `abidiff` when it is installed). `cx package` and `cx
   publish` refuse a version bump that's too small (`--no-semver-check` skips
   it). ([Publishing](docs/src/publishing.md#api-checks-cx-semver-check))
+- **External commands and aliases.** `cx foo` runs a `cx-foo` program from
+  `PATH`, `cx install`'s `bin` directory or `<CX_HOME>/bin` (never the
+  current directory), with `CX`, `CX_HOME`, `CX_TERM_COLOR` and `CX_OFFLINE`
+  set and its exit code passed through. `[alias]` in config.toml (`br =
+  "build --release"`, or a list) shortens commands; aliases can't replace
+  built-in commands or name other aliases. `cx --list` shows all of them,
+  `cx help foo` runs `cx-foo --help`, and a mistyped command gets a "did you
+  mean". ([Aliases and external commands](docs/src/extending.md))
+- **Registry mirrors.** `[registries.<name>] mirror = "..."` (or
+  `CX_REGISTRY_MIRROR`) downloads the index and archives from another URL,
+  such as an Artifactory or a static copy, while `cx.lock` and the cache keep
+  the registry's own URL. No fallback to the registry when the mirror is
+  down, signatures and checksums are checked as always, and the mirror gets
+  only its own `mirror-credential-provider` token.
+  ([Registries](docs/src/registries.md#mirrors))
+- **pkg-config dependencies.** `{ system = true, pkg-config = "gtk4", version
+  = ">=4.10" }` finds a library through its `.pc` file, with the version range
+  checked; `--target` uses the sysroot's `.pc` files. `cx install --lib` also
+  writes `lib/pkgconfig/<name>.pc` (relative paths, `Requires` from the
+  library's pkg-config dependencies), and `cx init --from` turns
+  `pkg_check_modules(... IMPORTED_TARGET ...)` into such dependencies. cx
+  finds `pkg-config` or `pkgconf` (`tools.pkg-config`) and never downloads it.
+  ([Dependencies](docs/src/dependencies.md#pkg-config))
+- **Patching dependencies: `[patch.<name>]`.** `files = ["fix.patch"]` applies
+  unified diffs (from `git diff` or `diff -u`) to whatever version is
+  resolved, exactly or with an offset but never with fuzz, in a patched copy
+  under `<cache>/patched/`; `cx.lock` records each patch's SHA-256, so
+  `--locked` notices an edited patch. `path` or `git` replace a dependency's
+  source without making it one of yours. A patch that doesn't apply names the
+  file, hunk and line. Only the root's `[patch]` counts, and `cx package`
+  leaves it out. ([Dependencies](docs/src/dependencies.md#patching-a-dependency))
+- **Package owners on `cx-registry`.** `cx-registry user add`, `team add` and
+  `token add --user` give tokens to users; a user may then publish and yank
+  only the packages they own, and the first publish makes them the owner.
+  `cx owner list|add|remove <NAME> [OWNER]` (owners are users or
+  `team:<name>`) works through `GET/PUT/DELETE /api/v1/packages/<name>/owners`,
+  never removes the last owner, and `cx-registry owner` lets the administrator
+  change anything. Every publish, yank and owner change goes to
+  `.cx-registry/log.toml`. Tokens without a user work as before.
+  ([Publishing](docs/src/publishing.md#package-owners))
+- **Examples `19-mirror-and-patch`, `20-pkg-config` and
+  `21-aliases-and-commands`:** a registry dependency read from a mirror
+  directory and fixed with `[patch]`, zlib through pkg-config with the `.pc`
+  file `cx install --lib` writes, and project aliases with a `cx-stats`
+  external command. ([examples/README.md](examples/README.md))
+
+### Changed
+
+- **`cx version` prints the package's version**, like `uv version`
+  (`mylib 1.2.0`; one line per member in a workspace; `--short` for the
+  number only). cx's own version is `cx --version` / `-V`, or `cx self
+  version`. See [Commands](docs/src/reference/commands.md#cx-version).
 
 ## [1.1.0] - 2026-11-29
 

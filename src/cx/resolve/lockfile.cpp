@@ -1,3 +1,10 @@
+/**
+ * @file lockfile.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reading and writing `cx.lock`.
+ */
 #include "cx/resolve/lockfile.hpp"
 
 #include "cx/formats/toml.hpp"
@@ -38,7 +45,8 @@ Result<LockedPackage> parse_entry(const toml::Value& entry, std::int64_t version
                           .source = std::move(*source),
                           .commit = optional_string(entry, "commit"),
                           .checksum = optional_string(entry, "checksum"),
-                          .dependencies = {}};
+                          .dependencies = {},
+                          .patches = {}};
     if (version >= 2 && package.version.empty()) {
         return fail("[[package]] `{}` has no `version`", package.name);
     }
@@ -51,6 +59,17 @@ Result<LockedPackage> parse_entry(const toml::Value& entry, std::int64_t version
                 return fail("`dependencies` of `{}` must be an array of strings", package.name);
             }
             package.dependencies.push_back(dep.as_string());
+        }
+    }
+    if (const auto* patches = entry.find("patches"); patches != nullptr) {
+        if (!patches->is_array()) {
+            return fail("`patches` of `{}` must be an array", package.name);
+        }
+        for (const auto& patch : patches->as_array()) {
+            if (!patch.is_string()) {
+                return fail("`patches` of `{}` must be an array of strings", package.name);
+            }
+            package.patches.push_back(patch.as_string());
         }
     }
     return package;
@@ -118,6 +137,9 @@ std::string serialize_lockfile(const Lockfile& lockfile) {
             out += std::format("checksum = {}\n", toml::quote(*p.checksum));
         }
         out += std::format("dependencies = {}\n", string_array(p.dependencies));
+        if (!p.patches.empty()) {
+            out += std::format("patches = {}\n", string_array(p.patches)); // in the order they apply
+        }
     }
     return out;
 }

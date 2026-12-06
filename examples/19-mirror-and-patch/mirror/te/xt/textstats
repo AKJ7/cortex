@@ -1,0 +1,9 @@
+[[version]]
+version = "1.0.0"
+description = "Small statistics over lists of numbers"
+license = "Apache-2.0"
+build = "cx"
+checksum = "sha256:0014e6c2424c418749985dae72200decacb357f2e896cdb651680794a5f028c1"
+language = "c++"
+standard = 23
+cx-version = "1.0"

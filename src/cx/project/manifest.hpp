@@ -60,6 +60,9 @@ struct SystemSource {
     std::string package;                  // find_package name, defaults to the dependency name
     std::optional<std::string> version;   // minimum version passed to find_package
     std::vector<std::string> components;  // find_package COMPONENTS
+    /** `pkg-config = "<module>"` (roadmap 46): found with pkg-config instead of find_package(); `version` is then a
+     * cx requirement. */
+    std::optional<std::string> pkg_config = std::nullopt;
 };
 
 /// A port installed by vcpkg (`{ vcpkg = true }`), then found with find_package()
@@ -243,6 +246,23 @@ Result<void> check_author(const Author& author);
 /// The TOML inline table for an author: `{ name = "...", email = "..." }`.
 std::string author_toml(const Author& author);
 
+/**
+ * @brief `[patch.<name>]` (roadmap 45): a change to a dependency, from the root manifest only.
+ *
+ * Either unified diffs applied to whatever version the solver picks, a replacement
+ * source (`path` or `git`) that doesn't make the package a dependency of the root, or
+ * diffs on top of a replacement git source.
+ */
+struct PatchSpec {
+    std::string name;
+    /** The diffs, absolute (written relative to the cx.toml), in the order they apply. */
+    std::vector<std::filesystem::path> files;
+    /** The diffs as written in cx.toml, for messages. */
+    std::vector<std::string> files_as_written;
+    /** `path` or `git`: a Dependency of kind Path or Git (with `version` for plain CMake sources). */
+    std::optional<Dependency> source;
+};
+
 struct Manifest {
     std::filesystem::path root; // directory containing cx.toml
 
@@ -284,6 +304,8 @@ struct Manifest {
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
     std::vector<GeneratorSpec> generators;          // [[generate]]
     ResolverSpec resolver;                          // [resolver]
+    /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
+    std::map<std::string, PatchSpec> patches;
     TestSpec test;                                  // [test]
 
     /// Whether building the package runs its own code: generators or a build.cmake.

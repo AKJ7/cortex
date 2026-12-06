@@ -15,6 +15,7 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -24,6 +25,8 @@
 #include <ranges>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <cstdint>
 #include <mutex>
@@ -146,6 +149,22 @@ void write_input(int fd, std::string_view text) {
     ::pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
 }
 
+/// cx's environment with `overrides` applied, as "NAME=value" strings.
+std::vector<std::string> child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+    std::vector<std::string> out;
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+        const std::string_view item{*e};
+        const auto name = item.substr(0, item.find('='));
+        if (std::ranges::none_of(overrides, [&](const auto& o) { return o.first == name; })) {
+            out.emplace_back(item);
+        }
+    }
+    for (const auto& [name, value] : overrides) {
+        out.push_back(name + "=" + value);
+    }
+    return out;
+}
+
 } // namespace
 
 std::optional<std::filesystem::path> find_program(const std::string& name) {
@@ -165,6 +184,17 @@ std::optional<std::filesystem::path> find_program(const std::string& name) {
             dir = ".";
         }
         auto candidate = std::filesystem::path{dir} / name;
+        if (::access(candidate.c_str(), X_OK) == 0 && !fs::is_directory(candidate)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs) {
+    for (const auto& dir : dirs) {
+        auto candidate = dir / name;
         if (::access(candidate.c_str(), X_OK) == 0 && !fs::is_directory(candidate)) {
             return candidate;
         }
@@ -248,8 +278,19 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         ::posix_spawn_file_actions_adddup2(actions.get(), in_pipe[0], STDIN_FILENO);
     }
 
+    std::vector<std::string> env_strings;
+    std::vector<char*> c_env;
+    if (!options.env.empty()) {
+        env_strings = child_environment(options.env);
+        for (auto& item : env_strings) {
+            c_env.push_back(item.data());
+        }
+        c_env.push_back(nullptr);
+    }
+
     pid_t pid = 0;
-    const int rc = ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(), environ);
+    const int rc = ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(),
+                                  options.env.empty() ? environ : c_env.data());
 #ifdef CX_NO_PIPE2
     spawn_lock.unlock();
 #endif

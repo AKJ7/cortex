@@ -54,6 +54,7 @@ min-version = "17"
 
 [target.aarch64-linux-gnu]      # `--target aarch64-linux-gnu`
 cmake-toolchain-file = "cmake/aarch64.cmake"
+sysroot = "/opt/sysroots/aarch64"   # also `cc`/`cxx`; see Toolchains
 runner = "qemu-aarch64"
 
 [target.'cfg(windows)'.dependencies]   # only on matching platforms; see Dependencies
@@ -78,6 +79,9 @@ incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback
 
 [test]                          # see `cx test`
 timeout = 120                   # seconds per test program (default: no limit)
+
+[patch.zlib]                    # see Patching a dependency; only the root's count
+files = ["patches/zlib.patch"]  # unified diffs; or `path`, or `git` (+ `tag`/`branch`/`rev`, `version`)
 ```
 
 `standard` also accepts strings such as `"c++20"` or `"c17"`.
@@ -94,9 +98,9 @@ fmt = "^11.1"
 ```
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
-`[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]` and
-`[test]` are allowed. Like profiles, only the workspace root's `[test]`
-counts.
+`[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]`,
+`[test]` and `[patch.*]` are allowed. Like profiles, only the workspace
+root's `[test]` and `[patch.*]` count.
 
 ## Minimum cx version
 
@@ -162,8 +166,9 @@ authors = [
 | `system` | system | `true`, or the `find_package` name |
 | `vcpkg` | vcpkg | `true`, or the vcpkg port name (default: the dependency name) |
 | `package` | system, vcpkg | `find_package` name when `system = true`, or of a vcpkg port (default: the dependency name) |
-| `version` | system, vcpkg | minimum version passed to `find_package` |
+| `version` | system, vcpkg | minimum version passed to `find_package`; with `pkg-config`, a requirement like `"1.6"` or `">=4.10"` |
 | `components` | system, vcpkg | `find_package` components |
+| `pkg-config` | system | the pkg-config module to find instead of a `find_package` package (with `system = true`; see [pkg-config](../dependencies.md#pkg-config)) |
 | `targets` | all | CMake targets to link (default: guessed; configure and SCons projects are `<name>::<name>`) |
 | `options` | plain CMake, configure, SCons | plain CMake: `["KEY=VALUE"]` cache variables set before the project is added; configure and SCons: arguments passed on as they are |
 | `optional` | all but dev | only included when a feature enables it |

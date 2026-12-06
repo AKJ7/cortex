@@ -17,6 +17,7 @@
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
+#include "cx/cli/external.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
 #include "cx/commands/coverage.hpp"
@@ -1782,6 +1783,13 @@ Result<std::string> dependency_inline_table(const Matches& m, const path& base,
                           ? Result<path>{p}
                           : fs::absolute(p).and_then([&](const path& abs) { return fs::relative(abs, base); });
         source = std::move(stored).transform([&](const path& value) { field("path", value.generic_string()); });
+    } else if (const auto module = m.value("pkg-config")) {
+        // Roadmap 46: a system library found through its .pc file.
+        fields.emplace_back("system = true");
+        field("pkg-config", *module);
+        if (const auto v = m.value("version")) {
+            field("version", *v);
+        }
     } else if (m.flag("system")) {
         if (const auto package = m.value("package")) {
             fields.push_back("system = " + toml::quote(*package));
@@ -2846,40 +2854,6 @@ Result<int> cmd_verify(const Matches&) {
 
 // --- install / uninstall ----------------------------------------------------
 
-/// Copies a source tree (without .git/ and target/) into `dest`, for building a
-/// package that came from git or a registry outside the cache.
-Result<void> copy_tree(const path& source, const path& dest) {
-    if (auto cleared = fs::remove_all(dest); !cleared) {
-        return forward_error(cleared);
-    }
-    std::error_code ec;
-    std::filesystem::recursive_directory_iterator it{source, ec};
-    for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
-        const auto relative = it->path().lexically_relative(source);
-        const auto name = it->path().filename().string();
-        if (it->is_directory(ec) && (name == ".git" || (it.depth() == 0 && name == "target"))) {
-            it.disable_recursion_pending();
-            continue;
-        }
-        if (!it->is_regular_file(ec) || name == ".cx-ok") {
-            continue;
-        }
-        const auto target = dest / relative;
-        if (auto dir = fs::create_directories(target.parent_path()); !dir) {
-            return dir;
-        }
-        // copy_file keeps the permissions, so scripts stay executable.
-        std::filesystem::copy_file(it->path(), target, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            return fail("could not copy `{}`: {}", it->path().string(), ec.message());
-        }
-    }
-    if (ec) {
-        return fail("could not copy `{}`: {}", source.string(), ec.message());
-    }
-    return {};
-}
-
 /// Where `cx install` builds a package that isn't a local project.
 Result<path> install_workdir(std::string_view key) {
     return fs::cache_dir().transform([&](const path& cache) {
@@ -2922,7 +2896,7 @@ Result<InstallSource> install_source(const Matches& m) {
             return git::checkout("install", src, commit)
                 .and_then([&](const path& checkout) {
                     return install_workdir(src.source_id() + commit).and_then([&](const path& work) {
-                        return copy_tree(checkout, work).transform([&] { return work; });
+                        return fs::copy_tree(checkout, work).transform([&] { return work; });
                     });
                 })
                 .and_then([&](const path& work) { return from_dir(work, src.source_id() + "#" + commit); });
@@ -2966,7 +2940,7 @@ Result<InstallSource> install_source(const Matches& m) {
                 return index.fetch(name, *chosen).and_then([&](const path& extracted) -> Result<InstallSource> {
                     return install_workdir(index.source_id() + name + chosen->version.to_string())
                         .and_then([&](const path& work) {
-                            return copy_tree(extracted, work).transform([&] { return work; });
+                            return fs::copy_tree(extracted, work).transform([&] { return work; });
                         })
                         .and_then([&](const path& work) { return from_dir(work, index.source_id()); });
                 });
@@ -3566,6 +3540,43 @@ Result<int> cmd_yank(const Matches& m) {
     });
 }
 
+/// `cx owner list|add|remove <NAME> [OWNER]` (roadmap 42).
+Result<int> cmd_owner(const Matches& m) {
+    const auto action = *m.positional(0);
+    const auto name = *m.positional(1);
+    const auto owner = m.positional(2);
+    const auto registry = m.value("registry");
+    if (action != "list" && action != "add" && action != "remove") {
+        return fail("unknown `cx owner` action `{}` (expected `list`, `add` or `remove`)", action);
+    }
+    if (action == "list" && owner) {
+        return fail("usage: `cx owner list <NAME>`");
+    }
+    if (action != "list" && !owner) {
+        return fail("usage: `cx owner {} <NAME> <OWNER>`, where <OWNER> is a user or `team:<name>`", action);
+    }
+    return registry::registry_url(registry)
+        .and_then([&](const std::string& url) {
+            return registry::Index::open(url, registry, config::token_source(registry));
+        })
+        .and_then([&](const registry::Index& index) -> Result<int> {
+            if (action == "list") {
+                return registry::list_owners(index, name).transform([](const std::vector<std::string>& owners) {
+                    for (const auto& o : owners) {
+                        std::println("{}", o);
+                    }
+                    return 0;
+                });
+            }
+            const bool add = action == "add";
+            return registry::change_owners(index, name, {*owner}, add).transform([&] {
+                term::status("Owner", "{} `{}` {} the owners of `{}`", add ? "added" : "removed", *owner,
+                             add ? "to" : "from", name);
+                return 0;
+            });
+        });
+}
+
 // --- config / login -------------------------------------------------------
 
 std::string trim(std::string text) {
@@ -3612,6 +3623,15 @@ Result<int> config_get(const std::string& key) {
                 // Values from the files print unquoted; environment values were quoted by list().
                 std::println("{}", entry != nullptr && item.origin == entry->origin ? config::display(entry->value)
                                                                                     : trim_quotes(item.value));
+                // Roadmap 47: say where the registry is really downloaded from (stdout stays the URL).
+                if (key.starts_with("registries.") && key.find('.', 11) == std::string::npos) {
+                    const auto name = key.substr(11);
+                    const auto registry = name == "default" ? std::nullopt : std::optional{name};
+                    if (const auto mirror = config::current().mirror(registry)) {
+                        term::note(std::format("downloaded from the mirror `{}` (from {}); `{}` comes from {}",
+                                               mirror->url, mirror->origin, item.value, item.origin));
+                    }
+                }
                 return 0;
             }
         }
@@ -3954,6 +3974,43 @@ Result<int> cmd_toolchain(const Matches& m) {
     return fail("unknown `cx toolchain` action `{}` (expected `list`, `install` or `remove`)", action);
 }
 
+/**
+ * @brief Runs `cx version`: prints the current package's version, as `uv version` does.
+ *
+ * In a workspace it prints every selected member's, one `<name> <version>` line each.
+ * cx's own version is `cx --version` (or `cx self version`).
+ *
+ * @param m The parsed arguments (`--short`, `-p`, `--workspace`)
+ * @return 0, or an error if there is no project or `--short` would print several versions
+ */
+Result<int> cmd_version(const Matches& m) {
+    return load_context(m)
+        .transform_error([](Error e) {
+            // Outside a project, the user most likely wanted cx's own version.
+            if (e.message().starts_with(std::format("could not find `{}`", kManifestName))) {
+                return Error{std::format("{}; `cx version` prints the package's version, `cx --version` prints cx's",
+                                         e.message())};
+            }
+            return e;
+        })
+        .and_then([&](const Context& ctx) -> Result<int> {
+            const auto packages = ctx.packages();
+            const bool short_form = m.flag("short");
+            if (short_form && packages.size() != 1) {
+                return fail("`--short` prints one version, and this selects {} packages; choose one with `-p <NAME>`",
+                            packages.size());
+            }
+            for (const auto* package : packages) {
+                if (short_form) {
+                    std::println("{}", package->version);
+                } else {
+                    std::println("{} {}", package->name, package->version);
+                }
+            }
+            return 0;
+        });
+}
+
 Result<int> cmd_self(const Matches& m) {
     const auto action = *m.positional(0);
     const auto version = m.positional(1);
@@ -4171,7 +4228,8 @@ const std::vector<Entry>& commands() {
               {{"max-age", 0, "AGE", "gc: remove what wasn't used for this long (default: 90d)"},
                {"max-size", 0, "SIZE", "gc: then remove the least recently used until this much is left"},
                {"kind", 0, "KIND",
-                "Only this kind: registry, index, git, artifacts, tools, toolchains, install or scripts (repeatable)",
+                "Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts or patched "
+                "(repeatable)",
                 true},
                {"dry-run", 0, "", "Show what would be removed, and remove nothing"}}),
           std::nullopt},
@@ -4187,6 +4245,7 @@ const std::vector<Entry>& commands() {
               {"path", 0, "PATH", "Local path to the dependency"},
               {"system", 0, "", "Use an installed package found with CMake's find_package()"},
               {"vcpkg", 0, "", "Install the vcpkg port NAME, then find it with find_package()"},
+              {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
               {"build-system", 0, "SYSTEM", "How a git/path source without cx.toml builds: cmake, configure, scons"},
               {"lib", 0, "NAME", "Library a configure/SCons project builds (repeatable; default: NAME)", true},
               {"registry", 0, "NAME", "Registry to use (default: $CX_REGISTRY)"},
@@ -4277,6 +4336,12 @@ const std::vector<Entry>& commands() {
                        kWorkspace}),
           std::nullopt},
          cmd_metadata},
+        {{"version",
+          "Print the package's version (each member's in a workspace); `cx --version` prints cx's",
+          {},
+          with_common({{"short", 0, "", "Print only the version number"}, kPackage, kWorkspace}),
+          std::nullopt},
+         cmd_version},
         {{"index",
           "Manage a static registry index: `keygen`, `sign`, `search` or `pubkey`",
           {{"ACTION",
@@ -4407,6 +4472,14 @@ const std::vector<Entry>& commands() {
                        {"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"}}),
           std::nullopt},
          cmd_yank},
+        {{"owner",
+          "List, add or remove the owners of a package on a `cx-registry` server",
+          {{"ACTION", "`list`, `add` or `remove`", true},
+           {"NAME", "The package", true},
+           {"OWNER", "For `add` and `remove`: a user, or `team:<name>`", false}},
+          with_common({{"registry", 0, "NAME", "Registry (default: the default registry)"}}),
+          std::nullopt},
+         cmd_owner},
         {{"config",
           "Show or change settings in the configuration files",
           {{"ACTION", "`get`, `set`, `unset` or `list`", true},
@@ -4416,7 +4489,8 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_config},
         {{"tools",
-          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make)",
+          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make, "
+          "pkg-config)",
           {{"ACTION", "`list` or `install`", true},
            {"TOOL",
             "For `install`: `cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, `python` or `scons` "
@@ -4469,10 +4543,15 @@ void print_main_help() {
     std::println("{} {} {}\n", header("Usage:"), term::paint("cx", Style::Literal, kOut),
                  term::paint("[OPTIONS] <COMMAND> [ARGS]...", Style::Placeholder, kOut));
     std::println("{}", header("Commands:"));
+    // Wide enough for the longest name (`semver-check`), plus a gap.
+    std::size_t width = 10;
     for (const auto& entry : commands()) {
-        std::println("  {}{}", literal(entry.spec.name, 10), entry.spec.summary);
+        width = std::max(width, entry.spec.name.size() + 2);
     }
-    std::println("  {}{}", literal("help", 10), "Print help for a command");
+    for (const auto& entry : commands()) {
+        std::println("  {}{}", literal(entry.spec.name, width), entry.spec.summary);
+    }
+    std::println("  {}{}", literal("help", width), "Print help for a command");
     std::println("\n{}", header("Options:"));
     std::println("  {}{}", literal("-q, --quiet", 22), "Do not print cx status messages");
     std::println("  {}{}", literal("-v, --verbose", 22), "Print the commands cx runs");
@@ -4480,18 +4559,52 @@ void print_main_help() {
                  term::paint_padded("<WHEN>", 10, Style::Placeholder, kOut), "Use colors: auto (default), always or never");
     std::println("      {}{}", term::paint_padded("--offline", 18, Style::Literal, kOut),
                  "Never use the network; use cached registry data and git clones");
-    std::println("  {}{}", literal("-V, --version", 22), "Print version");
+    std::println("      {}{}", term::paint_padded("--list", 18, Style::Literal, kOut),
+                 "List commands, aliases and external `cx-*` commands");
+    std::println("  {}{}", literal("-V, --version", 22), "Print cx's version");
     std::println("  {}{}", literal("-h, --help", 22), "Print help");
     std::println("\nSee `{}` for more information on a command.",
                  term::paint("cx help <command>", Style::Literal, kOut));
 }
 
-Result<const Entry*> find_command(std::string_view name) {
+const Entry* find_builtin(std::string_view name) {
     auto it = std::ranges::find(commands(), name, [](const Entry& e) { return std::string_view{e.spec.name}; });
-    if (it == commands().end()) {
-        return fail("no such command `{}`; see `cx --help`", name);
+    return it == commands().end() ? nullptr : &*it;
+}
+
+/// The names `cx <name>` runs without looking further: the command table and `help`.
+std::vector<std::string> builtin_names() {
+    std::vector<std::string> out{"help"};
+    for (const auto& entry : commands()) {
+        out.push_back(entry.spec.name);
     }
-    return &*it;
+    return out;
+}
+
+/// Loads the configuration files once per run, before the first thing that needs them.
+Result<void> ensure_config() {
+    static bool loaded = false;
+    if (loaded) {
+        return {};
+    }
+    return fs::current_path().and_then(config::load).transform([](config::Config config) {
+        config::set_current(std::move(config));
+        loaded = true;
+    });
+}
+
+/// The error for a name that is no command, with the closest one as a suggestion (roadmap 48).
+Error unknown_command(std::string_view name) {
+    auto candidates = builtin_names();
+    const auto& aliases = config::current().alias_names();
+    candidates.insert(candidates.end(), aliases.begin(), aliases.end());
+    for (const auto& [plugin, _] : external::list(external::search_dirs())) {
+        candidates.push_back(plugin);
+    }
+    if (const auto suggestion = external::suggest(name, candidates)) {
+        return Error{std::format("no such command `{}`; did you mean `{}`? (see `cx --list`)", name, *suggestion)};
+    }
+    return Error{std::format("no such command `{}`; see `cx --list`", name)};
 }
 
 /// Whether `--color` was given; it wins over `term.color` in the configuration.
@@ -4522,12 +4635,15 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
         }
     }
     return args::parse(entry.spec, rest).and_then([&](const Matches& matches) -> Result<int> {
-        if (auto loaded = fs::current_path().and_then(config::load); loaded) {
-            config::set_current(std::move(*loaded));
-        } else {
+        if (auto loaded = ensure_config(); !loaded) {
             return forward_error(loaded);
         }
         apply_config_color();
+        // Built-in commands win over aliases (roadmap 48); say so rather than ignore it silently.
+        if (const auto alias = config::current().alias(entry.spec.name)) {
+            term::warn(std::format("the alias `{}` in {} is ignored, because `{}` is a built-in command",
+                                   entry.spec.name, alias->second, entry.spec.name));
+        }
         if (matches.flag("quiet")) {
             term::set_quiet(true);
         }
@@ -4546,6 +4662,93 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
         }
         return entry.run(matches);
     });
+}
+
+/// The `--color` choice in effect, for external subcommands.
+std::string_view color_choice() {
+    switch (term::color_mode()) {
+    case term::ColorMode::Always: return "always";
+    case term::ColorMode::Never: return "never";
+    case term::ColorMode::Auto: break;
+    }
+    return "auto";
+}
+
+/**
+ * @brief Runs an external subcommand with cx's global options in its environment.
+ *
+ * Its exit code is cx's: a plugin's failure is the plugin's to report.
+ *
+ * @param program The `cx-<name>` program
+ * @param args The arguments after the subcommand's name, unchanged
+ * @return Its exit code, or an error if it could not be started
+ */
+Result<int> run_external(const std::filesystem::path& program, const std::vector<std::string>& args) {
+    std::vector<std::string> argv{program.string()};
+    argv.insert(argv.end(), args.begin(), args.end());
+    process::Options options{.forward_interrupt = true};
+    if (auto self = process::current_executable()) {
+        options.env.emplace_back("CX", self->string());
+    }
+    if (auto home = fs::cache_dir()) {
+        options.env.emplace_back("CX_HOME", home->string());
+    }
+    options.env.emplace_back("CX_TERM_COLOR", std::string{color_choice()});
+    if (http::offline()) {
+        options.env.emplace_back("CX_OFFLINE", "1");
+    }
+    if (term::verbose()) {
+        options.env.emplace_back("CX_VERBOSE", "1");
+    }
+    if (term::quiet()) {
+        options.env.emplace_back("CX_QUIET", "1");
+    }
+    return process::run(argv, options).transform([](const process::Output& out) { return out.exit_code; });
+}
+
+/// `cx --list`: built-in commands, aliases and external subcommands (roadmap 48).
+void print_command_list() {
+    using term::Style;
+    constexpr auto kOut = term::Stream::Out;
+    const auto header = [](std::string_view text) { return term::paint(text, Style::Header, kOut); };
+    const auto& aliases = config::current().alias_names();
+    const auto plugins = external::list(external::search_dirs());
+    std::size_t width = 10;
+    for (const auto& entry : commands()) {
+        width = std::max(width, entry.spec.name.size() + 2);
+    }
+    for (const auto& name : aliases) {
+        width = std::max(width, name.size() + 2);
+    }
+    for (const auto& [name, _] : plugins) {
+        width = std::max(width, name.size() + 2);
+    }
+    const auto literal = [&](std::string_view text) { return term::paint_padded(text, width, Style::Literal, kOut); };
+    std::println("{}", header("Commands:"));
+    for (const auto& entry : commands()) {
+        std::println("  {}{}", literal(entry.spec.name), entry.spec.summary);
+    }
+    std::println("  {}{}", literal("help"), "Print help for a command");
+    if (!aliases.empty()) {
+        std::println("\n{}", header("Aliases:"));
+        for (const auto& name : aliases) {
+            std::string words;
+            if (const auto alias = config::current().alias(name)) {
+                for (const auto& word : alias->first) {
+                    words += (words.empty() ? "" : " ") + word;
+                }
+            }
+            const bool shadowed = find_builtin(name) != nullptr;
+            std::println("  {}{}{}", literal(name), term::paint(std::format("cx {}", words), Style::Dim, kOut),
+                         shadowed ? term::paint(" (ignored: a built-in command)", Style::Warning, kOut) : "");
+        }
+    }
+    if (!plugins.empty()) {
+        std::println("\n{}", header("External commands:"));
+        for (const auto& [name, program] : plugins) {
+            std::println("  {}{}", literal(name), term::paint(program.string(), Style::Dim, kOut));
+        }
+    }
 }
 
 /// Applies `--color` from anywhere on the command line (before `--`), so that even
@@ -4573,6 +4776,76 @@ Result<void> apply_color_option(const std::vector<std::string>& argv) {
     return {};
 }
 
+/**
+ * @brief Runs `cx <name> <rest>`: a built-in command, an alias or an external subcommand.
+ *
+ * @param name The command name
+ * @param rest The arguments after it
+ * @param allow_alias Whether `name` may be an alias (not for the command an alias runs)
+ * @return The exit code, or an error
+ */
+Result<int> run_named(const std::string& name, const std::vector<std::string>& rest, bool allow_alias) {
+    if (name == "help") {
+        if (rest.empty()) {
+            print_main_help();
+            return 0;
+        }
+        if (const auto* entry = find_builtin(rest[0])) {
+            std::print("{}", args::help(entry->spec));
+            return 0;
+        }
+        // `cx help <alias>` says what it stands for; `cx help <plugin>` asks the plugin.
+        if (auto loaded = ensure_config(); !loaded) {
+            return forward_error(loaded);
+        }
+        const auto builtins = builtin_names();
+        auto alias = external::expand_alias(rest[0], config::current(), builtins);
+        if (!alias) {
+            return forward_error(alias);
+        }
+        if (*alias) {
+            std::string words;
+            for (const auto& word : **alias) {
+                words += (words.empty() ? "" : " ") + word;
+            }
+            std::println("`{}` is an alias for `cx {}`", rest[0], words);
+            return 0;
+        }
+        if (const auto program = external::find(rest[0], external::search_dirs())) {
+            return run_external(*program, {"--help"});
+        }
+        return std::unexpected(unknown_command(rest[0]));
+    }
+    if (const auto* entry = find_builtin(name)) {
+        return run_command(*entry, rest);
+    }
+    // Not built in: an alias (roadmap 48), then a `cx-<name>` program.
+    if (auto loaded = ensure_config(); !loaded) {
+        return forward_error(loaded);
+    }
+    apply_config_color();
+    if (allow_alias) {
+        auto alias = external::expand_alias(name, config::current(), builtin_names());
+        if (!alias) {
+            return forward_error(alias);
+        }
+        if (*alias) {
+            // The alias's own arguments come first, then the ones typed after it.
+            std::vector<std::string> expanded{(*alias)->begin() + 1, (*alias)->end()};
+            expanded.insert(expanded.end(), rest.begin(), rest.end());
+            const auto& command = (*alias)->front();
+            if (!std::ranges::contains(builtin_names(), command) && !external::find(command, external::search_dirs())) {
+                return fail("the alias `{}` runs `{}`, which is not a command; see `cx --list`", name, command);
+            }
+            return run_named(command, expanded, false);
+        }
+    }
+    if (const auto program = external::find(name, external::search_dirs())) {
+        return run_external(*program, rest);
+    }
+    return std::unexpected(unknown_command(name));
+}
+
 Result<int> dispatch(const std::vector<std::string>& argv) {
     if (auto color = apply_color_option(argv); !color) {
         return forward_error(color);
@@ -4596,6 +4869,13 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
             print_main_help();
             return 0;
         }
+        if (a == "--list") {
+            return ensure_config().transform([] {
+                apply_config_color();
+                print_command_list();
+                return 0;
+            });
+        }
         if (a == "-q" || a == "--quiet") {
             term::set_quiet(true);
         } else if (a == "--offline") {
@@ -4611,24 +4891,8 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
         return 2;
     }
 
-    const std::string& name = argv[i];
     const std::vector<std::string> rest{argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end()};
-
-    if (name == "version") {
-        std::println("cx {}", kVersion);
-        return 0;
-    }
-    if (name == "help") {
-        if (rest.empty()) {
-            print_main_help();
-            return 0;
-        }
-        return find_command(rest[0]).transform([](const Entry* entry) {
-            std::print("{}", args::help(entry->spec));
-            return 0;
-        });
-    }
-    return find_command(name).and_then([&](const Entry* entry) { return run_command(*entry, rest); });
+    return run_named(argv[i], rest, true);
 }
 
 } // namespace

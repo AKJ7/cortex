@@ -1,15 +1,22 @@
+/**
+ * @file config.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief cx's configuration files and credentials (roadmap 01).
+ *
+ * The files:
+ *
+ *   $XDG_CONFIG_HOME/cx/config.toml       personal defaults (the "user" file)
+ *   <project>/.cx/config.toml             found by walking up from the current directory
+ *   $XDG_CONFIG_HOME/cx/credentials.toml  registry tokens only, mode 0600
+ *
+ * Precedence, highest first: command-line flags, environment variables, the
+ * project file, the user file. Environment variables are read when a setting is
+ * asked for, so the accessors below already apply them; flags are applied by the
+ * caller.
+ */
 #pragma once
-
-// cx's configuration files (roadmap 01):
-//
-//   $XDG_CONFIG_HOME/cx/config.toml       personal defaults (the "user" file)
-//   <project>/.cx/config.toml             found by walking up from the current directory
-//   $XDG_CONFIG_HOME/cx/credentials.toml  registry tokens only, mode 0600
-//
-// Precedence, highest first: command-line flags, environment variables, the
-// project file, the user file. Environment variables are read when a setting is
-// asked for, so the accessors below already apply them; flags are applied by the
-// caller.
 
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest.hpp"
@@ -21,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::config {
@@ -40,6 +48,16 @@ struct Layer {
     std::filesystem::path base = {};
 };
 
+/** @brief A registry's mirror (roadmap 47): where its index and archives are downloaded from. */
+struct Mirror {
+    /** The mirror's URL: https://, http://, file:// or a directory. */
+    std::string url;
+    /** Whether archives come from the mirror too (`mirror-archives`, default true). */
+    bool archives = true;
+    /** Where `url` was set, for `cx config get`. */
+    std::string origin;
+};
+
 struct Config {
     /// Settings by dotted key: `registries.<name>`, `net.offline`, `net.retries`,
     /// `build.jobs`, `term.color`. Later layers have already replaced earlier ones.
@@ -57,6 +75,12 @@ struct Config {
     std::map<std::string, std::vector<std::string>, std::less<>> credential_providers;
     /// `[registry] global-credential-providers`: tried in order for the other registries.
     std::vector<std::vector<std::string>> global_credential_providers;
+    /** `[registries.<name>] mirror` from the files, by registry name. */
+    std::map<std::string, Entry, std::less<>> mirror_urls;
+    /** `[registries.<name>] mirror-archives` from the files, by registry name. */
+    std::map<std::string, bool, std::less<>> mirror_archives;
+    /** `[registries.<name>] mirror-credential-provider`: the only provider asked for the mirror's token. */
+    std::map<std::string, std::vector<std::string>, std::less<>> mirror_credential_providers;
     /// Tokens the providers returned during this run, by registry name.
     mutable std::map<std::string, std::optional<std::string>, std::less<>> provider_tokens;
 
@@ -68,6 +92,24 @@ struct Config {
     /// The token for a registry: `$CX_TOKEN` / `$CX_TOKEN_<NAME>`, then the registry's
     /// credential providers (default: credentials.toml). Providers run at most once per run.
     [[nodiscard]] Result<std::optional<std::string>> token(const std::optional<std::string>& name) const;
+    /**
+     * @brief A registry's mirror, if it has one.
+     *
+     * `$CX_REGISTRY_MIRROR` / `$CX_REGISTRY_MIRROR_<NAME>` win over `mirror` in the files.
+     *
+     * @param name The registry (nullopt: the default one)
+     * @return The mirror, or nullopt
+     */
+    [[nodiscard]] std::optional<Mirror> mirror(const std::optional<std::string>& name) const;
+    /**
+     * @brief The token for a registry's mirror, from its `mirror-credential-provider` only.
+     *
+     * The registry's own token is never sent to its mirror.
+     *
+     * @param name The registry (nullopt: the default one)
+     * @return The token, nullopt without a provider or when it has none, or the provider's error
+     */
+    [[nodiscard]] Result<std::optional<std::string>> mirror_token(const std::optional<std::string>& name) const;
     /// The credential providers of a registry, in the order they are asked.
     [[nodiscard]] std::vector<std::vector<std::string>> providers(const std::optional<std::string>& name) const;
 
@@ -107,11 +149,35 @@ struct Config {
     [[nodiscard]] std::optional<Entry> tool(std::string_view name) const;
     /// `tools.mirror` (or `$CX_TOOLS_MIRROR`): where to download pinned tools from instead.
     [[nodiscard]] std::optional<std::string> tools_mirror() const;
+
+    /**
+     * @brief An alias from `[alias]` (roadmap 48).
+     *
+     * @param name The alias, e.g. "br"
+     * @return Its words (a string value split on whitespace, a list as it is) and the file
+     *         it came from, or nullopt when there is no such alias
+     */
+    [[nodiscard]] std::optional<std::pair<std::vector<std::string>, std::string>> alias(std::string_view name) const;
+
+    /**
+     * @brief The names of every alias in `[alias]`.
+     *
+     * @return The names, sorted
+     */
+    [[nodiscard]] std::vector<std::string> alias_names() const;
 };
 
 /// A function that returns the registry's token when a request first needs it, so a
 /// build that makes no requests runs no credential provider.
 std::function<Result<std::optional<std::string>>()> token_source(const std::optional<std::string>& name);
+
+/**
+ * @brief A function that returns the mirror's token when a request to the mirror first needs it.
+ *
+ * @param name The registry (nullopt: the default one)
+ * @return The token source
+ */
+std::function<Result<std::optional<std::string>>()> mirror_token_source(const std::optional<std::string>& name);
 
 /// The name of a registry as used in keys, environment variables and messages.
 std::string registry_name(const std::optional<std::string>& name);

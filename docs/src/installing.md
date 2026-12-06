@@ -46,11 +46,35 @@ target_link_libraries(app PRIVATE mylib::mylib)
 | `lib/libmylib.a` (or `.so`, `.dylib`, `.lib`/`.dll`) | the library |
 | `include/mylib/...` | its public headers, and `mylib/export.hpp` |
 | `lib/cmake/mylib/mylibConfig.cmake`, `mylibConfigVersion.cmake`, `mylib-targets*.cmake` | the CMake package: target `mylib::mylib`, same-major-version compatibility |
+| `lib/pkgconfig/mylib.pc` | the same library for pkg-config users (Meson, autotools, Makefiles) |
 
 - **cx dependencies are bundled:** their libraries and headers are installed
   too, because nothing else would find them.
-- **System dependencies** become `find_dependency()` calls in the config file.
+- **System dependencies** become `find_dependency()` calls in the config file
+  ([pkg-config ones](dependencies.md#pkg-config) are found with pkg-config
+  again).
 - **Plain CMake dependencies** can't be bundled; `cx install --lib` fails and
   names them.
 - **The same names as inside cx:** the target is `<name>::<name>`, and the
   feature macros and `<ID>_EXPORT` work as in a cx build.
+
+## pkg-config files
+
+`<libdir>/pkgconfig/<name>.pc` describes the same library for builds that
+don't use CMake:
+
+```console
+$ PKG_CONFIG_PATH=$HOME/prefix/lib/pkgconfig pkg-config --cflags --libs mylib
+-I/home/me/prefix/lib/pkgconfig/../../include -DMYLIB_STATIC_DEFINE -L/home/me/prefix/lib/pkgconfig/../../lib -lmylib
+```
+
+- **Paths are relative** to the `.pc` file (`${pcfiledir}`), so the installed
+  tree can be moved.
+- **Requires:** the library's [pkg-config dependencies](dependencies.md#pkg-config),
+  public ones in `Requires` and private ones in `Requires.private`, with their
+  lower version bounds.
+- **Static libraries** add `<ID>_STATIC_DEFINE` to `Cflags` (as the CMake
+  target does), and the bundled cx dependencies to `Libs.private`.
+- Other system dependencies (found with `find_package`) can't be described in
+  a `.pc` file and are left out; CMake users get them through the package
+  config.

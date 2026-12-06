@@ -19,13 +19,16 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cwctype>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -139,7 +142,55 @@ std::optional<std::filesystem::path> with_extensions(const std::filesystem::path
     return std::nullopt;
 }
 
+struct EnvironmentDeleter {
+    void operator()(wchar_t* block) const { ::FreeEnvironmentStringsW(block); }
+};
+
+/// Windows variable names don't care about case.
+bool same_name(std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() &&
+           std::ranges::equal(a, b, [](wchar_t x, wchar_t y) { return ::towupper(x) == ::towupper(y); });
+}
+
+/// cx's environment block with `overrides` applied, for CREATE_UNICODE_ENVIRONMENT.
+std::wstring child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+    std::vector<std::pair<std::wstring, std::wstring>> wide;
+    for (const auto& [name, value] : overrides) {
+        wide.emplace_back(widen(name), widen(value));
+    }
+    std::wstring block;
+    const std::unique_ptr<wchar_t, EnvironmentDeleter> current{::GetEnvironmentStringsW()};
+    if (current) {
+        // "NAME=value\0NAME=value\0\0"; entries starting with '=' are the per-drive directories.
+        for (const wchar_t* entry = current.get(); *entry != L'\0';) {
+            const std::wstring_view item{entry};
+            const auto name = item.substr(0, item.find(L'=', 1));
+            if (std::ranges::none_of(wide, [&](const auto& o) { return same_name(o.first, name); })) {
+                block.append(item);
+                block.push_back(L'\0');
+            }
+            entry += item.size() + 1;
+        }
+    }
+    for (const auto& [name, value] : wide) {
+        block += name + L"=" + value;
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 } // namespace
+
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs) {
+    for (const auto& dir : dirs) {
+        if (auto found = with_extensions(dir / name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
 
 std::optional<std::filesystem::path> find_program(const std::string& name) {
     if (name.find_first_of("/\\") != std::string::npos) {
@@ -258,9 +309,12 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         return true;
     }();
     (void)quiet_errors;
+    auto environment = options.env.empty() ? std::wstring{} : child_environment(options.env);
     PROCESS_INFORMATION info{};
-    const BOOL started = ::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0,
-                                          nullptr, options.cwd ? cwd.c_str() : nullptr, &startup, &info);
+    const BOOL started = ::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                                          options.env.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT,
+                                          options.env.empty() ? nullptr : environment.data(),
+                                          options.cwd ? cwd.c_str() : nullptr, &startup, &info);
     out_write.reset(); // the child has its copy; EOF arrives when it exits
     if (started == 0) {
         return fail("failed to run `{}`: {}", argv[0], last_error_message());

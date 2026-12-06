@@ -1,0 +1,19 @@
+# Extending cx without changing it: aliases and an external command.
+#   - .cx/config.toml defines the aliases `hi`, `fast` and `lines`.
+#   - tools/cx-stats is a program: once tools/ is in PATH, `cx stats` runs it with `CX` (this cx)
+#     and `CX_QUIET` etc. set, and its exit code is cx's. It asks cx for the package's version
+#     with `"$CX" version --short` (cx's own version is `cx --version`).
+#
+#   cx hi Ada                      # runs `cx run -- Ada`: Hello, Ada!
+#   cx fast Ada                    # the same in release mode
+#   cx version                     # greeter 0.3.0
+#   export PATH="$PWD/tools:$PATH"
+#   cx stats                       # greeter 0.3.0: 1 source file
+#   cx lines                       # the alias for `cx stats --lines`
+#   cx --list                      # built-in commands, aliases and external commands
+#   cx help lines                  # `lines` is an alias for `cx stats --lines`
+[package]
+name = "greeter"
+version = "0.3.0"
+language = "c++"
+standard = 23
