@@ -1,3 +1,10 @@
+/**
+ * @file test_manifest.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for parsing and validating `cx.toml`.
+ */
 #include "test.hpp"
 
 #include "cx/project/manifest.hpp"
@@ -535,4 +542,54 @@ TEST_CASE("manifest: parsing an author string") {
     CHECK_ERR(parse_author(""));
     CHECK_ERR(parse_author("Ada <ada@example.com> trailing"));
     CHECK_ERR(parse_author("Ada <>"));
+}
+
+TEST_CASE("manifest: package.cx-version (roadmap 34)") {
+    const auto v = parse_cx_version("1.2");
+    REQUIRE_OK(v);
+    CHECK_EQ(v->to_string(), "1.2.0");
+    const auto patch = parse_cx_version("0.5.3");
+    REQUIRE_OK(patch);
+    CHECK_EQ(cx_version_text(*patch), "0.5.3");
+    CHECK_EQ(cx_version_text(*v), "1.2");
+    CHECK_ERR(parse_cx_version("1"));
+    CHECK_ERR(parse_cx_version(">=1.2"));
+    CHECK_ERR(parse_cx_version("1.2.3.4"));
+    CHECK_ERR(parse_cx_version("1.x"));
+    CHECK_ERR(parse_cx_version("1.2-beta"));
+
+    CHECK_OK(check_cx_version("app", *v, Version{1, 2, 0, {}, {}}));
+    CHECK_OK(check_cx_version("app", *v, Version{2, 0, 0, {}, {}}));
+    const auto old = check_cx_version("app", Version{0, 5, 0, {}, {}}, Version{0, 4, 2, {}, {}});
+    REQUIRE(!old);
+    CHECK_EQ(old.error().message(), "`app` needs cx 0.5 or newer (this is cx 0.4.2); update cx with `cx self update`");
+
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"p\"\ncx-version = \"1.0\"\n[resolver]\n"
+                             "incompatible-cx-versions = \"deny\"\n");
+    REQUIRE_OK(m);
+    CHECK(m->cx_version == Version{1, 0, 0, {}, {}});
+    CHECK(m->resolver.incompatible_cx_versions == ResolverSpec::Policy::Deny);
+    CHECK_EQ(needed_cx_version(*m).second, "package.cx-version"); // the first key of the newest version
+
+    // A newer cx's manifest stops before its unknown keys and sections are read.
+    TempDir newer;
+    const auto future = load(newer, "[package]\nname = \"app\"\ncx-version = \"99.0\"\nfuture-key = 1\n[future]\n");
+    REQUIRE(!future);
+    CHECK(future.error().message().find("`app` needs cx 99.0 or newer") != std::string::npos);
+    TempDir bad;
+    CHECK_ERR(load(bad, "[package]\nname = \"p\"\ncx-version = \"^1\"\n"));
+}
+
+TEST_CASE("manifest: the cx version a manifest needs (roadmap 34)") {
+    TempDir dir;
+    const auto plain = load(dir, "[package]\nname = \"p\"\n");
+    REQUIRE_OK(plain);
+    CHECK_EQ(needed_cx_version(*plain).first.to_string(), "1.0.0");
+    CHECK_EQ(needed_cx_version(*plain).second, "");
+    TempDir timed;
+    const auto t = load(timed, "[package]\nname = \"p\"\n[test]\ntimeout = 5\n");
+    REQUIRE_OK(t);
+    CHECK_EQ(needed_cx_version(*t).first.to_string(), "1.1.0");
+    CHECK_EQ(needed_cx_version(*t).second, "test.timeout");
 }

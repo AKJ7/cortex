@@ -1,9 +1,18 @@
+/**
+ * @file workspace.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Finding the project around the current directory, and loading workspaces and their members.
+ */
 #include "cx/project/workspace.hpp"
 
 #include "cx/support/fs.hpp"
+#include "cx/support/term.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
 #include <set>
 
 namespace cx {
@@ -133,6 +142,11 @@ Result<Workspace> load_workspace(const path& root) {
                 return fail("workspace member `{}` has its own [workspace]; workspaces can't be nested",
                             member->manifest_path().string());
             }
+            if (!member->patches.empty()) {
+                term::warn(std::format("`[patch]` in `{}` is ignored: only the workspace root's `[patch]` counts; move "
+                                       "it to `{}`",
+                                       member->manifest_path().string(), (ws.root / kManifestName).string()));
+            }
             ws.members.push_back(std::move(*member));
         }
         std::ranges::sort(ws.members, {}, &Manifest::name);
@@ -200,6 +214,7 @@ Manifest workspace_root_manifest(const Workspace& ws, const MemberSelection& sel
     root.profiles = ws.manifest.profiles;
     root.test = ws.manifest.test;
     root.resolver = ws.manifest.resolver;
+    root.patches = ws.manifest.patches; // roadmap 45: like the profiles, only the root's
     // Only the root's toolchain counts, as with its profiles.
     root.toolchain = ws.manifest.toolchain;
     root.platforms = ws.manifest.platforms;

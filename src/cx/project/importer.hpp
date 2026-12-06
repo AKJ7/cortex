@@ -1,9 +1,16 @@
+/**
+ * @file importer.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx init --from` (roadmap 28): drafting a cx.toml from an existing project.
+ *
+ * Reads an existing CMakeLists.txt or vcpkg.json and drafts a cx.toml from it. Nothing
+ * is evaluated or run: CMake is tokenized and read command by command, with only simple
+ * variables expanded. Whatever can't be translated faithfully becomes a note, printed
+ * and written into the manifest, instead of a guess.
+ */
 #pragma once
-
-// `cx init --from` (roadmap 28): reads an existing CMakeLists.txt or vcpkg.json and drafts
-// a cx.toml from it. Nothing is evaluated or run: CMake is tokenized and read command by
-// command, with only simple variables expanded. Whatever can't be translated faithfully
-// becomes a note, printed and written into the manifest, instead of a guess.
 
 #include "cx/project/manifest.hpp"
 #include "cx/support/error.hpp"
@@ -27,7 +34,9 @@ struct DependencyDraft {
     std::optional<std::string> tag;
     std::optional<std::string> rev;
     std::optional<std::string> branch;
-    std::optional<std::string> version; ///< System: the version find_package asks for.
+    std::optional<std::string> version; ///< System: the version find_package (or pkg-config) asks for.
+    /** System: the pkg-config module, from `pkg_check_modules(... IMPORTED_TARGET ...)` (roadmap 46). */
+    std::optional<std::string> pkg_config;
     std::vector<std::string> components;
     std::vector<std::string> features; ///< Vcpkg: the port's features.
     bool default_features = true;

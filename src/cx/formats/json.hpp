@@ -1,8 +1,15 @@
+/**
+ * @file json.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief A small JSON writer and reader.
+ *
+ * Minimal JSON: the writer for `--message-format json` and `cx metadata` (roadmap 14),
+ * and a reader for files cx imports (`cx init --from vcpkg.json`, roadmap 28). Objects
+ * keep their insertion order, so output is deterministic.
+ */
 #pragma once
-
-// Minimal JSON: the writer for `--message-format json` and `cx metadata` (roadmap 14),
-// and a reader for files cx imports (`cx init --from vcpkg.json`, roadmap 28). Objects
-// keep their insertion order, so output is deterministic.
 
 #include "cx/support/error.hpp"
 
@@ -39,6 +46,14 @@ public:
     /// Compact JSON on one line.
     [[nodiscard]] std::string dump() const;
 
+    /**
+     * @brief JSON over several lines, each nesting level indented by two spaces.
+     *
+     * @param indent The indentation of the line the value starts on
+     * @return The text, without a final newline
+     */
+    [[nodiscard]] std::string pretty(int indent = 0) const;
+
     /// For objects: appends a member (keys are not checked for duplicates).
     Value& set(std::string key, Value value);
 
@@ -48,6 +63,8 @@ public:
     [[nodiscard]] const Array* as_array() const { return std::get_if<Array>(&data_); }
     [[nodiscard]] const Object* as_object() const { return std::get_if<Object>(&data_); }
     [[nodiscard]] std::optional<bool> as_bool() const;
+    /** @brief The value as an integer: an integer, or a number without a fraction; else nullopt. */
+    [[nodiscard]] std::optional<std::int64_t> as_integer() const;
     /// For objects: the last member named `key` (as JSON parsers usually do), or nullptr.
     [[nodiscard]] const Value* find(std::string_view key) const;
 

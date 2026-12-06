@@ -81,6 +81,35 @@ nothing. `--all-targets` also checks tests, examples and benches.
   Makefiles, not Visual Studio). Headers that a plain CMake dependency
   generates while building aren't created.
 
+## cx watch
+
+`cx watch` runs a cx command again whenever the package's files change:
+
+```console
+$ cx watch                         # cx check on every change
+$ cx watch build
+$ cx watch test parser             # any cx command and its arguments
+$ cx watch run -- --port 8080      # restarts the program on each change
+$ cx watch -x 'cx fmt' -x 'cx test'   # several commands, in order; stops at the first failure
+```
+
+- **What's watched:** `src/`, `include/`, `tests/`, `examples/`, `benches/`
+  and `fuzz/`, `cx.toml`, `build.cmake` and `[[generate]]` inputs of the
+  package (of every member in a workspace), and the root's `cx.lock`. Never
+  `target/` or `.git/`.
+- **How:** cx checks the files' modification times and sizes every 300 ms
+  (no platform file-watching API, so it works the same everywhere; a few
+  thousand files are cheap). Changes within 200 ms count as one.
+- **A change during a run** stops it and starts again; for `run`, the program
+  is stopped, with whatever it started. What a run writes itself (`cx.lock`)
+  doesn't start another one.
+- **The screen** is cleared before each run (`--no-clear` keeps it); after a
+  run, cx prints how many files it watches, when the run ended (UTC) and
+  whether it succeeded.
+- **Ctrl-C** stops the running command and `cx watch`.
+- The command comes last: everything after it is its own (`cx watch test
+  --release`). Give `-x` options before it, or instead of it.
+
 ## cx fmt
 
 - **Style:** the project's `.clang-format` (found as clang-format finds it,

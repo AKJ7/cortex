@@ -1,3 +1,10 @@
+/**
+ * @file manifest.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The parsed `cx.toml`: packages, dependencies, settings, and their validation.
+ */
 #pragma once
 
 #include "cx/formats/toml.hpp"
@@ -53,6 +60,9 @@ struct SystemSource {
     std::string package;                  // find_package name, defaults to the dependency name
     std::optional<std::string> version;   // minimum version passed to find_package
     std::vector<std::string> components;  // find_package COMPONENTS
+    /** `pkg-config = "<module>"` (roadmap 46): found with pkg-config instead of find_package(); `version` is then a
+     * cx requirement. */
+    std::optional<std::string> pkg_config = std::nullopt;
 };
 
 /// A port installed by vcpkg (`{ vcpkg = true }`), then found with find_package()
@@ -106,6 +116,8 @@ struct Dependency {
     /// Declared in `[target.<platform>.dependencies]`: only used when building for a
     /// platform that `<platform>` (a `cfg(...)` or a triple) applies to (roadmap 18).
     std::optional<std::string> platform;
+    /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom` (roadmap 37). */
+    std::optional<std::string> license;
 
     /// System and vcpkg packages are found by find_package(): they never enter the
     /// solver or cx.lock.
@@ -127,9 +139,13 @@ struct BuildSettings {
     std::vector<std::string> link_libraries; // extra libraries (e.g. "m", "pthread")
     std::vector<std::string> include_dirs;  // extra include directories (relative to package root)
     bool warnings = true;                   // enable a sensible warning set
+    /** Headers to precompile (roadmap 39): `<vector>` as written, or paths relative to the package. */
+    std::vector<std::string> precompiled_headers = {};
+    /** Unity builds by default (`[build] unity`); a profile's `unity` wins. */
+    bool unity = false;
 };
 
-/// A `[[bin]]`, `[[example]]` or `[[bench]]` entry: a target the layout conventions
+/// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
 /// can't express, or extra settings for one they found.
 struct TargetSpec {
     std::string name;
@@ -171,10 +187,15 @@ struct PlatformSpec {
 
 /// `[resolver]` in the root manifest (roadmap 24).
 struct ResolverSpec {
+    /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
+    enum class Policy { Fallback, Deny, Allow };
+    using Standards = Policy;
     /// What to do with dependency versions that need a newer language standard than
     /// the root uses: prefer older versions that fit (`fallback`, the default), never
     /// pick them (`deny`), or ignore standards (`allow`).
-    enum class Standards { Fallback, Deny, Allow } incompatible_standards = Standards::Fallback;
+    Policy incompatible_standards = Policy::Fallback;
+    /** The same choice for versions that need a newer cx than this one (roadmap 34). */
+    Policy incompatible_cx_versions = Policy::Fallback;
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
@@ -197,6 +218,9 @@ struct ProfileSpec {
     std::optional<bool> debug;            // debug info
     std::optional<bool> lto;
     std::optional<std::vector<std::string>> sanitizers;
+    /** Unity builds (roadmap 39), and how many sources go into one (CMake's default: 8). */
+    std::optional<bool> unity = std::nullopt;
+    std::optional<int> unity_batch_size = std::nullopt;
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
@@ -222,6 +246,23 @@ Result<void> check_author(const Author& author);
 /// The TOML inline table for an author: `{ name = "...", email = "..." }`.
 std::string author_toml(const Author& author);
 
+/**
+ * @brief `[patch.<name>]` (roadmap 45): a change to a dependency, from the root manifest only.
+ *
+ * Either unified diffs applied to whatever version the solver picks, a replacement
+ * source (`path` or `git`) that doesn't make the package a dependency of the root, or
+ * diffs on top of a replacement git source.
+ */
+struct PatchSpec {
+    std::string name;
+    /** The diffs, absolute (written relative to the cx.toml), in the order they apply. */
+    std::vector<std::filesystem::path> files;
+    /** The diffs as written in cx.toml, for messages. */
+    std::vector<std::string> files_as_written;
+    /** `path` or `git`: a Dependency of kind Path or Git (with `version` for plain CMake sources). */
+    std::optional<Dependency> source;
+};
+
 struct Manifest {
     std::filesystem::path root; // directory containing cx.toml
 
@@ -239,6 +280,8 @@ struct Manifest {
     std::optional<std::string> default_run;
     Language language = Language::Cxx;
     int standard = 23; // C++ standard, or C standard when language == C
+    /** `package.cx-version` (roadmap 34): the oldest cx that can build the package. */
+    std::optional<Version> cx_version;
 
     std::vector<Dependency> dependencies;
     std::vector<Dependency> dev_dependencies; // only used for tests
@@ -253,12 +296,16 @@ struct Manifest {
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
     std::vector<TargetSpec> benches;
+    /** `[[fuzz]]` (roadmap 36): libFuzzer targets outside `fuzz/`, or their `required-features`. */
+    std::vector<TargetSpec> fuzz_targets;
     /// [profile.<name>]: only the root package's count.
     std::map<std::string, ProfileSpec> profiles;
     ToolchainSpec toolchain;
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
     std::vector<GeneratorSpec> generators;          // [[generate]]
     ResolverSpec resolver;                          // [resolver]
+    /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
+    std::map<std::string, PatchSpec> patches;
     TestSpec test;                                  // [test]
 
     /// Whether building the package runs its own code: generators or a build.cmake.
@@ -277,6 +324,50 @@ struct Manifest {
     [[nodiscard]] std::filesystem::path lockfile_path() const { return root / kLockfileName; }
     [[nodiscard]] std::filesystem::path target_dir() const { return root / "target"; }
 };
+
+/**
+ * @brief Parses a `package.cx-version`: `major.minor[.patch]`, meaning that version or newer.
+ *
+ * @param text The value as written, such as "1.2"
+ * @return The version (missing parts are 0), or an error for anything else (ranges too)
+ */
+Result<Version> parse_cx_version(std::string_view text);
+
+/**
+ * @brief The version of the running cx (`CX_VERSION`), without pre-release parts.
+ *
+ * @return The running cx's release version
+ */
+Version running_cx_version();
+
+/**
+ * @brief Formats a `cx-version` the way users write it: "1.2", or "1.2.3" with a patch.
+ *
+ * @param version The minimum cx version
+ * @return The short form
+ */
+std::string cx_version_text(const Version& version);
+
+/**
+ * @brief Checks that the running cx is at least the version a package asks for.
+ *
+ * @param package The package's name, for the message
+ * @param required Its `package.cx-version`
+ * @param running The running cx's version
+ * @return Nothing, or an error telling the user to update cx
+ */
+Result<void> check_cx_version(std::string_view package, const Version& required, const Version& running);
+
+/**
+ * @brief The newest cx version that introduced a `cx.toml` key the manifest uses.
+ *
+ * Built from a table of "key -> the cx version that introduced it"; keys older than
+ * that table count as 1.0.
+ *
+ * @param manifest The parsed manifest
+ * @return The version, and the key that needs it ("" when nothing newer than 1.0 is used)
+ */
+std::pair<Version, std::string> needed_cx_version(const Manifest& manifest);
 
 /// Parses `<dir>/cx.toml`.
 Result<Manifest> load_manifest(const std::filesystem::path& dir);

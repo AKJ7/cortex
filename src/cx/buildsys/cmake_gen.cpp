@@ -1,6 +1,14 @@
+/**
+ * @file cmake_gen.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Generating `target/cx/CMakeLists.txt` from a resolution.
+ */
 #include "cx/buildsys/cmake_gen.hpp"
 
 #include "cx/buildsys/foreign.hpp"
+#include "cx/buildsys/pkg_config.hpp"
 #include "cx/buildsys/visibility.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
@@ -291,7 +299,8 @@ list(APPEND CMAKE_FIND_ROOT_PATH "${CX_VCPKG_PREFIX}")
 
 // The profile's root-only settings, from the cache variables cx passes at configure
 // time (see build.cpp). Later options win, so -O<n> here overrides the build type's.
-constexpr std::string_view kProfileHelpers = R"cmake(# Applies the profile's opt-level, debug info, defines and flags to a root target.
+constexpr std::string_view kProfileHelpers =
+    R"cmake(# Applies the profile's opt-level, debug info, defines and flags to a root target.
 function(cx_profile_settings target)
   if(NOT "${CX_OPT_LEVEL}" STREQUAL "")
     if(MSVC)
@@ -322,6 +331,15 @@ function(cx_profile_settings target)
   endif()
   if(CX_PROFILE_LINK_FLAGS)
     target_link_options("${target}" PRIVATE ${CX_PROFILE_LINK_FLAGS})
+  endif()
+  if(CX_COVERAGE STREQUAL "ROOT")
+    target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
+  endif()
+  if(CX_UNITY)
+    set_target_properties("${target}" PROPERTIES UNITY_BUILD ON)
+    if(CX_UNITY_BATCH_SIZE)
+      set_target_properties("${target}" PROPERTIES UNITY_BUILD_BATCH_SIZE "${CX_UNITY_BATCH_SIZE}")
+    endif()
   endif()
 endfunction()
 
@@ -392,6 +410,50 @@ if(CX_LTO)
   endif()
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
+if(CMAKE_CXX_COMPILER_LOADED)
+  set(_cx_compiler_id "${CMAKE_CXX_COMPILER_ID}")
+  set(_cx_compiler_path "${CMAKE_CXX_COMPILER}")
+  set(_cx_compiler_version "${CMAKE_CXX_COMPILER_VERSION}")
+else()
+  set(_cx_compiler_id "${CMAKE_C_COMPILER_ID}")
+  set(_cx_compiler_path "${CMAKE_C_COMPILER}")
+  set(_cx_compiler_version "${CMAKE_C_COMPILER_VERSION}")
+endif()
+# --- profile: coverage (roadmap 35). ROOT instruments the root's (members') targets in
+# cx_profile_settings(), ALL every package; every program links the runtime.
+if(CX_COVERAGE)
+  if(MSVC)
+    message(FATAL_ERROR "cx: coverage needs Clang or GCC; MSVC isn't supported. Choose one with `[toolchain]` "
+                        "or CC/CXX.")
+  elseif(_cx_compiler_id MATCHES "Clang")
+    set(_cx_coverage_backend llvm)
+    set(_cx_coverage_flags -fprofile-instr-generate -fcoverage-mapping)
+    add_link_options(-fprofile-instr-generate)
+  elseif(_cx_compiler_id STREQUAL "GNU")
+    set(_cx_coverage_backend gcc)
+    set(_cx_coverage_flags --coverage)
+    add_link_options(--coverage)
+  else()
+    message(FATAL_ERROR "cx: coverage needs Clang or GCC, not ${_cx_compiler_id}. Choose one with `[toolchain]` "
+                        "or CC/CXX.")
+  endif()
+  if(CX_COVERAGE STREQUAL "ALL")
+    add_compile_options(${_cx_coverage_flags})
+  endif()
+  # How cx reads the results: the back end and the compiler its tools must match.
+  file(WRITE "${CMAKE_BINARY_DIR}/cx-coverage.txt"
+    "backend=${_cx_coverage_backend}\ncompiler=${_cx_compiler_path}\nversion=${_cx_compiler_version}\n")
+endif()
+# --- profile: fuzzing (roadmap 36). Every package is instrumented for libFuzzer; only the
+# fuzz targets link its main().
+if(CX_FUZZ)
+  if(NOT _cx_compiler_id MATCHES "Clang" OR MSVC)
+    message(FATAL_ERROR "cx: fuzz targets need Clang's libFuzzer, but the compiler is ${_cx_compiler_id}. "
+                        "Use Clang: `[toolchain] compiler = \"clang@22\"` or `cxx = \"clang++\"` in cx.toml, "
+                        "or CC=clang CXX=clang++.")
+  endif()
+  add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 
 )cmake";
     return out;
@@ -419,7 +481,7 @@ if(CX_ARTIFACT_CACHE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CX_INSTALL_LIB)
     "${CMAKE_CXX_COMPILER_ID}" "${CMAKE_CXX_COMPILER_VERSION}" "${CMAKE_CXX_COMPILER}"
     "${CMAKE_C_COMPILER_ID}" "${CMAKE_C_COMPILER_VERSION}" "${CMAKE_C_COMPILER}"
     "${CMAKE_BUILD_TYPE}" "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_${_cx_build_type}}"
-    "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}"
+    "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}" "${CX_COVERAGE}" "${CX_FUZZ}"
     "${CMAKE_SYSROOT}" "${_cx_toolchain_file_hash}" "${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
     "${_CX_CXX_STANDARD_LIBRARY}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_C_COMPILER_TARGET}"
     "${CMAKE_CXX_LIBRARY_ARCHITECTURE}")
@@ -545,6 +607,7 @@ public:
         line("add_custom_target({})", kTestsTarget);
         line("add_custom_target({})", kExamplesTarget);
         line("add_custom_target({})", kBenchesTarget);
+        line("add_custom_target({})", kFuzzTarget);
         line("add_custom_target({})", kCheckTarget);
         line("");
         out_ += kHelpers;
@@ -624,6 +687,8 @@ private:
     std::map<std::string, std::optional<std::string>> identities_;
     std::string out_;
     bool host_ = false;
+    /** find_package(PkgConfig) was emitted already. */
+    bool pkg_config_found_ = false;
     std::set<std::string> tools_;        // build-dependencies, whose binaries generators run
     std::set<std::string> host_closure_; // the tools and everything they need
     std::set<std::string> bin_vars_;     // `{bin:...}` variables already defined
@@ -648,6 +713,10 @@ private:
                                            locked->source, locked->checksum.value_or(locked->commit.value_or("")));
             for (const auto& f : pkg.features) {
                 text += "feature " + f + "\n";
+            }
+            // Roadmap 45: a patched build never matches an unpatched cache entry.
+            for (const auto& p : locked->patches) {
+                text += "patch " + p + "\n";
             }
             for (const auto& o : pkg.declaration.options) {
                 text += "option " + o + "\n";
@@ -728,6 +797,10 @@ private:
 
     void emit_system(const ResolvedPackage& pkg) {
         const auto& sys = pkg.declaration.system;
+        if (sys.pkg_config) {
+            emit_pkg_config(pkg);
+            return;
+        }
         if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
             line("# --- {} (vcpkg port {})", pkg.name, pkg.declaration.vcpkg.port);
         } else {
@@ -742,6 +815,28 @@ private:
             args += " COMPONENTS" + join_quoted(sys.components);
         }
         line("find_package({})", args);
+        line("");
+    }
+
+    /// A pkg-config module (roadmap 46), as the imported target PkgConfig::CX_PC_<ID>.
+    void emit_pkg_config(const ResolvedPackage& pkg) {
+        const auto& sys = pkg.declaration.system;
+        line("# --- {} (system, pkg-config module {})", pkg.name, *sys.pkg_config);
+        if (!pkg_config_found_) {
+            pkg_config_found_ = true;
+            // Cross-compiling: the target's .pc files, never the host's.
+            line("if(CMAKE_CROSSCOMPILING AND CMAKE_SYSROOT AND NOT DEFINED ENV{{PKG_CONFIG_LIBDIR}})");
+            line("  set(ENV{{PKG_CONFIG_SYSROOT_DIR}} \"${{CMAKE_SYSROOT}}\")");
+            line("  set(ENV{{PKG_CONFIG_LIBDIR}} \"${{CMAKE_SYSROOT}}/usr/lib/pkgconfig:${{CMAKE_SYSROOT}}/usr/share/"
+                 "pkgconfig:${{CMAKE_SYSROOT}}/usr/lib/${{CMAKE_LIBRARY_ARCHITECTURE}}/pkgconfig:${{CMAKE_SYSROOT}}/"
+                 "usr/local/lib/pkgconfig\")");
+            line("endif()");
+            line("find_package(PkgConfig REQUIRED)");
+        }
+        // The manifest checked the requirement, so this can't fail here.
+        if (const auto check = pkg_config::check(pkg.name, *sys.pkg_config, sys.version)) {
+            out_ += pkg_config::find_module(*check);
+        }
         line("");
     }
 
@@ -811,6 +906,8 @@ private:
                 // A scope in a variable may be the helper's LINK_ONLY.
                 line("{}({} {} {}::{})", chosen.starts_with('$') ? "cx_link_item" : "target_link_libraries", target,
                      chosen, dep->name, dep->name);
+            } else if (dep->declaration.system.pkg_config && dep->kind == ResolvedPackage::Kind::System) {
+                line("cx_link_item({} {} PkgConfig::{})", target, chosen, pkg_config::prefix(dep->name));
             } else if (!dep->declaration.targets.empty()) {
                 line("cx_link_exact({} {} {}{})", target, chosen, q(dep->name), join_quoted(dep->declaration.targets));
             } else {
@@ -868,6 +965,16 @@ private:
         if (m.import_std) {
             line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
         }
+        // Roadmap 39: module units never take part in unity builds or precompiled headers.
+        line("set_source_files_properties({} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)",
+             join_quoted([&] {
+                 std::vector<std::string> files;
+                 for (const auto& f : layout.module_units) {
+                     files.push_back(f.generic_string());
+                 }
+                 return files;
+             }())
+                 .substr(1));
         // Importers need the module's interface compiled first, even for `cx check`.
         line("add_dependencies({} {})", kCheckTarget, lib);
     }
@@ -992,8 +1099,29 @@ private:
             emit_settings(lib, "PRIVATE", "PUBLIC", m, is_member);
             if (is_member) {
                 line("cx_profile_settings({})", lib);
+                emit_precompiled_headers(lib, m);
             }
         });
+    }
+
+    /// `[build] precompiled-headers` (roadmap 39), for the package's language only: a C++
+    /// package's C sources don't get `<vector>`.
+    void emit_precompiled_headers(const std::string& target, const Manifest& m) {
+        if (m.build.precompiled_headers.empty()) {
+            return;
+        }
+        const auto language = m.language == Language::C ? "C" : "CXX";
+        std::string entries;
+        for (const auto& header : m.build.precompiled_headers) {
+            const bool angle = header.starts_with('<') && header.ends_with('>');
+            const auto text =
+                angle ? header.substr(0, header.size() - 1) : (m.root / header).lexically_normal().generic_string();
+            auto quoted = q(text); // "..." with $, ; and quotes escaped
+            quoted = quoted.substr(1, quoted.size() - 2);
+            // `>` would end the generator expression: CMake's $<ANGLE-R> stands for it.
+            entries += std::format(" \"$<$<COMPILE_LANGUAGE:{}>:{}{}>\"", language, quoted, angle ? "$<ANGLE-R>" : "");
+        }
+        line("target_precompile_headers({} PRIVATE{})", target, entries);
     }
 
     Result<void> emit_library(const std::string& name, const Manifest& m, const PackageLayout& layout,
@@ -1251,7 +1379,16 @@ private:
         line("  install(EXPORT {} NAMESPACE {}:: DESTINATION \"{}\" COMPONENT lib)", q(name + "-targets"), name,
              config_dir);
         std::string config = "include(CMakeFindDependencyMacro)\n";
+        std::ranges::sort(systems, {}, &ResolvedPackage::name);
         for (const auto* sys : systems) {
+            if (sys->declaration.system.pkg_config) {
+                // Users find it the same way, as the imported target the library links.
+                if (const auto check = pkg_config::check(sys->name, *sys->declaration.system.pkg_config,
+                                                         sys->declaration.system.version)) {
+                    config += "find_dependency(PkgConfig)\n" + pkg_config::find_module(*check);
+                }
+                continue;
+            }
             config += std::format("find_dependency({}{}{})\n", sys->declaration.system.package,
                                   sys->declaration.system.version ? " " + *sys->declaration.system.version : "",
                                   sys->declaration.system.components.empty()
@@ -1268,8 +1405,63 @@ private:
         line("  install(FILES \"{0}/{1}Config.cmake\" \"{0}/{1}ConfigVersion.cmake\" DESTINATION \"{2}\" COMPONENT "
              "lib)",
              build_config, name, config_dir);
+        emit_pc_file(name, m, layout, deps, bundled, systems, build_config);
         line("endif()");
         line("");
+    }
+
+    /// `<libdir>/pkgconfig/<name>.pc` for `cx install --lib` (roadmap 46), with paths relative
+    /// to the file, so the installed tree can be moved.
+    void emit_pc_file(const std::string& name, const Manifest& m, const PackageLayout& layout,
+                      const std::vector<std::string>& deps, const std::vector<const ResolvedPackage*>& bundled,
+                      const std::vector<const ResolvedPackage*>& systems, const std::string& build_config) {
+        pkg_config::PcFile pc{.name = name,
+                              .description = m.description.value_or(name),
+                              .version = m.version,
+                              .requires_public = {},
+                              .requires_private = {},
+                              .libs = {},
+                              .libs_private = {},
+                              .defines = {}};
+        const bool compiled = layout.compiles_library();
+        const bool is_static = m.library_kind == LibraryKind::Static;
+        if (compiled) {
+            pc.libs.push_back(to_identifier(name));
+            if (is_static) {
+                pc.defines.push_back(upper(to_identifier(name)) + "_STATIC_DEFINE");
+            }
+        }
+        // Bundled dependencies are static libraries; a static library needs them to link.
+        for (const auto* dep : bundled) {
+            if (layout_of(dep->name).compiles_library()) {
+                pc.defines.push_back(upper(to_identifier(dep->name)) + "_STATIC_DEFINE");
+                if (is_static || !compiled) {
+                    pc.libs_private.push_back(to_identifier(dep->name));
+                }
+            }
+        }
+        // The library's own pkg-config dependencies: public ones (in its headers) in Requires.
+        const auto public_deps = public_dependencies(name, m, layout, deps).value_or(std::set<std::string>{});
+        for (const auto* sys : systems) {
+            if (!sys->declaration.system.pkg_config) {
+                continue;
+            }
+            const auto check =
+                pkg_config::check(sys->name, *sys->declaration.system.pkg_config, sys->declaration.system.version);
+            if (!check) {
+                continue;
+            }
+            const bool direct = std::ranges::contains(deps, sys->name);
+            auto& list =
+                direct && (public_deps.contains(sys->name) || !compiled) ? pc.requires_public : pc.requires_private;
+            list.push_back(pkg_config::requires_entry(*check));
+        }
+        std::ranges::sort(pc.defines);
+        line("  file(RELATIVE_PATH CX_PC_PREFIX \"/cx/${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" \"/cx\")");
+        line("  string(CONFIGURE {} _cx_pc @ONLY)", cmake_bracket(pkg_config::pc_template(pc)));
+        line("  file(WRITE \"{}/{}.pc\" \"${{_cx_pc}}\")", build_config, name);
+        line("  install(FILES \"{}/{}.pc\" DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" COMPONENT lib)",
+             build_config, name);
     }
 
     /// One executable of a member: a binary, example, bench or test.
@@ -1283,6 +1475,11 @@ private:
             return {};
         }
         const bool in_all = t.kind == Target::Kind::Bin;
+        // libFuzzer's main() only exists in fuzz builds, so other builds have no fuzz targets.
+        const bool fuzz = t.kind == Target::Kind::Fuzz;
+        if (fuzz) {
+            line("if(CX_FUZZ)");
+        }
         line("add_executable({}{}", target, in_all ? "" : " EXCLUDE_FROM_ALL");
         for (const auto& src : t.sources) {
             line("  {}", q(src));
@@ -1290,6 +1487,7 @@ private:
         line(")");
         const std::string_view subdir = t.kind == Target::Kind::Example ? "/examples"
                                         : t.kind == Target::Kind::Bench ? "/benches"
+                                        : t.kind == Target::Kind::Fuzz  ? "/fuzz"
                                                                         : "";
         if (t.kind != Target::Kind::Test) {
             line("set_target_properties({} PROPERTIES OUTPUT_NAME {} RUNTIME_OUTPUT_DIRECTORY "
@@ -1335,12 +1533,28 @@ private:
         return std::move(linked).transform([&] {
             emit_settings(target, "PRIVATE", "PRIVATE", m, true);
             line("cx_profile_settings({})", target);
+            if (!m.build.precompiled_headers.empty()) {
+                // The static library's PCH serves its programs too, so they get the library's
+                // -fPIC (not -fPIE, which Clang rejects). A shared library's flags differ.
+                if (layout.compiles_library() && m.library_kind == LibraryKind::Static) {
+                    line("target_compile_options({} PRIVATE ${{CMAKE_{}_COMPILE_OPTIONS_PIC}})", target,
+                         m.language == Language::C ? "C" : "CXX");
+                    line("target_precompile_headers({} REUSE_FROM {})", target, library_target(name));
+                } else {
+                    emit_precompiled_headers(target, m);
+                }
+            }
             if (!has_lib) {
                 emit_features(name, target, "PRIVATE", features);
             }
             switch (t.kind) {
             case Target::Kind::Example: line("add_dependencies({} {})", kExamplesTarget, target); break;
             case Target::Kind::Bench: line("add_dependencies({} {})", kBenchesTarget, target); break;
+            case Target::Kind::Fuzz:
+                line("target_link_options({} PRIVATE -fsanitize=fuzzer)", target);
+                line("add_dependencies({} {})", kFuzzTarget, target);
+                line("endif()");
+                break;
             case Target::Kind::Test:
                 line("add_dependencies({} {})", kTestsTarget, target);
                 line("add_test(NAME {} COMMAND {} WORKING_DIRECTORY {})", q(test_name(name, t)), target, q(m.root));
@@ -1647,7 +1861,7 @@ private:
                 continue;
             }
             if (!any) {
-                line("# --- {}: examples, benches and tests", name);
+                line("# --- {}: examples, benches, tests and fuzz targets", name);
                 any = true;
             }
             emitted = std::move(emitted).and_then([&] {
@@ -1721,6 +1935,7 @@ std::string executable_target(std::string_view package, const Target& t, bool qu
     case Target::Kind::Bin: return t.is_main ? binary_target(package) : std::format("cx_{}_bin_{}", id, tid);
     case Target::Kind::Example: return std::format("cx_{}_example_{}", id, tid);
     case Target::Kind::Bench: return std::format("cx_{}_bench_{}", id, tid);
+    case Target::Kind::Fuzz: return std::format("cx_{}_fuzz_{}", id, tid);
     case Target::Kind::Test:
         return qualify_tests ? std::format("cx_test_{}_{}", id, tid) : std::format("cx_test_{}", tid);
     }

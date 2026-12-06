@@ -40,7 +40,7 @@ stderr, so `cx build --message-format json | jq` works.
 | --- | --- | --- |
 | `resolved` | after resolving (`tree` prints only this) | `packages`: `name`, `version`, `source` (as in `cx.lock`), `kind` (`cx`, `cmake`, `system`), `source_dir`, `features`, `dependencies` |
 | `compiler-message` | for each compiler diagnostic | `package` (or `null` if the file isn't in a package), `level` (`warning`, `error`, `fatal error`, `note`), `file` (with `/` separators, also on Windows), `line`, `column` (0 if unknown), `message` |
-| `artifact` | for each file the build produced | `package`, `kind` (`lib`, `bin`, `example`, `bench`), `name`, `path` |
+| `artifact` | for each file the build produced | `package`, `kind` (`lib`, `bin`, `example`, `bench`, `fuzz`), `name`, `path` |
 | `build-finished` | at the end of a build | `success` |
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
 | `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |
@@ -49,6 +49,7 @@ stderr, so `cx build --message-format json | jq` works.
 | `test-started` | `cx test`, when ctest starts a test program | `name` (`<member>/<stem>` in a workspace with several members) |
 | `test-finished` | `cx test`, when one ends | `name`, `outcome` (`passed`, `failed`, `timeout`, `not-run` (ctest couldn't start it), `skipped`), `duration` (seconds) |
 | `test-listed` | `cx test --list`, per selected test | `name` |
+| `coverage` | `cx test --coverage`, `cx run --coverage` | `lines`, `functions`, `branches`: each `covered` and `total`, for the package's own code |
 
 - **Stability:** every message has `"format_version": 1`. Within a format
   version, fields are only added, never removed or changed.

@@ -85,6 +85,20 @@ sanitizers = ["thread"]
 so reports are trustworthy. `address` can't be combined with `thread` or
 `memory`.
 
+## Coverage and fuzzing
+
+```yaml
+      - run: cx test --coverage --report cobertura --locked   # target/coverage/cobertura.xml (GitLab, Azure)
+      - run: cx test --coverage --report lcov --output coverage.info   # Codecov, Coveralls
+      - run: CC=clang CXX=clang++ cx fuzz run --all --time 60 --locked # builds every fuzz/ target, fuzzes each briefly
+```
+
+Coverage works with GCC (needs `gcov`) or Clang (needs `llvm-profdata` and
+`llvm-cov` of the same version; on macOS cx finds Apple's through `xcrun`); only `src/` and `include/` count
+(`--include-deps` adds dependencies). Fuzzing needs Clang's libFuzzer;
+crashes land in `target/fuzz/artifacts/<name>/` (upload them as artifacts),
+and `cx fuzz reproduce <name> <file>` replays one.
+
 ## Speed
 
 - **Compiler cache:** `build.compiler-cache = "auto"` (the default) uses
@@ -103,7 +117,13 @@ so reports are trustworthy. `address` can't be combined with `thread` or
 ```yaml
       - run: cx audit --db https://github.com/your-org/advisory-db --deny warnings
       - run: cx verify            # re-downloads locked archives and re-checks commits/tags
+      - run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cx sbom --output sbom.cdx.json   # CycloneDX; --format spdx
 ```
+
+`cx sbom` lists what the build uses (`--target` for another platform,
+`--include-dev` for dev/build dependencies, `--with-vulnerabilities` for
+`cx audit`'s findings); a dependency without a license gets a warning that
+says where to add one (`license = "..."` on a plain CMake dependency).
 
 For private registries: `CX_TOKEN_<NAME>` from CI secrets, never in config
 files. Signed indexes (`keys = [...]` in the registry config) make tampered

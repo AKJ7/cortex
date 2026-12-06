@@ -49,6 +49,56 @@ internal`, or set `CX_TOKEN_INTERNAL`. See
   is retried `net.retries` times (default 2) with a short backoff.
 - **Parallel fetching:** index files and archives are fetched in parallel.
 
+## Mirrors
+
+Where direct internet access is blocked, a registry can be downloaded from a
+mirror (Artifactory, Nexus, or a static copy made with `cx vendor` or `wget
+--mirror`) without changing its identity:
+
+```toml
+# ~/.config/cx/config.toml or .cx/config.toml
+[registries.default]
+index = "https://index.cx.dev"
+mirror = "https://artifacts.corp.example/cx/index"
+mirror-archives = true                 # archives from the mirror too (the default)
+mirror-credential-provider = "cx:keychain"   # only if the mirror needs a token
+```
+
+`CX_REGISTRY_MIRROR` (or `CX_REGISTRY_MIRROR_<NAME>` for a named registry)
+wins over `mirror` in the files.
+
+- **The identity stays `index`.** `cx.lock` says `registry+https://index.cx.dev`
+  with or without the mirror, so a lockfile made inside the company matches one
+  made outside, and the index cache is shared between both.
+- **What comes from the mirror:** every index file (`config.toml`, package
+  files, signatures, `search.toml`, overlays), and with `mirror-archives`
+  the archives: a relative `dl` URL is resolved against the mirror, a `dl` URL
+  under the index URL moves to the same place under the mirror, and any other
+  archive URL (such as the upstream archives of a
+  [seed index](#upstream-archives-and-overlays)) is read from
+  `<mirror>/archives/<sha256>`, named after its checksum. With
+  `mirror-archives = false` only the index comes from the mirror.
+- **No fallback to the registry.** If the mirror can't be reached, cx uses
+  its cache with a warning, as for any registry, and never quietly goes to
+  the registry's own URL.
+- **Trust doesn't move:** signature keys still come from your configuration
+  (`keys`), so a mirror can't forge index files, and archives are still checked
+  against their checksums.
+- **Credentials:** the registry's token is only sent to the registry's host.
+  The mirror gets a token only from `mirror-credential-provider`, which is
+  asked as the registry `<name>-mirror` (e.g. `[registries.default-mirror]` in
+  `credentials.toml` for `cx:token`).
+- **Publishing** (`cx publish`, `cx yank`) always goes to the registry
+  itself.
+- `cx config get registries.default` notes the mirror (on stderr), and `cx
+  config list` shows both with where each came from. The mirror settings are
+  edited in the file, not with `cx config set`.
+
+The repository's
+[`examples/19-mirror-and-patch`](https://github.com/AKJ7/cortex/tree/master/examples/19-mirror-and-patch)
+reads a registry at an address that doesn't exist from a mirror directory
+inside the example, so it builds offline.
+
 ## Security
 
 - **Archives:** every archive is checked against the `sha256:` checksum in
@@ -105,6 +155,7 @@ yanked = false                  # true: only used when cx.lock already pins it
 build-script = false            # true: building it runs [[generate]] or build.cmake
 language = "c++"                # with standard: what its cx.toml asks for (cx packages)
 standard = 20
+cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 
 [version.dependencies]
 some-dep = "^1.0"

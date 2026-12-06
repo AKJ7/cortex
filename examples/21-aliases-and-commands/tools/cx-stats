@@ -1,0 +1,25 @@
+#!/bin/sh
+# `cx stats [--lines]`: counts the package's source files (and with --lines, their lines).
+# cx runs it with CX set to its own path, so it can ask cx for results.
+set -eu
+
+case "${1:-}" in
+    --help) echo "Usage: cx stats [--lines]"; exit 0 ;;
+    --lines | "") ;;
+    *) echo "cx-stats: unknown option \`$1\`" >&2; exit 2 ;;
+esac
+
+: "${CX:?run this as \`cx stats\`}"
+name="$("$CX" -q version)"
+files="$(find src include -type f 2>/dev/null | sort)"
+count="$(printf '%s\n' "$files" | grep -c . || true)"
+plural=s
+[ "$count" = 1 ] && plural=
+
+if [ "${1:-}" = --lines ]; then
+    # shellcheck disable=SC2086
+    lines="$(cat $files | wc -l | tr -d ' ')"
+    echo "$name: $count source file$plural, $lines lines"
+else
+    echo "$name: $count source file$plural"
+fi

@@ -1,3 +1,10 @@
+/**
+ * @file term.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Cargo-style status output, colors and terminal detection.
+ */
 #include "cx/support/term.hpp"
 
 #include <cstdio>
@@ -169,6 +176,14 @@ bool progress(std::string_view verb, std::string_view message) {
     std::print(stderr, "\r\x1b[2K{}{} {}", padding, paint(verb, Style::Header, Stream::Err), message);
     std::fflush(stderr);
     return true;
+}
+
+void clear_screen() {
+    if (is_interactive(Stream::Err)) {
+        std::fflush(stdout);
+        std::print(stderr, "\x1b[2J\x1b[3J\x1b[H");
+        std::fflush(stderr);
+    }
 }
 
 void clear_progress() {

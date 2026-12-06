@@ -1,3 +1,10 @@
+/**
+ * @file test_importer.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for `cx init --from`: the CMake tokenizer and reader, vcpkg.json and merging.
+ */
 #include "test.hpp"
 
 #include "cx/formats/json.hpp"
@@ -255,7 +262,7 @@ elseif(APPLE)
   find_package(Cocoa)
 endif()
 if(NOT WIN32)
-  find_package(PkgConfig)
+  find_package(X11)
 else()
   find_package(WinOnly)
 endif()
@@ -313,7 +320,7 @@ endif()
     CHECK(has_note(*draft, "`ws2_32` is only linked for `cfg(windows)`"));
     CHECK(dep(*draft, "cocoa") == nullptr);
     CHECK(has_note(*draft, "`find_package(Cocoa)` inside `if(elseif APPLE)`"));
-    CHECK_EQ(dep(*draft, "pkgconfig")->platform, std::optional<std::string>{"cfg(not(windows))"});
+    CHECK_EQ(dep(*draft, "x11")->platform, std::optional<std::string>{"cfg(not(windows))"});
     CHECK_EQ(dep(*draft, "winonly")->platform, std::optional<std::string>{"cfg(windows)"});
     CHECK(dep(*draft, "maybe") == nullptr);
     CHECK(has_note(*draft, "inside `if(SOME_OPTION)`"));
@@ -326,6 +333,46 @@ endif()
     CHECK(text.find("[dev-dependencies]\ncatch2 = { system = \"Catch2\", version = \"3\"") != std::string::npos);
     CHECK(text.find("[target.\"cfg(windows)\".dependencies]\nwil = ") != std::string::npos);
     CHECK_OK(parse_manifest(text, dir.path));
+}
+
+TEST_CASE("importer: pkg_check_modules becomes a pkg-config dependency (roadmap 46)") {
+    TempDir dir;
+    const auto draft = import_cmake(dir, R"(
+project(app C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk4>=4.10)
+pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng16)
+pkg_check_modules(OLD REQUIRED zlib)
+pkg_check_modules(MANY REQUIRED IMPORTED_TARGET a b)
+pkg_search_module(SSL REQUIRED IMPORTED_TARGET openssl libssl)
+add_executable(app src/main.c)
+target_link_libraries(app PRIVATE PkgConfig::GTK PkgConfig::PNG ${OLD_LIBRARIES})
+)",
+                                    {{"src/main.c", "int main(void) { return 0; }\n"}});
+    REQUIRE_OK(draft);
+    // cx finds pkg-config itself: no dependency for it.
+    CHECK(dep(*draft, "pkgconfig") == nullptr);
+    const auto* gtk = dep(*draft, "gtk4");
+    REQUIRE(gtk != nullptr);
+    CHECK_EQ(gtk->pkg_config, std::optional<std::string>{"gtk4"});
+    CHECK_EQ(gtk->version, std::optional<std::string>{">=4.10"});
+    CHECK(gtk->targets.empty());
+    REQUIRE(dep(*draft, "libpng16") != nullptr);
+    // Without IMPORTED_TARGET it is still a dependency, with a note about the variables.
+    REQUIRE(dep(*draft, "zlib") != nullptr);
+    CHECK(has_note(*draft, "has no IMPORTED_TARGET"));
+    CHECK(has_note(*draft, "`pkg_check_modules(MANY ...)` was not imported"));
+    CHECK(has_note(*draft, "`pkg_search_module(SSL ...)` was not imported"));
+    CHECK(!has_note(*draft, "links `PkgConfig::GTK`"));
+
+    const auto text = importer::to_toml(*draft, "fallback");
+    CHECK(text.find("gtk4 = { system = true, pkg-config = \"gtk4\", version = \">=4.10\" }") != std::string::npos);
+    CHECK(text.find("libpng16 = { system = true, pkg-config = \"libpng16\" }") != std::string::npos);
+    const auto manifest = parse_manifest(text, dir.path);
+    REQUIRE_OK(manifest);
+    const auto it = std::ranges::find(manifest->dependencies, std::string{"gtk4"}, &Dependency::name);
+    REQUIRE(it != manifest->dependencies.end());
+    CHECK_EQ(it->system.pkg_config, std::optional<std::string>{"gtk4"});
 }
 
 TEST_CASE("importer: sources outside cx's layout are reported") {

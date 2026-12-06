@@ -1,19 +1,27 @@
+/**
+ * @file layout.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The targets of a package, found by its directory layout.
+ *
+ * The conventional layout of a cx package (roadmap 04):
+ *
+ *   include/                 public headers
+ *   src/main.{c,cpp}         the binary named after the package
+ *   src/bin/<name>.cpp       one binary per file
+ *   src/bin/<name>/main.cpp  one binary per directory (every source in it)
+ *   src/.../<file>.cpp       everything else, at any depth: library sources
+ *   src/.../<file>.cppm      C++20 module interface units of the library (also .ixx)
+ *   examples/<name>.cpp      examples (also examples/<name>/main.cpp)
+ *   benches/<name>.cpp       benchmarks (also benches/<name>/main.cpp)
+ *   fuzz/<name>.cpp          libFuzzer targets (also fuzz/<name>/main.cpp); fuzz/corpus/ holds inputs
+ *   tests/<name>.{c,cpp}     one test executable per file (also tests/<name>/main.cpp)
+ *
+ * `[[bin]]`, `[[example]]`, `[[bench]]` and `[[fuzz]]` in cx.toml add targets elsewhere, or
+ * set `required-features` on the ones found here.
+ */
 #pragma once
-
-// The conventional layout of a cx package (roadmap 04):
-//
-//   include/                 public headers
-//   src/main.{c,cpp}         the binary named after the package
-//   src/bin/<name>.cpp       one binary per file
-//   src/bin/<name>/main.cpp  one binary per directory (every source in it)
-//   src/**                   everything else: library sources
-//   src/**.cppm, src/**.ixx  C++20 module interface units of the library
-//   examples/<name>.cpp      examples (also examples/<name>/main.cpp)
-//   benches/<name>.cpp       benchmarks (also benches/<name>/main.cpp)
-//   tests/*.{c,cpp}          one test executable per file (also tests/<name>/main.cpp)
-//
-// `[[bin]]`, `[[example]]` and `[[bench]]` in cx.toml add targets elsewhere, or
-// set `required-features` on the ones found here.
 
 #include "cx/project/manifest.hpp"
 
@@ -25,7 +33,7 @@
 namespace cx {
 
 struct Target {
-    enum class Kind { Bin, Example, Bench, Test };
+    enum class Kind { Bin, Example, Bench, Test, Fuzz };
 
     Kind kind = Kind::Bin;
     std::string name;
@@ -34,7 +42,7 @@ struct Target {
     bool is_main = false; // src/main.*: the package's own binary
 };
 
-/// "bin", "example", "bench" or "test".
+/// "binary", "example", "bench", "test" or "fuzz".
 std::string_view to_string(Target::Kind kind);
 
 struct PackageLayout {
@@ -72,7 +80,7 @@ bool is_source_file(const std::filesystem::path& file);
 std::string_view executable_suffix();
 
 /// Where a built executable ends up: target/<profile>/<name>, with examples in
-/// examples/ and benchmarks in benches/ below it. (Tests stay in the build tree.)
+/// examples/, benchmarks in benches/ and fuzz targets in fuzz/ below it. (Tests stay in the build tree.)
 std::filesystem::path executable_path(const std::filesystem::path& output_dir, const Target& target);
 
 /// Whether every required feature of `target` is in `enabled`.

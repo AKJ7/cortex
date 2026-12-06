@@ -1,3 +1,10 @@
+/**
+ * @file scaffold.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The files `cx new` and `cx init` write.
+ */
 #include "cx/project/scaffold.hpp"
 
 #include "cx/fetch/git.hpp"
@@ -40,13 +47,15 @@ name = {}
 version = "0.1.0"
 {}language = "{}"
 standard = {}
+cx-version = "{}"
 
 [dependencies]
 # fmt = {{ git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }}
 # mylib = {{ path = "../mylib" }}
 # zlib = {{ system = "ZLIB" }}
 )",
-                       toml::quote(o.name), authors, to_string(o.language), standard);
+                       toml::quote(o.name), authors, to_string(o.language), standard,
+                       cx_version_text(running_cx_version()));
 }
 
 Files cxx_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {

@@ -1,7 +1,8 @@
 # Build caches {#build-cache}
 
 Compiling dependencies is usually the slowest part of a C++ build. cx has two
-caches for it.
+caches for it. For your own code, precompiled headers and unity builds help
+(see the end of this page).
 
 ## Compiler caches
 
@@ -101,6 +102,46 @@ The key is the same one the local cache uses, plus the compiler's target and
 library architecture, so machines only share an artifact when the toolchains
 match.
 
+## Precompiled headers and unity builds
+
+Large C++ projects spend most of their build time parsing the same headers
+(the standard library, Boost, Qt) again and again. CMake's two fixes are
+available from `cx.toml`:
+
+```toml
+[build]
+precompiled-headers = ["<vector>", "<string>", "<fmt/format.h>", "src/pch.hpp"]
+unity = false                # the default for every profile
+
+[profile.ci]
+inherits = "release"
+unity = true                 # fast clean builds, slower incremental ones: usually per profile
+unity-batch-size = 16        # sources per unity file (CMake's default: 8)
+```
+
+- **`precompiled-headers`** applies to the package's own library and
+  programs (every member's in a workspace), never to dependencies.
+  `<header>` entries are used as written; anything else is a file relative to
+  the package. Only sources of the package's language get them, so a C++
+  package's C files don't get `<vector>`.
+- **One PCH per package:** the programs, tests, examples, benches and fuzz
+  targets of a package with a static library reuse the library's precompiled
+  header (CMake's `REUSE_FROM`; they are compiled with the library's `-fPIC`
+  for that). With a shared library, each target precompiles its own.
+- **`unity`** is a profile setting (`[build] unity` is the default for all of
+  them), so `cx build --profile ci` can turn it on for CI only. The
+  `Finished` line says `+ unity`.
+- **Unity builds compile several sources as one,** so two files can clash:
+  two `static` helpers with the same name, or a `using namespace` that leaks
+  into the next file. Rename them, or keep a file out of unity builds in a
+  `build.cmake`: `set_source_files_properties(src/legacy.cpp PROPERTIES
+  SKIP_UNITY_BUILD_INCLUSION ON)`.
+- **C++20 module units** never take part in either.
+- **`cx check`** works without the precompiled header being built: it
+  includes the header itself.
+- **The artifact cache** isn't affected: only your own packages use these
+  settings, and they are never cached.
+
 ## Cleaning up the cache
 
 The cache (`~/.cache/cx`, or `CX_HOME`) holds downloaded sources, git
@@ -123,10 +164,12 @@ $ cx clean --gc                    # in a project: stale target/ directories
 - **What `gc` keeps:** anything the current project's `cx.lock` needs, and
   the cached index files (`--kind index` removes those too). Tool releases
   cx no longer pins are removed whatever their age. Offline, `gc` only
-  removes compiled dependencies and install trees, which can be rebuilt
-  without the network.
+  removes compiled dependencies, install trees and script builds, which can
+  be rebuilt without the network.
 - **Kinds:** `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`
-  ([managed compilers](toolchains.md#managed-compilers)), `install`.
+  ([managed compilers](toolchains.md#managed-compilers)), `install`,
+  `scripts` ([single-file programs](scripts.md)), `patched`
+  ([patched dependencies](dependencies.md#patching-a-dependency)).
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

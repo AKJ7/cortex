@@ -1,3 +1,10 @@
+/**
+ * @file test_layout.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for finding a package's targets from its layout.
+ */
 #include "test.hpp"
 
 #include "cx/project/layout.hpp"
@@ -178,4 +185,27 @@ TEST_CASE("layout: module interface units") {
     REQUIRE_OK(modules);
     CHECK(modules->has_library());
     CHECK(modules->library_sources.empty());
+}
+
+TEST_CASE("layout: fuzz targets, without the corpus (roadmap 36)") {
+    TempDir dir;
+    for (const auto* f : {"src/lib.cpp", "fuzz/parse.cpp", "fuzz/big/main.cpp", "fuzz/big/helper.cpp",
+                          "fuzz/corpus/parse/seed.cpp", "fuzz/corpus/big/main.cpp"}) {
+        touch(dir, f);
+    }
+    const auto layout = scan(dir, "[[fuzz]]\nname = \"parse\"\nrequired-features = [\"x\"]\n[features]\nx = []\n");
+    REQUIRE_OK(layout);
+    CHECK(names(*layout, Target::Kind::Fuzz) == std::vector<std::string>{"big", "parse"});
+    const auto* parse = layout->find(Target::Kind::Fuzz, "parse");
+    REQUIRE(parse != nullptr);
+    CHECK(parse->required_features == std::vector<std::string>{"x"});
+    CHECK_EQ(layout->find(Target::Kind::Fuzz, "big")->sources.size(), 2u);
+    CHECK_EQ(executable_path(dir.path / "target" / "fuzz", *parse).filename().string(),
+             std::string{"parse"} + std::string{executable_suffix()});
+    CHECK_EQ(to_string(Target::Kind::Fuzz), "fuzz");
+    // Duplicate [[fuzz]] names, and one without a source.
+    TempDir dup;
+    touch(dup, "fuzz/a.cpp");
+    CHECK_ERR(scan(dup, "[[fuzz]]\nname = \"a\"\n[[fuzz]]\nname = \"a\"\n"));
+    CHECK_ERR(scan(dup, "[[fuzz]]\nname = \"missing\"\n"));
 }

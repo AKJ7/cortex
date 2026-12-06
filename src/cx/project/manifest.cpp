@@ -1,3 +1,10 @@
+/**
+ * @file manifest.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Parsing and validating `cx.toml`.
+ */
 #include "cx/project/manifest.hpp"
 
 #include "cx/buildsys/compilers.hpp"
@@ -6,6 +13,7 @@
 #include "cx/project/cfg.hpp"
 #include "cx/project/profile.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/version.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <ranges>
+#include <system_error>
 
 namespace cx {
 
@@ -223,6 +232,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto version = t.string("version");
     const auto package = t.string("package");
     const auto registry = t.string("registry");
+    const auto pkg_config = t.string("pkg-config");
 
     const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0);
     if (sources > 1) {
@@ -243,6 +253,40 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     if (system == nullptr && vcpkg == nullptr && package) {
         return fail("dependency `{}` sets `package`, which is only valid with `system` or `vcpkg`", name);
+    }
+    if (pkg_config) {
+        if (system == nullptr) {
+            return fail("dependency `{0}` sets `pkg-config`, which is only valid with `system = true`, e.g.\n"
+                        "    {0} = {{ system = true, pkg-config = \"{1}\" }}",
+                        name, *pkg_config);
+        }
+        if (pkg_config->empty() || pkg_config->find_first_of(" \t<>=,") != std::string::npos) {
+            return fail("`{}.pkg-config` must be a pkg-config module name, e.g. \"libpng16\" (versions go in "
+                        "`version`)",
+                        t.context());
+        }
+        if (!system->is_bool()) {
+            return fail("dependency `{}` sets `pkg-config`, so `system` must be `true` (the module name is in "
+                        "`pkg-config`)",
+                        name);
+        }
+        if (package || !t.strings("components").empty()) {
+            return fail("dependency `{}` sets `pkg-config`, which doesn't take `package` or `components` (they are "
+                        "for find_package)",
+                        name);
+        }
+        if (version) {
+            auto range = VersionSet::parse_requirement(*version);
+            if (!range) {
+                return fail("dependency `{}`: with `pkg-config`, `version` is a requirement like \"1.6\" or "
+                            "\">=4.10\"; {}",
+                            name, range.error().message());
+            }
+            if (range->ranges().size() != 1) {
+                return fail("dependency `{}`: pkg-config can only check one range of versions, not `{}`", name,
+                            *version);
+            }
+        }
     }
     if (vcpkg == nullptr && !t.strings("components").empty() && system == nullptr) {
         return fail("dependency `{}` sets `components`, which is only valid with `system` or `vcpkg`", name);
@@ -342,6 +386,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     dep.system.version = version;
     dep.system.components = t.strings("components");
+    dep.system.pkg_config = pkg_config;
     return finish(std::move(dep));
 }
 
@@ -398,6 +443,7 @@ Result<Dependency> inherited_dependency(const std::string& name, const toml::Tab
                 if (auto is_public = t.boolean("public")) {
                     dep.is_public = is_public;
                 }
+                dep.license = t.string("license");
                 return dep;
             });
         });
@@ -434,12 +480,14 @@ Result<Dependency> parse_dependency(const std::string& name, const toml::Value& 
                                    {"version", Kind::String},
                                    {"registry", Kind::String},
                                    {"components", Kind::StringArray},
+                                   {"pkg-config", Kind::String},
                                    {"targets", Kind::StringArray},
                                    {"options", Kind::StringArray},
                                    {"optional", Kind::Bool},
                                    {"features", Kind::StringArray},
                                    {"default-features", Kind::Bool},
                                    {"public", Kind::Bool},
+                                   {"license", Kind::String},
                                })
         .and_then([&](const TableView& t) { return parse_dependency_table(name, t, root); });
 }
@@ -552,6 +600,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"standard", Kind::Any},
                                    {"default-run", Kind::String},
                                    {"import-std", Kind::Bool},
+                                   {"cx-version", Kind::String},
                                    {"include", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
                                })
@@ -571,6 +620,13 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             manifest.description = package.string("description");
             manifest.license = package.string("license");
+            if (const auto cx_version = package.string("cx-version")) {
+                auto parsed = parse_cx_version(*cx_version);
+                if (!parsed) {
+                    return fail("`package.cx-version`: {}", parsed.error().message());
+                }
+                manifest.cx_version = std::move(*parsed);
+            }
             if (const auto* authors = package.get("authors")) {
                 auto parsed = parse_authors(*authors);
                 if (!parsed) {
@@ -613,8 +669,12 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"link-libraries", Kind::StringArray},
                                    {"include-dirs", Kind::StringArray},
                                    {"warnings", Kind::Bool},
+                                   {"precompiled-headers", Kind::StringArray},
+                                   {"unity", Kind::Bool},
                                })
         .transform([&](const TableView& b) {
+            build.precompiled_headers = b.strings("precompiled-headers");
+            build.unity = b.boolean("unity").value_or(false);
             build.defines = b.strings("defines");
             build.flags = b.strings("flags");
             build.link_flags = b.strings("link-flags");
@@ -676,6 +736,8 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"debug", Kind::Bool},
                                             {"lto", Kind::Bool},
                                             {"sanitizers", Kind::StringArray},
+                                            {"unity", Kind::Bool},
+                                            {"unity-batch-size", Kind::Integer},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
@@ -685,7 +747,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         }
         ProfileSpec spec;
         spec.inherits = view->string("inherits");
-        if ((name == "debug" || name == "release") && spec.inherits) {
+        if ((name == "debug" || name == "release") && spec.inherits) { // coverage and fuzz may build on another
             return fail("the built-in profile `{}` cannot inherit from another profile; remove `{}.inherits`", name,
                         where);
         }
@@ -698,6 +760,13 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         }
         spec.debug = view->boolean("debug");
         spec.lto = view->boolean("lto");
+        spec.unity = view->boolean("unity");
+        if (const auto batch = view->integer("unity-batch-size")) {
+            if (*batch < 1 || *batch > 1000) {
+                return fail("`{}.unity-batch-size` must be between 1 and 1000, not {}", where, *batch);
+            }
+            spec.unity_batch_size = static_cast<int>(*batch);
+        }
         if (view->get("sanitizers") != nullptr) {
             spec.sanitizers = view->strings("sanitizers");
             if (auto checked = check_sanitizers(*spec.sanitizers, where); !checked) {
@@ -722,21 +791,34 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
     }
+    const auto policy = [](const TableView& r, std::string_view key) -> Result<ResolverSpec::Policy> {
+        const auto mode = r.string(key).value_or("fallback");
+        if (mode == "fallback") {
+            return ResolverSpec::Policy::Fallback;
+        }
+        if (mode == "deny") {
+            return ResolverSpec::Policy::Deny;
+        }
+        if (mode == "allow") {
+            return ResolverSpec::Policy::Allow;
+        }
+        return fail("unknown `resolver.{}` \"{}\" (expected \"fallback\", \"deny\" or \"allow\")", key, mode);
+    };
     return TableView::validate(*table, "resolver",
-                               {{"incompatible-standards", Kind::String}, {"max-standard", Kind::Any}})
+                               {{"incompatible-standards", Kind::String},
+                                {"incompatible-cx-versions", Kind::String},
+                                {"max-standard", Kind::Any}})
         .and_then([&](const TableView& r) -> Result<void> {
-            const auto mode = r.string("incompatible-standards").value_or("fallback");
-            if (mode == "fallback") {
-                manifest.resolver.incompatible_standards = ResolverSpec::Standards::Fallback;
-            } else if (mode == "deny") {
-                manifest.resolver.incompatible_standards = ResolverSpec::Standards::Deny;
-            } else if (mode == "allow") {
-                manifest.resolver.incompatible_standards = ResolverSpec::Standards::Allow;
-            } else {
-                return fail("unknown `resolver.incompatible-standards` \"{}\" (expected \"fallback\", \"deny\" or "
-                            "\"allow\")",
-                            mode);
+            auto standards = policy(r, "incompatible-standards");
+            if (!standards) {
+                return forward_error(standards);
             }
+            manifest.resolver.incompatible_standards = *standards;
+            auto cx_versions = policy(r, "incompatible-cx-versions");
+            if (!cx_versions) {
+                return forward_error(cx_versions);
+            }
+            manifest.resolver.incompatible_cx_versions = *cx_versions;
             if (const auto* max = r.get("max-standard")) {
                 auto parsed = parse_standard(*max, manifest.language);
                 if (!parsed) {
@@ -829,7 +911,7 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
 }
 
 Result<void> check_required_features(const Manifest& manifest) {
-    for (const auto* list : {&manifest.bins, &manifest.examples, &manifest.benches}) {
+    for (const auto* list : {&manifest.bins, &manifest.examples, &manifest.benches, &manifest.fuzz_targets}) {
         for (const auto& target : *list) {
             for (const auto& feature : target.required_features) {
                 const bool optional_dep = std::ranges::any_of(manifest.dependencies, [&](const Dependency& d) {
@@ -1116,9 +1198,100 @@ WorkspaceLookup workspace_lookup(const Manifest& manifest) {
     };
 }
 
+/// `[patch.<name>]` (roadmap 45).
+Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    for (const auto& [name, value] : *table) {
+        const auto where = std::format("patch.{}", name);
+        if (!is_valid_package_name(name)) {
+            return fail("`[{}]`: `{}` is not a package name", where, name);
+        }
+        if (!value.is_table()) {
+            return fail("`{0}` must be a table, e.g.\n    [{0}]\n    files = [\"patches/{1}.patch\"]", where, name);
+        }
+        auto view = TableView::validate(value.as_table(), where,
+                                        {{"files", Kind::StringArray},
+                                         {"path", Kind::String},
+                                         {"git", Kind::String},
+                                         {"tag", Kind::String},
+                                         {"branch", Kind::String},
+                                         {"rev", Kind::String},
+                                         {"version", Kind::String}});
+        if (!view) {
+            return forward_error(view);
+        }
+        PatchSpec patch{.name = name, .files = {}, .files_as_written = view->strings("files"), .source = {}};
+        const auto path = view->string("path");
+        const auto git = view->string("git");
+        const auto tag = view->string("tag");
+        const auto branch = view->string("branch");
+        const auto rev = view->string("rev");
+        if (path && git) {
+            return fail("`[{}]` sets both `path` and `git`; a patch replaces the source with one of them", where);
+        }
+        if (path && !patch.files_as_written.empty()) {
+            return fail("`[{}]` sets `path` and `files`; a path source is yours to edit, so change it directly "
+                        "instead of patching it",
+                        where);
+        }
+        if (!path && !git && patch.files_as_written.empty()) {
+            return fail("`[{}]` needs `files` (diffs to apply), `path` or `git` (a source to use instead)", where);
+        }
+        if (!git && (tag || branch || rev)) {
+            return fail("`[{}]` sets `tag`/`branch`/`rev` without `git`", where);
+        }
+        if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
+            return fail("`[{}]` may only set one of `tag`, `branch` or `rev`", where);
+        }
+        if (view->string("version") && !path && !git) {
+            return fail("`[{}]` sets `version`, which only says what a `path` or `git` source provides", where);
+        }
+        for (const auto& file : patch.files_as_written) {
+            patch.files.push_back((manifest.root / file).lexically_normal());
+        }
+        if (path || git) {
+            Dependency dep;
+            dep.name = name;
+            if (const auto version = view->string("version")) {
+                auto provided = Version::parse(*version);
+                if (!provided) {
+                    return fail("`{}.version` is the exact version the source provides (e.g. \"1.2.3\"); {}", where,
+                                provided.error().message());
+                }
+                dep.provided_version = std::move(*provided);
+            }
+            if (git) {
+                dep.kind = Dependency::Kind::Git;
+                dep.git = {.url = *git, .tag = tag, .branch = branch, .rev = rev};
+            } else {
+                dep.kind = Dependency::Kind::Path;
+                auto absolute = fs::weakly_canonical(manifest.root / *path);
+                if (!absolute) {
+                    return forward_error(absolute);
+                }
+                dep.path.path = std::move(*absolute);
+            }
+            patch.source = std::move(dep);
+        }
+        // A replacement source and the root's own git/path declaration would be two answers.
+        for (const auto* list : {&manifest.dependencies, &manifest.dev_dependencies, &manifest.build_dependencies}) {
+            const auto it = std::ranges::find(*list, name, &Dependency::name);
+            if (patch.source && it != list->end() &&
+                (it->kind == Dependency::Kind::Git || it->kind == Dependency::Kind::Path)) {
+                return fail("`{}` is a {} dependency of this package and has a source in `[{}]`; keep one of them",
+                            name, it->kind == Dependency::Kind::Git ? "git" : "path", where);
+            }
+        }
+        manifest.patches.insert_or_assign(name, std::move(patch));
+    }
+    return {};
+}
+
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
-                                 "bin", "example", "bench", "generate"}) {
+                                 "bin", "example", "bench", "fuzz", "generate"}) {
         if (top.get(key) != nullptr) {
             return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
                         "[{}]; move it to a member",
@@ -1127,12 +1300,36 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     }
     manifest.is_virtual = true;
     return parse_profiles(top.table("profile"), manifest)
+        .and_then([&] { return parse_patches(top.table("patch"), manifest); })
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
         .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
         .and_then([&] { return parse_test(top.table("test"), manifest); });
 }
 
+/// Roadmap 34: a manifest for a newer cx stops before anything else is read, so its
+/// unknown keys are never reported (they'd only be noise).
+Result<void> check_document_cx_version(const toml::Table& doc) {
+    const auto* package = toml::find(doc, "package");
+    if (package == nullptr || !package->is_table()) {
+        return {};
+    }
+    const auto* required = toml::find(package->as_table(), "cx-version");
+    if (required == nullptr || !required->is_string()) {
+        return {};
+    }
+    auto version = parse_cx_version(required->as_string());
+    if (!version) {
+        return {}; // reported with the rest of [package]
+    }
+    const auto* name = toml::find(package->as_table(), "name");
+    return check_cx_version(name != nullptr && name->is_string() ? name->as_string() : "this package", *version,
+                            running_cx_version());
+}
+
 Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
+    if (auto too_new = check_document_cx_version(doc); !too_new) {
+        return forward_error(too_new);
+    }
     return TableView::validate(doc, "",
                                {
                                    {"workspace", Kind::Table},
@@ -1147,11 +1344,13 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"bin", Kind::Any},
                                    {"example", Kind::Any},
                                    {"bench", Kind::Any},
+                                   {"fuzz", Kind::Any},
                                    {"toolchain", Kind::Table},
                                    {"target", Kind::Table},
                                    {"generate", Kind::Any},
                                    {"resolver", Kind::Table},
                                    {"test", Kind::Table},
+                                   {"patch", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1185,11 +1384,25 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 })
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] { return parse_build(top.table("build"), manifest.build); })
+                .and_then([&]() -> Result<void> {
+                    // Roadmap 39: `<header>` as written; anything else is a file of the package.
+                    for (const auto& header : manifest.build.precompiled_headers) {
+                        const bool angle = header.size() > 2 && header.starts_with('<') && header.ends_with('>');
+                        if (!angle && (std::filesystem::path{header}.is_absolute() ||
+                                       !fs::is_regular_file(manifest.root / header))) {
+                            return fail("`build.precompiled-headers`: `{}` is not a file of the package; write a "
+                                        "path relative to `{}`, or a system header as `\"<vector>\"`",
+                                        header, manifest.root.string());
+                        }
+                    }
+                    return {};
+                })
                 .and_then([&] { return parse_features(top.table("features"), manifest); })
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
+                .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);
@@ -1206,6 +1419,10 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 })
                 .and_then([&](std::vector<TargetSpec> benches) {
                     manifest.benches = std::move(benches);
+                    return parse_targets(top.get("fuzz"), "fuzz");
+                })
+                .and_then([&](std::vector<TargetSpec> fuzz) {
+                    manifest.fuzz_targets = std::move(fuzz);
                     return check_required_features(manifest);
                 })
                 .and_then([&] { return check_dev_overlap(manifest); })
@@ -1249,6 +1466,94 @@ Result<Manifest> parse_manifest(std::string_view text, const std::filesystem::pa
     return toml::parse(text, kManifestName).and_then([&](const toml::Table& doc) {
         return parse_document(doc, std::move(manifest));
     });
+}
+
+Result<Version> parse_cx_version(std::string_view text) {
+    std::array<std::uint64_t, 3> parts{};
+    std::size_t count = 0;
+    std::string_view rest = text;
+    while (true) {
+        if (count == parts.size()) {
+            return fail("`{}` is not a cx version; write `major.minor` or `major.minor.patch`, such as \"1.2\"", text);
+        }
+        const auto dot = rest.find('.');
+        const auto part = rest.substr(0, dot);
+        const auto* end = part.data() + part.size();
+        const auto [ptr, ec] = std::from_chars(part.data(), end, parts[count]);
+        if (part.empty() || ec != std::errc{} || ptr != end) {
+            return fail("`{}` is not a cx version; write `major.minor` or `major.minor.patch`, such as \"1.2\"", text);
+        }
+        ++count;
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        rest = rest.substr(dot + 1);
+    }
+    if (count < 2) {
+        return fail("`{}` is not a cx version; write `major.minor` or `major.minor.patch`, such as \"1.2\"", text);
+    }
+    return Version{parts[0], parts[1], parts[2], {}, {}};
+}
+
+Version running_cx_version() {
+    auto version = Version::parse(kVersion);
+    return version ? version->release() : Version{};
+}
+
+std::string cx_version_text(const Version& version) {
+    return version.patch == 0 ? std::format("{}.{}", version.major, version.minor) : version.release().to_string();
+}
+
+Result<void> check_cx_version(std::string_view package, const Version& required, const Version& running) {
+    if (running >= required) {
+        return {};
+    }
+    return fail("`{}` needs cx {} or newer (this is cx {}); update cx with `cx self update`", package,
+                cx_version_text(required), running.to_string());
+}
+
+std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
+    // Keys and settings added after 1.0, with the cx version that introduced each. Add a
+    // line here with every new cx.toml key.
+    struct Entry {
+        std::string_view key;
+        Version version;
+        bool used;
+    };
+    const std::array table{
+        Entry{"toolchain.compiler", {1, 1, 0, {}, {}}, m.toolchain.compiler.has_value()},
+        Entry{"test.timeout", {1, 1, 0, {}, {}}, m.test.timeout.has_value()},
+        Entry{"package.cx-version", {1, 2, 0, {}, {}}, m.cx_version.has_value()},
+        Entry{"resolver.incompatible-cx-versions",
+              {1, 2, 0, {}, {}},
+              m.resolver.incompatible_cx_versions != ResolverSpec::Policy::Fallback},
+        Entry{"[[fuzz]]", {1, 2, 0, {}, {}}, !m.fuzz_targets.empty()},
+        Entry{"build.precompiled-headers", {1, 2, 0, {}, {}}, !m.build.precompiled_headers.empty()},
+        Entry{"build.unity", {1, 2, 0, {}, {}}, m.build.unity},
+        Entry{"profile.<name>.unity",
+              {1, 2, 0, {}, {}},
+              std::ranges::any_of(
+                  m.profiles,
+                  [](const auto& p) { return p.second.unity.has_value() || p.second.unity_batch_size.has_value(); })},
+        Entry{"[patch.<name>]", {1, 2, 0, {}, {}}, !m.patches.empty()},
+        Entry{
+            "dependencies.<name>.pkg-config",
+            {1, 2, 0, {}, {}},
+            std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.system.pkg_config.has_value(); }) ||
+                std::ranges::any_of(m.dev_dependencies,
+                                    [](const Dependency& d) { return d.system.pkg_config.has_value(); })},
+        Entry{"dependencies.<name>.license",
+              {1, 2, 0, {}, {}},
+              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.license.has_value(); }) ||
+                  std::ranges::any_of(m.dev_dependencies, [](const Dependency& d) { return d.license.has_value(); })},
+    };
+    std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
+    for (const auto& entry : table) {
+        if (entry.used && entry.version > out.first) {
+            out = {entry.version, std::string{entry.key}};
+        }
+    }
+    return out;
 }
 
 int standard_year(Language language, int standard) {

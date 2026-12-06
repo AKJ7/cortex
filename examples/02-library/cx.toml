@@ -4,10 +4,14 @@
 #   cx test                                     # builds and runs tests/*.cpp
 #   cx run --example wc < cx.toml               # an example program using the library
 #   cx bench                                    # benches/, built with the release profile
+#   cx watch test                               # run the tests again on every change
+#   cx sbom                                     # a software bill of materials (CycloneDX)
+#   cx semver-check                             # before publishing: API changes since the last version
 [package]
 name = "textstats"
 version = "0.1.0"
 description = "Counts lines, words and characters"
 license = "MIT"
+cx-version = "1.2"         # the oldest cx that can build it; older ones pick an older version
 language = "c++"
 standard = 23

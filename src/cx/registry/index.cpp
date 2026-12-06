@@ -1,3 +1,10 @@
+/**
+ * @file index.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Registry indexes: reading, caching and signature checks of index files, and package archives.
+ */
 #include "cx/registry/index.hpp"
 
 #include "cx/buildsys/cache.hpp"
@@ -175,6 +182,7 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.language = text("language");
     out.description = text("description");
     out.license = text("license");
+    out.cx_version = text("cx-version");
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
@@ -350,6 +358,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     if (v.language && v.standard) {
         out += std::format("language = {}\nstandard = {}\n", toml::quote(*v.language), *v.standard);
     }
+    if (v.cx_version) {
+        out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
+    }
     if (v.yanked) {
         out += "yanked = true\n";
     }
@@ -441,32 +452,62 @@ Result<std::string> registry_url(const std::optional<std::string>& name) {
 }
 
 Result<Index> Index::open(const std::string& url, std::optional<std::string> name, TokenSource token,
-                          std::vector<signing::PublicKey> keys) {
+                          std::vector<signing::PublicKey> keys, std::optional<IndexMirror> mirror) {
     Index index;
     index.url_ = url;
     index.name_ = std::move(name);
     index.token_source_ = std::move(token);
     index.keys_ = std::move(keys);
-    if (http::is_http_url(url)) {
-        index.base_ = url;
-        while (index.base_.ends_with('/')) {
-            index.base_.pop_back();
+    // Where a URL points: an HTTP base, or a local directory.
+    const auto locate = [](const std::string& where, std::string& base, std::filesystem::path& root) -> Result<void> {
+        if (http::is_http_url(where)) {
+            base = where;
+            while (base.ends_with('/')) {
+                base.pop_back();
+            }
+        } else if (auto path = file_url_path(where)) {
+            root = *path;
+        } else if (where.find("://") != std::string::npos) {
+            return fail("unsupported registry URL `{}`: use https://, http:// or file://", where);
+        } else {
+            auto absolute = fs::absolute(where);
+            if (!absolute) {
+                return forward_error(absolute);
+            }
+            root = *absolute;
         }
-    } else if (auto path = file_url_path(url)) {
-        index.root_ = *path;
-    } else if (url.find("://") != std::string::npos) {
-        return fail("unsupported registry URL `{}`: use https://, http:// or file://", url);
+        return {};
+    };
+    if (auto located = locate(url, index.upstream_base_, index.upstream_root_); !located) {
+        return forward_error(located);
+    }
+    // A mirror belongs to a configured registry: only that registry's index URL uses it.
+    if (!mirror) {
+        const auto& config = config::current();
+        if (const auto configured = config.registry_url(index.name_); configured && *configured == url) {
+            if (const auto found = config.mirror(index.name_)) {
+                mirror = IndexMirror{
+                    .url = found->url, .archives = found->archives, .token = config::mirror_token_source(index.name_)};
+            }
+        }
+    }
+    if (mirror) {
+        if (auto located = locate(mirror->url, index.base_, index.root_); !located) {
+            return std::unexpected(std::move(located).error().with_context(
+                std::format("the mirror of registry `{}`", config::registry_name(index.name_))));
+        }
+        index.mirror_ = mirror->url;
+        index.mirror_archives_ = mirror->archives;
+        index.mirror_token_source_ = std::move(mirror->token);
     } else {
-        auto absolute = fs::absolute(url);
-        if (!absolute) {
-            return forward_error(absolute);
-        }
-        index.root_ = *absolute;
+        index.base_ = index.upstream_base_;
+        index.root_ = index.upstream_root_;
     }
     auto cache = fs::cache_dir();
     if (!cache) {
         return forward_error(cache);
     }
+    // Keyed by the index URL, not the mirror: switching a mirror on or off keeps the cache.
     index.cache_ = *cache / "registry" / fs::hex(fs::fnv1a(url)).substr(0, 12);
 
     // From the disk cache if possible: a locked build should not need the network.
@@ -478,6 +519,7 @@ Result<Index> Index::open_vendored(const std::string& url, const std::filesystem
     index.url_ = url;
     index.vendor_ = vendor_dir;
     index.root_ = vendor_dir / "index";
+    index.upstream_root_ = index.root_;
     return index;
 }
 
@@ -510,7 +552,23 @@ Result<std::optional<std::string>> Index::token() const {
 
 Result<http::Request> Index::request(std::string url) const {
     http::Request out{.url = std::move(url)};
-    if (!is_http() || !http::same_origin(out.url, base_)) {
+    // A mirror gets only its own token, and the registry's token only goes to the registry.
+    if (mirror_ && is_http() && http::same_origin(out.url, base_)) {
+        if (!mirror_token_) {
+            if (!mirror_token_source_) {
+                mirror_token_.emplace();
+            } else {
+                auto found = mirror_token_source_();
+                if (!found) {
+                    return forward_error(found);
+                }
+                mirror_token_ = std::move(*found);
+            }
+        }
+        out.token = *mirror_token_;
+        return out;
+    }
+    if (upstream_base_.empty() || !http::same_origin(out.url, upstream_base_)) {
         return out;
     }
     return token().transform([&](std::optional<std::string> t) {
@@ -533,8 +591,20 @@ Result<http::Request> Index::api_request(std::string url) const {
 Error Index::status_error(long status, const std::string& url) const {
     if (status == 401 || status == 403) {
         const auto login = name_ ? std::format("cx login --registry {}", *name_) : std::string{"cx login"};
+        if (mirror_ && is_http() && http::same_origin(url, base_)) {
+            return Error{
+                std::format("the mirror `{}` of registry `{}` refused `{}` (HTTP {}): {}; set "
+                            "`mirror-credential-provider` in the registry's `[registries.{}]` table",
+                            *mirror_, url_, url, status,
+                            mirror_token_ && *mirror_token_ ? "the token was not accepted" : "it needs a token",
+                            config::registry_name(name_))};
+        }
         return Error{std::format("registry `{}` refused `{}` (HTTP {}): {}; run `{}` to store a token", url_, url,
                                  status, token_ && *token_ ? "the token was not accepted" : "it needs a token", login)};
+    }
+    if (mirror_) {
+        return Error{
+            std::format("the mirror `{}` of registry `{}` answered HTTP {} for `{}`", *mirror_, url_, status, url)};
     }
     return Error{std::format("registry `{}` answered HTTP {} for `{}`", url_, status, url)};
 }
@@ -545,6 +615,30 @@ std::string Index::archive_url(const std::string& name, const Version& version) 
 
 std::string Index::archive_url(const std::string& name, const IndexVersion& version) const {
     return version.url ? *version.url : archive_url(name, version.version);
+}
+
+std::string Index::archive_location(const std::string& name, const IndexVersion& version) const {
+    const auto url = archive_url(name, version);
+    const bool absolute = url.find("://") != std::string::npos;
+    const auto join = [](const std::string& base, const std::filesystem::path& root, std::string_view relative) {
+        return base.empty() ? (root / relative).string() : std::format("{}/{}", base, relative);
+    };
+    if (mirror_ && mirror_archives_) {
+        if (!absolute) {
+            return join(base_, root_, url);
+        }
+        // The registry's own archives keep their place under the mirror; anything else is
+        // found by its checksum, so the mirror needs no copy of other hosts' layouts.
+        if (!upstream_base_.empty() && url.starts_with(upstream_base_ + "/")) {
+            return join(base_, root_, std::string_view{url}.substr(upstream_base_.size() + 1));
+        }
+        auto digest = std::string_view{version.checksum};
+        if (digest.starts_with("sha256:")) {
+            digest.remove_prefix(7);
+        }
+        return join(base_, root_, std::format("archives/{}", digest));
+    }
+    return absolute ? url : join(upstream_base_, upstream_root_, url);
 }
 
 std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {
@@ -747,9 +841,9 @@ Result<void> Index::load_config(bool allow_cached) {
             }
             if (const auto* api = toml::find(config, "api"); api != nullptr && api->is_string()) {
                 api_ = api->as_string();
-                // A relative `api` ("api") is relative to an HTTP index's URL.
-                if (is_http() && api_->find("://") == std::string::npos) {
-                    api_ = base_ + "/" + *api_;
+                // A relative `api` ("api") is relative to an HTTP index's URL (never its mirror's).
+                if (!upstream_base_.empty() && api_->find("://") == std::string::npos) {
+                    api_ = upstream_base_ + "/" + *api_;
                 }
                 while (api_->ends_with('/')) {
                     api_->pop_back();
@@ -768,11 +862,11 @@ Result<std::string> Index::download_uncached(const std::string& name, const Inde
     if (!config) {
         return forward_error(config);
     }
-    const auto url = archive_url(name, version);
-    if (!is_http() && !http::is_http_url(url)) {
-        return fs::read_file(file_url_path(url).value_or(root_ / url));
+    const auto url = archive_location(name, version);
+    if (!http::is_http_url(url)) {
+        return fs::read_file(file_url_path(url).value_or(std::filesystem::path{url}));
     }
-    auto prepared = request(is_http() && url.find("://") == std::string::npos ? base_ + "/" + url : url);
+    auto prepared = request(url);
     if (!prepared) {
         return forward_error(prepared);
     }
@@ -819,15 +913,11 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
     std::vector<std::size_t> to_download;
     std::vector<http::Request> downloads;
     for (const auto i : missing) {
-        const auto url = archive_url(requests[i].name, *requests[i].version);
-        Result<http::Request> prepared = fail("");
-        if (is_http() && url.find("://") == std::string::npos) {
-            prepared = request(base_ + "/" + url);
-        } else if (http::is_http_url(url)) {
-            prepared = request(url);
-        } else {
+        const auto url = archive_location(requests[i].name, *requests[i].version);
+        if (!http::is_http_url(url)) {
             continue; // a local archive: read directly below
         }
+        auto prepared = request(url);
         if (!prepared) {
             return forward_error(prepared);
         }
@@ -878,8 +968,8 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         }
         std::filesystem::path archive = cached_archive(name, version->version);
         if (!fs::exists(archive)) {
-            const auto url = archive_url(name, *version);
-            archive = file_url_path(url).value_or(root_ / url);
+            const auto url = archive_location(name, *version);
+            archive = file_url_path(url).value_or(std::filesystem::path{url});
             term::status("Unpacking", "{} v{}", name, version->version);
         }
         // Local archives are verified on every extraction; downloaded ones were verified above,

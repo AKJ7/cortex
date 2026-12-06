@@ -4,6 +4,8 @@
 | --- | --- |
 | `CX_REGISTRY` | URL of the default registry (wins over `registries.default`) |
 | `CX_REGISTRY_<NAME>` | URL of the registry named `<name>` (upper-cased, `-` becomes `_`) |
+| `CX_REGISTRY_MIRROR` | where the default registry is downloaded from (wins over `registries.default.mirror`; see [Mirrors](../registries.md#mirrors)); its identity in `cx.lock` stays the registry's URL |
+| `CX_REGISTRY_MIRROR_<NAME>` | the same for the registry named `<name>` (so a registry can't be named `mirror` or `mirror-*` and also be configured by environment variable) |
 | `CX_TOKEN` | token for the default registry (wins over `credentials.toml`) |
 | `CX_TOKEN_<NAME>` | token for the registry named `<name>` |
 | `CC`, `CXX` | the C and C++ compilers (win over `[toolchain]`, `compiler` included) |
@@ -16,7 +18,7 @@
 | `CX_CACHE_AUTO_GC` | an age like `90d`: clean up the cache automatically (wins over `cache.auto-gc`) |
 | `CX_INSTALL_ROOT` | where `cx install` installs (default: `~/.local`) |
 | `CX_CMAKE_IMPORT_STD_GATE` | passed on as CMake's `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` (see [C++20 modules](../modules.md)) |
-| `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF` | `auto`, `system`, `managed`, or a program (win over `tools.<name>`; see [External tools](../external-tools.md)) |
+| `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `auto`, `system`, `managed`, or a program (win over `tools.<name>`; see [External tools](../external-tools.md)) |
 | `VCPKG_ROOT` | the vcpkg checkout whose `vcpkg` cx runs for [vcpkg dependencies](../dependencies.md#vcpkg), before `vcpkg` in PATH |
 | `VCPKG_DEFAULT_TRIPLET`, `VCPKG_DEFAULT_HOST_TRIPLET` | the vcpkg triplet to install ports for (the host one for build-dependencies of a cross build); default: from the platform |
 | `CX_TOOLS_MIRROR` | where to download pinned tools from (wins over `tools.mirror`) |
@@ -24,11 +26,13 @@
 | `CX_VENDOR` | build from this vendor directory (wins over `source.vendor`) |
 | `CX_AUDIT_DB` | advisory database for `cx audit` (wins over `audit.database`) |
 | `CX_OFFLINE` | any value except `0` works like `--offline`; `0` overrides `net.offline = true` |
+| `CX`, `CX_TERM_COLOR`, `CX_VERBOSE`, `CX_QUIET` | set by cx for [external commands](../extending.md#what-the-program-gets): the running cx, the color choice, `-v` and `-q` (cx itself doesn't read them) |
 | `CX_SELF_UPDATE_URL` | where `cx self update` and the install scripts find releases (default: `https://github.com/AKJ7/cortex/releases`); a mirror, or a local directory, with GitHub's layout: `latest/download/<file>` and `download/v<version>/<file>` |
 | `CX_SELF_UPDATE_KEYS` | the public keys (`ed25519:...`, comma-separated) that must sign a release's `cx-release.toml`, instead of cx's built-in release keys (for releases you re-sign yourself) |
 | `CX_INSTALL_DIR` | install scripts only: where to put `cx` and `cx-registry` (default: `~/.local/bin`) |
 | `CX_INSTALL_VERSION` | install scripts only: the version to install (default: the latest) |
 | `XDG_CONFIG_HOME` | where `cx/config.toml` and `cx/credentials.toml` live (default: `~/.config`; on Windows `%APPDATA%`) |
+| `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR` | read by pkg-config for [pkg-config dependencies](../dependencies.md#pkg-config); cx sets the last two from the sysroot when cross-compiling, unless `PKG_CONFIG_LIBDIR` is set |
 | `SSL_CERT_FILE` | CA bundle for HTTPS, instead of the one detected when cx was built |
 | `NO_COLOR` | disables colors (unless `--color=always`) |
 | `CLICOLOR_FORCE`, `FORCE_COLOR` | any value except `0` enables colors even when output isn't a terminal |
@@ -45,6 +49,8 @@
 | `registry/<hash>/src/` | unpacked package sources |
 | `artifacts/` | compiled dependencies ([Build caches](../build-cache.md)) |
 | `install/` | build trees of `cx install` |
+| `patched/<name>-<version>-<hash>/` | dependencies' sources with `[patch]` files applied ([Patching a dependency](../dependencies.md#patching-a-dependency)) |
+| `bin/` | searched for `cx-<name>` [external commands](../extending.md#external-commands) |
 | `last-use.toml` | when cx last used each entry, for `cx cache gc` |
 | `tools/<tool>-<version>-<platform>/` | downloaded CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons ([External tools](../external-tools.md)) |
 | `toolchains/<family>-<version>-<platform>/` | managed compilers ([Toolchains](../toolchains.md#managed-compilers)) |

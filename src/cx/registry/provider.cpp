@@ -1,9 +1,17 @@
+/**
+ * @file provider.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The solver's view of registry, git and path sources, and the feature pass after solving.
+ */
 #include "cx/registry/provider.hpp"
 
 #include "cx/buildsys/foreign.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/git.hpp"
+#include "cx/fetch/patch.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
@@ -194,10 +202,23 @@ Result<std::string> Provider::source_id(const Dependency& dep) {
                 dep.kind == Dependency::Kind::Vcpkg ? "vcpkg" : "system", dep.name);
 }
 
-Result<PackageId> Provider::declare(const Dependency& dep, PackageId by) {
-    if (dep.name == root_.name) {
-        return fail("package `{}` depends on itself (required by `{}`)", dep.name, packages_[by].name);
+Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
+    if (declared.name == root_.name) {
+        return fail("package `{}` depends on itself (required by `{}`)", declared.name, packages_[by].name);
     }
+    // Roadmap 45: `[patch.<name>] path/git` replaces the source wherever the name is declared,
+    // without making it a dependency of the root. Requirements keep their ranges (require()).
+    std::optional<Dependency> replaced;
+    const auto patch_spec = root_.patches.find(declared.name);
+    const bool patched_source = patch_spec != root_.patches.end() && patch_spec->second.source.has_value();
+    if (patched_source) {
+        replaced = declared;
+        replaced->kind = patch_spec->second.source->kind;
+        replaced->git = patch_spec->second.source->git;
+        replaced->path = patch_spec->second.source->path;
+        replaced->provided_version = patch_spec->second.source->provided_version;
+    }
+    const Dependency& dep = replaced ? *replaced : declared;
     return source_id(dep).and_then([&](std::string source) -> Result<PackageId> {
         const PackageId id = intern(dep.name);
         Package& pkg = packages_[id];
@@ -214,7 +235,7 @@ Result<PackageId> Provider::declare(const Dependency& dep, PackageId by) {
             pkg.declaration = dep;
             pkg.source = source;
             pkg.declared_by = by;
-            pkg.root_override = by == kRoot && dep.kind != Dependency::Kind::Registry;
+            pkg.root_override = patched_source || (by == kRoot && dep.kind != Dependency::Kind::Registry);
             if (dep.kind == Dependency::Kind::Registry) {
                 auto index = index_for(dep.registry.registry);
                 if (!index) {
@@ -417,6 +438,7 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
         const auto* lock = locked(p);
         std::vector<Version> out;
         const bool deny = root_.resolver.incompatible_standards == ResolverSpec::Standards::Deny;
+        const bool deny_cx = root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Deny;
         for (auto it = list->rbegin(); it != list->rend(); ++it) {
             const bool is_locked = lock != nullptr && lock->version == it->version.to_string();
             if ((it->yanked || (it->version.is_prerelease() && !p.allow_prerelease)) && !is_locked) {
@@ -424,6 +446,11 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
             }
             if (deny && !is_locked && too_new(it->language, it->standard)) {
                 packages_[package].standard_filtered = true;
+                continue;
+            }
+            // A version that needs a newer cx can't be built even when locked.
+            if (deny_cx && needs_newer_cx(*it)) {
+                packages_[package].cx_version_filtered = true;
                 continue;
             }
             out.push_back(it->version);
@@ -702,24 +729,42 @@ std::string Provider::ceiling_name() const {
                        root_.resolver.max_standard.value_or(root_.standard));
 }
 
+bool Provider::needs_newer_cx(const IndexVersion& version) const {
+    if (root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Allow || !version.cx_version) {
+        return false;
+    }
+    auto required = parse_cx_version(*version.cx_version);
+    return required && *required > running_cx_version();
+}
+
 std::optional<Version> Provider::choose(PackageId package, const std::vector<Version>& allowed) {
-    if (root_.resolver.incompatible_standards != ResolverSpec::Standards::Fallback || package == kRoot ||
-        packages_[package].base || !packages_[package].declaration ||
-        packages_[package].declaration->kind != Dependency::Kind::Registry) {
+    const bool standards = root_.resolver.incompatible_standards == ResolverSpec::Policy::Fallback;
+    const bool cx_versions = root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Fallback;
+    if ((!standards && !cx_versions) || package == kRoot || packages_[package].base ||
+        !packages_[package].declaration || packages_[package].declaration->kind != Dependency::Kind::Registry) {
         return std::nullopt;
     }
-    // `fallback`: the first allowed version whose standard fits; if none does, the solver's usual choice.
+    // `fallback`: the first allowed version whose standard and cx version fit; if none does, the
+    // first one that fits the cx version (it can't be built otherwise), else the solver's usual choice.
     auto list = index_versions(package);
     if (!list) {
         return std::nullopt;
     }
+    std::optional<Version> buildable;
     for (const auto& v : allowed) {
         const auto entry = std::ranges::find(**list, v, &IndexVersion::version);
-        if (entry != (*list)->end() && !too_new(entry->language, entry->standard)) {
+        if (entry == (*list)->end()) {
+            continue;
+        }
+        const bool cx_fits = !cx_versions || !needs_newer_cx(*entry);
+        if (cx_fits && (!standards || !too_new(entry->language, entry->standard))) {
             return v;
         }
+        if (cx_fits && !buildable) {
+            buildable = v;
+        }
     }
-    return std::nullopt;
+    return buildable;
 }
 
 std::optional<std::string> Provider::note(PackageId package) const {
@@ -745,6 +790,11 @@ std::optional<std::string> Provider::note(PackageId package) const {
                 return std::format("`{}` is not in the vendored sources; run `cx vendor` again", pkg.name);
             }
             return std::format("`{}` is not in the registry at `{}`", pkg.name, pkg.index->url());
+        }
+        if (pkg.cx_version_filtered) {
+            return std::format("versions of `{}` that need a newer cx than {} are left out "
+                               "(`resolver.incompatible-cx-versions = \"deny\"`); update cx with `cx self update`",
+                               pkg.name, running_cx_version());
         }
         if (pkg.standard_filtered) {
             return std::format("versions of `{}` that need a newer standard than {} are left out "
@@ -1085,6 +1135,17 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         if (iv != nullptr) {
             lock_entry.checksum = iv->checksum;
         }
+        // Roadmap 45: a changed patch file is a lockfile change, so --locked notices it.
+        const auto patch_spec = root_.patches.find(name);
+        std::vector<std::string> patch_hashes;
+        if (patch_spec != root_.patches.end() && !patch_spec->second.files.empty()) {
+            auto hashed = patch::hashes(patch_spec->second);
+            if (!hashed) {
+                return forward_error(hashed);
+            }
+            patch_hashes = std::move(*hashed);
+        }
+        lock_entry.patches = patch_hashes;
         for (const auto* list : {&m->dependencies, &m->build_dependencies}) {
             for (const auto& dep : *list) {
                 if (selected.contains(dep.name) && !std::ranges::contains(lock_entry.dependencies, dep.name)) {
@@ -1174,6 +1235,39 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
             rp.kind = pkg.manifest ? ResolvedPackage::Kind::Native : foreign::package_kind(pkg.build_system);
             rp.manifest = pkg.manifest;
         }
+        if (!patch_hashes.empty()) {
+            if (pkg.declaration->kind == Dependency::Kind::Path) {
+                return fail("`[patch.{0}] files` can't apply to `{0}`, a path dependency at `{1}`: edit its files "
+                            "directly",
+                            name, pkg.declaration->path.path.string());
+            }
+            auto patched = patch::apply({.name = name,
+                                         .version = version.to_string(),
+                                         .source = rp.source_dir,
+                                         .identity = iv != nullptr ? iv->checksum : pkg.commit.value_or(pkg.source),
+                                         .spec = patch_spec->second,
+                                         .hashes = patch_hashes});
+            if (!patched) {
+                return forward_error(patched);
+            }
+            rp.source_dir = std::move(*patched);
+            if (rp.manifest) {
+                // The same cx.toml (patches can't change it), at the patched copy's place.
+                auto manifest = load_manifest(rp.source_dir);
+                if (!manifest) {
+                    return forward_error(manifest);
+                }
+                rp.manifest = std::move(*manifest);
+            }
+        }
+        // For `cx sbom` (roadmap 37): what the dependent says wins over what the package says.
+        rp.license = rp.declaration.license;
+        if (!rp.license && rp.manifest) {
+            rp.license = rp.manifest->license;
+        }
+        if (!rp.license && iv != nullptr) {
+            rp.license = iv->license;
+        }
         resolved.emplace(name, std::move(rp));
     }
     // Edges last: activating registry packages' system dependencies may have added some.
@@ -1208,7 +1302,15 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         rp.kind = decl.first.kind == Dependency::Kind::Vcpkg ? ResolvedPackage::Kind::Vcpkg
                                                               : ResolvedPackage::Kind::System;
         rp.declaration = decl.first;
+        rp.license = rp.declaration.license;
         resolved.emplace(name, std::move(rp));
+    }
+
+    // Roadmap 45: a patch for a name nothing depends on is most likely a typo.
+    for (const auto& [name, _] : root_.patches) {
+        if (!selected.contains(name)) {
+            term::warn(std::format("`[patch.{0}]` was not used: no dependency is named `{0}`", name));
+        }
     }
 
     Resolution res;

@@ -1,3 +1,10 @@
+/**
+ * @file build.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Building a package: resolve, generate CMake, configure and build.
+ */
 #pragma once
 
 #include "cx/buildsys/toolchain.hpp"
@@ -30,6 +37,10 @@ struct BuildOptions {
     std::optional<std::string> package = std::nullopt;
     /// `cx check`: configure, then build only generated files and module interfaces.
     bool check_only = false;
+    /** `--coverage --include-deps` (roadmap 35): instrument every package, not only the root. */
+    bool coverage_dependencies = false;
+    /** `cx fuzz` (roadmap 36): also build the fuzz targets. */
+    bool build_fuzz = false;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.

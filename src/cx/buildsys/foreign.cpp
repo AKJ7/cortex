@@ -1,3 +1,10 @@
+/**
+ * @file foreign.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Dependencies with other build systems: detection, vcpkg ports and the tools they need (roadmap 43).
+ */
 #include "cx/buildsys/foreign.hpp"
 
 #include "cx/buildsys/provision.hpp"
@@ -259,6 +266,16 @@ Result<std::vector<std::string>> prepare(const Resolution& resolution, const Too
             return forward_error(command);
         }
         args.push_back("-DCX_TOOL_SCONS=" + cmake_list(*command));
+    }
+    // Roadmap 46: pkg-config modules are found by CMake's FindPkgConfig with the program cx chose.
+    if (std::ranges::any_of(resolution.packages, [](const ResolvedPackage& pkg) {
+            return pkg.kind == ResolvedPackage::Kind::System && pkg.declaration.system.pkg_config;
+        })) {
+        auto tool = provision::require(provision::Tool::PkgConfig);
+        if (!tool) {
+            return forward_error(tool);
+        }
+        args.push_back("-DPKG_CONFIG_EXECUTABLE=" + tool->program.generic_string());
     }
     if ((configure || scons) && toolchain.triple) {
         args.push_back("-DCX_TARGET_TRIPLE=" + *toolchain.triple);

@@ -1,3 +1,10 @@
+/**
+ * @file config.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reading, merging and editing the configuration files and `credentials.toml`.
+ */
 #include "cx/config/config.hpp"
 
 #include "cx/buildsys/cache.hpp"
@@ -16,6 +23,7 @@
 #include <fstream>
 #include <ranges>
 #include <string_view>
+#include <utility>
 
 #ifndef _WIN32
 extern char** environ;
@@ -51,6 +59,20 @@ std::string registry_variable(const std::optional<std::string>& name) {
     return name ? "CX_REGISTRY_" + env_suffix(*name) : std::string{"CX_REGISTRY"};
 }
 
+std::string mirror_variable(const std::optional<std::string>& name) {
+    return name ? "CX_REGISTRY_MIRROR_" + env_suffix(*name) : std::string{"CX_REGISTRY_MIRROR"};
+}
+
+/// A mirror must be a URL cx accepts for registries, or a directory.
+Result<void> check_mirror(std::string_view url, std::string_view where) {
+    const auto scheme = url.find("://");
+    if (url.empty() || (scheme != std::string_view::npos && !url.starts_with("https://") &&
+                        !url.starts_with("http://") && !url.starts_with("file://"))) {
+        return fail("`{}` must be an https://, http:// or file:// URL, or a directory", where);
+    }
+    return {};
+}
+
 std::string token_variable(const std::optional<std::string>& name) {
     return name ? "CX_TOKEN_" + env_suffix(*name) : std::string{"CX_TOKEN"};
 }
@@ -83,16 +105,39 @@ Result<std::vector<std::string>> provider_value(const toml::Value& value, std::s
 }
 
 constexpr std::string_view kKnownKeys =
-    "`registries.<name>`, `net.offline`, `net.retries`, `build.jobs`, `build.compiler-cache`, `build.artifact-cache`, "
+    "`registries.<name>`, `alias.<name>`, `net.offline`, `net.retries`, `build.jobs`, `build.compiler-cache`, "
+    "`build.artifact-cache`, "
     "`term.color`, `source.vendor`, `audit.database`, `tools.cmake`, `tools.ninja`, `tools.clang-format`, "
     "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, "
-    "`tools.autoreconf`, "
+    "`tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
     "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
 
+/// The words of an alias: a string split on whitespace, or a list of strings as they are.
+/// Empty when the value is neither (a list item that isn't a string becomes "").
+std::vector<std::string> alias_words(const toml::Value& value) {
+    std::vector<std::string> out;
+    if (value.is_string()) {
+        std::string word;
+        for (char c : value.as_string() + " ") {
+            if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+                word += c;
+            } else if (!word.empty()) {
+                out.push_back(std::exchange(word, {}));
+            }
+        }
+    } else if (value.is_array()) {
+        for (const auto& item : value.as_array()) {
+            out.push_back(item.is_string() ? item.as_string() : std::string{});
+        }
+    }
+    return out;
+}
+
 /// The external tools of provision.hpp, as `tools.<name>` keys.
-constexpr std::array<std::string_view, 10> kToolNames{"cmake", "ninja", "clang-format", "clang-tidy", "doxygen",
-                                                      "python", "scons", "vcpkg", "make", "autoreconf"};
+constexpr std::array<std::string_view, 14> kToolNames{
+    "cmake", "ninja", "clang-format", "clang-tidy",    "doxygen",  "python", "scons",
+    "vcpkg", "make",  "autoreconf",   "llvm-profdata", "llvm-cov", "gcov",   "pkg-config"};
 
 /// "clang-format" -> "CX_CLANG_FORMAT".
 std::string tool_variable(std::string_view name) { return "CX_" + env_suffix(name); }
@@ -107,6 +152,17 @@ bool is_tools_key(std::string_view key) {
 
 /// Checks the value of a known key; `where` names it in errors.
 Result<void> check_value(std::string_view key, const toml::Value& value) {
+    if (key.starts_with("alias.")) {
+        if (!valid_registry_name(key.substr(6))) {
+            return fail("invalid alias name `{}`: use letters, digits, `-` and `_`", key.substr(6));
+        }
+        const auto words = alias_words(value);
+        if (words.empty() || std::ranges::any_of(words, &std::string::empty)) {
+            return fail("`{}` must be a command, e.g. \"build --release\" or [\"test\", \"--features\", \"full\"]",
+                        key);
+        }
+        return {};
+    }
     if (is_tools_key(key)) {
         if (!value.is_string() || value.as_string().empty()) {
             return fail("`{}` must be {}", key,
@@ -115,6 +171,12 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
                                                 "in PATH)");
         }
         return {};
+    }
+    if (key.starts_with("registries.") && key.substr(11).find('.') != std::string_view::npos) {
+        const auto name = key.substr(11, key.find('.', 11) - 11);
+        return fail("`{}` can't be set with `cx config set`; add `{} = ...` to the `[registries.{}]` table of the "
+                    "config file instead",
+                    key, key.substr(key.find('.', 11) + 1), name);
     }
     if (key.starts_with("registries.")) {
         if (!valid_registry_name(key.substr(11))) {
@@ -227,6 +289,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
     };
     return TableView::validate(layer.table, "",
                                {{"registries", Kind::Table},
+                                {"alias", Kind::Table},
                                 {"net", Kind::Table},
                                 {"build", Kind::Table},
                                 {"term", Kind::Table},
@@ -241,11 +304,11 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
         .and_then([&](const TableView& top) -> Result<void> {
             // A relative path is relative to the file's project, not the current directory.
             const auto resolve_path = [&](const toml::Value& value) -> toml::Value {
-                if (value.is_string() && value.as_string().find("://") == std::string::npos &&
-                    !path{value.as_string()}.is_absolute() && !layer.base.empty()) {
-                    return (layer.base / value.as_string()).lexically_normal().string();
-                }
-                return value;
+            if (value.is_string() && value.as_string().find("://") == std::string::npos &&
+                !path{value.as_string()}.is_absolute() && !layer.base.empty()) {
+                return (layer.base / value.as_string()).lexically_normal().string();
+            }
+            return value;
             };
             if (const auto* registries = top.table("registries")) {
                 for (const auto& [name, value] : *registries) {
@@ -255,10 +318,37 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                         auto view = TableView::validate(value.as_table(), "registries." + name,
                                                         {{"index", Kind::String},
                                                          {"keys", Kind::StringArray},
-                                                         {"credential-provider", Kind::Any}},
+                                                         {"credential-provider", Kind::Any},
+                                                         {"mirror", Kind::String},
+                                                         {"mirror-archives", Kind::Bool},
+                                                         {"mirror-credential-provider", Kind::Any}},
                                                         "config", layer.origin);
                         if (!view) {
                             return forward_error(view);
+                        }
+                        if (!valid_registry_name(name)) {
+                            return fail("in {}: invalid registry name `{}`: use letters, digits, `-` and `_`",
+                                        layer.origin, name);
+                        }
+                        // Roadmap 47: where to download from instead; the identity stays `index`.
+                        if (const auto* mirror = view->get("mirror")) {
+                            const auto where = std::format("registries.{}.mirror", name);
+                            if (auto ok = check_mirror(mirror->as_string(), where); !ok) {
+                                return std::unexpected(
+                                    std::move(ok).error().with_context(std::format("in {}", layer.origin)));
+                            }
+                            out.mirror_urls.insert_or_assign(name, Entry{resolve_path(*mirror), layer.origin});
+                        }
+                        if (const auto* archives = view->get("mirror-archives")) {
+                            out.mirror_archives.insert_or_assign(name, archives->as_bool());
+                        }
+                        if (const auto* provider = view->get("mirror-credential-provider")) {
+                            const auto where = std::format("registries.{}.mirror-credential-provider", name);
+                            auto parsed = provider_value(*provider, where, layer.origin);
+                            if (!parsed) {
+                                return forward_error(parsed);
+                            }
+                            out.mirror_credential_providers.insert_or_assign(name, std::move(*parsed));
                         }
                         if (view->get("keys") != nullptr) {
                             out.registry_keys.insert_or_assign(name, view->strings("keys"));
@@ -282,12 +372,19 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
+            if (const auto* aliases = top.table("alias")) {
+                for (const auto& [name, value] : *aliases) {
+                    if (auto r = add("alias." + name, value); !r) {
+                        return r;
+                    }
+                }
+            }
             // Later files replace single fields, so a user file can set `cc` and a
             // project file `min-version`.
             const auto take = [](auto& into, const auto& from) {
-                if (from) {
-                    into = from;
-                }
+            if (from) {
+                into = from;
+            }
             };
             if (const auto* tc = top.table("toolchain")) {
                 auto parsed = parse_toolchain(*tc, layer.origin);
@@ -377,6 +474,10 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                                  {"vcpkg", Kind::String},
                                                  {"make", Kind::String},
                                                  {"autoreconf", Kind::String},
+                                                 {"llvm-profdata", Kind::String},
+                                                 {"llvm-cov", Kind::String},
+                                                 {"gcov", Kind::String},
+                                                 {"pkg-config", Kind::String},
                                                  {"mirror", Kind::String}},
                                                 "config", layer.origin);
                 if (!view) {
@@ -496,6 +597,45 @@ Result<std::string> Config::registry_url(const std::optional<std::string>& name)
                 "(https://..., or file:///path/to/index)");
 }
 
+std::optional<Mirror> Config::mirror(const std::optional<std::string>& name) const {
+    const auto registry = registry_name(name);
+    Mirror out;
+    if (auto it = mirror_archives.find(registry); it != mirror_archives.end()) {
+        out.archives = it->second;
+    }
+    const auto variable = mirror_variable(name);
+    if (auto value = env(variable)) {
+        out.url = *value;
+        out.origin = std::format("environment variable `{}`", variable);
+        return out;
+    }
+    if (auto it = mirror_urls.find(registry); it != mirror_urls.end()) {
+        out.url = it->second.value.as_string();
+        out.origin = it->second.origin;
+        return out;
+    }
+    return std::nullopt;
+}
+
+Result<std::optional<std::string>> Config::mirror_token(const std::optional<std::string>& name) const {
+    const auto registry = registry_name(name);
+    auto it = mirror_credential_providers.find(registry);
+    const auto found = mirror(name);
+    if (it == mirror_credential_providers.end() || !found) {
+        return std::optional<std::string>{};
+    }
+    // Its own name, so `cx:token` and `cx:keychain` keep the mirror's token apart from the registry's.
+    const auto key = registry + "-mirror";
+    if (auto cached = provider_tokens.find(key); cached != provider_tokens.end()) {
+        return cached->second;
+    }
+    const credential::Request request{.registry = key, .index_url = found->url};
+    return credential::get(it->second, request, tokens).transform([&](std::optional<std::string> token) {
+        provider_tokens.insert_or_assign(key, token);
+        return token;
+    });
+}
+
 std::vector<std::vector<std::string>> Config::providers(const std::optional<std::string>& name) const {
     if (auto it = credential_providers.find(registry_name(name)); it != credential_providers.end()) {
         return {it->second};
@@ -532,6 +672,10 @@ Result<std::optional<std::string>> Config::token(const std::optional<std::string
 
 std::function<Result<std::optional<std::string>>()> token_source(const std::optional<std::string>& name) {
     return [name] { return current().token(name); };
+}
+
+std::function<Result<std::optional<std::string>>()> mirror_token_source(const std::optional<std::string>& name) {
+    return [name] { return current().mirror_token(name); };
 }
 
 std::optional<bool> Config::offline() const {
@@ -635,6 +779,24 @@ std::vector<std::string> Config::keys(const std::optional<std::string>& name) co
 std::optional<std::string> Config::color() const {
     const auto* entry = find("term.color");
     return entry != nullptr ? std::optional{entry->value.as_string()} : std::nullopt;
+}
+
+std::optional<std::pair<std::vector<std::string>, std::string>> Config::alias(std::string_view name) const {
+    const auto* entry = find("alias." + std::string{name});
+    if (entry == nullptr) {
+        return std::nullopt;
+    }
+    return std::pair{alias_words(entry->value), entry->origin};
+}
+
+std::vector<std::string> Config::alias_names() const {
+    std::vector<std::string> out;
+    for (const auto& [key, _] : entries) {
+        if (key.starts_with("alias.")) {
+            out.push_back(key.substr(6));
+        }
+    }
+    return out;
 }
 
 std::optional<Entry> Config::tool(std::string_view name) const {
@@ -745,9 +907,23 @@ const Config& current() { return global(); }
 void set_current(Config config) { global() = std::move(config); }
 
 Result<void> check_key(std::string_view key) {
+    if (key.starts_with("alias.")) {
+        if (!valid_registry_name(key.substr(6))) {
+            return fail("invalid alias name `{}`: use letters, digits, `-` and `_`", key.substr(6));
+        }
+        return {};
+    }
     if (key.starts_with("registries.")) {
-        if (!valid_registry_name(key.substr(11))) {
-            return fail("invalid registry name `{}`: use letters, digits, `-` and `_`", key.substr(11));
+        auto name = key.substr(11);
+        for (std::string_view suffix :
+             {".mirror-archives", ".mirror", ".keys", ".credential-provider", ".mirror-credential-provider"}) {
+            if (name.ends_with(suffix)) {
+                name.remove_suffix(suffix.size());
+                break;
+            }
+        }
+        if (!valid_registry_name(name)) {
+            return fail("invalid registry name `{}`: use letters, digits, `-` and `_`", name);
         }
         return {};
     }
@@ -876,8 +1052,20 @@ std::vector<Listed> list(const Config& config) {
         }
         return shown + "]";
     };
+    for (const auto& [name, entry] : config.mirror_urls) {
+        const auto key = "registries." + name + ".mirror";
+        out.insert_or_assign(key, Listed{key, to_toml(entry.value), entry.origin});
+    }
+    for (const auto& [name, archives] : config.mirror_archives) {
+        const auto key = "registries." + name + ".mirror-archives";
+        out.insert_or_assign(key, Listed{key, archives ? "true" : "false", "config files"});
+    }
     for (const auto& [name, provider] : config.credential_providers) {
         const auto key = "registries." + name + ".credential-provider";
+        out.insert_or_assign(key, Listed{key, provider_list(provider), "config files"});
+    }
+    for (const auto& [name, provider] : config.mirror_credential_providers) {
+        const auto key = "registries." + name + ".mirror-credential-provider";
         out.insert_or_assign(key, Listed{key, provider_list(provider), "config files"});
     }
     if (!config.global_credential_providers.empty()) {
@@ -912,6 +1100,10 @@ std::vector<Listed> list(const Config& config) {
         std::string shown = toml::quote(value);
         if (name == "CX_REGISTRY") {
             key = "registries.default";
+        } else if (name == "CX_REGISTRY_MIRROR") {
+            key = "registries.default.mirror";
+        } else if (name.starts_with("CX_REGISTRY_MIRROR_")) {
+            key = "registries." + lower(name.substr(19)) + ".mirror";
         } else if (name.starts_with("CX_REGISTRY_")) {
             key = "registries." + lower(name.substr(12));
         } else if (name == "CX_OFFLINE") {

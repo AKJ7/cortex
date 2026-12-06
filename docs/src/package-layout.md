@@ -12,6 +12,7 @@ src/**.cpp                everything else: library sources
 src/**.cppm, src/**.ixx   C++20 module interface units of the library (see C++20 modules)
 examples/<name>.cpp       examples (also examples/<name>/main.cpp)
 benches/<name>.cpp        benchmarks (also benches/<name>/main.cpp)
+fuzz/<name>.cpp           libFuzzer targets (also fuzz/<name>/main.cpp); fuzz/corpus/ holds their inputs
 tests/*.cpp               one test program per file
 tests/<name>/main.cpp     one test program per directory, built from every source in it
 ```
@@ -34,6 +35,10 @@ tests/<name>/main.cpp     one test program per directory, built from every sourc
 - **Tests:** each top-level file in `tests/` is its own test program, and so
   is each subdirectory with a `main.cpp` (for a test suite spread over several
   files). Other subdirectories of `tests/` can hold shared helpers.
+- **Fuzz targets:** each top-level file in `fuzz/` (and each subdirectory
+  with a `main.cpp`, except `fuzz/corpus/`) is a libFuzzer target. They only
+  exist in builds with the `fuzz` profile; see
+  [Coverage and fuzzing](testing.md#fuzzing).
 - **Include paths:** `include/` is public, so dependents see it. `src/` is
   private, so your own sources and tests can include internal headers.
 - **Languages:** C and C++ files can be mixed in one package.
@@ -45,7 +50,7 @@ code; see [Code generation and build scripts](build-scripts.md).
 
 ## Targets the conventions can't express
 
-`[[bin]]`, `[[example]]` and `[[bench]]` in `cx.toml` add targets from other
+`[[bin]]`, `[[example]]`, `[[bench]]` and `[[fuzz]]` in `cx.toml` add targets from other
 places, or set options on the ones cx found:
 
 ```toml

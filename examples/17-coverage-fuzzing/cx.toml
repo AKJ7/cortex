@@ -1,0 +1,14 @@
+# Coverage and fuzzing: a library of Roman numerals, its tests, and a libFuzzer target.
+#
+#   cx test --coverage                            # the tests, then the library's coverage (GCC or Clang)
+#   cx test --coverage --report html              # target/coverage/report/index.html
+#   cx fuzz list                                  # the targets in fuzz/
+#   CC=clang CXX=clang++ cx fuzz run parse --time 10   # fuzz for 10 seconds (Clang's libFuzzer)
+#
+# The tests leave invalid numerals untested, so the coverage summary shows what's missing.
+# fuzz/corpus/parse/ holds the seed inputs; what the fuzzer finds goes to target/fuzz/.
+[package]
+name = "roman"
+version = "0.1.0"
+language = "c++"
+standard = 23

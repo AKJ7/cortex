@@ -1,3 +1,10 @@
+/**
+ * @file cli.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The command table and the implementation of every `cx` command.
+ */
 #include "cx/cli/cli.hpp"
 
 #include "cx/buildsys/build.hpp"
@@ -10,15 +17,20 @@
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
+#include "cx/cli/external.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/coverage.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
+#include "cx/commands/sbom.hpp"
 #include "cx/commands/self_update.hpp"
+#include "cx/commands/semver_check.hpp"
 #include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
 #include "cx/commands/tree.hpp"
 #include "cx/commands/vendor.hpp"
+#include "cx/commands/watch.hpp"
 #include "cx/config/config.hpp"
 #include "cx/config/credential.hpp"
 #include "cx/fetch/git.hpp"
@@ -33,6 +45,7 @@
 #include "cx/project/manifest.hpp"
 #include "cx/project/manifest_edit.hpp"
 #include "cx/project/scaffold.hpp"
+#include "cx/project/script.hpp"
 #include "cx/project/workspace.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/publish.hpp"
@@ -46,12 +59,15 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <print>
 #include <ranges>
 #include <set>
@@ -77,6 +93,12 @@ const Option kProfile{"profile", 0, "NAME", "Build with the given profile (defau
 const Option kPlatform{"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"};
 const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
+// Roadmap 35: `cx test --coverage` and `cx run --coverage`.
+const Option kCoverage{"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"};
+const Option kCoverageReport{"report", 0, "KIND",
+                             "With --coverage: `summary` (default), `html`, `lcov` or `cobertura`"};
+const Option kCoverageOutput{"output", 0, "PATH", "With --report: where to write it (default: in target/coverage/)"};
+const Option kCoverageDeps{"include-deps", 0, "", "With --coverage: measure the dependencies too"};
 const Option kOffline{"offline", 0, "", "Never use the network; use cached registry data and git clones"};
 const Option kFeatures{"features", 'F', "LIST", "Features to enable (comma-separated, repeatable)", true};
 const Option kNoDefaultFeatures{"no-default-features", 0, "", "Do not enable the `default` feature"};
@@ -484,8 +506,10 @@ Result<int> cmd_build(const Matches& m) {
 
 /// Runs a built executable with `args`, showing its path relative to the current directory.
 /// `runner` (from `[target.<triple>]`, e.g. qemu) goes in front of the program.
+/// Runs a built program. `env` (such as `cmake -E env VAR=...`) goes before the runner and
+/// isn't shown.
 Result<int> run_executable(const path& program, const std::vector<std::string>& args,
-                           const std::vector<std::string>& runner = {}) {
+                           const std::vector<std::string>& runner = {}, const std::vector<std::string>& env = {}) {
     std::vector<std::string> argv = runner;
     argv.push_back(program.string());
     argv.insert(argv.end(), args.begin(), args.end());
@@ -497,7 +521,148 @@ Result<int> run_executable(const path& program, const std::vector<std::string>& 
     }
     term::status("Running", "`{}`", process::to_display(shown));
     std::fflush(stderr);
+    argv.insert(argv.begin(), env.begin(), env.end());
     return process::run(argv).transform([](const process::Output& out) { return out.exit_code; });
+}
+
+// --- coverage (roadmap 35) --------------------------------------------------
+
+/// `--coverage`: the `coverage` profile, unless `--profile` names one built on it.
+Result<void> use_coverage_profile(const Matches& m, const Manifest& root, BuildOptions& options) {
+    if (!m.flag("coverage")) {
+        if (m.value("report") || m.flag("include-deps")) {
+            return fail("`--report` and `--include-deps` only apply with `--coverage`");
+        }
+        return {};
+    }
+    if (m.flag("release")) {
+        return fail("`--coverage` builds with the `coverage` profile; it cannot be combined with `--release`");
+    }
+    if (!m.value("profile")) {
+        options.profile = "coverage";
+    }
+    if (const auto report = m.value("report");
+        report && *report != "summary" && *report != "html" && *report != "lcov" && *report != "cobertura") {
+        return fail("unknown `--report {}` (expected `summary`, `html`, `lcov` or `cobertura`)", *report);
+    }
+    options.coverage_dependencies = m.flag("include-deps");
+    return resolve_profile(root, options.profile).and_then([&](const Profile& profile) -> Result<void> {
+        if (!profile.coverage) {
+            return fail("`--coverage` needs a profile built on `coverage`, and `{0}` isn't one; add "
+                        "`inherits = \"coverage\"` to `[profile.{0}]`, or leave out `--profile`",
+                        profile.name);
+        }
+        return {};
+    });
+}
+
+/// The `cmake -E env LLVM_PROFILE_FILE=...` prefix that makes Clang's programs write their
+/// profiles where cx reads them (nothing for GCC, whose files go next to the objects).
+Result<std::vector<std::string>> coverage_env(const coverage::BuildInfo& info, const path& profiles_dir) {
+    if (info.backend != coverage::Backend::Llvm) {
+        return std::vector<std::string>{};
+    }
+    return provision::require(provision::Tool::CMake).transform([&](const provision::Located& cmake) {
+        return std::vector<std::string>{cmake.program.string(), "-E", "env",
+                                        "LLVM_PROFILE_FILE=" + coverage::profile_pattern(profiles_dir)};
+    });
+}
+
+/// The instrumented programs and shared libraries of the built packages, for `llvm-cov`.
+std::vector<path> coverage_objects(const BuildResult& result) {
+    const bool qualify = result.resolution.root.workspace_members.size() > 1;
+    std::vector<path> out;
+    for (const auto& p : result.packages) {
+        for (const auto& t : p.layout.targets) {
+            if (!features_enabled(t, p.features)) {
+                continue;
+            }
+            if (t.kind == Target::Kind::Bin) {
+                out.push_back(executable_path(result.output_dir, t));
+            } else if (t.kind == Target::Kind::Test) {
+                const auto file = executable_target(p.manifest.name, t, qualify) + std::string{executable_suffix()};
+                out.push_back(result.build_dir / file);
+                out.push_back(result.build_dir / std::string{result.profile.cmake_build_type()} / file);
+            }
+        }
+        if (p.manifest.library_kind != LibraryKind::Static && p.layout.compiles_library()) {
+            for (const auto& file :
+                 {"lib" + p.manifest.name + ".so", "lib" + p.manifest.name + ".dylib", p.manifest.name + ".dll"}) {
+                out.push_back(result.output_dir / file);
+            }
+        }
+    }
+    std::erase_if(out, [](const path& p) { return !fs::is_regular_file(p); });
+    return out;
+}
+
+/// Reads what the programs wrote, then prints the summary and writes the `--report`.
+Result<void> report_coverage(const Matches& m, const BuildResult& result, const coverage::BuildInfo& info) {
+    const auto profiles = result.output_dir / "profiles";
+    const auto under = [](const path& file, const path& dir) {
+        const auto relative = file.lexically_relative(dir);
+        return !relative.empty() && *relative.begin() != "..";
+    };
+    const bool include_deps = m.flag("include-deps");
+    // Only the package's own code, unless --include-deps: tests, examples and generated files never.
+    const auto keep = [&](const path& file) {
+        for (const auto& p : result.packages) {
+            if (under(file, p.manifest.root / "src") || under(file, p.manifest.root / "include")) {
+                return true;
+            }
+        }
+        if (include_deps) {
+            for (const auto& pkg : result.resolution.packages) {
+                if (!pkg.source_dir.empty() && under(file, pkg.source_dir)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    return coverage::collect(info, result.build_dir, profiles, coverage_objects(result))
+        .transform([&](const coverage::Report& all) { return coverage::filter(all, keep); })
+        .and_then([&](const coverage::Report& report) -> Result<void> {
+            const auto& root = result.resolution.root.root;
+            if (report.files.empty()) {
+                term::warn("the coverage data has no lines of the package's own sources (`src/`, `include/`)");
+            }
+            const auto lines = coverage::summary(report, root);
+            term::status("Coverage", "{}", lines.front());
+            if (!term::quiet()) {
+                for (std::size_t i = 1; i < lines.size(); ++i) {
+                    std::println(stderr, "{:13}{}", "", lines[i]);
+                }
+            }
+            if (messages::json_mode()) {
+                const auto totals = coverage::totals(report);
+                auto msg = messages::message("coverage");
+                for (const auto& [name, counts] :
+                     {std::pair{"lines", totals.lines}, std::pair{"functions", totals.functions},
+                      std::pair{"branches", totals.branches}}) {
+                    msg.set(name, json::Object{{"covered", counts.covered}, {"total", counts.total}});
+                }
+                messages::emit(msg);
+            }
+            const auto kind = m.value("report").value_or("summary");
+            if (kind == "summary") {
+                return {};
+            }
+            const auto default_output = kind == "html"   ? result.output_dir / "report"
+                                        : kind == "lcov" ? result.output_dir / "lcov.info"
+                                                         : result.output_dir / "cobertura.xml";
+            const path output = m.value("output") ? path{*m.value("output")} : default_output;
+            Result<void> written;
+            if (kind == "html") {
+                written = coverage::write_html(report, root, output);
+            } else if (kind == "lcov") {
+                written = fs::write_file(output, coverage::to_lcov(report));
+            } else {
+                written = fs::write_file(output, coverage::to_cobertura(report, root, kVersion));
+            }
+            return written.transform(
+                [&] { term::status("Wrote", "{}", (kind == "html" ? output / "index.html" : output).string()); });
+        });
 }
 
 std::string names_of(const std::vector<const Target*>& targets) {
@@ -670,7 +835,36 @@ Result<void> add_named_examples(const Matches& m, const Context& ctx, BuildOptio
     return {};
 }
 
+/// `cx run hello.cpp` (roadmap 40): builds the script in its cache directory and runs it.
+Result<int> run_script(const Matches& m, const path& file) {
+    if (m.value("bin") || m.value("example") || m.flag("coverage")) {
+        return fail("`--bin`, `--example` and `--coverage` don't apply to a script");
+    }
+    return script::prepare(file).and_then([&](const script::Prepared& prepared) {
+        cache::touch(prepared.manifest.root);
+        return build_options(m)
+            .and_then([&](BuildOptions options) { return build(prepared.manifest, options); })
+            .and_then([&](const BuildResult& result) {
+                const Target main{.kind = Target::Kind::Bin, .name = prepared.manifest.name, .is_main = true};
+                return run_executable(executable_path(result.output_dir, main), m.trailing(), result.toolchain.runner);
+            });
+    });
+}
+
 Result<int> cmd_run(const Matches& m) {
+    const auto first = m.positional(0);
+    if (first && (m.flag("script") || script::is_script(*first))) {
+        return run_script(m, *first);
+    }
+    if (m.flag("script")) {
+        return fail("`--script` needs the file: `cx run --script <FILE> [-- <ARGS>...]`");
+    }
+    // Not a script: `cx run foo` passes `foo` to the program, as `cx run -- foo` does.
+    std::vector<std::string> program_args;
+    if (first) {
+        program_args.push_back(*first);
+    }
+    program_args.insert(program_args.end(), m.trailing().begin(), m.trailing().end());
     return load_context(m).and_then([&](Context ctx) {
         return run_target(m, ctx).and_then([&](const Located& located) {
             return context_build_options(m, ctx)
@@ -682,15 +876,36 @@ Result<int> cmd_run(const Matches& m) {
                     if (located.target.kind == Target::Kind::Example) {
                         add_example(options, located);
                     }
-                    return build(ctx.root, options);
+                    return use_coverage_profile(m, ctx.root, options).and_then([&] {
+                        return build(ctx.root, options);
+                    });
                 })
                 .and_then([&](const BuildResult& result) -> Result<int> {
                     const auto* built = find_built(result, located.package);
                     const auto& features = built != nullptr ? built->features : result.resolution.root_features;
-                    return check_features(located.target, features).and_then([&] {
-                        return run_executable(executable_path(result.output_dir, located.target), m.trailing(),
-                                              result.toolchain.runner);
-                    });
+                    const auto program = executable_path(result.output_dir, located.target);
+                    if (!m.flag("coverage")) {
+                        return check_features(located.target, features).and_then([&] {
+                            return run_executable(program, program_args, result.toolchain.runner);
+                        });
+                    }
+                    // Roadmap 35: for programs whose tests are scripts.
+                    return check_features(located.target, features)
+                        .and_then([&] { return coverage::read_build_info(result.build_dir); })
+                        .and_then([&](const coverage::BuildInfo& info) -> Result<int> {
+                            const auto profiles = result.output_dir / "profiles";
+                            auto env = coverage::clear(info, result.build_dir, profiles).and_then([&] {
+                                return coverage_env(info, profiles);
+                            });
+                            if (!env) {
+                                return forward_error(env);
+                            }
+                            auto code = run_executable(program, program_args, result.toolchain.runner, *env);
+                            if (!code) {
+                                return code;
+                            }
+                            return report_coverage(m, result, info).transform([&] { return *code; });
+                        });
                 });
         });
     });
@@ -747,8 +962,11 @@ Result<int> cmd_test(const Matches& m) {
         return fail("`--exact` needs a FILTER: `cx test --exact <NAME>`");
     }
     return load_context(m).and_then([&](const Context& ctx) {
-        return context_build_options(m, ctx).and_then([&](BuildOptions options) {
+        return context_build_options(m, ctx).and_then([&](BuildOptions options) -> Result<int> {
             options.build_tests = true;
+            if (auto checked = use_coverage_profile(m, ctx.root, options); !checked) {
+                return forward_error(checked);
+            }
             return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
                 const bool has_tests = std::ranges::any_of(result.packages, [](const BuiltPackage& p) {
                     return !p.layout.of(Target::Kind::Test).empty();
@@ -817,6 +1035,23 @@ Result<int> cmd_test(const Matches& m) {
                     ctest.insert(ctest.end(), {"--parallel", std::to_string(*options.jobs)});
                 }
                 ctest.insert(ctest.end(), m.trailing().begin(), m.trailing().end());
+                // Roadmap 35: start from no data, and tell Clang's programs where to write it.
+                std::optional<coverage::BuildInfo> coverage_info;
+                if (m.flag("coverage")) {
+                    auto prepared = coverage::read_build_info(result.build_dir).and_then([&](coverage::BuildInfo info) {
+                        const auto profiles = result.output_dir / "profiles";
+                        return coverage::clear(info, result.build_dir, profiles)
+                            .and_then([&] { return coverage_env(info, profiles); })
+                            .transform([&](const std::vector<std::string>& env) {
+                                ctest.insert(ctest.begin(), env.begin(), env.end());
+                                return info;
+                            });
+                    });
+                    if (!prepared) {
+                        return forward_error(prepared);
+                    }
+                    coverage_info = *prepared;
+                }
                 if (result.packages.size() == 1) {
                     const auto& p = result.packages.front().manifest;
                     term::status("Testing", "{} v{}", p.name, p.version);
@@ -847,7 +1082,311 @@ Result<int> cmd_test(const Matches& m) {
                 // Extra ctest arguments may run fewer tests than cx selected.
                 const auto expected = m.trailing().empty() ? selected.size() : collector.finished().size();
                 term::status("Finished", "{}", test_runner::summary(collector.finished(), expected));
+                if (coverage_info) {
+                    if (auto reported = report_coverage(m, result, *coverage_info); !reported) {
+                        return forward_error(reported);
+                    }
+                }
                 return run->exit_code;
+            });
+        });
+    });
+}
+
+// --- watch (roadmap 41) -----------------------------------------------------
+
+Result<int> cmd_watch(const Matches& m) {
+    // Everything after the command is the command's: `-x` there would be run as part of it.
+    for (const auto& arg : m.trailing()) {
+        if (arg == "--") {
+            break;
+        }
+        if (arg == "-x" || arg.starts_with("--exec")) {
+            return fail("`{}` after the command is taken as the command's own option; give either the command "
+                        "(`cx watch {}`) or `-x` options (`cx watch -x 'cx {}' -x ...`), not both",
+                        arg, m.trailing().front(), m.trailing().front());
+        }
+    }
+    auto commands = watch::commands(m.trailing(), m.values("exec"));
+    if (!commands) {
+        return forward_error(commands);
+    }
+    if (std::ranges::any_of(*commands, [](const auto& c) { return c.front() == "watch"; })) {
+        return fail("`cx watch` can't watch itself");
+    }
+    auto exe = process::current_executable();
+    if (!exe) {
+        return forward_error(exe);
+    }
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        std::vector<const Manifest*> packages;
+        if (project.workspace) {
+            for (const auto& member : project.workspace->members) {
+                packages.push_back(&member);
+            }
+        } else {
+            packages.push_back(&*project.package);
+        }
+        const auto spec = watch::spec_for(packages, project.root_manifest().root);
+        process::catch_interrupts();
+        using Clock = watch::Debouncer::Clock;
+        constexpr auto kPoll = std::chrono::milliseconds{300};
+        watch::Debouncer debouncer{std::chrono::milliseconds{200}};
+        auto seen = watch::snapshot(spec);
+        auto next_poll = Clock::now() + kPoll;
+        const auto lockfile = project.root_manifest().lockfile_path();
+        // Polls the files when it's time; true when a change has settled. While a command runs,
+        // cx.lock is left out: the command itself writes it.
+        const auto changed = [&](bool running) {
+            if (Clock::now() >= next_poll) {
+                auto now = watch::snapshot(spec);
+                auto changes = watch::changes(seen, now);
+                if (running) {
+                    std::erase(changes, lockfile);
+                }
+                if (!changes.empty()) {
+                    debouncer.change(Clock::now());
+                    seen = std::move(now);
+                }
+                next_poll = Clock::now() + kPoll;
+            }
+            return debouncer.ready(Clock::now());
+        };
+        const bool clear = !m.flag("no-clear");
+        while (true) {
+            debouncer.reset();
+            if (clear) {
+                term::clear_screen();
+            }
+            bool restart = false;
+            int code = 0;
+            for (const auto& command : *commands) {
+                std::vector<std::string> argv{exe->string()};
+                argv.insert(argv.end(), command.begin(), command.end());
+                std::fflush(stdout);
+                std::fflush(stderr);
+                auto child = process::Child::spawn(argv);
+                if (!child) {
+                    return forward_error(child);
+                }
+                std::optional<int> done;
+                while (!(done = child->poll())) {
+                    if (process::interrupted()) {
+                        child->terminate();
+                        return 0;
+                    }
+                    // A change during a run cancels it (for `run`, stops the program).
+                    if (changed(true)) {
+                        child->terminate();
+                        restart = true;
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+                }
+                if (restart || (code = *done) != 0) {
+                    break; // the first failure stops the list
+                }
+            }
+            if (restart) {
+                continue;
+            }
+            // What the commands wrote (cx.lock) is not a change to react to.
+            seen = watch::snapshot(spec);
+            const auto time = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+            term::status("Watching", "{} files; last run at {:%H:%M:%S} UTC {} (Ctrl-C to stop)", seen.size(), time,
+                         code == 0 ? std::string{"succeeded"} : std::format("failed with exit code {}", code));
+            while (!changed(false)) {
+                if (process::interrupted()) {
+                    return 0;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            }
+        }
+    });
+}
+
+// --- fuzz (roadmap 36) ------------------------------------------------------
+
+/// A fuzz target and the package it belongs to.
+struct FuzzTarget {
+    const Manifest* package;
+    Target target;
+};
+
+Result<std::vector<FuzzTarget>> find_fuzz_targets(const Context& ctx) {
+    std::vector<FuzzTarget> out;
+    for (const auto* p : ctx.packages()) {
+        auto layout = scan_layout(*p);
+        if (!layout) {
+            return forward_error(layout);
+        }
+        for (const auto* t : layout->of(Target::Kind::Fuzz)) {
+            out.push_back({p, *t});
+        }
+    }
+    return out;
+}
+
+/// The files in a directory, to tell which ones a run added.
+std::set<path> files_in(const path& dir) {
+    auto files = fs::list_files(dir, false);
+    return files ? std::set<path>(files->begin(), files->end()) : std::set<path>{};
+}
+
+Result<int> cmd_fuzz(const Matches& m) {
+    const auto action = *m.positional(0);
+    if (action != "list" && action != "run" && action != "reproduce" && action != "minimize") {
+        return fail("unknown `cx fuzz` action `{}` (expected `list`, `run`, `reproduce` or `minimize`)", action);
+    }
+    auto time = m.value("time") ? positive_number(m, "time", 1) : Result<std::size_t>{0};
+    if (!time) {
+        return forward_error(time);
+    }
+    return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+        auto found = find_fuzz_targets(ctx);
+        if (!found) {
+            return forward_error(found);
+        }
+        if (action == "list") {
+            for (const auto& f : *found) {
+                std::println("{}", ctx.is_workspace() && ctx.packages().size() > 1
+                                       ? std::format("{} ({})", f.target.name, f.package->name)
+                                       : f.target.name);
+            }
+            return 0;
+        }
+        if (found->empty()) {
+            return fail("there are no fuzz targets: add one to `fuzz/`, e.g. `fuzz/parse.cpp` with\n"
+                        "    extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {{ ... }}");
+        }
+        std::vector<FuzzTarget> selected;
+        if (m.flag("all")) {
+            if (action != "run") {
+                return fail("`--all` only applies to `cx fuzz run`");
+            }
+            if (*time == 0) {
+                return fail("`cx fuzz run --all` runs the targets one after the other, so it needs `--time SECS`");
+            }
+            selected = *found;
+        } else {
+            const auto name = m.positional(1);
+            std::string names;
+            for (const auto& f : *found) {
+                names += (names.empty() ? "" : ", ") + f.target.name;
+            }
+            if (!name) {
+                return fail("name the fuzz target: `cx fuzz {} <NAME>` (available: {})", action, names);
+            }
+            for (const auto& f : *found) {
+                if (f.target.name == *name) {
+                    selected.push_back(f);
+                }
+            }
+            if (selected.empty()) {
+                return fail("there is no fuzz target `{}` (available: {})", *name, names);
+            }
+            if (selected.size() > 1) {
+                return fail("several members have a fuzz target `{}`; choose one with `-p <MEMBER>`", *name);
+            }
+        }
+        if (action == "reproduce" && !m.positional(2)) {
+            return fail("give the input to run: `cx fuzz reproduce {} <FILE>`", selected.front().target.name);
+        }
+        return context_build_options(m, ctx).and_then([&](BuildOptions options) -> Result<int> {
+            if (!m.value("profile")) {
+                options.profile = "fuzz";
+            }
+            auto profile = resolve_profile(ctx.root, options.profile);
+            if (!profile) {
+                return forward_error(profile);
+            }
+            if (!profile->fuzz) {
+                return fail("fuzz targets need a profile built on `fuzz`, and `{0}` isn't one; add `inherits = "
+                            "\"fuzz\"` to `[profile.{0}]`, or leave out `--profile`",
+                            profile->name);
+            }
+            options.build_fuzz = true;
+            return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
+                for (const auto& [package, target] : selected) {
+                    const auto* built = find_built(result, package->name);
+                    const auto& features = built != nullptr ? built->features : result.resolution.root_features;
+                    if (auto enabled = check_features(target, features); !enabled) {
+                        return forward_error(enabled);
+                    }
+                    const auto program = executable_path(result.output_dir, target);
+                    const auto seeds = package->root / "fuzz" / "corpus" / target.name;
+                    // New inputs go to the first corpus directory: keep them out of the checked-in seeds.
+                    const auto corpus = result.output_dir / "corpus" / target.name;
+                    const auto artifacts = result.output_dir / "artifacts" / target.name;
+                    for (const auto& dir : {corpus, artifacts}) {
+                        if (auto made = fs::create_directories(dir); !made) {
+                            return forward_error(made);
+                        }
+                    }
+                    std::vector<std::string> argv = result.toolchain.runner;
+                    argv.push_back(program.string());
+                    if (action == "reproduce") {
+                        argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                        argv.emplace_back(*m.positional(2));
+                        term::status("Reproducing", "`{}` with `{}`", target.name, *m.positional(2));
+                        std::fflush(stderr);
+                        return process::run(argv, {.forward_interrupt = true}).transform([](const process::Output& o) {
+                            return o.exit_code;
+                        });
+                    }
+                    if (action == "minimize") {
+                        const auto minimized = result.output_dir / "corpus" / (target.name + ".min");
+                        (void)fs::remove_all(minimized);
+                        if (auto made = fs::create_directories(minimized); !made) {
+                            return forward_error(made);
+                        }
+                        const auto before = files_in(corpus).size();
+                        argv.insert(argv.end(), {"-merge=1", minimized.string(), corpus.string()});
+                        if (fs::is_directory(seeds)) {
+                            argv.push_back(seeds.string());
+                        }
+                        argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                        term::status("Minimizing", "the corpus of `{}`", target.name);
+                        std::fflush(stderr);
+                        auto merged = process::run_checked(argv, {.forward_interrupt = true})
+                                          .and_then([&](const process::Output&) { return fs::remove_all(corpus); })
+                                          .and_then([&](std::uintmax_t) { return fs::rename(minimized, corpus); });
+                        if (!merged) {
+                            return forward_error(merged);
+                        }
+                        term::status("Minimized", "`{}`: {} inputs (from {} plus the seeds in `{}`)", corpus.string(),
+                                     files_in(corpus).size(), before, seeds.string());
+                        return 0;
+                    }
+                    // run
+                    argv.push_back(std::format("-artifact_prefix={}/", artifacts.generic_string()));
+                    if (*time > 0) {
+                        argv.push_back(std::format("-max_total_time={}", *time));
+                    }
+                    argv.insert(argv.end(), m.trailing().begin(), m.trailing().end());
+                    argv.push_back(corpus.string());
+                    if (fs::is_directory(seeds)) {
+                        argv.push_back(seeds.string());
+                    }
+                    const auto old_artifacts = files_in(artifacts);
+                    term::status("Fuzzing", "`{}`{}", target.name,
+                                 *time > 0 ? std::format(" for {}s", *time) : std::string{" (Ctrl-C stops it)"});
+                    std::fflush(stderr);
+                    auto run = process::run(argv, {.forward_interrupt = true});
+                    if (!run) {
+                        return forward_error(run);
+                    }
+                    for (const auto& file : files_in(artifacts)) {
+                        if (!old_artifacts.contains(file)) {
+                            term::note(std::format("`{}` found `{}`; run it again with `cx fuzz reproduce {} {}`",
+                                                   target.name, file.filename().string(), target.name, file.string()));
+                        }
+                    }
+                    if (run->exit_code != 0) {
+                        return run->exit_code;
+                    }
+                }
+                return 0;
             });
         });
     });
@@ -900,7 +1439,7 @@ Result<int> clean_stale(const Manifest& root) {
     const auto target = root.target_dir();
     const auto is_profile_dir = [](const path& dir) { return fs::is_directory(dir / "build"); };
     const auto known = [&](const std::string& name) {
-        return name == "debug" || name == "release" || root.profiles.contains(name);
+        return is_builtin_profile(name) || root.profiles.contains(name);
     };
     std::vector<path> stale;
     const auto now = cache::now();
@@ -1070,8 +1609,8 @@ Result<int> cmd_cache(const Matches& m) {
         options.kinds = kinds;
         // Offline, only remove what an offline build can make again without the network.
         if (http::offline() && options.kinds.empty()) {
-            options.kinds = {cache::Kind::Artifacts, cache::Kind::Install};
-            term::note("offline: only compiled dependencies and install trees are removed");
+            options.kinds = {cache::Kind::Artifacts, cache::Kind::Install, cache::Kind::Scripts};
+            term::note("offline: only compiled dependencies, install trees and script builds are removed");
         }
         return remove(cache::select(*entries, options, cache::current_project_keep()));
     }
@@ -1099,14 +1638,70 @@ Result<Resolution> resolve_project() {
     });
 }
 
+/// Where `cx add` and `cx remove` edit the manifest: `cx.toml`, or with `--script FILE` the
+/// manifest embedded in a script (roadmap 40).
+struct ManifestDoc {
+    Manifest manifest;
+    std::optional<path> script;
+
+    /// Relative `--path` dependencies are written relative to this directory.
+    [[nodiscard]] path base() const { return script ? script->parent_path() : manifest.root; }
+
+    [[nodiscard]] Result<std::string> read() const {
+        if (!script) {
+            return fs::read_file(manifest.manifest_path());
+        }
+        return fs::read_file(*script)
+            .and_then([](const std::string& source) { return script::find_block(source); })
+            .transform([](const std::optional<script::Block>& block) { return block ? block->toml : std::string{}; });
+    }
+
+    [[nodiscard]] Result<void> write(const std::string& text) const {
+        if (!script) {
+            return fs::write_file(manifest.manifest_path(), text);
+        }
+        // The atomic write makes a new file: keep the script's permissions (its executable bit).
+        std::error_code ec;
+        const auto permissions = std::filesystem::status(*script, ec).permissions();
+        return fs::read_file(*script).and_then([&](const std::string& source) {
+            return script::find_block(source)
+                .and_then([&](const std::optional<script::Block>& block) {
+                    return fs::write_file(*script, script::replace_block(source, block, text));
+                })
+                .transform([&] {
+                    std::error_code ignored;
+                    std::filesystem::permissions(*script, permissions, ignored);
+                });
+        });
+    }
+
+    /// Resolves the manifest as it is now on disk.
+    [[nodiscard]] Result<Resolution> resolve_again(const ResolveOptions& options = {}) const {
+        if (!script) {
+            return resolve_project();
+        }
+        return script::prepare(*script).and_then(
+            [&](const script::Prepared& prepared) { return resolve(prepared.manifest, options); });
+    }
+};
+
+Result<ManifestDoc> manifest_doc(const Matches& m, std::string_view command) {
+    if (const auto file = m.value("script")) {
+        return script::prepare(*file).transform([](script::Prepared prepared) {
+            return ManifestDoc{.manifest = std::move(prepared.manifest), .script = prepared.file};
+        });
+    }
+    return load_current(command).transform(
+        [](Manifest manifest) { return ManifestDoc{.manifest = std::move(manifest), .script = std::nullopt}; });
+}
+
 /// Writes `updated` to the manifest and re-resolves; restores the original on failure.
-Result<Resolution> apply_manifest_change(const Manifest& manifest, const std::string& original,
+Result<Resolution> apply_manifest_change(const ManifestDoc& doc, const std::string& original,
                                          const std::string& updated) {
-    const auto file = manifest.manifest_path();
-    return fs::write_file(file, updated)
-        .and_then([] { return resolve_project(); })
+    return doc.write(updated)
+        .and_then([&] { return doc.resolve_again(); })
         .or_else([&](Error error) -> Result<Resolution> {
-            (void)fs::write_file(file, original);
+            (void)doc.write(original);
             return std::unexpected(std::move(error));
         });
 }
@@ -1156,7 +1751,7 @@ Result<void> validate_add(const Matches& m, const Manifest& manifest, const std:
 }
 
 /// Renders the inline table for `cx add`, e.g. `{ git = "...", tag = "v1" }`.
-Result<std::string> dependency_inline_table(const Matches& m, const Manifest& manifest,
+Result<std::string> dependency_inline_table(const Matches& m, const path& base,
                                             const std::optional<std::string>& requirement) {
     std::vector<std::string> fields;
     const auto field = [&](std::string_view key, const std::string& value) {
@@ -1184,11 +1779,17 @@ Result<std::string> dependency_inline_table(const Matches& m, const Manifest& ma
     } else if (const auto dep_path = m.value("path")) {
         // Store relative paths relative to the manifest, not the current directory.
         const path p{*dep_path};
-        auto stored = p.is_absolute() ? Result<path>{p}
-                                      : fs::absolute(p).and_then([&](const path& abs) {
-                                            return fs::relative(abs, manifest.root);
-                                        });
+        auto stored = p.is_absolute()
+                          ? Result<path>{p}
+                          : fs::absolute(p).and_then([&](const path& abs) { return fs::relative(abs, base); });
         source = std::move(stored).transform([&](const path& value) { field("path", value.generic_string()); });
+    } else if (const auto module = m.value("pkg-config")) {
+        // Roadmap 46: a system library found through its .pc file.
+        fields.emplace_back("system = true");
+        field("pkg-config", *module);
+        if (const auto v = m.value("version")) {
+            field("version", *v);
+        }
     } else if (m.flag("system")) {
         if (const auto package = m.value("package")) {
             fields.push_back("system = " + toml::quote(*package));
@@ -1274,7 +1875,8 @@ Result<int> cmd_add(const Matches& m) {
     const bool build_dep = m.flag("build");
     const std::string section = build_dep ? std::string{"build-dependencies"} : dependency_section(declared, dev);
 
-    return load_current("add").and_then([&](const Manifest& manifest) {
+    return manifest_doc(m, "add").and_then([&](const ManifestDoc& doc) {
+        const Manifest& manifest = doc.manifest;
         if (build_dep && (dev || platform || m.flag("public") || m.flag("optional"))) {
             return Result<int>{fail("`--build` can't be combined with `--dev`, `--platform`, `--public` or `--optional`")};
         }
@@ -1304,13 +1906,12 @@ Result<int> cmd_add(const Matches& m) {
                 return requirement ? VersionSet::parse_requirement(*requirement).transform([](const VersionSet&) {})
                                    : Result<void>{};
             })
-            .and_then([&] { return dependency_inline_table(m, manifest, requirement); })
+            .and_then([&] { return dependency_inline_table(m, doc.base(), requirement); })
             .and_then([&](const std::string& table) {
-                return fs::read_file(manifest.manifest_path()).and_then([&](const std::string& original) {
+                return doc.read().and_then([&](const std::string& original) {
                     return upsert_dependency(original, section, name, table)
-                        .and_then([&](const std::string& updated) {
-                            return apply_manifest_change(manifest, original, updated);
-                        })
+                        .and_then(
+                            [&](const std::string& updated) { return apply_manifest_change(doc, original, updated); })
                         .and_then([&](const Resolution& resolution) -> Result<std::string> {
                             // Without an explicit requirement, pin to the resolved version: "^1.4.2".
                             const auto* pkg = resolution.find(name);
@@ -1319,13 +1920,11 @@ Result<int> cmd_add(const Matches& m) {
                             }
                             const auto caret = std::format("\"^{}\"", pkg->version->release());
                             const auto pinned = table == "\"*\"" ? caret : replace_version(table, caret);
-                            return fs::read_file(manifest.manifest_path())
+                            return doc.read()
                                 .and_then([&](const std::string& current) {
                                     return upsert_dependency(current, section, name, pinned);
                                 })
-                                .and_then([&](const std::string& updated) {
-                                    return fs::write_file(manifest.manifest_path(), updated);
-                                })
+                                .and_then([&](const std::string& updated) { return doc.write(updated); })
                                 .transform([&] { return std::format(" v{}", *pkg->version); });
                         });
                 });
@@ -1340,7 +1939,8 @@ Result<int> cmd_add(const Matches& m) {
 Result<int> cmd_remove(const Matches& m) {
     const auto name = *m.positional(0);
     const bool dev = m.flag("dev");
-    return load_current("remove").and_then([&](const Manifest& manifest) {
+    return manifest_doc(m, "remove").and_then([&](const ManifestDoc& doc) {
+        const Manifest& manifest = doc.manifest;
         // A dependency in [target.<platform>.dependencies] is removed from there.
         const auto& existing = dev ? manifest.dev_dependencies : manifest.dependencies;
         const auto found = std::ranges::find(existing, name, &Dependency::name);
@@ -1349,10 +1949,10 @@ Result<int> cmd_remove(const Matches& m) {
         const auto section = found != existing.end() ? dependency_section(*found, dev)
                              : build_dep             ? std::string{"build-dependencies"}
                                                      : std::string{dev ? "dev-dependencies" : "dependencies"};
-        return fs::read_file(manifest.manifest_path())
+        return doc.read()
             .and_then([&](const std::string& original) {
                 return remove_dependency(original, section, name).and_then([&](const std::string& updated) {
-                    return apply_manifest_change(manifest, original, updated);
+                    return apply_manifest_change(doc, original, updated);
                 });
             })
             .transform([&](const Resolution&) {
@@ -1371,6 +1971,18 @@ Result<int> cmd_update(const Matches& m) {
             return fail("unknown `--resolution` value `{}` (expected `highest` or `lowest`)", *resolution);
         }
         options.lowest = *resolution == "lowest";
+    }
+    // Roadmap 40: a script's resolution goes into `<file>.lock` next to it.
+    if (const auto file = m.value("script")) {
+        return script::prepare(*file).and_then([&](const script::Prepared& prepared) {
+            return resolve(prepared.manifest, options)
+                .and_then([&](const Resolution&) { return fs::read_file(prepared.manifest.lockfile_path()); })
+                .and_then([&](const std::string& lock) { return fs::write_file(prepared.lockfile, lock); })
+                .transform([&] {
+                    term::status("Locked", "`{}`", prepared.lockfile.string());
+                    return 0;
+                });
+        });
     }
     return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
         const auto& manifest = ctx.root;
@@ -2074,6 +2686,71 @@ Result<int> cmd_audit(const Matches& m) {
     });
 }
 
+Result<int> cmd_sbom(const Matches& m) {
+    auto format = sbom::parse_format(m.value("format").value_or("cyclonedx"));
+    if (!format) {
+        return forward_error(format);
+    }
+    sbom::Options options{
+        .format = *format, .include_dev = m.flag("include-dev"), .tool_version = std::string{kVersion}};
+    // Reproducible builds set SOURCE_DATE_EPOCH; without it the document has no timestamp.
+    if (const char* epoch = std::getenv("SOURCE_DATE_EPOCH"); epoch != nullptr && *epoch != '\0') {
+        std::int64_t value = 0;
+        const std::string_view text{epoch};
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) {
+            return fail("`SOURCE_DATE_EPOCH` must be a number of seconds since 1970, not `{}`", text);
+        }
+        options.epoch = value;
+    }
+    return load_context(m).and_then([&](const Context& ctx) {
+        auto resolve_with = resolve_options(m);
+        ctx.adjust(resolve_with);
+        return resolve(ctx.root, resolve_with).and_then([&](const Resolution& res) -> Result<int> {
+            if (m.flag("with-vulnerabilities")) {
+                auto advisories =
+                    advisory_database(m).and_then([](const path& dir) { return audit::load_database(dir); });
+                if (!advisories) {
+                    return forward_error(advisories);
+                }
+                for (const auto& f : audit::check(res.lockfile, *advisories)) {
+                    if (f.is_warning()) {
+                        continue;
+                    }
+                    std::string affected;
+                    for (const auto& r : f.advisory->affected_text) {
+                        affected += (affected.empty() ? "" : " or ") + r;
+                    }
+                    std::string patched;
+                    for (const auto& r : f.advisory->patched) {
+                        patched += (patched.empty() ? "" : " or ") + r;
+                    }
+                    options.vulnerabilities.push_back({.id = f.advisory->id,
+                                                       .package = f.package->name,
+                                                       .title = f.advisory->title,
+                                                       .url = f.advisory->url,
+                                                       .affected = std::move(affected),
+                                                       .patched = std::move(patched)});
+                }
+            }
+            for (const auto& warning : sbom::license_warnings(sbom::components(res, options.include_dev))) {
+                term::warn(warning);
+            }
+            return sbom::generate(res, options).and_then([&](const std::string& text) -> Result<int> {
+                if (const auto output = m.value("output")) {
+                    return fs::write_file(*output, text).transform([&] {
+                        term::status("Wrote", "{} ({})", *output,
+                                     options.format == sbom::Format::Spdx ? "SPDX 2.3" : "CycloneDX 1.6");
+                        return 0;
+                    });
+                }
+                std::print("{}", text);
+                return 0;
+            });
+        });
+    });
+}
+
 /// The configured registry name for an index URL (nullopt: the default), for its
 /// token and keys.
 std::optional<std::string> registry_name_for(const std::string& url) {
@@ -2177,40 +2854,6 @@ Result<int> cmd_verify(const Matches&) {
 
 // --- install / uninstall ----------------------------------------------------
 
-/// Copies a source tree (without .git/ and target/) into `dest`, for building a
-/// package that came from git or a registry outside the cache.
-Result<void> copy_tree(const path& source, const path& dest) {
-    if (auto cleared = fs::remove_all(dest); !cleared) {
-        return forward_error(cleared);
-    }
-    std::error_code ec;
-    std::filesystem::recursive_directory_iterator it{source, ec};
-    for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
-        const auto relative = it->path().lexically_relative(source);
-        const auto name = it->path().filename().string();
-        if (it->is_directory(ec) && (name == ".git" || (it.depth() == 0 && name == "target"))) {
-            it.disable_recursion_pending();
-            continue;
-        }
-        if (!it->is_regular_file(ec) || name == ".cx-ok") {
-            continue;
-        }
-        const auto target = dest / relative;
-        if (auto dir = fs::create_directories(target.parent_path()); !dir) {
-            return dir;
-        }
-        // copy_file keeps the permissions, so scripts stay executable.
-        std::filesystem::copy_file(it->path(), target, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            return fail("could not copy `{}`: {}", it->path().string(), ec.message());
-        }
-    }
-    if (ec) {
-        return fail("could not copy `{}`: {}", source.string(), ec.message());
-    }
-    return {};
-}
-
 /// Where `cx install` builds a package that isn't a local project.
 Result<path> install_workdir(std::string_view key) {
     return fs::cache_dir().transform([&](const path& cache) {
@@ -2253,7 +2896,7 @@ Result<InstallSource> install_source(const Matches& m) {
             return git::checkout("install", src, commit)
                 .and_then([&](const path& checkout) {
                     return install_workdir(src.source_id() + commit).and_then([&](const path& work) {
-                        return copy_tree(checkout, work).transform([&] { return work; });
+                        return fs::copy_tree(checkout, work).transform([&] { return work; });
                     });
                 })
                 .and_then([&](const path& work) { return from_dir(work, src.source_id() + "#" + commit); });
@@ -2297,7 +2940,7 @@ Result<InstallSource> install_source(const Matches& m) {
                 return index.fetch(name, *chosen).and_then([&](const path& extracted) -> Result<InstallSource> {
                     return install_workdir(index.source_id() + name + chosen->version.to_string())
                         .and_then([&](const path& work) {
-                            return copy_tree(extracted, work).transform([&] { return work; });
+                            return fs::copy_tree(extracted, work).transform([&] { return work; });
                         })
                         .and_then([&](const path& work) { return from_dir(work, index.source_id()); });
                 });
@@ -2485,6 +3128,13 @@ Result<void> verify_package(const Manifest& manifest, const registry::PackageArc
 
 Result<registry::PackageArchive> make_package(const Project& project, const Manifest& manifest, bool verify) {
     term::status("Packaging", "{} v{} ({})", manifest.name, manifest.version, manifest.root.string());
+    // Roadmap 34: an older cx would pick this version and then fail on keys it doesn't know.
+    if (const auto [needed, key] = needed_cx_version(manifest); manifest.cx_version && *manifest.cx_version < needed) {
+        term::warn(std::format("`package.cx-version` is \"{}\", but `{}` needs cx {}; set `cx-version = \"{}\"` in "
+                               "[package]",
+                               cx_version_text(*manifest.cx_version), key, cx_version_text(needed),
+                               cx_version_text(needed)));
+    }
     // A workspace member's archive goes to the workspace's target/.
     return registry::build_archive(manifest, project.root_manifest().target_dir())
         .and_then([&](registry::PackageArchive archive) -> Result<registry::PackageArchive> {
@@ -2498,6 +3148,244 @@ Result<registry::PackageArchive> make_package(const Project& project, const Mani
                          static_cast<double>(archive.bytes.size()) / 1024.0, archive.path.string());
             return archive;
         });
+}
+
+// --- semver-check (roadmap 38) ---------------------------------------------
+
+Result<registry::Index> target_index(const Matches& m);
+
+/// What comparing a package with its baseline found.
+struct SemverOutcome {
+    Version baseline;
+    std::vector<semver_check::Change> changes;
+    semver_check::Verdict verdict;
+    bool abi_matters = false;
+};
+
+/// Builds a shared library for `abidiff`: the package at `manifest`, debug profile.
+Result<path> shared_library_of(const Manifest& manifest) {
+    return build(manifest, {}).and_then([&](const BuildResult& result) -> Result<path> {
+        for (const auto& file :
+             {"lib" + manifest.name + ".so", "lib" + manifest.name + ".dylib", manifest.name + ".dll"}) {
+            if (fs::is_regular_file(result.output_dir / file)) {
+                return result.output_dir / file;
+            }
+        }
+        return fail("building `{}` v{} made no shared library", manifest.name, manifest.version);
+    });
+}
+
+/// libabigail's comparison of the built shared libraries, when `abidiff` is installed.
+Result<std::optional<semver_check::Change>> compare_abi(const Manifest& current, const path& baseline_dir,
+                                                        const path& work_dir) {
+    const auto abidiff = process::find_program("abidiff");
+    if (!abidiff) {
+        term::note("`abidiff` (libabigail) is not installed, so the shared libraries' ABI is not compared");
+        return std::optional<semver_check::Change>{};
+    }
+    // A copy, so building it leaves the cached sources alone.
+    const auto copy = work_dir / "src";
+    (void)fs::remove_all(copy);
+    std::error_code ec;
+    std::filesystem::copy(baseline_dir, copy, std::filesystem::copy_options::recursive, ec);
+    if (ec) {
+        return fail("could not copy `{}`: {}", baseline_dir.string(), ec.message());
+    }
+    return load_manifest(copy)
+        .and_then([](const Manifest& m) { return shared_library_of(m); })
+        .and_then([&](const path& old_lib) {
+            return shared_library_of(current).and_then([&](const path& new_lib) {
+                return process::run({abidiff->string(), old_lib.string(), new_lib.string()}, {.capture_stdout = true})
+                    .and_then([&](const process::Output& out) -> Result<std::optional<semver_check::Change>> {
+                        auto level = semver_check::abidiff_level(out.exit_code, out.stdout_text);
+                        if (!level) {
+                            return forward_error(level);
+                        }
+                        if (!*level) {
+                            return std::optional<semver_check::Change>{};
+                        }
+                        const auto summary = semver_check::abidiff_summary(out.stdout_text);
+                        return std::optional{semver_check::Change{
+                            .level = **level,
+                            .what = "changed",
+                            .text = std::format("the shared library (abidiff: {}; `abidiff {} {}` shows the details)",
+                                                summary.empty() ? "changes" : summary, old_lib.string(),
+                                                new_lib.string()),
+                            .file = ""}};
+                    });
+            });
+        });
+}
+
+/// Compares `manifest` with the newest older version in `index` (or `baseline`); nullopt
+/// when there is nothing to compare with.
+Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, registry::Index& index,
+                                                    const std::optional<std::string>& baseline, const path& target_dir,
+                                                    const Resolution& res) {
+    auto current = Version::parse(manifest.version);
+    if (!current) {
+        return forward_error(current);
+    }
+    auto published = index.versions(manifest.name);
+    if (!published) {
+        return forward_error(published);
+    }
+    const registry::IndexVersion* chosen = nullptr;
+    for (const auto& v : **published) {
+        if (baseline) {
+            if (v.version.to_string() == *baseline) {
+                chosen = &v;
+            }
+        } else if (v.version < *current && !v.yanked && v.cx_package &&
+                   (!v.version.is_prerelease() || current->is_prerelease())) {
+            chosen = &v; // oldest first: the last one is the newest
+        }
+    }
+    if (baseline && chosen == nullptr) {
+        return fail("`{}` v{} is not in the registry at `{}`", manifest.name, *baseline, index.url());
+    }
+    if (chosen == nullptr) {
+        return std::optional<SemverOutcome>{};
+    }
+    term::status("Checking", "the API of `{}` v{} against v{}", manifest.name, manifest.version, chosen->version);
+    auto baseline_dir = index.fetch(manifest.name, *chosen);
+    if (!baseline_dir) {
+        return forward_error(baseline_dir);
+    }
+    auto baseline_manifest = load_manifest(*baseline_dir);
+    if (!baseline_manifest) {
+        return forward_error(baseline_manifest);
+    }
+    // What the headers need: the dependencies as this project resolves them.
+    auto toolchain = resolve_toolchain(manifest, config::current(), std::nullopt, compilers::Fetch::Ignore);
+    std::optional<path> compiler;
+    if (toolchain) {
+        compiler = manifest.language == Language::C ? toolchain->cc : toolchain->cxx;
+        if (toolchain->managed && toolchain->managed->family == compilers::Family::Clang) {
+            compiler = compilers::program(*toolchain->managed, manifest.language == Language::C ? "clang" : "clang++");
+        }
+    }
+    auto clang = semver_check::find_clang(manifest.language, compiler);
+    if (!clang) {
+        return forward_error(clang);
+    }
+    semver_check::HeaderSetup setup{.clang = *clang};
+    std::vector<std::string> current_features = res.root_features;
+    for (const auto& p : res.packages) {
+        if (p.name == manifest.name) {
+            current_features = p.features;
+            continue;
+        }
+        if (!p.source_dir.empty()) {
+            setup.include_dirs.push_back(fs::is_directory(p.source_dir / "include") ||
+                                                 p.kind == ResolvedPackage::Kind::Native
+                                             ? p.source_dir / "include"
+                                             : p.source_dir);
+        }
+        if (p.kind == ResolvedPackage::Kind::Native) {
+            setup.export_headers.push_back(p.name);
+        }
+        for (const auto& f : p.features) {
+            setup.defines.push_back(std::format("-D{}=1", feature_macro(p.name, f)));
+        }
+    }
+    // The baseline's default features (the ones that are features, not dependencies).
+    std::vector<std::string> baseline_features;
+    if (const auto defaults = baseline_manifest->features.find("default");
+        defaults != baseline_manifest->features.end()) {
+        for (const auto& item : defaults->second) {
+            if (baseline_manifest->features.contains(item)) {
+                baseline_features.push_back(item);
+            }
+        }
+    }
+    const auto work = target_dir / "semver-check";
+    return semver_check::extract(*baseline_manifest, baseline_features, setup, work / chosen->version.to_string())
+        .and_then([&](const semver_check::Api& before) {
+            return semver_check::extract(manifest, current_features, setup, work / manifest.version)
+                .transform([&](const semver_check::Api& after) { return semver_check::compare(before, after); });
+        })
+        .and_then([&](std::vector<semver_check::Change> changes) -> Result<std::optional<SemverOutcome>> {
+            const bool abi_matters = manifest.library_kind != LibraryKind::Static;
+            if (abi_matters) {
+                auto abi = compare_abi(manifest, *baseline_dir, work / chosen->version.to_string());
+                if (!abi) {
+                    term::warn(std::format("the shared libraries' ABI was not compared: {}", abi.error().message()));
+                } else if (*abi) {
+                    changes.push_back(**abi);
+                }
+            }
+            auto verdict = semver_check::judge(manifest.name, chosen->version, *current, changes, abi_matters);
+            return std::optional{SemverOutcome{.baseline = chosen->version,
+                                               .changes = std::move(changes),
+                                               .verdict = std::move(verdict),
+                                               .abi_matters = abi_matters}};
+        });
+}
+
+/// `cx package` and `cx publish` (roadmap 38): refuses a version whose API changes need a
+/// bigger version bump. A check that can't run is a warning.
+Result<void> check_semver(const Matches& m, const Manifest& manifest, registry::Index& index, const path& target_dir) {
+    if (m.flag("no-semver-check")) {
+        return {};
+    }
+    const auto skipped = [](const Error& error) {
+        term::warn(std::format("the API was not compared with the last published version: {}", error.message()));
+        return Result<void>{};
+    };
+    auto res = resolve_project();
+    if (!res) {
+        return skipped(res.error());
+    }
+    auto outcome = semver_compare(manifest, index, std::nullopt, target_dir, *res);
+    if (!outcome) {
+        return skipped(outcome.error());
+    }
+    if (!*outcome) {
+        return {};
+    }
+    const auto& o = **outcome;
+    if (!o.verdict.ok) {
+        return fail("{}\n  (or skip this check with `--no-semver-check`)", o.verdict.message);
+    }
+    term::status("Checked", "{} API change{} since v{} ({} release needed)", o.changes.size(),
+                 o.changes.size() == 1 ? "" : "s", o.baseline, o.verdict.needed);
+    return {};
+}
+
+Result<int> cmd_semver_check(const Matches& m) {
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        auto current = current_package(project, "semver-check");
+        if (!current) {
+            return forward_error(current);
+        }
+        const Manifest& manifest = *current;
+        return target_index(m)
+            .and_then([&](registry::Index index) {
+                return resolve_project().and_then([&](const Resolution& res) {
+                    return semver_compare(manifest, index, m.value("baseline"), project.root_manifest().target_dir(),
+                                          res);
+                });
+            })
+            .and_then([&](const std::optional<SemverOutcome>& outcome) -> Result<int> {
+                if (!outcome) {
+                    term::status("Checked", "`{}` has no published version older than v{}: nothing to compare",
+                                 manifest.name, manifest.version);
+                    return 0;
+                }
+                for (const auto& line : semver_check::describe(outcome->changes, outcome->abi_matters)) {
+                    std::println("{}", line);
+                }
+                std::fflush(stdout);
+                if (!outcome->verdict.ok) {
+                    return fail("{}\n  {}", outcome->verdict.headline, outcome->verdict.help);
+                }
+                term::status("Checked", "{} API change{} since v{}: {} release needed, and v{} is fine",
+                             outcome->changes.size(), outcome->changes.size() == 1 ? "" : "s", outcome->baseline,
+                             outcome->verdict.needed, manifest.version);
+                return 0;
+            });
+    });
 }
 
 Result<int> cmd_package(const Matches& m) {
@@ -2514,6 +3402,18 @@ Result<int> cmd_package(const Matches& m) {
                 }
                 return 0;
             });
+        }
+        // Roadmap 38: against the default registry's versions, if there is one.
+        if (!m.flag("no-semver-check")) {
+            auto url = registry::registry_url(std::nullopt);
+            auto index = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
+                             : Result<registry::Index>{std::unexpected(url.error())};
+            if (!index) {
+                term::note("no registry to compare the API with; set `CX_REGISTRY` or `registries.default`");
+            } else if (auto checked = check_semver(m, manifest, *index, project.root_manifest().target_dir());
+                       !checked) {
+                return forward_error(checked);
+            }
         }
         return make_package(project, manifest, !m.flag("no-verify")).transform([](const registry::PackageArchive&) {
             return 0;
@@ -2579,12 +3479,21 @@ Result<int> cmd_publish(const Matches& m) {
                     !checked) {
                     return forward_error(checked);
                 }
+                if (auto checked = check_semver(m, manifest, index, project.root_manifest().target_dir()); !checked) {
+                    return forward_error(checked);
+                }
                 return make_package(project, manifest, !m.flag("no-verify"))
                     .and_then([&](const registry::PackageArchive& archive) -> Result<int> {
                         auto entry = registry::make_index_entry(manifest, archive.checksum, target_url,
                                                                 registry::registry_url);
                         if (!entry) {
                             return forward_error(entry);
+                        }
+                        if (!manifest.cx_version) {
+                            term::warn(std::format("`package.cx-version` is not set; the index entry says cx {} "
+                                                   "(the newest key this cx.toml uses); add `cx-version = \"{}\"` to "
+                                                   "[package] to choose it yourself",
+                                                   *entry->cx_version, *entry->cx_version));
                         }
                         if (m.flag("dry-run")) {
                             term::warn("aborting the upload because of --dry-run");
@@ -2629,6 +3538,43 @@ Result<int> cmd_yank(const Matches& m) {
                 return 0;
             });
     });
+}
+
+/// `cx owner list|add|remove <NAME> [OWNER]` (roadmap 42).
+Result<int> cmd_owner(const Matches& m) {
+    const auto action = *m.positional(0);
+    const auto name = *m.positional(1);
+    const auto owner = m.positional(2);
+    const auto registry = m.value("registry");
+    if (action != "list" && action != "add" && action != "remove") {
+        return fail("unknown `cx owner` action `{}` (expected `list`, `add` or `remove`)", action);
+    }
+    if (action == "list" && owner) {
+        return fail("usage: `cx owner list <NAME>`");
+    }
+    if (action != "list" && !owner) {
+        return fail("usage: `cx owner {} <NAME> <OWNER>`, where <OWNER> is a user or `team:<name>`", action);
+    }
+    return registry::registry_url(registry)
+        .and_then([&](const std::string& url) {
+            return registry::Index::open(url, registry, config::token_source(registry));
+        })
+        .and_then([&](const registry::Index& index) -> Result<int> {
+            if (action == "list") {
+                return registry::list_owners(index, name).transform([](const std::vector<std::string>& owners) {
+                    for (const auto& o : owners) {
+                        std::println("{}", o);
+                    }
+                    return 0;
+                });
+            }
+            const bool add = action == "add";
+            return registry::change_owners(index, name, {*owner}, add).transform([&] {
+                term::status("Owner", "{} `{}` {} the owners of `{}`", add ? "added" : "removed", *owner,
+                             add ? "to" : "from", name);
+                return 0;
+            });
+        });
 }
 
 // --- config / login -------------------------------------------------------
@@ -2677,6 +3623,15 @@ Result<int> config_get(const std::string& key) {
                 // Values from the files print unquoted; environment values were quoted by list().
                 std::println("{}", entry != nullptr && item.origin == entry->origin ? config::display(entry->value)
                                                                                     : trim_quotes(item.value));
+                // Roadmap 47: say where the registry is really downloaded from (stdout stays the URL).
+                if (key.starts_with("registries.") && key.find('.', 11) == std::string::npos) {
+                    const auto name = key.substr(11);
+                    const auto registry = name == "default" ? std::nullopt : std::optional{name};
+                    if (const auto mirror = config::current().mirror(registry)) {
+                        term::note(std::format("downloaded from the mirror `{}` (from {}); `{}` comes from {}",
+                                               mirror->url, mirror->origin, item.value, item.origin));
+                    }
+                }
                 return 0;
             }
         }
@@ -3019,6 +3974,43 @@ Result<int> cmd_toolchain(const Matches& m) {
     return fail("unknown `cx toolchain` action `{}` (expected `list`, `install` or `remove`)", action);
 }
 
+/**
+ * @brief Runs `cx version`: prints the current package's version, as `uv version` does.
+ *
+ * In a workspace it prints every selected member's, one `<name> <version>` line each.
+ * cx's own version is `cx --version` (or `cx self version`).
+ *
+ * @param m The parsed arguments (`--short`, `-p`, `--workspace`)
+ * @return 0, or an error if there is no project or `--short` would print several versions
+ */
+Result<int> cmd_version(const Matches& m) {
+    return load_context(m)
+        .transform_error([](Error e) {
+            // Outside a project, the user most likely wanted cx's own version.
+            if (e.message().starts_with(std::format("could not find `{}`", kManifestName))) {
+                return Error{std::format("{}; `cx version` prints the package's version, `cx --version` prints cx's",
+                                         e.message())};
+            }
+            return e;
+        })
+        .and_then([&](const Context& ctx) -> Result<int> {
+            const auto packages = ctx.packages();
+            const bool short_form = m.flag("short");
+            if (short_form && packages.size() != 1) {
+                return fail("`--short` prints one version, and this selects {} packages; choose one with `-p <NAME>`",
+                            packages.size());
+            }
+            for (const auto* package : packages) {
+                if (short_form) {
+                    std::println("{}", package->version);
+                } else {
+                    std::println("{} {}", package->name, package->version);
+                }
+            }
+            return 0;
+        });
+}
+
 Result<int> cmd_self(const Matches& m) {
     const auto action = *m.positional(0);
     const auto version = m.positional(1);
@@ -3153,8 +4145,8 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_build},
         {{"run",
-          "Build and run a binary or example of the package",
-          {},
+          "Build and run a binary or example of the package, or a single-file program",
+          {{"SCRIPT", "A C or C++ file with an embedded manifest to build and run instead (see --script)", false}},
           with_common(with_features(
               {kRelease,
                kProfile,
@@ -3163,7 +4155,12 @@ const std::vector<Entry>& commands() {
                kLocked,
                {"bin", 0, "NAME", "Binary to run (default: the only one, or `default-run`; no NAME lists them)", false,
                 true},
-               {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true}})),
+               {"example", 0, "NAME", "Example to run (no NAME lists them)", false, true},
+               {"script", 0, "", "SCRIPT is a single-file program, whatever its extension (for `#!` lines)"},
+               kCoverage,
+               kCoverageReport,
+               kCoverageOutput,
+               kCoverageDeps})),
           "Arguments passed to the program"},
          cmd_run},
         {{"test",
@@ -3180,9 +4177,33 @@ const std::vector<Entry>& commands() {
                {"no-fail-fast", 0, "", "Run every test, even after one failed"},
                {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
                {"junit", 0, "FILE", "Also write a JUnit XML report to FILE"},
-               {"list", 0, "", "Print the names of the tests, and run none"}})),
+               {"list", 0, "", "Print the names of the tests, and run none"},
+               kCoverage,
+               kCoverageReport,
+               kCoverageOutput,
+               kCoverageDeps})),
           "Arguments passed to ctest"},
          cmd_test},
+        {{"watch",
+          "Run a cx command (default: `check`) again whenever the package's files change",
+          {},
+          with_common({{"exec", 'x', "COMMAND", "A cx command to run, such as 'cx test' (repeatable; in order)", true},
+                       {"no-clear", 0, "", "Don't clear the screen before each run"}}),
+          "The cx command and its arguments, e.g. `test parser` or `run -- --port 8080`"},
+         cmd_watch},
+        {{"fuzz",
+          "Build the libFuzzer targets in fuzz/ (the `fuzz` profile, with Clang) and run them",
+          {{"ACTION", "`list`, `run`, `reproduce` or `minimize`", true},
+           {"NAME", "The fuzz target", false},
+           {"INPUT", "For `reproduce`: the input to run once", false}},
+          with_common(
+              with_features({kProfile,
+                             kJobs,
+                             kLocked,
+                             {"time", 0, "SECS", "`run`: stop after SECS seconds (default: until Ctrl-C or a crash)"},
+                             {"all", 0, "", "`run`: every fuzz target, one after the other (needs --time)"}})),
+          "Arguments passed to libFuzzer"},
+         cmd_fuzz},
         {{"bench",
           "Build the benchmarks in benches/ (release profile) and run them",
           {},
@@ -3203,11 +4224,14 @@ const std::vector<Entry>& commands() {
         {{"cache",
           "Show or clean up cx's cache (downloads, checkouts, compiled dependencies, tools)",
           {{"ACTION", "`info`, `gc` or `clean`", true}},
-          with_common({{"max-age", 0, "AGE", "gc: remove what wasn't used for this long (default: 90d)"},
-                       {"max-size", 0, "SIZE", "gc: then remove the least recently used until this much is left"},
-                       {"kind", 0, "KIND",
-                        "Only this kind: registry, index, git, artifacts, tools or install (repeatable)", true},
-                       {"dry-run", 0, "", "Show what would be removed, and remove nothing"}}),
+          with_common(
+              {{"max-age", 0, "AGE", "gc: remove what wasn't used for this long (default: 90d)"},
+               {"max-size", 0, "SIZE", "gc: then remove the least recently used until this much is left"},
+               {"kind", 0, "KIND",
+                "Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts or patched "
+                "(repeatable)",
+                true},
+               {"dry-run", 0, "", "Show what would be removed, and remove nothing"}}),
           std::nullopt},
          cmd_cache},
         {{"add",
@@ -3221,6 +4245,7 @@ const std::vector<Entry>& commands() {
               {"path", 0, "PATH", "Local path to the dependency"},
               {"system", 0, "", "Use an installed package found with CMake's find_package()"},
               {"vcpkg", 0, "", "Install the vcpkg port NAME, then find it with find_package()"},
+              {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
               {"build-system", 0, "SYSTEM", "How a git/path source without cx.toml builds: cmake, configure, scons"},
               {"lib", 0, "NAME", "Library a configure/SCons project builds (repeatable; default: NAME)", true},
               {"registry", 0, "NAME", "Registry to use (default: $CX_REGISTRY)"},
@@ -3238,19 +4263,22 @@ const std::vector<Entry>& commands() {
               {"public", 0, "", "Part of the library's interface: users get its headers too"},
               {"build", 0, "", "Add to [build-dependencies]: a tool whose binaries `[[generate]]` runs"},
               {"platform", 0, "COND", "Only on these platforms: `cfg(...)` or a triple ([target.<COND>.dependencies])"},
+              {"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead of cx.toml"},
           }),
           std::nullopt},
          cmd_add},
         {{"remove",
           "Remove a dependency from cx.toml",
           {{"NAME", "Dependency name", true}},
-          with_common({{"dev", 0, "", "Remove from dev-dependencies"}}),
+          with_common({{"dev", 0, "", "Remove from dev-dependencies"},
+                       {"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead"}}),
           std::nullopt},
          cmd_remove},
         {{"update",
           "Update locked dependencies to the newest versions allowed by cx.toml",
           {},
           with_common({{"resolution", 0, "STRATEGY", "Prefer `highest` (default) or `lowest` allowed versions"},
+                       {"script", 0, "FILE", "Resolve this single-file program, and write `<FILE>.lock` next to it"},
                        kPackage,
                        kWorkspace}),
           "Only update these packages (default: all)"},
@@ -3308,6 +4336,12 @@ const std::vector<Entry>& commands() {
                        kWorkspace}),
           std::nullopt},
          cmd_metadata},
+        {{"version",
+          "Print the package's version (each member's in a workspace); `cx --version` prints cx's",
+          {},
+          with_common({{"short", 0, "", "Print only the version number"}, kPackage, kWorkspace}),
+          std::nullopt},
+         cmd_version},
         {{"index",
           "Manage a static registry index: `keygen`, `sign`, `search` or `pubkey`",
           {{"ACTION",
@@ -3349,6 +4383,19 @@ const std::vector<Entry>& commands() {
                        {"deny", 0, "KIND", "Also fail on `warnings` (unmaintained packages and the like)", true}}),
           std::nullopt},
          cmd_audit},
+        {{"sbom",
+          "Write a software bill of materials (CycloneDX or SPDX JSON) for the package",
+          {},
+          with_common(with_features(
+              {kLocked,
+               {"format", 0, "FORMAT", "`cyclonedx` (CycloneDX 1.6, default) or `spdx` (SPDX 2.3)"},
+               {"output", 'o', "FILE", "Write the document to FILE instead of stdout"},
+               {"target", 0, "TRIPLE", "List the dependencies used for this target"},
+               {"include-dev", 0, "", "Also list dev- and build-dependencies (marked as such)"},
+               {"with-vulnerabilities", 0, "", "Add `cx audit`'s vulnerabilities (CycloneDX only)"},
+               {"db", 0, "URL", "Advisory database for --with-vulnerabilities (default: `audit.database`)"}})),
+          std::nullopt},
+         cmd_sbom},
         {{"verify",
           "Download every locked package again and check it against cx.lock",
           {},
@@ -3392,9 +4439,19 @@ const std::vector<Entry>& commands() {
           "Build a package archive in target/package and check that it builds",
           {},
           with_common({{"no-verify", 0, "", "Don't build the unpacked archive"},
+                       {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
                        {"list", 0, "", "Print the files that would be packaged, and stop"}}),
           std::nullopt},
          cmd_package},
+        {{"semver-check",
+          "Compare the public API with the last published version, and check the version bump",
+          {},
+          with_common(
+              {{"baseline", 0, "VERSION", "Compare with this published version (default: the newest older one)"},
+               {"registry", 0, "NAME", "Registry to compare with (default: the default registry)"},
+               {"index", 0, "DIR", "Compare with the versions in this local index directory"}}),
+          std::nullopt},
+         cmd_semver_check},
         {{"publish",
           "Package the current package and upload it to a registry",
           {},
@@ -3402,6 +4459,7 @@ const std::vector<Entry>& commands() {
                        {"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
                        {"dry-run", 0, "", "Do everything except uploading"},
                        {"no-verify", 0, "", "Don't build the unpacked archive"},
+                       {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
                        {"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"}}),
           std::nullopt},
          cmd_publish},
@@ -3414,6 +4472,14 @@ const std::vector<Entry>& commands() {
                        {"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"}}),
           std::nullopt},
          cmd_yank},
+        {{"owner",
+          "List, add or remove the owners of a package on a `cx-registry` server",
+          {{"ACTION", "`list`, `add` or `remove`", true},
+           {"NAME", "The package", true},
+           {"OWNER", "For `add` and `remove`: a user, or `team:<name>`", false}},
+          with_common({{"registry", 0, "NAME", "Registry (default: the default registry)"}}),
+          std::nullopt},
+         cmd_owner},
         {{"config",
           "Show or change settings in the configuration files",
           {{"ACTION", "`get`, `set`, `unset` or `list`", true},
@@ -3423,7 +4489,8 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_config},
         {{"tools",
-          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make)",
+          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make, "
+          "pkg-config)",
           {{"ACTION", "`list` or `install`", true},
            {"TOOL",
             "For `install`: `cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, `python` or `scons` "
@@ -3476,10 +4543,15 @@ void print_main_help() {
     std::println("{} {} {}\n", header("Usage:"), term::paint("cx", Style::Literal, kOut),
                  term::paint("[OPTIONS] <COMMAND> [ARGS]...", Style::Placeholder, kOut));
     std::println("{}", header("Commands:"));
+    // Wide enough for the longest name (`semver-check`), plus a gap.
+    std::size_t width = 10;
     for (const auto& entry : commands()) {
-        std::println("  {}{}", literal(entry.spec.name, 10), entry.spec.summary);
+        width = std::max(width, entry.spec.name.size() + 2);
     }
-    std::println("  {}{}", literal("help", 10), "Print help for a command");
+    for (const auto& entry : commands()) {
+        std::println("  {}{}", literal(entry.spec.name, width), entry.spec.summary);
+    }
+    std::println("  {}{}", literal("help", width), "Print help for a command");
     std::println("\n{}", header("Options:"));
     std::println("  {}{}", literal("-q, --quiet", 22), "Do not print cx status messages");
     std::println("  {}{}", literal("-v, --verbose", 22), "Print the commands cx runs");
@@ -3487,18 +4559,52 @@ void print_main_help() {
                  term::paint_padded("<WHEN>", 10, Style::Placeholder, kOut), "Use colors: auto (default), always or never");
     std::println("      {}{}", term::paint_padded("--offline", 18, Style::Literal, kOut),
                  "Never use the network; use cached registry data and git clones");
-    std::println("  {}{}", literal("-V, --version", 22), "Print version");
+    std::println("      {}{}", term::paint_padded("--list", 18, Style::Literal, kOut),
+                 "List commands, aliases and external `cx-*` commands");
+    std::println("  {}{}", literal("-V, --version", 22), "Print cx's version");
     std::println("  {}{}", literal("-h, --help", 22), "Print help");
     std::println("\nSee `{}` for more information on a command.",
                  term::paint("cx help <command>", Style::Literal, kOut));
 }
 
-Result<const Entry*> find_command(std::string_view name) {
+const Entry* find_builtin(std::string_view name) {
     auto it = std::ranges::find(commands(), name, [](const Entry& e) { return std::string_view{e.spec.name}; });
-    if (it == commands().end()) {
-        return fail("no such command `{}`; see `cx --help`", name);
+    return it == commands().end() ? nullptr : &*it;
+}
+
+/// The names `cx <name>` runs without looking further: the command table and `help`.
+std::vector<std::string> builtin_names() {
+    std::vector<std::string> out{"help"};
+    for (const auto& entry : commands()) {
+        out.push_back(entry.spec.name);
     }
-    return &*it;
+    return out;
+}
+
+/// Loads the configuration files once per run, before the first thing that needs them.
+Result<void> ensure_config() {
+    static bool loaded = false;
+    if (loaded) {
+        return {};
+    }
+    return fs::current_path().and_then(config::load).transform([](config::Config config) {
+        config::set_current(std::move(config));
+        loaded = true;
+    });
+}
+
+/// The error for a name that is no command, with the closest one as a suggestion (roadmap 48).
+Error unknown_command(std::string_view name) {
+    auto candidates = builtin_names();
+    const auto& aliases = config::current().alias_names();
+    candidates.insert(candidates.end(), aliases.begin(), aliases.end());
+    for (const auto& [plugin, _] : external::list(external::search_dirs())) {
+        candidates.push_back(plugin);
+    }
+    if (const auto suggestion = external::suggest(name, candidates)) {
+        return Error{std::format("no such command `{}`; did you mean `{}`? (see `cx --list`)", name, *suggestion)};
+    }
+    return Error{std::format("no such command `{}`; see `cx --list`", name)};
 }
 
 /// Whether `--color` was given; it wins over `term.color` in the configuration.
@@ -3529,12 +4635,15 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
         }
     }
     return args::parse(entry.spec, rest).and_then([&](const Matches& matches) -> Result<int> {
-        if (auto loaded = fs::current_path().and_then(config::load); loaded) {
-            config::set_current(std::move(*loaded));
-        } else {
+        if (auto loaded = ensure_config(); !loaded) {
             return forward_error(loaded);
         }
         apply_config_color();
+        // Built-in commands win over aliases (roadmap 48); say so rather than ignore it silently.
+        if (const auto alias = config::current().alias(entry.spec.name)) {
+            term::warn(std::format("the alias `{}` in {} is ignored, because `{}` is a built-in command",
+                                   entry.spec.name, alias->second, entry.spec.name));
+        }
         if (matches.flag("quiet")) {
             term::set_quiet(true);
         }
@@ -3553,6 +4662,93 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
         }
         return entry.run(matches);
     });
+}
+
+/// The `--color` choice in effect, for external subcommands.
+std::string_view color_choice() {
+    switch (term::color_mode()) {
+    case term::ColorMode::Always: return "always";
+    case term::ColorMode::Never: return "never";
+    case term::ColorMode::Auto: break;
+    }
+    return "auto";
+}
+
+/**
+ * @brief Runs an external subcommand with cx's global options in its environment.
+ *
+ * Its exit code is cx's: a plugin's failure is the plugin's to report.
+ *
+ * @param program The `cx-<name>` program
+ * @param args The arguments after the subcommand's name, unchanged
+ * @return Its exit code, or an error if it could not be started
+ */
+Result<int> run_external(const std::filesystem::path& program, const std::vector<std::string>& args) {
+    std::vector<std::string> argv{program.string()};
+    argv.insert(argv.end(), args.begin(), args.end());
+    process::Options options{.forward_interrupt = true};
+    if (auto self = process::current_executable()) {
+        options.env.emplace_back("CX", self->string());
+    }
+    if (auto home = fs::cache_dir()) {
+        options.env.emplace_back("CX_HOME", home->string());
+    }
+    options.env.emplace_back("CX_TERM_COLOR", std::string{color_choice()});
+    if (http::offline()) {
+        options.env.emplace_back("CX_OFFLINE", "1");
+    }
+    if (term::verbose()) {
+        options.env.emplace_back("CX_VERBOSE", "1");
+    }
+    if (term::quiet()) {
+        options.env.emplace_back("CX_QUIET", "1");
+    }
+    return process::run(argv, options).transform([](const process::Output& out) { return out.exit_code; });
+}
+
+/// `cx --list`: built-in commands, aliases and external subcommands (roadmap 48).
+void print_command_list() {
+    using term::Style;
+    constexpr auto kOut = term::Stream::Out;
+    const auto header = [](std::string_view text) { return term::paint(text, Style::Header, kOut); };
+    const auto& aliases = config::current().alias_names();
+    const auto plugins = external::list(external::search_dirs());
+    std::size_t width = 10;
+    for (const auto& entry : commands()) {
+        width = std::max(width, entry.spec.name.size() + 2);
+    }
+    for (const auto& name : aliases) {
+        width = std::max(width, name.size() + 2);
+    }
+    for (const auto& [name, _] : plugins) {
+        width = std::max(width, name.size() + 2);
+    }
+    const auto literal = [&](std::string_view text) { return term::paint_padded(text, width, Style::Literal, kOut); };
+    std::println("{}", header("Commands:"));
+    for (const auto& entry : commands()) {
+        std::println("  {}{}", literal(entry.spec.name), entry.spec.summary);
+    }
+    std::println("  {}{}", literal("help"), "Print help for a command");
+    if (!aliases.empty()) {
+        std::println("\n{}", header("Aliases:"));
+        for (const auto& name : aliases) {
+            std::string words;
+            if (const auto alias = config::current().alias(name)) {
+                for (const auto& word : alias->first) {
+                    words += (words.empty() ? "" : " ") + word;
+                }
+            }
+            const bool shadowed = find_builtin(name) != nullptr;
+            std::println("  {}{}{}", literal(name), term::paint(std::format("cx {}", words), Style::Dim, kOut),
+                         shadowed ? term::paint(" (ignored: a built-in command)", Style::Warning, kOut) : "");
+        }
+    }
+    if (!plugins.empty()) {
+        std::println("\n{}", header("External commands:"));
+        for (const auto& [name, program] : plugins) {
+            std::println("  {}{}", literal(name), term::paint(program.string(), Style::Dim, kOut));
+        }
+    }
 }
 
 /// Applies `--color` from anywhere on the command line (before `--`), so that even
@@ -3580,6 +4776,76 @@ Result<void> apply_color_option(const std::vector<std::string>& argv) {
     return {};
 }
 
+/**
+ * @brief Runs `cx <name> <rest>`: a built-in command, an alias or an external subcommand.
+ *
+ * @param name The command name
+ * @param rest The arguments after it
+ * @param allow_alias Whether `name` may be an alias (not for the command an alias runs)
+ * @return The exit code, or an error
+ */
+Result<int> run_named(const std::string& name, const std::vector<std::string>& rest, bool allow_alias) {
+    if (name == "help") {
+        if (rest.empty()) {
+            print_main_help();
+            return 0;
+        }
+        if (const auto* entry = find_builtin(rest[0])) {
+            std::print("{}", args::help(entry->spec));
+            return 0;
+        }
+        // `cx help <alias>` says what it stands for; `cx help <plugin>` asks the plugin.
+        if (auto loaded = ensure_config(); !loaded) {
+            return forward_error(loaded);
+        }
+        const auto builtins = builtin_names();
+        auto alias = external::expand_alias(rest[0], config::current(), builtins);
+        if (!alias) {
+            return forward_error(alias);
+        }
+        if (*alias) {
+            std::string words;
+            for (const auto& word : **alias) {
+                words += (words.empty() ? "" : " ") + word;
+            }
+            std::println("`{}` is an alias for `cx {}`", rest[0], words);
+            return 0;
+        }
+        if (const auto program = external::find(rest[0], external::search_dirs())) {
+            return run_external(*program, {"--help"});
+        }
+        return std::unexpected(unknown_command(rest[0]));
+    }
+    if (const auto* entry = find_builtin(name)) {
+        return run_command(*entry, rest);
+    }
+    // Not built in: an alias (roadmap 48), then a `cx-<name>` program.
+    if (auto loaded = ensure_config(); !loaded) {
+        return forward_error(loaded);
+    }
+    apply_config_color();
+    if (allow_alias) {
+        auto alias = external::expand_alias(name, config::current(), builtin_names());
+        if (!alias) {
+            return forward_error(alias);
+        }
+        if (*alias) {
+            // The alias's own arguments come first, then the ones typed after it.
+            std::vector<std::string> expanded{(*alias)->begin() + 1, (*alias)->end()};
+            expanded.insert(expanded.end(), rest.begin(), rest.end());
+            const auto& command = (*alias)->front();
+            if (!std::ranges::contains(builtin_names(), command) && !external::find(command, external::search_dirs())) {
+                return fail("the alias `{}` runs `{}`, which is not a command; see `cx --list`", name, command);
+            }
+            return run_named(command, expanded, false);
+        }
+    }
+    if (const auto program = external::find(name, external::search_dirs())) {
+        return run_external(*program, rest);
+    }
+    return std::unexpected(unknown_command(name));
+}
+
 Result<int> dispatch(const std::vector<std::string>& argv) {
     if (auto color = apply_color_option(argv); !color) {
         return forward_error(color);
@@ -3603,6 +4869,13 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
             print_main_help();
             return 0;
         }
+        if (a == "--list") {
+            return ensure_config().transform([] {
+                apply_config_color();
+                print_command_list();
+                return 0;
+            });
+        }
         if (a == "-q" || a == "--quiet") {
             term::set_quiet(true);
         } else if (a == "--offline") {
@@ -3618,30 +4891,22 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
         return 2;
     }
 
-    const std::string& name = argv[i];
     const std::vector<std::string> rest{argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end()};
-
-    if (name == "version") {
-        std::println("cx {}", kVersion);
-        return 0;
-    }
-    if (name == "help") {
-        if (rest.empty()) {
-            print_main_help();
-            return 0;
-        }
-        return find_command(rest[0]).transform([](const Entry* entry) {
-            std::print("{}", args::help(entry->spec));
-            return 0;
-        });
-    }
-    return find_command(name).and_then([&](const Entry* entry) { return run_command(*entry, rest); });
+    return run_named(argv[i], rest, true);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::vector<std::string> args{argv + 1, argv + argc};
+    std::vector<std::string> args{argv + 1, argv + argc};
+    // A `#!/usr/bin/env -S cx run --script` line runs `cx run --script FILE ARGS...`: everything
+    // after the file is the program's, even what looks like cx's options (roadmap 40).
+    if (const auto run = std::ranges::find(args, "run"); run != args.end()) {
+        const auto flag = std::find(run, args.end(), "--script");
+        if (flag != args.end() && args.end() - flag > 2 && *(flag + 2) != "--") {
+            args.insert(flag + 2, "--");
+        }
+    }
     // cx itself never throws; this only guards against the standard library
     // throwing (e.g. std::bad_alloc) so such failures still produce a message.
     try {

@@ -6,26 +6,36 @@ add_executable(cx_unit_tests
     unit/test_cache.cpp
     unit/test_cfg.cpp
     unit/test_check.cpp
+    unit/test_cmake_gen.cpp
     unit/test_compile_commands.cpp
     unit/test_credential.cpp
     unit/test_discover.cpp
     unit/test_audit.cpp
     unit/test_config.cpp
+    unit/test_coverage.cpp
+    unit/test_diff.cpp
     unit/test_doc.cpp
+    unit/test_external.cpp
     unit/test_foreign.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
+    unit/test_mirror.cpp
     unit/test_number.cpp
+    unit/test_pkg_config.cpp
     unit/test_process.cpp
     unit/test_output.cpp
+    unit/test_owners.cpp
     unit/test_profile.cpp
     unit/test_provision.cpp
     unit/test_self_update.cpp
     unit/test_publish.cpp
+    unit/test_sbom.cpp
     unit/test_semver.cpp
+    unit/test_semver_check.cpp
+    unit/test_script.cpp
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
@@ -36,6 +46,7 @@ add_executable(cx_unit_tests
     unit/test_tree.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
+    unit/test_watch.cpp
     unit/test_workspace.cpp
     unit/test_xz.cpp
 )

@@ -1,0 +1,6 @@
+# Aliases for this project. A string is split on whitespace; a list is passed as it is.
+# Arguments after the alias are appended: `cx hi Ada` runs `cx run -- Ada`.
+[alias]
+hi = "run --"
+fast = ["run", "--release", "--"]
+lines = "stats --lines"            # an alias can run an external command

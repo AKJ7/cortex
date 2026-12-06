@@ -35,6 +35,7 @@ Variables set with `set()`, `list(APPEND)` and `option()` are expanded, as are
 | `project(name VERSION 1.2 DESCRIPTION ... LANGUAGES C)` | `[package]` `name`, `version = "1.2.0"`, `description`, `language` |
 | `CMAKE_CXX_STANDARD`, `cxx_std_20`, `CXX_STANDARD`, `-std=c++20` | `standard` (the newest any target asks for) |
 | `find_package(ZLIB 1.2 REQUIRED COMPONENTS ...)` | `zlib = { system = "ZLIB", version = "1.2", components = [...] }` |
+| `pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk4>=4.10)`, linked as `PkgConfig::GTK` | `gtk4 = { system = true, pkg-config = "gtk4", version = ">=4.10" }` (`find_package(PkgConfig)` itself is dropped) |
 | `FetchContent_Declare(fmt GIT_REPOSITORY ... GIT_TAG 11.2.0)` | `fmt = { git = "...", tag = "11.2.0" }` (a commit hash becomes `rev`, `main`/`master` a `branch`) |
 | `FetchContent_Declare(x URL https://github.com/o/r/archive/refs/tags/v1.tar.gz)` | `x = { git = "https://github.com/o/r", tag = "v1" }` |
 | `CPMAddPackage("gh:o/r@1.2.3")`, `CPMAddPackage(NAME ... OPTIONS "A ON")` | `r = { git = "https://github.com/o/r", tag = "v1.2.3", options = ["A=ON"] }` |
@@ -64,6 +65,9 @@ These are reported instead:
   `target_precompile_headers`, and the project's own functions and macros.
 - **Generator expressions** other than `$<BUILD_INTERFACE:...>`, and
   variables cx couldn't expand.
+- **pkg-config lookups cx can't map:** `pkg_search_module`, several modules
+  in one `pkg_check_modules`, and the `${<PREFIX>_LIBRARIES}` variables of one
+  without `IMPORTED_TARGET` (the module still becomes a dependency).
 
 ## From a vcpkg.json
 

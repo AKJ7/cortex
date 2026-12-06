@@ -7,6 +7,123 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-06
+
+### Added
+
+- **Minimum cx version.** `package.cx-version = "1.2"` names the oldest cx
+  that can build a package. An older cx stops with `` `app` needs cx 1.2 or
+  newer (this is cx 1.1.0) `` before reading anything else, instead of
+  warning about keys it doesn't know. Index entries carry it, and resolution
+  avoids versions that need a newer cx like those that need a newer standard
+  (`[resolver] incompatible-cx-versions = "fallback" | "deny" | "allow"`).
+  `cx new` writes it; `cx publish` fills it in from the newest key the
+  manifest uses, and `cx package` warns when it is too low.
+  ([cx.toml](docs/src/reference/manifest.md#minimum-cx-version))
+- **Code coverage: `cx test --coverage`.** Builds with the new built-in
+  `coverage` profile (Clang's source-based coverage or GCC's `--coverage`),
+  runs the tests, merges every program's results and prints a summary of the
+  package's own code (`--include-deps` for everything). `--report html`,
+  `lcov` or `cobertura` (`--output`), written by cx itself; `cx run
+  --coverage` for programs tested by scripts. `llvm-profdata`, `llvm-cov` and
+  `gcov` are found next to the compiler first, so they match it
+  (`tools.llvm-cov` and friends choose others).
+  ([Coverage and fuzzing](docs/src/testing.md#coverage))
+- **Fuzz targets: `cx fuzz`.** Each file in `fuzz/` is a libFuzzer target
+  (`[[fuzz]]` for others or `required-features`). `cx fuzz run NAME [--time
+  SECS]` builds them with the new `fuzz` profile (Clang, ASan and UBSan,
+  every package instrumented) and fuzzes, seeded from `fuzz/corpus/NAME/`;
+  crashes go to `target/fuzz/artifacts/NAME/` with the `cx fuzz reproduce`
+  command to replay them. `cx fuzz list`, `minimize`, and `run --all --time
+  60` for CI. ([Coverage and fuzzing](docs/src/testing.md#fuzzing))
+- **`cx sbom`:** a software bill of materials as CycloneDX 1.6 or SPDX 2.3
+  JSON, from the resolution after the feature pass (`--target`,
+  `--include-dev`, `--with-vulnerabilities`): versions, licenses, package
+  URLs, checksums, commits and dependencies, with system packages marked as
+  provided by the environment. Deterministic, with a timestamp only from
+  `SOURCE_DATE_EPOCH`. Dependencies take a `license` key for plain CMake
+  sources. ([Security](docs/src/security.md#software-bill-of-materials))
+- **Precompiled headers and unity builds.** `[build] precompiled-headers =
+  ["<vector>", "src/pch.hpp"]` precompiles headers for the package's own
+  targets (programs and tests reuse the library's), and `unity = true` in
+  `[build]` or a profile (with `unity-batch-size`) turns on CMake's unity
+  builds, e.g. only for a CI profile. `cx check` works without the PCH
+  being built. ([Build caches](docs/src/build-cache.md#precompiled-headers-and-unity-builds))
+- **Single-file programs.** `cx run hello.cpp` builds and runs a C or C++
+  file with a manifest embedded between `// /// cx` and `// ///` lines
+  (dependencies, features, build settings), cached in `<cache>/scripts/`, with
+  diagnostics pointing at the file. `#!/usr/bin/env -S cx run --script` makes
+  it executable; `cx add/remove --script` edit the embedded manifest, and
+  `cx update --script` writes `<file>.lock`. ([Single-file programs](docs/src/scripts.md))
+- **`cx watch`** runs `cx check` (or any cx command, or several with `-x`)
+  whenever the package's sources, headers or manifests change, cancelling a
+  run that a change overtakes; `cx watch run` restarts the program.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#cx-watch))
+- **Examples `17-coverage-fuzzing` and `18-single-file`:** a Roman-numeral
+  library with `cx test --coverage` and a libFuzzer target with seed inputs,
+  and a word-counting script with its manifest inside and a path dependency.
+  `08-profiles` gained precompiled headers and a unity-build `ci` profile, and
+  `02-library` a `cx-version`. ([examples/README.md](examples/README.md))
+- **API checks before publishing: `cx semver-check`.** Clang's AST of the
+  public headers is compared with the newest older version in the registry:
+  removed or changed functions, types, variables and enumerators, lost default
+  arguments, and class layout (ABI, counted for shared libraries, which are
+  also compared with `abidiff` when it is installed). `cx package` and `cx
+  publish` refuse a version bump that's too small (`--no-semver-check` skips
+  it). ([Publishing](docs/src/publishing.md#api-checks-cx-semver-check))
+- **External commands and aliases.** `cx foo` runs a `cx-foo` program from
+  `PATH`, `cx install`'s `bin` directory or `<CX_HOME>/bin` (never the
+  current directory), with `CX`, `CX_HOME`, `CX_TERM_COLOR` and `CX_OFFLINE`
+  set and its exit code passed through. `[alias]` in config.toml (`br =
+  "build --release"`, or a list) shortens commands; aliases can't replace
+  built-in commands or name other aliases. `cx --list` shows all of them,
+  `cx help foo` runs `cx-foo --help`, and a mistyped command gets a "did you
+  mean". ([Aliases and external commands](docs/src/extending.md))
+- **Registry mirrors.** `[registries.<name>] mirror = "..."` (or
+  `CX_REGISTRY_MIRROR`) downloads the index and archives from another URL,
+  such as an Artifactory or a static copy, while `cx.lock` and the cache keep
+  the registry's own URL. No fallback to the registry when the mirror is
+  down, signatures and checksums are checked as always, and the mirror gets
+  only its own `mirror-credential-provider` token.
+  ([Registries](docs/src/registries.md#mirrors))
+- **pkg-config dependencies.** `{ system = true, pkg-config = "gtk4", version
+  = ">=4.10" }` finds a library through its `.pc` file, with the version range
+  checked; `--target` uses the sysroot's `.pc` files. `cx install --lib` also
+  writes `lib/pkgconfig/<name>.pc` (relative paths, `Requires` from the
+  library's pkg-config dependencies), and `cx init --from` turns
+  `pkg_check_modules(... IMPORTED_TARGET ...)` into such dependencies. cx
+  finds `pkg-config` or `pkgconf` (`tools.pkg-config`) and never downloads it.
+  ([Dependencies](docs/src/dependencies.md#pkg-config))
+- **Patching dependencies: `[patch.<name>]`.** `files = ["fix.patch"]` applies
+  unified diffs (from `git diff` or `diff -u`) to whatever version is
+  resolved, exactly or with an offset but never with fuzz, in a patched copy
+  under `<cache>/patched/`; `cx.lock` records each patch's SHA-256, so
+  `--locked` notices an edited patch. `path` or `git` replace a dependency's
+  source without making it one of yours. A patch that doesn't apply names the
+  file, hunk and line. Only the root's `[patch]` counts, and `cx package`
+  leaves it out. ([Dependencies](docs/src/dependencies.md#patching-a-dependency))
+- **Package owners on `cx-registry`.** `cx-registry user add`, `team add` and
+  `token add --user` give tokens to users; a user may then publish and yank
+  only the packages they own, and the first publish makes them the owner.
+  `cx owner list|add|remove <NAME> [OWNER]` (owners are users or
+  `team:<name>`) works through `GET/PUT/DELETE /api/v1/packages/<name>/owners`,
+  never removes the last owner, and `cx-registry owner` lets the administrator
+  change anything. Every publish, yank and owner change goes to
+  `.cx-registry/log.toml`. Tokens without a user work as before.
+  ([Publishing](docs/src/publishing.md#package-owners))
+- **Examples `19-mirror-and-patch`, `20-pkg-config` and
+  `21-aliases-and-commands`:** a registry dependency read from a mirror
+  directory and fixed with `[patch]`, zlib through pkg-config with the `.pc`
+  file `cx install --lib` writes, and project aliases with a `cx-stats`
+  external command. ([examples/README.md](examples/README.md))
+
+### Changed
+
+- **`cx version` prints the package's version**, like `uv version`
+  (`mylib 1.2.0`; one line per member in a workspace; `--short` for the
+  number only). cx's own version is `cx --version` / `-V`, or `cx self
+  version`. See [Commands](docs/src/reference/commands.md#cx-version).
+
 ## [1.1.0] - 2026-11-29
 
 ### Added
@@ -466,6 +583,7 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AKJ7/cortex/releases/tag/v1.0.0

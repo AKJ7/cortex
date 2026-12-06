@@ -1,3 +1,10 @@
+/**
+ * @file term.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Cargo-style status output, colors and terminal detection.
+ */
 #pragma once
 
 #include "cx/support/error.hpp"
@@ -72,6 +79,13 @@ bool progress(std::string_view verb, std::string_view message);
 
 /** Clears a line shown by `progress`. */
 void clear_progress();
+
+/**
+ * @brief Clears the terminal and moves the cursor home (`cx watch`), when stderr is one.
+ *
+ * Both streams go to the same screen, so this clears what the commands printed too.
+ */
+void clear_screen();
 
 void warn(std::string_view message);
 /// Prints `note: <message>` (suppressed by --quiet).

@@ -10,6 +10,21 @@ sanitizers and extra flags. Each profile builds into its own directory,
 | --- | --- | --- | --- |
 | `debug` | (default) | `Debug` | `opt-level = 0`, `debug = true` |
 | `release` | `--release` or `--profile release` | `Release` | `opt-level = 3`, `debug = false` |
+| `coverage` | `cx test --coverage`, `cx run --coverage` | `Debug` | `debug`, plus coverage instrumentation of the root package (see [Testing](testing.md#coverage)) |
+| `fuzz` | `cx fuzz` | `Debug` | `opt-level = 1`, `sanitizers = ["address", "undefined"]`, every package built for libFuzzer (see [Testing](testing.md#fuzzing)) |
+
+`coverage` and `fuzz` build on `debug`. `[profile.coverage]` and
+`[profile.fuzz]` adjust them without `inherits`, and a custom profile that
+inherits from one of them keeps its instrumentation:
+
+```toml
+[profile.fuzz]
+sanitizers = ["address"]          # without UBSan
+
+[profile.coverage-opt]
+inherits = "coverage"
+opt-level = 1
+```
 
 ## Custom profiles
 
@@ -46,6 +61,8 @@ ones. A cycle in `inherits` is an error.
 | `debug` | boolean | root package | debug info (`-g` / `/Zi`) |
 | `lto` | boolean | every package | link-time optimization, checked with CMake's `CheckIPOSupported` |
 | `sanitizers` | `"address"`, `"undefined"`, `"thread"`, `"memory"`, `"leak"` | every package | `-fsanitize=...`; MSVC only supports `address` |
+| `unity` | boolean | root package | unity builds (default: `[build] unity`); see [Build caches](build-cache.md#precompiled-headers-and-unity-builds) |
+| `unity-batch-size` | 1 to 1000 | root package | sources per unity file (default: CMake's, 8) |
 | `defines` | list | root package | added to `[build] defines` |
 | `flags` | list | root package | added to `[build] flags` |
 | `link-flags` | list | root package | added to `[build] link-flags` |

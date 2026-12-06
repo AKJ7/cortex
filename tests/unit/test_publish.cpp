@@ -1,3 +1,10 @@
+/**
+ * @file test_publish.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for package archives and index entries.
+ */
 #include "test.hpp"
 
 #include "cx/formats/archive.hpp"
@@ -177,6 +184,7 @@ std = []
     CHECK(v.cx_package);
     CHECK_EQ(v.language, std::optional<std::string>{"c++"}); // roadmap 24
     CHECK_EQ(v.standard, std::optional<int>{23});
+    CHECK_EQ(v.cx_version, std::optional<std::string>{"1.0"}); // roadmap 34: nothing newer is used
     CHECK(v.features == entry->features);
     REQUIRE(v.dependencies.size() == 2u);
     CHECK_EQ(v.dependencies[1].name, "opt");

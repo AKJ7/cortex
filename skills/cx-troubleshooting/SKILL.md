@@ -18,7 +18,8 @@ run/test. The first line of the error usually says which:
 
 | Message starts with / contains | Stage | Look at |
 | --- | --- | --- |
-| `failed to parse ...cx.toml` / `unused manifest key` | manifest | the key and line it names; `unused` means a typo |
+| `failed to parse ...cx.toml` / `unused manifest key` | manifest | the key and line it names; `unused` means a typo (or a key from a newer cx) |
+| `needs cx X or newer (this is cx Y)` | manifest | the package's `cx-version`: update cx with `cx self update` |
 | `failed to resolve dependencies` | resolution | the explanation below it (Step 3) |
 | `could not fetch`, `HTTP 401`, `offline` | network/registry | registry URL, token, `--offline` |
 | `checksum mismatch`, `signature ... doesn't match` | integrity | the archive or index was changed; don't bypass it |

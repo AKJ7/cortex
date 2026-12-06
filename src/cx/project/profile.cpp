@@ -1,12 +1,62 @@
+/**
+ * @file profile.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Resolving profiles through their `inherits` chains.
+ */
 #include "cx/project/profile.hpp"
 
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace cx {
 namespace {
 
 constexpr std::array kSanitizers{"address", "undefined", "thread", "memory", "leak"};
+
+/// The settings of the built-in profiles that build on `debug`. A `[profile.<name>]` of the
+/// same name is applied over them.
+std::optional<ProfileSpec> builtin_spec(std::string_view name) {
+    if (name != "coverage" && name != "fuzz") {
+        return std::nullopt;
+    }
+    ProfileSpec spec;
+    spec.inherits = "debug";
+    if (name == "fuzz") {
+        // Fast enough to fuzz, still debuggable; libFuzzer finds memory errors through ASan.
+        spec.opt_level = "1";
+        spec.sanitizers = std::vector<std::string>{"address", "undefined"};
+    }
+    return spec;
+}
+
+void apply(Profile& profile, const ProfileSpec& s) {
+    if (s.opt_level) {
+        profile.opt_level = *s.opt_level;
+    }
+    if (s.debug) {
+        profile.debug = *s.debug;
+    }
+    if (s.lto) {
+        profile.lto = *s.lto;
+    }
+    if (s.sanitizers) {
+        profile.sanitizers = *s.sanitizers;
+    }
+    if (s.unity) {
+        profile.unity = *s.unity;
+    }
+    if (s.unity_batch_size) {
+        profile.unity_batch_size = *s.unity_batch_size;
+    }
+    profile.defines.insert(profile.defines.end(), s.defines.begin(), s.defines.end());
+    profile.flags.insert(profile.flags.end(), s.flags.begin(), s.flags.end());
+    profile.link_flags.insert(profile.link_flags.end(), s.link_flags.begin(), s.link_flags.end());
+}
 
 /// What CMake's build type already gives: Debug is -O0 -g, Release is -O3 without -g.
 std::string_view base_opt_level(bool optimized) { return optimized ? "3" : "0"; }
@@ -28,10 +78,23 @@ std::string Profile::describe() const {
     for (const auto& s : sanitizers) {
         out += " + " + s;
     }
+    if (coverage) {
+        out += " + coverage";
+    }
+    if (fuzz) {
+        out += " + fuzzer";
+    }
+    if (unity) {
+        out += " + unity";
+    }
     return out;
 }
 
 bool is_known_sanitizer(std::string_view name) { return std::ranges::contains(kSanitizers, name); }
+
+bool is_builtin_profile(std::string_view name) {
+    return name == "debug" || name == "release" || builtin_spec(name).has_value();
+}
 
 bool is_valid_profile_name(std::string_view name) {
     return is_valid_package_name(name) && name != "cx" && name != "package";
@@ -53,11 +116,16 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
             break;
         }
         auto it = manifest.profiles.find(current);
+        const auto builtin = builtin_spec(current);
+        if (it == manifest.profiles.end() && builtin) {
+            current = *builtin->inherits;
+            continue;
+        }
         if (it == manifest.profiles.end()) {
             if (current == name) {
-                std::string known = "debug, release";
+                std::string known = "debug, release, coverage, fuzz";
                 for (const auto& [n, _] : manifest.profiles) {
-                    if (n != "debug" && n != "release") {
+                    if (!is_builtin_profile(n)) {
                         known += ", " + n;
                     }
                 }
@@ -67,12 +135,12 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
             }
             return fail("profile `{}` inherits from `{}`, which is not defined", chain[chain.size() - 2], current);
         }
-        if (!it->second.inherits) {
+        if (!it->second.inherits && !builtin) {
             return fail("profile `{0}` must say which profile it builds on: add `inherits = \"debug\"` or "
                         "`inherits = \"release\"` to `[profile.{0}]`",
                         current);
         }
-        current = *it->second.inherits;
+        current = it->second.inherits ? *it->second.inherits : *builtin->inherits;
     }
 
     Profile profile;
@@ -80,28 +148,18 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
     profile.optimized_base = chain.back() == "release";
     profile.opt_level = std::string{base_opt_level(profile.optimized_base)};
     profile.debug = !profile.optimized_base;
-    // Apply from the built-in profile down to `name`.
+    profile.unity = manifest.build.unity;
+    profile.coverage = std::ranges::contains(chain, "coverage");
+    profile.fuzz = std::ranges::contains(chain, "fuzz");
+    // Apply from the built-in profile down to `name`: a built-in's own settings first,
+    // then its [profile.<name>] section.
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        auto spec = manifest.profiles.find(*it);
-        if (spec == manifest.profiles.end()) {
-            continue;
+        if (const auto builtin = builtin_spec(*it)) {
+            apply(profile, *builtin);
         }
-        const auto& s = spec->second;
-        if (s.opt_level) {
-            profile.opt_level = *s.opt_level;
+        if (auto spec = manifest.profiles.find(*it); spec != manifest.profiles.end()) {
+            apply(profile, spec->second);
         }
-        if (s.debug) {
-            profile.debug = *s.debug;
-        }
-        if (s.lto) {
-            profile.lto = *s.lto;
-        }
-        if (s.sanitizers) {
-            profile.sanitizers = *s.sanitizers;
-        }
-        profile.defines.insert(profile.defines.end(), s.defines.begin(), s.defines.end());
-        profile.flags.insert(profile.flags.end(), s.flags.begin(), s.flags.end());
-        profile.link_flags.insert(profile.link_flags.end(), s.link_flags.begin(), s.link_flags.end());
     }
     return profile;
 }

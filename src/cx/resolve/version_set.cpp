@@ -1,3 +1,10 @@
+/**
+ * @file version_set.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Version sets as breakpoints of half-open intervals, and Cargo-style requirements.
+ */
 #include "cx/resolve/version_set.hpp"
 
 #include <algorithm>
@@ -262,6 +269,22 @@ Result<VersionSet> VersionSet::parse_requirement(std::string_view requirement) {
         return fail("empty version requirement");
     }
     return result;
+}
+
+std::vector<VersionSet::Range> VersionSet::ranges() const {
+    const auto release_of = [](const Version& v) { return is_release_successor(v) ? v.release() : v; };
+    std::vector<Range> out;
+    for (std::size_t k = 0; k < points_.size(); k += 2) {
+        Range range;
+        if (points_[k] != Version::lowest()) {
+            range.lower = release_of(points_[k]);
+        }
+        if (k + 1 < points_.size()) {
+            range.upper = release_of(points_[k + 1]);
+        }
+        out.push_back(std::move(range));
+    }
+    return out;
 }
 
 std::string VersionSet::to_string() const {

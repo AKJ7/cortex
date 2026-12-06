@@ -1,0 +1,17 @@
+# A system library found through its pkg-config file: zlib's `zlib.pc`. Needs pkg-config (or
+# pkgconf) and zlib's development files (`zlib1g-dev`, `zlib-devel`, `brew install zlib`).
+#   - `pkg-config = "zlib"` gives cx the module's compile and link flags; `version = "1.2"`
+#     means >=1.2.0, <2.0.0 and is checked when configuring.
+#   - zlib's header appears in include/squeeze/squeeze.hpp, so `public = true` passes it on.
+#   - `cx install --lib` writes lib/pkgconfig/squeeze.pc, with `Requires: zlib >= 1.2.0`.
+#
+#   cx run                                         # zlib 1.3.1: 1000 bytes -> 17 bytes -> 1000 bytes
+#   cx install --lib --root /tmp/squeeze-prefix    # then: cat /tmp/squeeze-prefix/lib/pkgconfig/squeeze.pc
+[package]
+name = "squeeze"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+zlib = { system = true, pkg-config = "zlib", version = "1.2", public = true }

@@ -36,10 +36,27 @@
 
 namespace cx::provision {
 
-enum class Tool { CMake, Ninja, ClangFormat, ClangTidy, Doxygen, Python, SCons, Vcpkg, Make, Autoreconf };
-inline constexpr std::array kTools{Tool::CMake,  Tool::Ninja,  Tool::ClangFormat, Tool::ClangTidy,
-                                   Tool::Doxygen, Tool::Python, Tool::SCons,       Tool::Vcpkg,
-                                   Tool::Make,   Tool::Autoreconf};
+enum class Tool {
+    CMake,
+    Ninja,
+    ClangFormat,
+    ClangTidy,
+    Doxygen,
+    Python,
+    SCons,
+    Vcpkg,
+    Make,
+    Autoreconf,
+    /** Coverage tools (roadmap 35): found next to the compiler or in PATH, never downloaded. */
+    LlvmProfdata,
+    LlvmCov,
+    Gcov,
+    /** pkg-config or pkgconf (roadmap 46): found only, never downloaded. */
+    PkgConfig,
+};
+inline constexpr std::array kTools{
+    Tool::CMake, Tool::Ninja, Tool::ClangFormat, Tool::ClangTidy,    Tool::Doxygen, Tool::Python, Tool::SCons,
+    Tool::Vcpkg, Tool::Make,  Tool::Autoreconf,  Tool::LlvmProfdata, Tool::LlvmCov, Tool::Gcov,   Tool::PkgConfig};
 /// What `cx tools install` without a name downloads: the tools of `cx build`, `fmt`,
 /// `lint` and `doc`. Python and SCons are only downloaded for SCons dependencies, or
 /// when named.
@@ -47,8 +64,8 @@ inline constexpr std::array kDefaultInstall{Tool::CMake, Tool::Ninja, Tool::Clan
                                             Tool::Doxygen};
 
 /// "cmake", "ninja", "clang-format", "clang-tidy", "doxygen", "python", "scons", "vcpkg",
-/// "make", "autoreconf": the program, the `tools.<name>` key and the argument of
-/// `cx tools install`.
+/// "make", "autoreconf", "llvm-profdata", "llvm-cov", "gcov", "pkg-config": the program, the `tools.<name>` key and the
+/// argument of `cx tools install`.
 std::string_view name(Tool tool);
 std::optional<Tool> from_name(std::string_view name);
 /// The release cx downloads, e.g. "4.5.1" for CMake; "" for the tools without downloads.

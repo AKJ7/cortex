@@ -42,6 +42,8 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage dependencies
 - @subpage features
 - @subpage profiles
+- @subpage testing
+- @subpage scripts
 - @subpage build-scripts
 - @subpage modules
 - @subpage workspaces
@@ -54,6 +56,7 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage vendoring
 - @subpage security-guide
 - @subpage configuration
+- @subpage extending
 - @subpage output
 - @subpage dev-tools
 - @subpage ides

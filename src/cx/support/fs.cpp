@@ -1,3 +1,10 @@
+/**
+ * @file fs.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Non-throwing filesystem helpers, globs and FNV-1a hashing.
+ */
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
@@ -45,6 +52,18 @@ Result<void> write_file(const path& file, std::string_view content) {
         std::filesystem::rename(tmp, file, ec);
         if (ec) {
             return fs_error("write", file, ec);
+        }
+        return {};
+    });
+}
+
+Result<void> append_file(const path& file, std::string_view content) {
+    const auto prepare = file.has_parent_path() ? fs::create_directories(file.parent_path()) : Result<void>{};
+    return prepare.and_then([&]() -> Result<void> {
+        std::ofstream out{file, std::ios::binary | std::ios::app};
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!out) {
+            return fail("could not append to `{}`", file.string());
         }
         return {};
     });
@@ -264,6 +283,37 @@ std::uint64_t fnv1a(std::string_view data) {
 }
 
 std::string hex(std::uint64_t value) { return std::format("{:016x}", value); }
+
+Result<void> copy_tree(const path& source, const path& dest) {
+    if (auto cleared = fs::remove_all(dest); !cleared) {
+        return forward_error(cleared);
+    }
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it{source, ec};
+    for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
+        const auto relative = it->path().lexically_relative(source);
+        const auto name = it->path().filename().string();
+        if (it->is_directory(ec) && (name == ".git" || (it.depth() == 0 && name == "target"))) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file(ec) || name == ".cx-ok") {
+            continue;
+        }
+        const auto target = dest / relative;
+        if (auto dir = fs::create_directories(target.parent_path()); !dir) {
+            return dir;
+        }
+        std::filesystem::copy_file(it->path(), target, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            return fail("could not copy `{}`: {}", it->path().string(), ec.message());
+        }
+    }
+    if (ec) {
+        return fail("could not copy `{}`: {}", source.string(), ec.message());
+    }
+    return {};
+}
 
 Result<path> cache_dir() {
     if (const char* home = std::getenv("CX_HOME"); home != nullptr && *home != '\0') {

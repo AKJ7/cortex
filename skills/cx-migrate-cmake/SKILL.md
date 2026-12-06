@@ -62,6 +62,7 @@ Read every CMakeLists.txt (and included `.cmake` files) and write down:
 | extra include dirs | `[build] include-dirs = ["third_party/x"]` |
 | `find_package(ZLIB 1.2 REQUIRED)` | `cx add ZLIB --system --version 1.2` |
 | `find_package(Boost COMPONENTS fs)` | `cx add boost --system --package Boost --component fs --target Boost::fs` |
+| `pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk4>=4.10)` | `cx add gtk4 --pkg-config gtk4 --version ">=4.10"` (`cx init --from` does this; drop `find_package(PkgConfig)`) |
 | FetchContent of a git repo | `cx add <name> --git <url> --tag <tag>` (or the registry, if it's there) |
 | `add_subdirectory(third_party/x)` | `cx add x --path third_party/x` (`--option KEY=VALUE` for its `set(... CACHE)` options) |
 | `option(WITH_FOO ...)` | a feature: `[features] foo = [...]`; code checks `CX_FEATURE_<PKG>_FOO` |
@@ -94,7 +95,8 @@ directory (and cx.toml) per library, a root `cx.toml` with
   are unaffected.
 - **Let plain CMake projects consume the cx version:** `cx install --lib`
   installs the library with `<name>Config.cmake`, so they can
-  `find_package(<name> CONFIG)` and link `<name>::<name>`.
+  `find_package(<name> CONFIG)` and link `<name>::<name>`; Meson, autotools and
+  Makefile users get `lib/pkgconfig/<name>.pc`.
 - **Drop CMake** once nothing needs it.
 
 ## Things that don't translate directly

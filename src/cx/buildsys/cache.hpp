@@ -37,7 +37,7 @@
 
 namespace cx::cache {
 
-enum class Kind { Registry, Index, Git, Artifacts, Tools, Toolchains, Install };
+enum class Kind { Registry, Index, Git, Artifacts, Tools, Toolchains, Install, Scripts, Patched };
 
 std::string_view to_string(Kind kind);
 Result<Kind> parse_kind(std::string_view text);
@@ -67,6 +67,8 @@ Result<std::vector<Entry>> scan(const std::filesystem::path& cache, const std::s
 struct Keep {
     std::set<std::string> registry; // "<name>-<version>"
     std::set<std::string> git;      // "db/<repo>" and "checkouts/<repo>/<commit>"
+    /** Patched sources (roadmap 45): "<name>-<version>" of locked packages with patches. */
+    std::set<std::string> patched = {};
 };
 Keep keep_for(const Lockfile& lock);
 

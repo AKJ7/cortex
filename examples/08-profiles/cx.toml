@@ -5,6 +5,7 @@
 #   cx run --release           # release: optimized, LTO, assertions off
 #   cx run --profile asan      # debug plus AddressSanitizer and UBSan
 #   cx run --profile fast      # release with extra defines and flags
+#   cx run --profile ci        # release as a unity build (the `Finished` line says `+ unity`)
 [package]
 name = "profiles"
 version = "0.1.0"
@@ -14,6 +15,8 @@ standard = 23
 # For every profile.
 [build]
 defines = ['APP_NAME="profiles"']
+# Parsed once per package instead of once per source file.
+precompiled-headers = ["<string>", "<print>"]
 
 [profile.release]
 lto = true
@@ -26,3 +29,9 @@ sanitizers = ["address", "undefined"]
 inherits = "release"
 opt-level = 3
 defines = ["FAST_PATH=1"]
+
+# Unity builds compile several sources as one: fast clean builds (CI), slower incremental ones.
+[profile.ci]
+inherits = "release"
+unity = true
+unity-batch-size = 16

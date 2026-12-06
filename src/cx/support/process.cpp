@@ -1,15 +1,44 @@
-// The platform-independent parts of process.hpp. Starting processes is in
-// process_posix.cpp and process_win.cpp.
-
+/**
+ * @file process.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The platform-independent parts of process.hpp.
+ *
+ * Starting processes is in process_posix.cpp and process_win.cpp.
+ */
 #include "cx/support/process.hpp"
 
 #include <cstddef>
+#include <cstdlib>
+#include <ranges>
+#include <string_view>
 
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
 
 namespace cx::process {
+
+std::vector<std::filesystem::path> path_directories() {
+#ifdef _WIN32
+    constexpr char kSeparator = ';';
+#else
+    constexpr char kSeparator = ':';
+#endif
+    std::vector<std::filesystem::path> out;
+    const char* path_env = std::getenv("PATH");
+    if (path_env == nullptr) {
+        return out;
+    }
+    for (auto part : std::string_view{path_env} | std::views::split(kSeparator)) {
+        std::filesystem::path dir{std::string{part.begin(), part.end()}};
+        if (!dir.empty() && dir.is_absolute()) {
+            out.push_back(std::move(dir));
+        }
+    }
+    return out;
+}
 
 std::optional<std::string> glibc_version() {
 #if defined(__GLIBC__)

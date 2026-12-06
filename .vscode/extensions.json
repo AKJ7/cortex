@@ -1,0 +1,13 @@
+{
+    "recommendations": [
+        "anthropic.claude-code",
+        "vscodevim.vim",
+        "ms-vscode.cmake-tools",
+        "github.vscode-github-actions",
+        "ms-vscode.cpptools",
+        "ms-vscode.cpptools-extension-pack",
+        "xaver.clang-format",
+		"cschlosser.doxdocgen",
+        "augustocdias.tasks-shell-input"
+    ]
+}

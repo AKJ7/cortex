@@ -43,7 +43,7 @@ export XDG_CONFIG_HOME="$WORK/config"
 export NO_COLOR=1
 # Never download CMake, Ninja, the LLVM tools, Doxygen, Python or SCons (no internet): use what is installed.
 export CX_CMAKE=system CX_NINJA=system CX_CLANG_FORMAT=system CX_CLANG_TIDY=system CX_DOXYGEN=system CX_PYTHON=system \
-    CX_SCONS=system
+    CX_SCONS=system CX_PKG_CONFIG=system
 # Make sure git commits work regardless of the user's configuration.
 export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
@@ -72,7 +72,13 @@ expect_eq "$("$CX" -q run 2>/dev/null)" "Hello, world!"
 [[ -x target/debug/app ]] || fail "target/debug/app missing"
 "$CX" -q build --release >/dev/null
 [[ -x target/release/app ]] || fail "target/release/app missing"
+# `cx version` is the package's version; `cx --version` is cx's.
+expect_eq "$("$CX" version)" "app 0.1.0"
+expect_eq "$("$CX" version --short)" "0.1.0"
+expect_contains "$("$CX" --version)" "cx "
 cd ..
+if out="$("$CX" version 2>&1)"; then fail "cx version succeeded outside a package"; fi
+expect_contains "$out" "\`cx --version\` prints cx's"
 
 step "editors: compile_commands.json at the root follows the profile"
 cd app
@@ -1116,6 +1122,8 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_eq "$(run_in 08-profiles "$CX" -q run)" "profiles: assertions on"
     expect_eq "$(run_in 08-profiles "$CX" -q run --release)" "profiles: assertions off"
     expect_eq "$(run_in 08-profiles "$CX" -q run --profile fast)" "profiles: assertions off, fast path"
+    expect_eq "$(run_in 08-profiles "$CX" -q run --profile ci)" "profiles: assertions off"
+    grep -q 'UNITY_BUILD ON' 08-profiles/target/cx/CMakeLists.txt || fail "08-profiles: no unity build"
     # MSVC has no UBSan, and some compilers lack the runtimes (CI's clang-20 has no ASan), as in
     # the profiles step above.
     if [[ -n "$WINDOWS" ]]; then
@@ -1163,6 +1171,63 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         fail "16-migrate-cmake: cx init --from failed"
     expect_eq "$(sed -n '/^\[package\]/,$p' <<<"$draft")" "$(sed -n '/^\[package\]/,$p' 16-migrate-cmake/cx.toml)"
     rm -rf "$WORK/migrate-draft"
+    # 17: coverage with whichever compiler has its tools; fuzzing only with Clang's libFuzzer.
+    run_in 17-coverage-fuzzing "$CX" -q test >/dev/null || fail "17-coverage-fuzzing: cx test failed"
+    expect_eq "$(run_in 17-coverage-fuzzing "$CX" fuzz list)" "parse"
+    # GCC's coverage: the job's compiler if it is GCC (CI's g++-14), else the system's g++, which
+    # may predate <print> (Ubuntu 24.04's is GCC 13). cx finds the gcov that matches it.
+    cov_cc=gcc cov_cxx=g++
+    if [[ -n "${CXX:-}" ]] && ! echo | "$CXX" -dM -E -x c++ - 2>/dev/null | grep -q __clang__; then
+        cov_cc="${CC:-gcc}" cov_cxx="$CXX"
+    fi
+    printf '#include <print>\nint main() { std::println("ok"); }\n' > "$WORK/covprobe17.cpp"
+    if command -v gcov >/dev/null && command -v "$cov_cxx" >/dev/null &&
+        ! echo | "$cov_cxx" -dM -E -x c++ - 2>/dev/null | grep -q __clang__ &&
+        "$cov_cxx" -std=c++23 -c "$WORK/covprobe17.cpp" -o "$WORK/covprobe17.o" >/dev/null 2>&1; then
+        out="$(cd 17-coverage-fuzzing && CC="$cov_cc" CXX="$cov_cxx" "$CX" test --coverage 2>&1)" ||
+            fail "17-coverage-fuzzing: cx test --coverage failed: $out"
+        expect_contains "$out" "src/roman.cpp"
+    else
+        echo "(skipped 17-coverage-fuzzing --coverage: needs gcov and a GCC with <print>)"
+    fi
+    # Linked, not only compiled: Apple Clang accepts -fsanitize=fuzzer-no-link but has no
+    # libFuzzer runtime, so only linking a target with -fsanitize=fuzzer tells.
+    printf '#include <cstddef>\n#include <cstdint>\nextern "C" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }\n' \
+        > "$WORK/fuzzprobe17.cpp"
+    if command -v clang++ >/dev/null && clang++ -fsanitize=fuzzer,address,undefined "$WORK/fuzzprobe17.cpp" \
+        -o "$WORK/fuzzprobe17" >/dev/null 2>&1; then
+        out="$(cd 17-coverage-fuzzing && CC=clang CXX=clang++ "$CX" -q fuzz run parse --time 3 2>&1)" ||
+            fail "17-coverage-fuzzing: cx fuzz run failed (or the fuzzer found a problem): $out"
+    else
+        echo "(skipped 17-coverage-fuzzing fuzz run: clang++ has no libFuzzer runtime)"
+    fi
+    # 18: a script with its manifest inside, using a path dependency next to it.
+    expect_eq "$(printf 'the cat and the dog and the bird\n' | run_in 18-single-file "$CX" -q run top-words.cpp -- 2)" \
+        $'   3 the\n   2 and'
+    [[ ! -e 18-single-file/target ]] || fail "18-single-file: the script was built next to itself"
+    # 19: a registry at an address that doesn't exist, read from its mirror directory, and a patch.
+    expect_eq "$(run_in 19-mirror-and-patch "$CX" -q run -- 1 2 3 4)" "mean 2.5, median 2.5"
+    grep -q 'source = "registry+https://registry.example.com/index"' 19-mirror-and-patch/cx.lock ||
+        fail "19-mirror-and-patch: cx.lock doesn't name the registry: $(cat 19-mirror-and-patch/cx.lock)"
+    grep -q '^patches = \["sha256:' 19-mirror-and-patch/cx.lock ||
+        fail "19-mirror-and-patch: cx.lock has no patch hash: $(cat 19-mirror-and-patch/cx.lock)"
+    # 20: zlib through pkg-config, where its .pc file is installed.
+    if command -v pkg-config >/dev/null && pkg-config --exists zlib; then
+        expect_contains "$(run_in 20-pkg-config "$CX" -q run)" "1000 bytes -> "
+        run_in 20-pkg-config "$CX" -q install --lib --root "$WORK/squeeze-prefix" >/dev/null ||
+            fail "20-pkg-config: cx install --lib failed"
+        grep -q '^Requires: zlib >= 1.2.0$' "$WORK/squeeze-prefix/lib/pkgconfig/squeeze.pc" ||
+            fail "20-pkg-config: unexpected squeeze.pc: $(cat "$WORK/squeeze-prefix/lib/pkgconfig/squeeze.pc")"
+    else
+        echo "(skipped 20-pkg-config: pkg-config or zlib's .pc file is missing)"
+    fi
+    # 21: aliases from .cx/config.toml, and an external command (a shell script, so not on Windows).
+    expect_eq "$(run_in 21-aliases-and-commands "$CX" -q hi Ada)" "Hello, Ada!"
+    expect_eq "$(run_in 21-aliases-and-commands "$CX" version)" "greeter 0.3.0"
+    if [[ -z "$WINDOWS" ]]; then
+        expect_eq "$(PATH="$PWD/21-aliases-and-commands/tools:$PATH" run_in 21-aliases-and-commands "$CX" lines)" \
+            "greeter 0.3.0: 1 source file, 7 lines"
+    fi
 )
 cd "$WORK"
 
@@ -1474,6 +1539,9 @@ step "publish: into a static index, then install from it"
     "$CX" -q publish
     [[ -f "$PUBINDEX/archives/pubmath-1.0.0.tar.gz" ]] || fail "the archive was not copied"
     expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" 'version = "1.0.0"'
+    # The cx-version `cx new` wrote goes into the index entry (roadmap 34).
+    grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
+        fail "the index entry has no cx-version"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
     expect_contains "$out" "already in the registry"
     cd "$WORK"
@@ -1881,6 +1949,11 @@ step "workspace: cx test at the root runs every member's tests; -p picks one"
     out="$("$CX" test -p cli 2>&1)" || fail "member tests failed: $out"
     expect_contains "$out" "cli/cli_ok"
     [[ "$out" != *core/test_core* ]] || fail "-p cli ran the tests of core"
+    out="$("$CX" version)"
+    expect_contains "$out" "core "
+    expect_contains "$out" "cli "
+    if "$CX" version --short >/dev/null 2>&1; then fail "cx version --short accepted several members"; fi
+    expect_eq "$(cd apps/cli && "$CX" version)" "$("$CX" version -p cli)"
 )
 cd "$WORK"
 
@@ -2151,6 +2224,42 @@ step "resolution: versions that need a newer language standard are avoided"
     edit 's/"deny"/"allow"/' cx.toml
     out="$("$CX" build 2>&1)" || fail "allow refused: $out"
     [[ "$out" != *"needs C++23"* ]] || fail "allow still warned"
+)
+cd "$WORK"
+
+step "minimum cx version: newer manifests stop, newer index versions are avoided"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf future cxuser
+    "$CX" -q new future --vcs none
+    grep -q '^cx-version = "' future/cx.toml || fail "cx new didn't write cx-version"
+    edit 's/^cx-version = .*/cx-version = "99.0"\nfuture-key = 1/' future/cx.toml
+    if out="$(cd future && "$CX" build 2>&1)"; then fail "a manifest for cx 99 built"; fi
+    expect_contains "$out" '`future` needs cx 99.0 or newer (this is cx '
+    [[ "$out" != *"future-key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
+    rm -rf future
+    for spec in 1.0.0:1.0 2.0.0:99.0; do
+        version="${spec%%:*}"
+        dir="$WORK/src/cxpick-$version"
+        mkdir -p "$dir/include/cxpick"
+        printf '[package]\nname = "cxpick"\nversion = "%s"\n' "$version" > "$dir/cx.toml"
+        printf 'inline const char* cxpick() { return "%s"; }\n' "$version" > "$dir/include/cxpick/cxpick.hpp"
+        publish cxpick "$version" cx "$dir"
+        edit "s/^(version = \"$version\")\$/\$1\ncx-version = \"${spec##*:}\"/" "$INDEX/$(index_file cxpick)"
+    done
+    "$CX" -q new cxuser --vcs none
+    cd cxuser
+    printf '#include <cxpick/cxpick.hpp>\n#include <cstdio>\nint main() { std::puts(cxpick()); }\n' > src/main.cpp
+    "$CX" -q add cxpick@'>=1'
+    expect_contains "$(cat cx.lock)" 'version = "1.0.0"'
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.0.0"
+    # deny never picks it, and the failure report says why.
+    edit 's/^cxpick = .*/cxpick = ">=2"/' cx.toml
+    printf '\n[resolver]\nincompatible-cx-versions = "deny"\n' >> cx.toml
+    rm cx.lock
+    if out="$("$CX" build 2>&1)"; then fail "deny picked a version that needs cx 99"; fi
+    expect_contains "$out" "versions of \`cxpick\` that need a newer cx than"
 )
 cd "$WORK"
 
@@ -2499,6 +2608,658 @@ sleep_one"
     expect_contains "$json" '{"reason":"test-started","format_version":1,"name":"pass_one"}'
     expect_contains "$json" '"reason":"test-finished","format_version":1,"name":"pass_one","outcome":"passed"'
     [[ "$json" != *"failing output"* ]] || fail "ctest's output went to stdout with --message-format json"
+)
+cd "$WORK"
+
+step "cx test --coverage: GCC and Clang, summary and reports"
+(
+    cd "$WORK"
+    rm -rf covlib
+    "$CX" -q new --lib covlib --vcs none
+    cd covlib
+    printf '#pragma once\nint covered(int x);\nint uncovered();\n' > include/covlib/covlib.hpp
+    printf '#include <covlib/covlib.hpp>\nint covered(int x) { return x > 0 ? 1 : 2; }\nint uncovered() { return 3; }\n' \
+        > src/covlib.cpp
+    rm -f tests/*.cpp
+    printf '#include <covlib/covlib.hpp>\nint main() { return covered(1) == 1 ? 0 : 1; }\n' > tests/covlib.cpp
+    ran=""
+    for compiler in gcc clang; do
+        if [[ "$compiler" == gcc ]]; then
+            # On macOS, g++ and gcov are Apple Clang and LLVM in disguise: that's the Clang pass's job.
+            if ! command -v g++ >/dev/null || ! command -v gcov >/dev/null ||
+                g++ --version 2>/dev/null | grep -qi clang; then
+                continue
+            fi
+            export CC=gcc CXX=g++
+        else
+            if ! command -v clang++ >/dev/null; then continue; fi
+            # cx finds Apple Clang's LLVM tools through xcrun, outside PATH.
+            if ! { command -v llvm-profdata >/dev/null && command -v llvm-cov >/dev/null; } &&
+                ! { [[ "$(uname -s)" == Darwin ]] && xcrun --find llvm-profdata >/dev/null 2>&1 &&
+                    xcrun --find llvm-cov >/dev/null 2>&1; }; then
+                continue
+            fi
+            export CC=clang CXX=clang++
+        fi
+        ran=1
+        out="$("$CX" test --coverage 2>&1)" || fail "cx test --coverage ($compiler) failed: $out"
+        summary="$(printf '%s\n' "$out" | sed -n '/ Coverage /,$p')"
+        expect_contains "$summary" "functions 50.0% (1/2)"
+        expect_contains "$summary" "src/covlib.cpp"
+        [[ "$summary" != *"tests/"* ]] || fail "the tests were measured ($compiler): $summary"
+        "$CX" -q test --coverage --report lcov --output "$WORK/cov.info" >/dev/null 2>&1 ||
+            fail "--report lcov ($compiler)"
+        expect_contains "$(cat "$WORK/cov.info")" "FNF:2"$'\n'"FNH:1"
+        "$CX" -q test --coverage --report cobertura >/dev/null 2>&1 || fail "--report cobertura ($compiler)"
+        expect_contains "$(cat target/coverage/cobertura.xml)" 'filename="src/covlib.cpp"'
+        "$CX" -q test --coverage --report html >/dev/null 2>&1 || fail "--report html ($compiler)"
+        [[ -f target/coverage/report/index.html ]] || fail "no HTML report ($compiler)"
+    done
+    unset CC CXX
+    [[ -n "$ran" ]] || echo "(skipped: neither GCC with gcov nor Clang with llvm-cov is installed)"
+    if out="$("$CX" test --report html 2>&1)"; then fail "--report without --coverage was accepted"; fi
+    expect_contains "$out" "only apply with \`--coverage\`"
+)
+cd "$WORK"
+
+step "cx fuzz: libFuzzer finds a crash, and reproduce fails the same way"
+(
+    cd "$WORK"
+    rm -rf fuzzlib
+    "$CX" -q new --lib fuzzlib --vcs none
+    cd fuzzlib
+    mkdir -p fuzz/corpus/crash
+    printf 'c' > fuzz/corpus/crash/seed
+    printf '%s\n' '#include <cstddef>' '#include <cstdint>' '#include <cstdlib>' \
+        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {' \
+        '    if (size >= 2 && data[0] == '"'c'"' && data[1] == '"'x'"') {' '        std::abort();' '    }' \
+        '    return 0;' '}' > fuzz/crash.cpp
+    expect_eq "$("$CX" fuzz list 2>/dev/null)" "crash"
+    "$CX" -q build >/dev/null 2>&1 || fail "fuzz targets broke a normal build"
+    # Linked, not only compiled: Apple Clang accepts -fsanitize=fuzzer-no-link but has no libFuzzer runtime.
+    if ! command -v clang++ >/dev/null ||
+        ! clang++ -fsanitize=fuzzer,address,undefined fuzz/crash.cpp -o "$WORK/fuzzprobe" >/dev/null 2>&1; then
+        echo "(skipped: Clang with libFuzzer is not installed)"
+        exit 0
+    fi
+    export CC=clang CXX=clang++
+    if out="$("$CX" fuzz run crash --time 30 2>&1)"; then fail "the fuzzer found nothing: $out"; fi
+    expect_contains "$out" "cx fuzz reproduce crash "
+    artifact="$(ls target/fuzz/artifacts/crash/crash-* | head -1)"
+    [[ -f "$artifact" ]] || fail "no crash was written to target/fuzz/artifacts/crash/"
+    [[ ! -e "fuzz/corpus/crash/$(basename "$artifact")" ]] || fail "the crash went into the checked-in corpus"
+    if out="$("$CX" fuzz reproduce crash "$artifact" 2>&1)"; then fail "reproduce passed: $out"; fi
+    expect_contains "$out" "deadly signal"
+    if out="$("$CX" fuzz run --all 2>&1)"; then fail "--all without --time was accepted"; fi
+    expect_contains "$out" "needs \`--time SECS\`"
+    unset CC CXX
+    if command -v g++ >/dev/null; then
+        if out="$(CC=gcc CXX=g++ "$CX" fuzz run crash --time 1 2>&1)"; then fail "GCC built a fuzz target"; fi
+        expect_contains "$out" "fuzz targets need Clang's libFuzzer"
+    fi
+)
+cd "$WORK"
+
+step "cx sbom: registry, git, path and system dependencies in CycloneDX and SPDX"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf sbomapp sbomgit sbompath
+    "$CX" -q new --lib sbomgit --vcs none
+    edit 's/^(name = .*)$/$1\nlicense = "Zlib"/' sbomgit/cx.toml
+    git -C sbomgit init -q -b main
+    git -C sbomgit add -A
+    git -C sbomgit commit -qm v1
+    git -C sbomgit tag v1
+    "$CX" -q new --lib sbompath --vcs none
+    "$CX" -q new sbomapp --vcs none
+    cd sbomapp
+    edit 's/^(name = .*)$/$1\nlicense = "MIT"/' cx.toml
+    "$CX" -q add mathx@^1
+    "$CX" -q add sbomgit --git "${FILE_URL}$WORK/sbomgit" --tag v1
+    "$CX" -q add sbompath --path ../sbompath
+    printf 'zlib = { system = "ZLIB" }\n' >> cx.toml
+    out="$("$CX" sbom 2>"$WORK/sbom.err")" || fail "cx sbom failed: $(cat "$WORK/sbom.err")"
+    printf '%s' "$out" | "$PYTHON" -m json.tool >/dev/null || fail "cx sbom wrote invalid JSON"
+    for name in mathx sbomgit sbompath zlib; do expect_contains "$out" "\"name\": \"$name\""; done
+    expect_contains "$out" '"bomFormat": "CycloneDX"'
+    expect_contains "$out" '"value": "environment"'
+    expect_contains "$out" '"expression": "Zlib"'
+    expect_contains "$out" "pkg:generic/sbomgit@0.1.0?vcs_url="
+    # Deterministic: no timestamp unless SOURCE_DATE_EPOCH gives one.
+    [[ "$out" != *'"timestamp"'* ]] || fail "an SBOM without SOURCE_DATE_EPOCH has a timestamp"
+    expect_eq "$("$CX" sbom 2>/dev/null)" "$out"
+    expect_contains "$(SOURCE_DATE_EPOCH=0 "$CX" sbom 2>/dev/null)" '"timestamp": "1970-01-01T00:00:00Z"'
+    # mathx's index entry has no license: NOASSERTION, and a warning with the fix.
+    expect_contains "$(cat "$WORK/sbom.err")" '`mathx` has no license in its index entry'
+    "$CX" -q sbom --format spdx --output app.spdx.json
+    "$PYTHON" -m json.tool app.spdx.json >/dev/null || fail "the SPDX document is invalid JSON"
+    expect_contains "$(cat app.spdx.json)" '"spdxVersion": "SPDX-2.3"'
+    expect_contains "$(cat app.spdx.json)" '"relationshipType": "DEPENDS_ON"'
+)
+cd "$WORK"
+
+step "cx semver-check: a removed function needs a major version"
+(
+    if ! command -v clang++ >/dev/null; then
+        echo "(skipped: Clang is not installed)"
+        exit 0
+    fi
+    SVINDEX="$WORK/svindex"
+    rm -rf "$SVINDEX" "$WORK/svlib"
+    mkdir -p "$SVINDEX"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$SVINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$SVINDEX"
+    cd "$WORK"
+    "$CX" -q new --lib svlib --vcs none
+    cd svlib
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "API check"\nlicense = "MIT"/' cx.toml
+    printf '#pragma once\nnamespace svlib {\nint parse(const char* text);\nint keep(int x);\n}\n' \
+        > include/svlib/svlib.hpp
+    printf '#include <svlib/svlib.hpp>\nnamespace svlib {\nint parse(const char*) { return 1; }\nint keep(int x) { return x; }\n}\n' \
+        > src/svlib.cpp
+    rm -f tests/*.cpp
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing svlib 1.0.0 failed"
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    expect_contains "$("$CX" semver-check 2>&1)" "0 API changes since v1.0.0"
+    printf '#pragma once\nnamespace svlib {\nint keep(int x);\n}\n' > include/svlib/svlib.hpp
+    printf '#include <svlib/svlib.hpp>\nnamespace svlib {\nint keep(int x) { return x; }\n}\n' > src/svlib.cpp
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a removed function in a patch release"; fi
+    expect_contains "$out" "removed:  \`svlib::parse(const char *)\` (include/svlib/svlib.hpp)"
+    expect_contains "$out" "\`svlib\` 1.0.1 has breaking changes for a patch release"
+    if out="$("$CX" publish 2>&1)"; then fail "cx publish published a breaking patch release"; fi
+    expect_contains "$out" "help: publish it as 2.0.0, or restore the declarations"
+    [[ ! -f "$SVINDEX/archives/svlib-1.0.1.tar.gz" ]] || fail "the refused version was uploaded"
+    "$CX" -q publish --no-semver-check --dry-run >/dev/null 2>&1 || fail "--no-semver-check did not skip the check"
+    edit 's/^version = "1.0.1"/version = "2.0.0"/' cx.toml
+    out="$("$CX" -q publish 2>&1)" || fail "publishing svlib 2.0.0 failed: $out"
+    [[ -f "$SVINDEX/archives/svlib-2.0.0.tar.gz" ]] || fail "svlib 2.0.0 was not published"
+)
+cd "$WORK"
+
+step "cx semver-check: abidiff compares shared libraries"
+(
+    if ! command -v clang++ >/dev/null || ! command -v abidiff >/dev/null; then
+        echo "(skipped: Clang or abidiff is not installed)"
+        exit 0
+    fi
+    ABINDEX="$WORK/abindex"
+    rm -rf "$ABINDEX" "$WORK/ablib"
+    mkdir -p "$ABINDEX"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$ABINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$ABINDEX"
+    cd "$WORK"
+    "$CX" -q new --lib ablib --vcs none
+    cd ablib
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "ABI check"\nlicense = "MIT"/' cx.toml
+    printf '\n[lib]\nkind = "shared"\n' >> cx.toml
+    printf '#pragma once\n#include <ablib/export.hpp>\nnamespace ablib {\nstruct Options { int a = 1; long timeout = 0; };\nABLIB_EXPORT int use(const Options& o);\n}\n' \
+        > include/ablib/ablib.hpp
+    printf '#include <ablib/ablib.hpp>\nnamespace ablib {\nint use(const Options& o) { return o.a + static_cast<int>(o.timeout); }\n}\n' \
+        > src/ablib.cpp
+    rm -f tests/*.cpp
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing ablib 1.0.0 failed"
+    # A layout change of a type an exported function takes: abidiff sees a changed function.
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    edit 's/int a = 1; long timeout/int a = 1; int b = 0; long timeout/' include/ablib/ablib.hpp
+    if out="$("$CX" semver-check 2>&1)"; then fail "a layout change of a shared library passed: $out"; fi
+    expect_contains "$out" "the shared library (abidiff: Functions changes summary: 0 Removed, 1 Changed"
+    # An added function is compatible: a minor release.
+    edit 's/int a = 1; int b = 0; long timeout/int a = 1; long timeout/' include/ablib/ablib.hpp
+    printf 'namespace ablib { ABLIB_EXPORT int extra(); }\n' >> include/ablib/ablib.hpp
+    printf 'namespace ablib { int extra() { return 2; } }\n' >> src/ablib.cpp
+    edit 's/^version = "1.0.1"/version = "1.1.0"/' cx.toml
+    out="$("$CX" semver-check 2>&1)" || fail "an added function needed more than a minor release: $out"
+    expect_contains "$out" "1 Added function"
+    expect_contains "$out" "a minor release needed, and v1.1.0 is fine"
+)
+cd "$WORK"
+
+step "precompiled headers and unity builds"
+(
+    cd "$WORK"
+    rm -rf pchlib
+    "$CX" -q new --lib pchlib --vcs none
+    cd pchlib
+    printf '#pragma once\n#include <string>\n' > src/pch.hpp
+    edit 's/^\[dependencies\]/[build]\nprecompiled-headers = ["<vector>", "src\/pch.hpp"]\n\n[profile.ci]\ninherits = "release"\nunity = true\n\n[dependencies]/' cx.toml
+    printf '#include <vector>\nint one() { std::vector<int> v{1}; return v[0]; }\n' > src/one.cpp
+    printf '#include <vector>\nint two() { std::vector<int> v{2}; return v[0]; }\n' > src/two.cpp
+    printf 'int one();\nint two();\nint main() { return one() + two() == 3 ? 0 : 1; }\n' > tests/sum.cpp
+    rm -f tests/pchlib.cpp
+    "$CX" -q test >/dev/null 2>&1 || fail "a package with precompiled headers didn't build"
+    grep -q 'target_precompile_headers(cx_pchlib PRIVATE' target/cx/CMakeLists.txt || fail "no PCH in the CMake"
+    out="$("$CX" test --profile ci 2>&1)" || fail "the unity build failed: $out"
+    expect_contains "$out" "[optimized + unity]"
+    "$CX" -q check --all-targets >/dev/null 2>&1 || fail "cx check failed with precompiled headers"
+    # Unity builds put sources together: two `static` helpers with one name clash.
+    printf 'static int helper() { return 1; }\nint one() { return helper(); }\n' > src/one.cpp
+    printf 'static int helper() { return 2; }\nint two() { return helper(); }\n' > src/two.cpp
+    "$CX" -q build >/dev/null 2>&1 || fail "the clashing helpers failed without unity"
+    if out="$("$CX" build --profile ci 2>&1)"; then fail "the unity build with clashing helpers succeeded"; fi
+    expect_contains "$out" "helper"
+    edit 's/^precompiled-headers = .*/precompiled-headers = ["src\/missing.hpp"]/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "a missing precompiled header was accepted"; fi
+    expect_contains "$out" '`build.precompiled-headers`: `src/missing.hpp` is not a file of the package'
+)
+cd "$WORK"
+
+step "single-file programs: cx run hello.cpp, a shebang, cx add --script, a lockfile"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    cd "$WORK"
+    rm -rf scripts
+    mkdir scripts
+    cd scripts
+    {
+        echo '#!/usr/bin/env -S cx -q run --script'
+        echo '// /// cx'
+        echo '// [dependencies]'
+        echo '// mathx = "=1.1.0"'
+        echo '// ///'
+        echo '#include <mathx/mathx.hpp>'
+        echo '#include <cstdio>'
+        echo 'int main(int argc, char** argv) { std::printf("%s %s\n", mathx::version(), argc > 1 ? argv[1] : "-"); }'
+    } > hello.cpp
+    expect_eq "$("$CX" run hello.cpp -- arg 2>/dev/null)" "1.1.0 arg"
+    [[ "$(ls)" == "hello.cpp" ]] || fail "a script run left files next to it: $(ls)"
+    stamp="$(ls "$CX_HOME"/scripts/hello-*/target/debug/build/cx-configure.stamp)"
+    touch -t 200001010000 "$stamp"
+    expect_eq "$("$CX" run hello.cpp 2>/dev/null)" "1.1.0 -"
+    [[ "$(find "$stamp" -newer hello.cpp)" == "" ]] || fail "the second run configured again"
+    if [[ -z "$WINDOWS" ]]; then
+        mkdir -p "$WORK/script-bin"
+        ln -sf "$CX" "$WORK/script-bin/cx"
+        chmod +x hello.cpp
+        expect_eq "$(PATH="$WORK/script-bin:$PATH" ./hello.cpp -v 2>/dev/null)" "1.1.0 -v"
+    fi
+    # cx add --script edits the embedded manifest; cx update --script writes hello.cpp.lock.
+    "$CX" -q add mathx@=1.0.0 --script hello.cpp
+    expect_contains "$(cat hello.cpp)" '// mathx = "=1.0.0"'
+    expect_eq "$("$CX" run hello.cpp 2>/dev/null)" "1.0.0 -"
+    [[ -z "$WINDOWS" ]] && { [[ -x hello.cpp ]] || fail "cx add lost the script's executable bit"; }
+    "$CX" -q update --script hello.cpp
+    expect_contains "$(cat hello.cpp.lock)" 'name = "mathx"'
+    # A compile error points at the script's own line.
+    printf '#!/usr/bin/env cx\nint main() {\n    return undefined_name;\n}\n' > bad.cpp
+    if out="$("$CX" run bad.cpp 2>&1)"; then fail "a broken script ran"; fi
+    expect_contains "$out" "bad.cpp:3:"
+    printf '// /// cx\n// [lib]\n// kind = "shared"\n// ///\nint main() {}\n' > lib.cpp
+    if out="$("$CX" run lib.cpp 2>&1)"; then fail "a script with [lib] ran"; fi
+    expect_contains "$out" "\`[lib]\` can't be in a script's manifest"
+    expect_contains "$("$CX" cache info 2>&1)" "scripts"
+)
+cd "$WORK"
+
+step "cx watch: a change runs the command again"
+(
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: background jobs and signals)"
+        exit 0
+    fi
+    cd "$WORK"
+    rm -rf watched
+    "$CX" -q new watched --vcs none
+    cd watched
+    "$CX" watch --no-clear build > "$WORK/watch.log" 2>&1 &
+    watcher=$!
+    for _ in $(seq 1 300); do grep -q "Watching" "$WORK/watch.log" && break; sleep 0.1; done
+    expect_contains "$(cat "$WORK/watch.log")" "Watching"
+    echo '// changed' >> src/main.cpp
+    for _ in $(seq 1 300); do [[ "$(grep -c 'Finished' "$WORK/watch.log")" -ge 2 ]] && break; sleep 0.1; done
+    [[ "$(grep -c 'Finished' "$WORK/watch.log")" -ge 2 ]] || fail "no second build after a change: $(cat "$WORK/watch.log")"
+    kill -INT "$watcher"
+    for _ in $(seq 1 50); do kill -0 "$watcher" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$watcher" 2>/dev/null; then kill -9 "$watcher"; fail "cx watch didn't stop on Ctrl-C"; fi
+    wait "$watcher" || fail "cx watch exited with an error after Ctrl-C"
+    if out="$("$CX" watch build -x 'cx test' 2>&1)"; then fail "a command and -x were both accepted"; fi
+    expect_contains "$out" "not both"
+)
+cd "$WORK"
+
+step "package owners on cx-registry: users, teams, cx owner and the audit log"
+(
+    OWNROOT="$WORK/ownindex"
+    rm -rf "$OWNROOT"
+    "$CX_REGISTRY_BIN" init "$OWNROOT" 2>/dev/null
+    ALICE="$("$CX_REGISTRY_BIN" user add "$OWNROOT" alice 2>/dev/null)"
+    BOB="$("$CX_REGISTRY_BIN" user add "$OWNROOT" bob 2>/dev/null)"
+    CAROL="$("$CX_REGISTRY_BIN" user add "$OWNROOT" carol 2>/dev/null)"
+    "$CX_REGISTRY_BIN" team add "$OWNROOT" infra --member carol 2>/dev/null
+    LEGACY="$("$CX_REGISTRY_BIN" token add "$OWNROOT" --name ci 2>/dev/null)"
+    expect_contains "$("$CX_REGISTRY_BIN" token list "$OWNROOT")" "alice  scopes=publish,yank,owners  packages=*  user=alice"
+    expect_contains "$("$CX_REGISTRY_BIN" team list "$OWNROOT")" "infra  members=carol"
+    "$CX_REGISTRY_BIN" serve "$OWNROOT" --listen 127.0.0.1:0 > "$WORK/own-registry.log" 2>&1 &
+    OWN_PID=$!
+    trap 'kill "$OWN_PID" 2>/dev/null || true' EXIT
+    OWN_PORT=""
+    for _ in $(seq 300); do
+        OWN_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/own-registry.log" | head -1)"
+        [[ -n "$OWN_PORT" ]] && break
+        sleep 0.1
+    done
+    [[ -n "$OWN_PORT" ]] || fail "cx-registry did not start: $(cat "$WORK/own-registry.log")"
+    export CX_REGISTRY="http://127.0.0.1:$OWN_PORT"
+    export XDG_CONFIG_HOME="$WORK/own-config"
+    owned_version() { # owned_version VERSION: a publishable package `owned`
+        rm -rf "$WORK/owned"
+        mkdir -p "$WORK/owned/include/owned"
+        printf '[package]\nname = "owned"\nversion = "%s"\ndescription = "Owned"\nlicense = "MIT"\n' "$1" \
+            > "$WORK/owned/cx.toml"
+        printf '#pragma once\ninline int owned() { return 1; }\n' > "$WORK/owned/include/owned/owned.hpp"
+    }
+    publish_as() { # publish_as TOKEN VERSION
+        owned_version "$2"
+        (cd "$WORK/owned" && CX_TOKEN="$1" "$CX" publish --no-verify --no-semver-check 2>&1)
+    }
+    # The first publish makes alice the only owner.
+    publish_as "$ALICE" 1.0.0 >/dev/null || fail "alice's first publish failed"
+    expect_eq "$("$CX" owner list owned)" "alice"
+    # bob isn't an owner.
+    if out="$(publish_as "$BOB" 1.1.0)"; then fail "bob published a package he doesn't own"; fi
+    expect_contains "$out" "\`bob\` is not an owner of \`owned\`"
+    CX_TOKEN="$ALICE" "$CX" -q owner add owned bob
+    publish_as "$BOB" 1.1.0 >/dev/null || fail "bob couldn't publish after being added"
+    # A team: carol owns it through infra.
+    if CX_TOKEN="$CAROL" "$CX" -q yank owned@1.0.0 2>/dev/null; then fail "carol yanked before her team owned it"; fi
+    CX_TOKEN="$ALICE" "$CX" -q owner add owned team:infra
+    CX_TOKEN="$CAROL" "$CX" -q yank owned@1.0.0 || fail "carol couldn't yank through her team"
+    expect_eq "$("$CX" owner list owned | tr '\n' ' ')" "alice bob team:infra "
+    if out="$(CX_TOKEN="$ALICE" "$CX" owner add owned dave 2>&1)"; then fail "an unknown user became an owner"; fi
+    expect_contains "$out" "no user \`dave\`"
+    # Owners can't remove the last owner.
+    CX_TOKEN="$ALICE" "$CX" -q owner remove owned bob
+    CX_TOKEN="$ALICE" "$CX" -q owner remove owned team:infra
+    if out="$(CX_TOKEN="$ALICE" "$CX" owner remove owned alice 2>&1)"; then fail "the last owner was removed"; fi
+    expect_contains "$out" "HTTP 409"
+    # Tokens without a user work as before, but can't change owners.
+    publish_as "$LEGACY" 1.2.0 >/dev/null || fail "a token without a user could no longer publish"
+    if out="$(CX_TOKEN="$LEGACY" "$CX" owner add owned bob 2>&1)"; then fail "a token without a user changed owners"; fi
+    expect_contains "$out" "belongs to no user"
+    # The administrator can change anything; everything is in the audit log.
+    "$CX_REGISTRY_BIN" owner add "$OWNROOT" owned carol 2>/dev/null
+    expect_eq "$("$CX_REGISTRY_BIN" owner list "$OWNROOT" owned | tr '\n' ' ')" "alice carol "
+    log="$(cat "$OWNROOT/.cx-registry/log.toml")"
+    expect_contains "$log" $'action = "publish"\npackage = "owned"\ndetail = "1.0.0"\nuser = "alice"\ntoken = "alice"'
+    expect_contains "$log" $'action = "owner-add"\npackage = "owned"\ndetail = "bob"'
+    expect_contains "$log" $'detail = "1.2.0"\ntoken = "ci"'
+    expect_contains "$log" 'token = "cx-registry"'
+    out="$("$CX" owner list nothere 2>&1)" && fail "owners of an unknown package were listed"
+    expect_contains "$out" "is not in the registry"
+    # A static registry has no owners.
+    mkdir -p "$OWNROOT-static"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$OWNROOT-static/config.toml"
+    out="$(CX_REGISTRY="${FILE_URL}$OWNROOT-static" "$CX" owner list owned 2>&1)" && fail "a static registry listed owners"
+    expect_contains "$out" "owners need a \`cx-registry\` server"
+)
+cd "$WORK"
+
+step "patching dependencies: [patch] files fix a registry package, path replaces one"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A registry package that doesn't compile.
+    mkdir -p "$WORK/src/broken-1.0.0/include/broken"
+    printf '[package]\nname = "broken"\nversion = "1.0.0"\n' > "$WORK/src/broken-1.0.0/cx.toml"
+    printf '#pragma once\nnamespace broken {\ninline int answer() { return 41 }\n}\n' \
+        > "$WORK/src/broken-1.0.0/include/broken/broken.hpp"
+    publish broken 1.0.0 cx "$WORK/src/broken-1.0.0"
+    cd "$WORK"
+    rm -rf patched && "$CX" -q new patched --vcs none
+    cd patched
+    "$CX" -q add broken@=1.0.0
+    printf '#include <broken/broken.hpp>\n#include <print>\nint main() { std::println("{}", broken::answer()); }\n' \
+        > src/main.cpp
+    if "$CX" -q build >/dev/null 2>&1; then fail "the broken package compiled"; fi
+    mkdir -p patches
+    cat > patches/broken.patch <<'EOF2'
+Fix the missing semicolon.
+
+diff --git a/include/broken/broken.hpp b/include/broken/broken.hpp
+index 1111111..2222222 100644
+--- a/include/broken/broken.hpp
++++ b/include/broken/broken.hpp
+@@ -1,4 +1,4 @@
+ #pragma once
+ namespace broken {
+-inline int answer() { return 41 }
++inline int answer() { return 42; }
+ }
+EOF2
+    printf '\n[patch.broken]\nfiles = ["patches/broken.patch"]\n' >> cx.toml
+    out="$("$CX" run 2>&1)" || fail "the patched build failed: $out"
+    expect_contains "$out" "Patching broken v1.0.0"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+    expect_contains "$(cat cx.lock)" "patches = [\"sha256:$(sha256 patches/broken.patch)\"]"
+    # The pristine sources stay as they were.
+    grep -rq 'return 41 }' "$CX_HOME/registry" || fail "the cached sources of broken were changed"
+    # An edited patch is a lockfile change.
+    edit 's/return 42;/return 43;/' patches/broken.patch
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted an edited patch"; fi
+    expect_contains "$out" "cx.lock"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "43"
+    # A patch whose context doesn't match says where, and what to check.
+    edit 's/^ namespace broken \{$/ namespace broken_old {/' patches/broken.patch
+    if out="$("$CX" build 2>&1)"; then fail "a patch that doesn't apply was accepted"; fi
+    expect_contains "$out" "hunk #1 of \`include/broken/broken.hpp\`"
+    expect_contains "$out" "cx tree -i broken"
+    # A patch can't change cx.toml.
+    printf -- '--- a/cx.toml\n+++ b/cx.toml\n@@ -1 +1 @@\n-[package]\n+[package] \n' > patches/broken.patch
+    if out="$("$CX" build 2>&1)"; then fail "a patch of cx.toml was accepted"; fi
+    expect_contains "$out" "changes \`cx.toml\`"
+    # `path` replaces the source; the registry requirement must still allow its version.
+    mkdir -p "$WORK/broken-fork/include/broken"
+    printf '[package]\nname = "broken"\nversion = "1.0.0"\n' > "$WORK/broken-fork/cx.toml"
+    printf '#pragma once\nnamespace broken {\ninline int answer() { return 7; }\n}\n' \
+        > "$WORK/broken-fork/include/broken/broken.hpp"
+    edit 's/^files = \["patches\/broken.patch"\]$/path = "..\/broken-fork"/' cx.toml
+    expect_eq "$("$CX" -q run 2>/dev/null)" "7"
+    expect_contains "$(cat cx.lock)" 'source = "path+../broken-fork"'
+    printf '\n[patch.nothere]\npath = "../broken-fork"\n' >> cx.toml
+    expect_contains "$("$CX" build 2>&1)" "\`[patch.nothere]\` was not used"
+    # Packaging leaves [patch] out and says so.
+    out="$("$CX" package --no-verify 2>&1)" || fail "cx package failed: $out"
+    expect_contains "$out" "only applies when it is the root"
+    packaged="$(tar -xzOf target/package/patched-0.1.0.tar.gz patched-0.1.0/cx.toml)"
+    [[ "$packaged" != *"[patch"* ]] || fail "the packaged cx.toml kept [patch]: $packaged"
+    expect_contains "$packaged" "[dependencies]"
+)
+cd "$WORK"
+
+step "pkg-config: a library found through its .pc file, and cx install --lib writes one"
+(
+    if ! command -v pkg-config >/dev/null && ! command -v pkgconf >/dev/null; then
+        echo "(skipped: no pkg-config)"
+        exit 0
+    fi
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: the test library is built with cc and ar)"
+        exit 0
+    fi
+    PKG="$(command -v pkg-config || command -v pkgconf)"
+    # A static C library with a hand-written .pc file, as a distribution would install it.
+    PC="$WORK/pc-prefix"
+    rm -rf "$PC" && mkdir -p "$PC/include" "$PC/lib/pkgconfig" "$WORK/pc-build"
+    printf 'int pcdemo_answer(void);\n' > "$PC/include/pcdemo.h"
+    printf 'int pcdemo_answer(void) { return 42; }\n' > "$WORK/pc-build/pcdemo.c"
+    cc -c -o "$WORK/pc-build/pcdemo.o" "$WORK/pc-build/pcdemo.c"
+    ar rcs "$PC/lib/libpcdemo.a" "$WORK/pc-build/pcdemo.o"
+    cat > "$PC/lib/pkgconfig/pcdemo.pc" <<EOF2
+prefix=$PC
+Name: pcdemo
+Description: a test library
+Version: 1.4.2
+Libs: -L\${prefix}/lib -lpcdemo
+Cflags: -I\${prefix}/include -DPCDEMO_FROM_PC=1
+EOF2
+    export PKG_CONFIG_PATH="$PC/lib/pkgconfig"
+    cd "$WORK"
+    rm -rf pcapp && "$CX" -q new --lib pcapp --vcs none
+    cd pcapp
+    cat >> cx.toml <<'EOF2'
+pcdemo = { system = true, pkg-config = "pcdemo", version = "1.4", public = true }
+EOF2
+    mkdir -p src/bin
+    cat > include/pcapp/pcapp.hpp <<'EOF2'
+#pragma once
+extern "C" {
+#include <pcdemo.h>
+}
+namespace pcapp {
+inline int answer() { return pcdemo_answer(); }
+}
+EOF2
+    printf '#include <pcapp/pcapp.hpp>\n#include <print>\nint main() { std::println("{} {}", pcapp::answer(), PCDEMO_FROM_PC); }\n' \
+        > src/bin/pcmain.cpp
+    expect_eq "$("$CX" -q run --bin pcmain 2>/dev/null)" "42 1"
+    expect_contains "$(cat target/cx/CMakeLists.txt)" 'pkg_check_modules(CX_PC_PCDEMO REQUIRED IMPORTED_TARGET "pcdemo>=1.4.0")'
+    grep -q pcdemo cx.lock 2>/dev/null && fail "a pkg-config dependency was locked"
+    # The upper bound is checked against the version found.
+    edit 's/version = "1.4",/version = "<1.4",/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "pcdemo 1.4.2 was accepted for <1.4"; fi
+    expect_contains "$out" "needs the pkg-config module 'pcdemo' <1.4"
+    expect_contains "$out" "found version 1.4.2"
+    edit 's/version = "<1.4",/version = ">=1.4, <2",/' cx.toml
+    # Installed with a .pc file that pkg-config reads back, Requires included.
+    "$CX" -q install --lib --root "$WORK/pc-installed" 2>/dev/null
+    pcfile="$(find "$WORK/pc-installed" -name pcapp.pc | head -1)"
+    [[ -n "$pcfile" ]] || fail "cx install --lib wrote no pcapp.pc"
+    expect_contains "$(cat "$pcfile")" "Requires: pcdemo >= 1.4.0"
+    export PKG_CONFIG_PATH="$(dirname "$pcfile"):$PC/lib/pkgconfig"
+    expect_eq "$("$PKG" --modversion pcapp)" "0.1.0"
+    flags="$("$PKG" --cflags --libs pcapp)"
+    # The first -I is pcapp's own, relative to the .pc file.
+    include="$(printf '%s\n' $flags | sed -n 's/^-I//p' | head -1)"
+    [[ -f "$include/pcapp/pcapp.hpp" ]] || fail "pcapp.pc's include directory is wrong: $flags"
+    expect_contains "$flags" "-lpcapp"
+    expect_contains "$flags" "-lpcdemo"
+    expect_contains "$flags" "-DPCAPP_STATIC_DEFINE"
+    # Plain CMake finds it too: its package config finds pcdemo through pkg-config again.
+    mkdir -p "$WORK/pc-consumer"
+    cat > "$WORK/pc-consumer/CMakeLists.txt" <<'EOF2'
+cmake_minimum_required(VERSION 3.20)
+project(consumer CXX)
+set(CMAKE_CXX_STANDARD 23)
+find_package(pcapp CONFIG REQUIRED)
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE pcapp::pcapp)
+EOF2
+    printf '#include <pcapp/pcapp.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", pcapp::answer()); }\n' \
+        > "$WORK/pc-consumer/main.cpp"
+    cmake -S "$WORK/pc-consumer" -B "$WORK/pc-consumer/build" -DCMAKE_PREFIX_PATH="$WORK/pc-installed" >/dev/null
+    cmake --build "$WORK/pc-consumer/build" >/dev/null
+    expect_eq "$("$WORK/pc-consumer/build/consumer")" "42"
+    # The tree can be moved: paths are relative to the .pc file.
+    mv "$WORK/pc-installed" "$WORK/pc-moved"
+    export PKG_CONFIG_PATH="${pcfile/pc-installed/pc-moved}"
+    export PKG_CONFIG_PATH="$(dirname "$PKG_CONFIG_PATH"):$PC/lib/pkgconfig"
+    include="$(printf '%s\n' $("$PKG" --cflags pcapp) | sed -n 's/^-I//p' | head -1)"
+    expect_contains "$include" "$WORK/pc-moved/"
+    [[ -f "$include/pcapp/pcapp.hpp" ]] || fail "the moved pcapp.pc points at the wrong directory: $include"
+)
+cd "$WORK"
+
+step "registry mirrors: the index and archives come from the mirror, cx.lock names the registry"
+(
+    # Two servers: the registry (which must see no request) and a copy of it, the mirror.
+    serve() { # serve DIR LOG: starts a server, prints "PID PORT"
+        "$PYTHON" -u -I "$WORK/server.py" "$1" > "$2" 2>&1 &
+        local pid=$! port=""
+        for _ in $(seq 300); do
+            port="$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$2" | head -1)"
+            [[ -n "$port" ]] && break
+            sleep 0.1
+        done
+        [[ -n "$port" ]] || fail "the HTTP server did not start: $(cat "$2")"
+        echo "$pid $port"
+    }
+    rm -rf "$WORK/mirror-index" "$WORK/mirror-home" "$WORK/mirrored"
+    cp -r "$INDEX" "$WORK/mirror-index"
+    read -r UP_PID UP_PORT < <(serve "$INDEX" "$WORK/upstream.log")
+    read -r MIRROR_PID MIRROR_PORT < <(serve "$WORK/mirror-index" "$WORK/mirror.log")
+    trap 'kill "$UP_PID" "$MIRROR_PID" 2>/dev/null || true' EXIT
+    export CX_HOME="$WORK/mirror-home"
+    export CX_REGISTRY="http://127.0.0.1:$UP_PORT"
+    "$CX" -q new mirrored --vcs none
+    cd mirrored
+    mkdir -p .cx
+    printf '[registries.default]\nmirror = "http://127.0.0.1:%s"\n' "$MIRROR_PORT" > .cx/config.toml
+    expect_eq "$("$CX" config get registries.default 2>/dev/null)" "http://127.0.0.1:$UP_PORT"
+    expect_contains "$("$CX" config get registries.default 2>&1 >/dev/null)" "mirror \`http://127.0.0.1:$MIRROR_PORT\`"
+    "$CX" -q add mathx@=1.1.0
+    printf '#include <mathx/mathx.hpp>\n#include <print>\nint main() { std::println("{}", mathx::version()); }\n' \
+        > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1.1.0"
+    expect_contains "$(cat cx.lock)" "source = \"registry+http://127.0.0.1:$UP_PORT\""
+    grep -q 'GET /ma/th/mathx' "$WORK/mirror.log" || fail "the mirror served no index file: $(cat "$WORK/mirror.log")"
+    grep -q 'GET /archives/mathx-1.1.0.tar.gz' "$WORK/mirror.log" || fail "the mirror served no archive"
+    if grep -q 'GET' "$WORK/upstream.log"; then fail "the registry itself was asked: $(cat "$WORK/upstream.log")"; fi
+    # The mirror is down: cx falls back to its cache with a warning, never to the registry.
+    kill "$MIRROR_PID"
+    wait "$MIRROR_PID" 2>/dev/null || true
+    "$CX" -q clean
+    expect_eq "$("$CX" -q run --locked 2>/dev/null)" "1.1.0"
+    out="$("$CX" update 2>&1)" || fail "update with the mirror down failed: $out"
+    expect_contains "$out" "using the cached copy"
+    if grep -q 'GET' "$WORK/upstream.log"; then fail "cx went to the registry when the mirror was down"; fi
+    # Without the mirror, the same cache and cx.lock are used for the registry itself.
+    rm .cx/config.toml
+    expect_eq "$("$CX" -q run --locked 2>/dev/null)" "1.1.0"
+)
+cd "$WORK"
+
+step "external subcommands and aliases: cx-<name> programs, [alias], cx --list"
+(
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: the plugin is a shell script)"
+        exit 0
+    fi
+    mkdir -p "$WORK/plugins" "$WORK/cwd-only"
+    cat > "$WORK/plugins/cx-hello" <<'EOF2'
+#!/bin/sh
+echo "args: $*"
+echo "CX=$CX"
+echo "color=$CX_TERM_COLOR offline=${CX_OFFLINE:-0}"
+exit 7
+EOF2
+    chmod +x "$WORK/plugins/cx-hello"
+    # A program in the current directory is never a subcommand.
+    cp "$WORK/plugins/cx-hello" "$WORK/cwd-only/cx-local"
+    export PATH="$WORK/plugins:$PATH"
+    set +e
+    out="$("$CX" hello a "b c" --flag)"
+    code=$?
+    set -e
+    expect_eq "$code" "7"
+    expect_contains "$out" "args: a b c --flag"
+    expect_contains "$out" "CX=$CX"
+    out="$("$CX" --offline --color never hello || true)"
+    expect_contains "$out" "color=never offline=1"
+    # A plugin's failure is its own: cx prints no error on top.
+    err="$("$CX" hello 2>&1 >/dev/null || true)"
+    [[ "$err" != *"error:"* ]] || fail "cx reported the plugin's exit code as an error: $err"
+    expect_contains "$("$CX" help hello || true)" "args: --help"
+    expect_contains "$("$CX" --list)" "hello"
+    if out="$(cd "$WORK/cwd-only" && PATH="$WORK/plugins:$PATH:" "$CX" local 2>&1)"; then
+        fail "a cx-* program in the current directory ran"
+    fi
+    expect_contains "$out" "no such command \`local\`"
+    # Aliases from config.toml, as a string and as a list.
+    mkdir -p "$WORK/aliased/.cx"
+    cd "$WORK/aliased"
+    printf '[alias]\nhi = "hello from-alias"\nv = ["version", "--short"]\nloop = "hi"\nbuild = "run"\n' > .cx/config.toml
+    printf '[package]\nname = "aliased"\nversion = "1.2.3"\n' > cx.toml
+    expect_contains "$("$CX" hi more || true)" "args: from-alias more"
+    expect_eq "$("$CX" v)" "1.2.3"
+    expect_contains "$("$CX" help hi)" "\`hi\` is an alias for \`cx hello from-alias\`"
+    if out="$("$CX" loop 2>&1)"; then fail "an alias of an alias ran"; fi
+    expect_contains "$out" "refers to the alias \`hi\`"
+    expect_contains "$("$CX" build 2>&1 || true)" "the alias \`build\`"
+    list="$("$CX" --list)"
+    expect_contains "$list" "Aliases:"
+    expect_contains "$list" "cx hello from-alias"
+    # Typos get a suggestion.
+    if out="$("$CX" buidl 2>&1)"; then fail "cx buidl succeeded"; fi
+    expect_contains "$out" "did you mean \`build\`?"
 )
 cd "$WORK"
 

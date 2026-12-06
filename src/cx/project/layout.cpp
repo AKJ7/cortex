@@ -1,3 +1,10 @@
+/**
+ * @file layout.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Finding a package's targets from its directory layout and `[[bin]]`-style entries.
+ */
 #include "cx/project/layout.hpp"
 
 #include "cx/support/fs.hpp"
@@ -103,6 +110,7 @@ std::string_view conventional_dir(Target::Kind kind) {
     case Target::Kind::Example: return "examples";
     case Target::Kind::Bench: return "benches";
     case Target::Kind::Test: return "tests";
+    case Target::Kind::Fuzz: return "fuzz";
     }
     return "";
 }
@@ -168,6 +176,7 @@ std::string_view to_string(Target::Kind kind) {
     case Target::Kind::Example: return "example";
     case Target::Kind::Bench: return "bench";
     case Target::Kind::Test: return "test";
+    case Target::Kind::Fuzz: return "fuzz";
     }
     return "target";
 }
@@ -241,6 +250,17 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
                      })
                      .and_then([&](std::vector<Target> found) { return add_targets(layout, std::move(found)); });
     }
+    // fuzz/ (roadmap 36) like benches/, except fuzz/corpus/, which holds inputs, not code.
+    result = std::move(result)
+                 .and_then([&] { return fs::list_files(root / "fuzz", true); })
+                 .and_then([&](std::vector<path> files) {
+                     std::erase_if(files, [&](const path& f) {
+                         const auto relative = f.lexically_relative(root / "fuzz");
+                         return !relative.empty() && *relative.begin() == "corpus";
+                     });
+                     return scan_target_dir(root / "fuzz", Target::Kind::Fuzz, false, files);
+                 })
+                 .and_then([&](std::vector<Target> found) { return add_targets(layout, std::move(found)); });
     // Each top-level file in tests/ is a test, and so is each subdirectory with a
     // top-level main.* (built from all its sources). Other subdirectories hold helpers.
     result = std::move(result)
@@ -273,7 +293,8 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
                  })
                  .and_then([&] { return apply_specs(layout, m, Target::Kind::Bin, m.bins); })
                  .and_then([&] { return apply_specs(layout, m, Target::Kind::Example, m.examples); })
-                 .and_then([&] { return apply_specs(layout, m, Target::Kind::Bench, m.benches); });
+                 .and_then([&] { return apply_specs(layout, m, Target::Kind::Bench, m.benches); })
+                 .and_then([&] { return apply_specs(layout, m, Target::Kind::Fuzz, m.fuzz_targets); });
     if (!result) {
         return forward_error(result);
     }
@@ -314,6 +335,7 @@ path executable_path(const path& output_dir, const Target& target) {
     switch (target.kind) {
     case Target::Kind::Example: return output_dir / "examples" / file;
     case Target::Kind::Bench: return output_dir / "benches" / file;
+    case Target::Kind::Fuzz: return output_dir / "fuzz" / file;
     case Target::Kind::Bin:
     case Target::Kind::Test: break;
     }

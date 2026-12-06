@@ -119,6 +119,37 @@ patched = [">=1.2.0"]            # optional, shown in the report
 There is no public advisory database for cx packages yet; the format is
 ready for one.
 
+## Software bill of materials
+
+`cx sbom` writes an SBOM of what the package's build uses, from `cx.lock`
+and the manifests:
+
+```console
+$ cx sbom                                     # CycloneDX 1.6 JSON on stdout
+$ cx sbom --format spdx --output app.spdx.json
+$ cx sbom --target aarch64-unknown-linux-gnu  # only what that platform builds
+$ cx sbom --include-dev                       # dev- and build-dependencies too, marked
+$ cx sbom --with-vulnerabilities              # cx audit's findings (CycloneDX only)
+```
+
+- **Each component** has its name, version, license (the SPDX expression from
+  its `cx.toml` or index entry), a package URL, the checksum of a registry
+  archive, the commit of a git package, and its dependencies.
+- **Package URLs:** `pkg:github/<owner>/<repo>@<commit>` for GitHub sources;
+  otherwise `pkg:generic/<name>@<version>` with a `checksum` and
+  `repository_url` (registry), or `vcs_url` (git) qualifier. (`pkg:cx` is not
+  a registered purl type yet.)
+- **System and vcpkg packages** are listed without version or hash, marked
+  as provided by the environment: cx can't know which copy `find_package()`
+  will find.
+- **Missing licenses** are `NOASSERTION`, with a warning that says where to
+  add one: `license = "..."` on the dependency in `cx.toml` (for plain CMake
+  sources), or in the index entry.
+- **Deterministic:** components are sorted, the serial number is derived from
+  `cx.lock`, and there is no timestamp unless `SOURCE_DATE_EPOCH` is set
+  (SPDX requires one, so it says 1970-01-01 then). The same lockfile gives
+  the same SBOM.
+
 ## Verifying the lockfile
 
 `cx verify` checks that what `cx.lock` pins is still what the sources serve:

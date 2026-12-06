@@ -42,6 +42,7 @@ src/**.cpp                everything else: library sources
 src/**.cppm               C++20 module units of the library (needs Ninja)
 examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
 benches/<name>.cpp        benchmarks: cx bench
+fuzz/<name>.cpp           libFuzzer targets (LLVMFuzzerTestOneInput): cx fuzz run <name>; seeds in fuzz/corpus/<name>/
 tests/<name>.cpp          one test program per file (or tests/<name>/main.cpp)
 ```
 
@@ -56,13 +57,19 @@ link it. A test is a program; exit code 0 means pass.
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
 | test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
 | benchmarks | `cx bench` (release profile) |
+| on every save | `cx watch` (check), `cx watch test parser`, `cx watch run -- args` (restarts), `cx watch -x 'cx fmt' -x 'cx test'` |
+| a one-file program | `cx run hello.cpp` with `// /// cx` ... `// ///` comment lines holding `[dependencies]`; `cx add fmt --script hello.cpp`; `#!/usr/bin/env -S cx run --script` |
+| coverage | `cx test --coverage` (summary; `--report html\|lcov\|cobertura`, `--output`; GCC+gcov or Clang+llvm-cov) |
+| fuzzing (Clang) | `cx fuzz list`, `cx fuzz run <name> --time 60`, `cx fuzz reproduce <name> <file>`, `cx fuzz minimize <name>` |
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
 | editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |
 | IDE project | `cx generate` prints the generated CMakeLists.txt |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
+| shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |
 
-Output lands in `target/<profile>/` (`debug`, `release`, or a custom one).
+Output lands in `target/<profile>/` (`debug`, `release`, `coverage`, `fuzz`,
+or a custom one).
 
 ## cx.toml essentials
 
@@ -121,6 +128,9 @@ For every key, read `references/manifest.md`.
   sanitizers = ["address", "undefined"]
   ```
   `cx test --profile asan`. Sanitizers and LTO apply to every package.
+- Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
+  "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
+  unity build fails when two files define `static` helpers with one name.
 - **Compilers and cross-compiling:**
   ```toml
   [toolchain]

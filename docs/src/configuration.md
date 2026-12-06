@@ -52,6 +52,9 @@ database = "https://github.com/example/advisory-db"  # for `cx audit`
 cmake = "auto"    # "auto", "system", "managed", or a program
 clang-format = "managed"
 
+[alias]           # see Aliases and external commands
+br = "build --release"
+
 [registries.signed]                  # the table form: an index plus trusted signing keys
 index = "https://signed.example/index"
 keys = ["ed25519:…"]
@@ -77,9 +80,13 @@ keys = ["ed25519:…"]
 | `audit.database` | git URL or directory | `CX_AUDIT_DB` | none ([Security](security.md)) |
 | `registries.<name>.keys` | list of `"ed25519:<base64>"` | | none ([Security](security.md)) |
 | `registries.<name>.credential-provider` | string or list (a provider) | | none ([Credential providers](#credential-providers)) |
+| `registries.<name>.mirror` | URL or path | `CX_REGISTRY_MIRROR`, `CX_REGISTRY_MIRROR_<NAME>` | none ([Mirrors](registries.md#mirrors)) |
+| `registries.<name>.mirror-archives` | boolean | | `true` |
+| `registries.<name>.mirror-credential-provider` | string or list (a provider) | | none: no token is sent to the mirror |
 | `registry.global-credential-providers` | list of providers | | `["cx:token"]` ([Credential providers](#credential-providers)) |
-| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF` | `"auto"` ([External tools](external-tools.md)) |
+| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `"auto"` ([External tools](external-tools.md)) |
 | `tools.mirror` | URL or directory | `CX_TOOLS_MIRROR` | none ([External tools](external-tools.md)) |
+| `alias.<name>` | string (split on whitespace) or list of strings | | none ([Aliases](extending.md#aliases)) |
 
 A relative registry path (and a relative `tools.*` path) is relative to the directory that contains `.cx/`
 (for the project file) or to `~/.config/cx/` (for the user file), not to the

@@ -1,0 +1,6 @@
+# The registry `demo` lives at an address that doesn't exist; everything comes from its mirror,
+# the directory `mirror/` next to this file (a relative path is relative to the project).
+# cx.lock still names the registry, so it's the same with or without the mirror.
+[registries.demo]
+index = "https://registry.example.com/index"
+mirror = "mirror"

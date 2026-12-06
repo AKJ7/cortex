@@ -1,7 +1,14 @@
+/**
+ * @file index.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Registry indexes and their package archives.
+ *
+ * A registry index: one TOML file per package listing every published version.
+ * Indexes are local directories (file:// or a path) or HTTP(S) servers.
+ */
 #pragma once
-
-// A registry index: one TOML file per package listing every published version.
-// Indexes are local directories (file:// or a path) or HTTP(S) servers.
 
 #include "cx/fetch/http.hpp"
 #include "cx/formats/signing.hpp"
@@ -43,6 +50,8 @@ struct IndexVersion {
     /// and `standard` in the index. Unset in older entries and plain CMake packages.
     std::optional<std::string> language = std::nullopt; // "c" or "c++"
     std::optional<int> standard = std::nullopt;
+    /** `cx-version` (roadmap 34): the oldest cx that can build this version, as written ("1.2"). */
+    std::optional<std::string> cx_version = std::nullopt;
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
     std::vector<IndexDependency> dependencies;
     std::map<std::string, std::vector<std::string>> features; // feature -> what it enables
@@ -85,14 +94,31 @@ struct ArchiveRequest {
 /// Returns a registry's token when a request first needs one (see config::token_source).
 using TokenSource = std::function<Result<std::optional<std::string>>()>;
 
+/**
+ * @brief Where a registry is downloaded from instead of its index URL (roadmap 47).
+ *
+ * The registry's identity (source id, `cx.lock`, the index cache) stays the index URL.
+ */
+struct IndexMirror {
+    /** The mirror: https://, http://, file:// or a directory. */
+    std::string url;
+    /** Download archives from the mirror too. */
+    bool archives = true;
+    /** The mirror's own token, sent only to the mirror's host. */
+    TokenSource token = {};
+};
+
 class Index {
 public:
     /// Opens the index at `url`. `name` is the registry's configured name (nullopt:
     /// the default registry), used in messages; `token` is sent as a bearer token to
     /// the index's own host, never to other hosts.
     /// With `keys`, every index file must carry a valid `<file>.sig` by one of them.
+    /// `mirror`: where to download from instead; nullopt takes the registry's configured
+    /// mirror, if `url` is the configured index URL of the registry `name`.
     static Result<Index> open(const std::string& url, std::optional<std::string> name = std::nullopt,
-                              TokenSource token = {}, std::vector<signing::PublicKey> keys = {});
+                              TokenSource token = {}, std::vector<signing::PublicKey> keys = {},
+                              std::optional<IndexMirror> mirror = std::nullopt);
 
     /// The index of a vendor directory (see vendor.hpp) that stands in for the
     /// registry at `url`: same source id, no network, sources already unpacked.
@@ -100,8 +126,9 @@ public:
 
     [[nodiscard]] const std::string& url() const { return url_; }
     [[nodiscard]] bool vendored() const { return !vendor_.empty(); }
-    /// A local index (a directory or file://): its directory. Empty for HTTP.
-    [[nodiscard]] const std::filesystem::path& local_root() const { return root_; }
+    /// A local index (a directory or file://): its directory, never a mirror's (publishing
+    /// writes there). Empty for HTTP.
+    [[nodiscard]] const std::filesystem::path& local_root() const { return upstream_root_; }
     /// The `dl` archive URL template from config.toml.
     [[nodiscard]] const std::string& download_template() const { return download_; }
     /// The `api` URL from config.toml: where `cx publish` uploads (API registries only).
@@ -110,6 +137,20 @@ public:
     [[nodiscard]] std::string archive_url(const std::string& name, const Version& version) const;
     /// The archive URL of an entry: its own `url`, else the `dl` template's.
     [[nodiscard]] std::string archive_url(const std::string& name, const IndexVersion& version) const;
+    /**
+     * @brief Where an entry's archive is read from: an http(s) URL, a file:// URL or a path.
+     *
+     * Relative URLs are resolved against the index (or its mirror). With a mirror that
+     * serves archives, `<index>/...` URLs move onto the mirror, and other absolute URLs
+     * (upstream archives of seed entries) become `<mirror>/archives/<sha256>`.
+     *
+     * @param name The package
+     * @param version The index entry
+     * @return The location
+     */
+    [[nodiscard]] std::string archive_location(const std::string& name, const IndexVersion& version) const;
+    /** The mirror the index is downloaded from, if any. */
+    [[nodiscard]] const std::optional<std::string>& mirror() const { return mirror_; }
     /// A request for `url`, with the token when `url` is on the index's host. Fails when
     /// the registry's credential provider does.
     [[nodiscard]] Result<http::Request> request(std::string url) const;
@@ -182,9 +223,17 @@ private:
     TokenSource token_source_;
     mutable std::optional<std::optional<std::string>> token_; // once asked
     std::vector<signing::PublicKey> keys_; // trusted signing keys (empty: unsigned index)
-    std::filesystem::path root_;  // local indexes
+    std::filesystem::path root_;           // local indexes (or a local mirror): where files are read
     std::filesystem::path vendor_; // vendored: the vendor directory
-    std::string base_;            // HTTP indexes: the URL without a trailing slash
+    std::string base_;             // HTTP indexes (or an HTTP mirror): the URL files are downloaded from
+    /// The index URL's own location, which tokens and a relative `api` belong to: its
+    /// HTTP base (no trailing slash) or local directory. Same as base_/root_ without a mirror.
+    std::string upstream_base_;
+    std::filesystem::path upstream_root_;
+    std::optional<std::string> mirror_; // roadmap 47
+    bool mirror_archives_ = true;
+    TokenSource mirror_token_source_;
+    mutable std::optional<std::optional<std::string>> mirror_token_;
     std::filesystem::path cache_; // <cache>/registry/<hash of url>
     std::string download_;        // the `dl` template from config.toml
     std::optional<std::string> api_; // the `api` URL from config.toml

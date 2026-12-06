@@ -1,3 +1,10 @@
+/**
+ * @file build.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Configuring and building the generated CMake project, and the build's output files.
+ */
 #include "cx/buildsys/build.hpp"
 
 #include "cx/buildsys/artifact_store.hpp"
@@ -123,6 +130,11 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
         std::format("-DCX_DEBUG_INFO={}", profile.overrides_debug() ? (profile.debug ? "ON" : "OFF") : ""),
         std::format("-DCX_LTO={}", profile.lto ? "ON" : "OFF"),
         std::format("-DCX_SANITIZE={}", cmake_list(profile.sanitizers)),
+        std::format("-DCX_COVERAGE={}", profile.coverage ? (profile.coverage_all ? "ALL" : "ROOT") : "OFF"),
+        std::format("-DCX_FUZZ={}", profile.fuzz ? "ON" : "OFF"),
+        std::format("-DCX_UNITY={}", profile.unity ? "ON" : "OFF"),
+        std::format("-DCX_UNITY_BATCH_SIZE={}",
+                    profile.unity_batch_size > 0 ? std::to_string(profile.unity_batch_size) : ""),
         std::format("-DCX_PROFILE_DEFINES={}", cmake_list(profile.defines)),
         std::format("-DCX_PROFILE_FLAGS={}", cmake_list(profile.flags)),
         std::format("-DCX_PROFILE_LINK_FLAGS={}", cmake_list(profile.link_flags)),
@@ -323,7 +335,8 @@ void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOp
     for (const auto &t : p.layout.targets) {
         const bool wanted = t.kind == Target::Kind::Bin ||
                             (t.kind == Target::Kind::Example && options.build_examples) ||
-                            (t.kind == Target::Kind::Bench && options.build_benches);
+                            (t.kind == Target::Kind::Bench && options.build_benches) ||
+                            (t.kind == Target::Kind::Fuzz && options.build_fuzz);
         if (wanted && features_enabled(t, p.features)) {
             emit(t.kind == Target::Kind::Bin ? std::string_view{"bin"} : to_string(t.kind), t.name,
                  executable_path(output_dir, t));
@@ -336,7 +349,8 @@ void note_skipped(const PackageLayout &layout, const std::vector<std::string> &f
     for (const auto &t : layout.targets) {
         const bool requested = t.kind == Target::Kind::Bin || (t.kind == Target::Kind::Test && options.build_tests) ||
                                (t.kind == Target::Kind::Example && options.build_examples) ||
-                               (t.kind == Target::Kind::Bench && options.build_benches);
+                               (t.kind == Target::Kind::Bench && options.build_benches) ||
+                               (t.kind == Target::Kind::Fuzz && options.build_fuzz);
         if (!requested || features_enabled(t, features)) {
             continue;
         }
@@ -427,7 +441,8 @@ std::vector<std::string> member_targets(const BuiltPackage &package, const Build
     for (const auto &t : package.layout.targets) {
         const bool wanted = t.kind == Target::Kind::Bin || (t.kind == Target::Kind::Test && options.build_tests) ||
                             (t.kind == Target::Kind::Example && options.build_examples) ||
-                            (t.kind == Target::Kind::Bench && options.build_benches);
+                            (t.kind == Target::Kind::Bench && options.build_benches) ||
+                            (t.kind == Target::Kind::Fuzz && options.build_fuzz);
         if (wanted && features_enabled(t, package.features)) {
             out.push_back(executable_target(m.name, t, workspace));
         }
@@ -441,6 +456,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
     if (!resolved_profile) {
         return forward_error(resolved_profile);
     }
+    resolved_profile->coverage_all = resolved_profile->coverage && options.coverage_dependencies;
     const Profile profile = std::move(*resolved_profile);
     // `--locked` never downloads anything new, a managed compiler included.
     auto resolved_toolchain =
@@ -510,6 +526,9 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                 }
                 if (options.build_benches) {
                     targets.emplace_back(kBenchesTarget);
+                }
+                if (options.build_fuzz) {
+                    targets.emplace_back(kFuzzTarget);
                 }
             }
             return generate(resolution)

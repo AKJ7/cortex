@@ -1,5 +1,10 @@
-// The POSIX implementation of process.hpp: posix_spawn, pipes and waitpid.
-
+/**
+ * @file process_posix.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The POSIX implementation of process.hpp: posix_spawn, pipes and waitpid.
+ */
 // Only on POSIX systems; process_win.cpp is the Windows counterpart. (Both files are
 // compiled everywhere when cx builds itself, so each guards its own platform.)
 #ifndef _WIN32
@@ -10,12 +15,18 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <ranges>
 #include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include <cstdint>
 #include <mutex>
@@ -138,6 +149,22 @@ void write_input(int fd, std::string_view text) {
     ::pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
 }
 
+/// cx's environment with `overrides` applied, as "NAME=value" strings.
+std::vector<std::string> child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+    std::vector<std::string> out;
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+        const std::string_view item{*e};
+        const auto name = item.substr(0, item.find('='));
+        if (std::ranges::none_of(overrides, [&](const auto& o) { return o.first == name; })) {
+            out.emplace_back(item);
+        }
+    }
+    for (const auto& [name, value] : overrides) {
+        out.push_back(name + "=" + value);
+    }
+    return out;
+}
+
 } // namespace
 
 std::optional<std::filesystem::path> find_program(const std::string& name) {
@@ -157,6 +184,17 @@ std::optional<std::filesystem::path> find_program(const std::string& name) {
             dir = ".";
         }
         auto candidate = std::filesystem::path{dir} / name;
+        if (::access(candidate.c_str(), X_OK) == 0 && !fs::is_directory(candidate)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs) {
+    for (const auto& dir : dirs) {
+        auto candidate = dir / name;
         if (::access(candidate.c_str(), X_OK) == 0 && !fs::is_directory(candidate)) {
             return candidate;
         }
@@ -240,8 +278,19 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         ::posix_spawn_file_actions_adddup2(actions.get(), in_pipe[0], STDIN_FILENO);
     }
 
+    std::vector<std::string> env_strings;
+    std::vector<char*> c_env;
+    if (!options.env.empty()) {
+        env_strings = child_environment(options.env);
+        for (auto& item : env_strings) {
+            c_env.push_back(item.data());
+        }
+        c_env.push_back(nullptr);
+    }
+
     pid_t pid = 0;
-    const int rc = ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(), environ);
+    const int rc = ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(),
+                                  options.env.empty() ? environ : c_env.data());
 #ifdef CX_NO_PIPE2
     spawn_lock.unlock();
 #endif
@@ -283,15 +332,159 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         ::close(out_pipe[0]);
     }
 
+    // Ignored only after the spawn: a child inherits ignored signals.
+    struct sigaction previous{};
+    if (options.forward_interrupt) {
+        struct sigaction ignore{};
+        ignore.sa_handler = SIG_IGN;
+        sigemptyset(&ignore.sa_mask);
+        ::sigaction(SIGINT, &ignore, &previous);
+    }
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            return fail("failed to wait for `{}`: {}", argv[0], std::strerror(errno));
-        }
+    int waited = 0;
+    while ((waited = ::waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+    }
+    const int wait_errno = errno;
+    if (options.forward_interrupt) {
+        ::sigaction(SIGINT, &previous, nullptr);
+    }
+    if (waited < 0) {
+        return fail("failed to wait for `{}`: {}", argv[0], std::strerror(wait_errno));
     }
     result.exit_code = decode_status(status);
     return result;
 }
+
+// --- Child (roadmap 41) --------------------------------------------------------
+
+struct Child::State {
+    pid_t pid = -1;
+    std::optional<int> exit_code;
+};
+
+Child::Child(std::unique_ptr<State> state) : state_(std::move(state)) {}
+Child::Child(Child&& other) noexcept = default;
+Child& Child::operator=(Child&& other) noexcept {
+    if (this != &other) {
+        if (state_ && !state_->exit_code) {
+            (void)terminate();
+        }
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+Child::~Child() {
+    if (state_ && !state_->exit_code) {
+        (void)terminate();
+    }
+}
+
+Result<Child> Child::spawn(const std::vector<std::string>& argv) {
+    if (argv.empty()) {
+        return fail("internal error: empty command line");
+    }
+    if (term::verbose()) {
+        term::status("Running", "`{}`", to_display(argv));
+    }
+    std::vector<char*> c_argv;
+    for (const auto& arg : argv) {
+        c_argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    c_argv.push_back(nullptr);
+    posix_spawnattr_t attr;
+    ::posix_spawnattr_init(&attr);
+    // A process group of its own, so terminate() reaches what it starts; and the default
+    // handling of the signals cx may catch.
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGINT);
+    sigaddset(&defaults, SIGTERM);
+    ::posix_spawnattr_setsigdefault(&attr, &defaults);
+    ::posix_spawnattr_setpgroup(&attr, 0);
+    ::posix_spawnattr_setflags(&attr, static_cast<short>(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF));
+    pid_t pid = 0;
+#ifdef CX_NO_PIPE2
+    std::unique_lock spawn_lock{spawn_mutex()};
+#endif
+    const int rc = ::posix_spawnp(&pid, c_argv[0], nullptr, &attr, c_argv.data(), environ);
+    ::posix_spawnattr_destroy(&attr);
+    if (rc != 0) {
+        return fail("failed to run `{}`: {}", argv[0], std::strerror(rc));
+    }
+    auto state = std::make_unique<State>();
+    state->pid = pid;
+    return Child{std::move(state)};
+}
+
+std::optional<int> Child::poll() {
+    if (!state_) {
+        return 1;
+    }
+    if (state_->exit_code) {
+        return state_->exit_code;
+    }
+    // Look without reaping: until it is reaped, the finished leader keeps its group's id from
+    // being reused, so what it left running in the group can be stopped safely.
+    siginfo_t info{};
+    int rc = 0;
+    while ((rc = ::waitid(P_PID, static_cast<id_t>(state_->pid), &info, WEXITED | WNOHANG | WNOWAIT)) < 0 &&
+           errno == EINTR) {
+    }
+    if (rc < 0) {
+        state_->exit_code = 1; // not our child any more
+        return state_->exit_code;
+    }
+    if (info.si_pid != state_->pid) {
+        return std::nullopt;
+    }
+    ::kill(-state_->pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(state_->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    state_->exit_code = decode_status(status);
+    return state_->exit_code;
+}
+
+int Child::terminate(std::chrono::milliseconds grace) {
+    if (!state_) {
+        return 1;
+    }
+    if (const auto code = poll()) {
+        return *code;
+    }
+    ::kill(-state_->pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + grace;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (const auto code = poll()) {
+            return *code;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    ::kill(-state_->pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(state_->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    state_->exit_code = decode_status(status);
+    return *state_->exit_code;
+}
+
+namespace {
+
+volatile std::sig_atomic_t g_interrupted = 0;
+
+extern "C" void on_interrupt(int) { g_interrupted = 1; }
+
+} // namespace
+
+void catch_interrupts() {
+    struct sigaction action{};
+    action.sa_handler = on_interrupt;
+    sigemptyset(&action.sa_mask);
+    ::sigaction(SIGINT, &action, nullptr);
+    ::sigaction(SIGTERM, &action, nullptr);
+}
+
+bool interrupted() { return g_interrupted != 0; }
 
 } // namespace cx::process
 

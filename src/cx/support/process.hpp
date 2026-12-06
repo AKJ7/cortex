@@ -1,9 +1,18 @@
+/**
+ * @file process.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Running programs with an argv vector, never through a shell.
+ */
 #pragma once
 
 #include "cx/support/error.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +34,10 @@ struct Options {
     /// Written to the child's standard input (then closed) instead of inheriting cx's.
     /// Meant for small inputs, such as a credential provider's request.
     std::optional<std::string> input = std::nullopt;
+    /** The child handles Ctrl-C itself (libFuzzer): cx ignores it meanwhile and returns the child's exit code. */
+    bool forward_interrupt = false;
+    /** Variables set in the child's environment (replacing cx's values), as (name, value) pairs. */
+    std::vector<std::pair<std::string, std::string>> env = {};
 };
 
 struct Output {
@@ -41,8 +54,91 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options 
 /// Like run(), but a non-zero exit code is an error.
 Result<Output> run_checked(const std::vector<std::string>& argv, const Options& options = {});
 
+/**
+ * @brief A program running in the background with everything it starts (`cx watch`, roadmap 41).
+ *
+ * On POSIX systems it runs in a process group of its own, on Windows in a job object, so
+ * that stopping it also stops the programs it started (a `cx run`'s program). Its
+ * standard streams are cx's. Destroying a running child stops it.
+ */
+class Child {
+public:
+    /**
+     * @brief Starts a program.
+     *
+     * @param argv The program (looked up in PATH) and its arguments
+     * @return The running child, or an error if it could not be started
+     */
+    static Result<Child> spawn(const std::vector<std::string>& argv);
+
+    Child(Child&& other) noexcept;
+    Child& operator=(Child&& other) noexcept;
+    Child(const Child&) = delete;
+    Child& operator=(const Child&) = delete;
+    ~Child();
+
+    /**
+     * @brief Checks, without waiting, whether the child has finished.
+     *
+     * @return Its exit code once it has finished, else nullopt
+     */
+    std::optional<int> poll();
+
+    /**
+     * @brief Stops the child and what it started, and waits for it.
+     *
+     * POSIX: SIGTERM to the process group, then SIGKILL after `grace`. Windows: the job
+     * is terminated.
+     *
+     * @param grace How long to wait for a clean exit before forcing one
+     * @return The exit code (128 + the signal for a signaled POSIX process)
+     */
+    int terminate(std::chrono::milliseconds grace = std::chrono::milliseconds{2000});
+
+private:
+    struct State;
+    explicit Child(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+};
+
+/**
+ * @brief From now on, Ctrl-C (and SIGTERM) set a flag instead of ending cx.
+ *
+ * For commands that must stop their children first (`cx watch`).
+ */
+void catch_interrupts();
+
+/**
+ * @brief Whether Ctrl-C (or SIGTERM) arrived since catch_interrupts().
+ *
+ * @return True once interrupted
+ */
+bool interrupted();
+
 /// Looks up an executable in PATH.
 std::optional<std::filesystem::path> find_program(const std::string& name);
+
+/**
+ * @brief Looks up an executable in the given directories only.
+ *
+ * Unlike find_program(), it never looks in the current directory, so a file there can't
+ * pose as a cx subcommand. On Windows, the extensions of `PATHEXT` are tried.
+ *
+ * @param name The program's file name, without a directory
+ * @param dirs The directories to search, in order
+ * @return The first executable found, or nullopt
+ */
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs);
+
+/**
+ * @brief The absolute directories of `PATH`, in order.
+ *
+ * Empty and relative entries are left out: they would mean the current directory.
+ *
+ * @return The directories
+ */
+std::vector<std::filesystem::path> path_directories();
 
 /**
  * @brief The version of the GNU C library cx runs with, on Linux.

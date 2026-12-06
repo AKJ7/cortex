@@ -51,6 +51,8 @@ vendor/
   dependencies, because that needs the network. A dependency that isn't
   vendored is an error that says to run `cx vendor` again.
 
-To patch a vendored dependency on purpose, don't edit `vendor/`. Point the
-dependency at a local copy with a `path` dependency in your `cx.toml`, which
-overrides the registry (see [Dependencies](dependencies.md)).
+To patch a vendored dependency on purpose, don't edit `vendor/`. Add a
+[`[patch.<name>] files`](dependencies.md#patching-a-dependency) diff instead:
+it is applied on top of the vendored copy, which stays as it is, so its
+checksums keep working. For bigger changes, point `[patch.<name>] path` at a
+local copy.

@@ -20,6 +20,14 @@ version = "0.3.0"
 source = "git+https://github.com/me/greeter?tag=v0.3.0"
 commit = "1239137…"
 dependencies = ["fmt"]
+
+[[package]]
+name = "zlib"
+version = "1.3.1"
+source = "registry+https://registry.example.com/index"
+checksum = "sha256:…"
+dependencies = []
+patches = ["sha256:…"]    # the [patch.zlib] files, in the order they apply
 ```
 
 ## How cx uses it

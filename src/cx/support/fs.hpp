@@ -1,8 +1,14 @@
+/**
+ * @file fs.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Filesystem helpers that report failures as cx::Result instead of throwing.
+ *
+ * Use these (or std::filesystem's std::error_code overloads), never the throwing
+ * std::filesystem overloads.
+ */
 #pragma once
-
-// Filesystem helpers that report failures as cx::Result instead of throwing.
-// Use these (or std::filesystem's std::error_code overloads), never the throwing
-// std::filesystem overloads.
 
 #include "cx/support/error.hpp"
 
@@ -21,6 +27,17 @@ Result<std::string> read_file(const path& file);
 
 /// Writes atomically (temporary file + rename), creating parent directories.
 Result<void> write_file(const path& file, std::string_view content);
+
+/**
+ * @brief Appends to a file (an append-only log), creating it and its directories.
+ *
+ * Not atomic: use write_file() for anything that is read back as a whole.
+ *
+ * @param file The file
+ * @param content What to add at its end
+ * @return Nothing, or an error if it can't be written
+ */
+Result<void> append_file(const path& file, std::string_view content);
 
 /// Writes the file only if its content differs. Returns true if it was written.
 Result<bool> write_if_changed(const path& file, std::string_view content);
@@ -41,6 +58,18 @@ Result<void> remove_file(const path& file);
 Result<void> rename(const path& from, const path& to);
 /// Removes `p` recursively; returns the number of entries removed.
 Result<std::uintmax_t> remove_all(const path& p);
+
+/**
+ * @brief Copies a source tree into `dest`, replacing what was there.
+ *
+ * `.git/`, a top-level `target/` and cx's `.cx-ok` markers are left out; file
+ * permissions are kept, so scripts stay executable.
+ *
+ * @param source The tree to copy
+ * @param dest Where the copy goes (removed first)
+ * @return Nothing, or the file that couldn't be copied
+ */
+Result<void> copy_tree(const path& source, const path& dest);
 
 Result<path> absolute(const path& p);
 Result<path> weakly_canonical(const path& p);

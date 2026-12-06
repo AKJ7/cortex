@@ -1,3 +1,10 @@
+/**
+ * @file resolver.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Resolving a manifest's dependencies into a `Resolution` and `cx.lock`.
+ */
 #pragma once
 
 #include "cx/project/manifest.hpp"
@@ -41,6 +48,8 @@ struct ResolvedPackage {
     std::vector<std::string> features;   // enabled features (sorted)
     /// Options ("KEY=VALUE") that enabled features set (plain CMake, configure and SCons packages).
     std::vector<std::string> feature_options = {};
+    /** The SPDX license expression: the declaration's `license`, else its cx.toml's, else its index entry's. */
+    std::optional<std::string> license = std::nullopt;
 };
 
 struct Resolution {

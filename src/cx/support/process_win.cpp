@@ -1,7 +1,14 @@
-// The Windows implementation of process.hpp: CreateProcessW with a quoted command
-// line, anonymous pipes, and WaitForSingleObject. Strings are UTF-8 inside cx and
-// converted to UTF-16 only here, at the OS boundary.
-
+/**
+ * @file process_win.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The Windows implementation of process.hpp.
+ *
+ * CreateProcessW with a quoted command line, anonymous pipes, and
+ * WaitForSingleObject. Strings are UTF-8 inside cx and converted to UTF-16 only
+ * here, at the OS boundary.
+ */
 // Only on Windows; process_posix.cpp is the POSIX counterpart. (Both files are
 // compiled everywhere when cx builds itself, so each guards its own platform.)
 #ifdef _WIN32
@@ -12,11 +19,16 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <cwctype>
+#include <memory>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -130,7 +142,55 @@ std::optional<std::filesystem::path> with_extensions(const std::filesystem::path
     return std::nullopt;
 }
 
+struct EnvironmentDeleter {
+    void operator()(wchar_t* block) const { ::FreeEnvironmentStringsW(block); }
+};
+
+/// Windows variable names don't care about case.
+bool same_name(std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() &&
+           std::ranges::equal(a, b, [](wchar_t x, wchar_t y) { return ::towupper(x) == ::towupper(y); });
+}
+
+/// cx's environment block with `overrides` applied, for CREATE_UNICODE_ENVIRONMENT.
+std::wstring child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+    std::vector<std::pair<std::wstring, std::wstring>> wide;
+    for (const auto& [name, value] : overrides) {
+        wide.emplace_back(widen(name), widen(value));
+    }
+    std::wstring block;
+    const std::unique_ptr<wchar_t, EnvironmentDeleter> current{::GetEnvironmentStringsW()};
+    if (current) {
+        // "NAME=value\0NAME=value\0\0"; entries starting with '=' are the per-drive directories.
+        for (const wchar_t* entry = current.get(); *entry != L'\0';) {
+            const std::wstring_view item{entry};
+            const auto name = item.substr(0, item.find(L'=', 1));
+            if (std::ranges::none_of(wide, [&](const auto& o) { return same_name(o.first, name); })) {
+                block.append(item);
+                block.push_back(L'\0');
+            }
+            entry += item.size() + 1;
+        }
+    }
+    for (const auto& [name, value] : wide) {
+        block += name + L"=" + value;
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 } // namespace
+
+std::optional<std::filesystem::path> find_program_in(const std::string& name,
+                                                     const std::vector<std::filesystem::path>& dirs) {
+    for (const auto& dir : dirs) {
+        if (auto found = with_extensions(dir / name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
 
 std::optional<std::filesystem::path> find_program(const std::string& name) {
     if (name.find_first_of("/\\") != std::string::npos) {
@@ -249,9 +309,12 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         return true;
     }();
     (void)quiet_errors;
+    auto environment = options.env.empty() ? std::wstring{} : child_environment(options.env);
     PROCESS_INFORMATION info{};
-    const BOOL started = ::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0,
-                                          nullptr, options.cwd ? cwd.c_str() : nullptr, &startup, &info);
+    const BOOL started = ::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                                          options.env.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT,
+                                          options.env.empty() ? nullptr : environment.data(),
+                                          options.cwd ? cwd.c_str() : nullptr, &startup, &info);
     out_write.reset(); // the child has its copy; EOF arrives when it exits
     if (started == 0) {
         return fail("failed to run `{}`: {}", argv[0], last_error_message());
@@ -285,12 +348,129 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
             }
         }
     }
+    // The child gets Ctrl-C from the console too; cx outlives it to report its exit code.
+    if (options.forward_interrupt) {
+        ::SetConsoleCtrlHandler(nullptr, TRUE);
+    }
     ::WaitForSingleObject(process.get(), INFINITE);
+    if (options.forward_interrupt) {
+        ::SetConsoleCtrlHandler(nullptr, FALSE);
+    }
     DWORD code = 1;
     ::GetExitCodeProcess(process.get(), &code);
     result.exit_code = static_cast<int>(code);
     return result;
 }
+
+// --- Child (roadmap 41) --------------------------------------------------------
+
+struct Child::State {
+    Handle process;
+    Handle job; // everything the child starts is in it, so terminate() stops that too
+    std::optional<int> exit_code;
+};
+
+Child::Child(std::unique_ptr<State> state) : state_(std::move(state)) {}
+Child::Child(Child&& other) noexcept = default;
+Child& Child::operator=(Child&& other) noexcept {
+    if (this != &other) {
+        if (state_ && !state_->exit_code) {
+            (void)terminate();
+        }
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+Child::~Child() {
+    if (state_ && !state_->exit_code) {
+        (void)terminate();
+    }
+}
+
+Result<Child> Child::spawn(const std::vector<std::string>& argv) {
+    if (argv.empty()) {
+        return fail("internal error: empty command line");
+    }
+    if (term::verbose()) {
+        term::status("Running", "`{}`", to_display(argv));
+    }
+    const auto program = find_program(argv[0]);
+    if (!program) {
+        return fail("failed to run `{}`: it was not found in PATH", argv[0]);
+    }
+    Handle job{::CreateJobObjectW(nullptr, nullptr)};
+    if (job.get() == nullptr) {
+        return fail("failed to run `{}`: {}", argv[0], last_error_message());
+    }
+    // Closing the job (when cx ends) stops whatever is left in it.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    ::SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    auto command_line = widen(windows_command_line(argv));
+    const auto application = program->wstring();
+    PROCESS_INFORMATION info{};
+    // Suspended until it is in the job, so nothing it starts escapes.
+    if (::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
+                         nullptr, &startup, &info) == 0) {
+        return fail("failed to run `{}`: {}", argv[0], last_error_message());
+    }
+    Handle process{info.hProcess};
+    Handle thread{info.hThread};
+    ::AssignProcessToJobObject(job.get(), process.get());
+    ::ResumeThread(thread.get());
+    auto state = std::make_unique<State>();
+    state->process = std::move(process);
+    state->job = std::move(job);
+    return Child{std::move(state)};
+}
+
+std::optional<int> Child::poll() {
+    if (!state_) {
+        return 1;
+    }
+    if (!state_->exit_code && ::WaitForSingleObject(state_->process.get(), 0) == WAIT_OBJECT_0) {
+        DWORD code = 1;
+        ::GetExitCodeProcess(state_->process.get(), &code);
+        state_->exit_code = static_cast<int>(code);
+        ::TerminateJobObject(state_->job.get(), 1); // what it left running
+    }
+    return state_->exit_code;
+}
+
+int Child::terminate(std::chrono::milliseconds) {
+    if (!state_) {
+        return 1;
+    }
+    if (const auto code = poll()) {
+        return *code;
+    }
+    ::TerminateJobObject(state_->job.get(), 1);
+    ::WaitForSingleObject(state_->process.get(), INFINITE);
+    DWORD code = 1;
+    ::GetExitCodeProcess(state_->process.get(), &code);
+    state_->exit_code = static_cast<int>(code);
+    return *state_->exit_code;
+}
+
+namespace {
+
+volatile LONG g_interrupted = 0;
+
+BOOL WINAPI on_interrupt(DWORD type) {
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
+        ::InterlockedExchange(&g_interrupted, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+} // namespace
+
+void catch_interrupts() { ::SetConsoleCtrlHandler(on_interrupt, TRUE); }
+
+bool interrupted() { return ::InterlockedCompareExchange(&g_interrupted, 0, 0) != 0; }
 
 } // namespace cx::process
 

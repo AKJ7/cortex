@@ -68,6 +68,39 @@ threads = { system = true, package = "Threads" }
 System packages are found by CMake at configure time. They don't take part in
 version resolution.
 
+### pkg-config
+
+Many C libraries (GTK, libsoup, libdrm, most of what Linux distributions
+package) ship only a pkg-config `.pc` file. Name the module with
+`pkg-config`, and cx finds it with pkg-config instead of `find_package`:
+
+```toml
+libpng = { system = true, pkg-config = "libpng16", version = "1.6" }
+gtk    = { system = true, pkg-config = "gtk4", version = ">=4.10" }
+```
+
+- **`version`** uses cx's [requirement syntax](#registry): `"1.6"` means
+  `>=1.6.0, <2.0.0`. The lower bound is passed to pkg-config, and the upper
+  one is checked against the version pkg-config finds, so a wrong version
+  fails at configure time with both in the message. A requirement must be
+  one range (`"<1 || >2"` can't be checked).
+- **Linking:** the module's compile and link flags come with it, under the
+  same [public and private](#public-and-private-dependencies) rules as
+  other dependencies; `targets` isn't needed.
+- **The program:** `pkg-config` or `pkgconf` from `PATH` (or `tools.pkg-config`,
+  see [External tools](external-tools.md)); cx never downloads it. Set
+  `PKG_CONFIG_PATH` for `.pc` files in other places.
+- **Cross-compiling:** with `--target` and a sysroot, cx points
+  `PKG_CONFIG_SYSROOT_DIR` and `PKG_CONFIG_LIBDIR` at the sysroot, so the
+  host's `.pc` files aren't picked up by accident (unless you set
+  `PKG_CONFIG_LIBDIR` yourself).
+- `pkg-config` doesn't take `package` or `components`, which are
+  `find_package`'s. `cx install --lib` writes [a `.pc` file](installing.md#pkg-config-files)
+  for the library, too.
+- The repository's
+  [`examples/20-pkg-config`](https://github.com/AKJ7/cortex/tree/master/examples/20-pkg-config)
+  uses zlib this way and installs its own `.pc` file.
+
 ## vcpkg
 
 ```toml
@@ -292,6 +325,24 @@ max-standard = 20                     # accept dependencies up to C++20 (default
 
 `cx.lock` doesn't depend on your compiler, only on the manifests.
 
+## Versions that need a newer cx
+
+Index entries also record `cx-version`, the oldest cx that can build a
+version (see [cx.toml](reference/manifest.md#minimum-cx-version)). Versions
+that need a newer cx than the one running are handled the same way:
+
+```toml
+[resolver]
+incompatible-cx-versions = "fallback"   # the default: prefer a version this cx can build
+# "deny":  never pick them; the failure report says why
+# "allow": ignore cx-version
+```
+
+With `fallback`, a version that needs a newer cx is only picked when nothing
+else fits, and then building it stops with `` `fmt` needs cx 1.3 or newer
+(this is cx 1.2.0) ``. Unlike standards, `deny` leaves such versions out even
+when `cx.lock` pins one, since this cx can't build it anyway.
+
 ## Overriding a registry package
 
 A git or path dependency in **your own** `cx.toml` replaces that package
@@ -304,6 +355,59 @@ fmt = { path = "../fmt" }    # every package that needs fmt now uses ../fmt
 The override's version must still satisfy what other packages require,
 otherwise resolution fails with an explanation. Apart from root overrides,
 every declaration of a name must use the same source.
+
+## Patching a dependency
+
+A bug in a dependency, or a missing `#include <cstdint>` that only a newer
+compiler complains about, can be fixed without forking the package or
+waiting for a release. `[patch.<name>]` in your `cx.toml` changes a
+dependency wherever it is in the graph:
+
+```toml
+[patch.zlib]
+files = ["patches/zlib-fix-overflow.patch"]   # unified diffs, applied in order
+
+[patch.fmt]
+path = "../fmt"                               # use this source instead
+
+[patch.spdlog]
+git = "https://github.com/acme/spdlog"        # or a fork (tag, branch or rev),
+branch = "fix-msvc"                           # with `files` on top if needed
+```
+
+- **`files`** are unified diffs, as `git diff` or `diff -u` write them,
+  relative to the package's top directory. They apply to whichever version
+  the solver picks; the version doesn't change. Write one by changing a copy
+  of the sources (`cx metadata` says where they are) and running `git diff`.
+- **`path` / `git`** replace the source like an override, but the package
+  doesn't become a dependency of yours: it is only used where something
+  already depends on it. Its version must still satisfy every requirement on
+  it.
+- **Locked:** each patched package's `cx.lock` entry gets
+  `patches = ["sha256:…"]`, so an edited patch file is a lockfile change that
+  `--locked` refuses.
+- **Exact:** a hunk applies only where its context matches; it may have
+  moved, but cx never applies one "with fuzz". A patch that doesn't apply
+  fails the build with the patch file, the hunk, the line, and a hint that
+  the dependency's version may have changed (`cx tree -i <name>`). Binary
+  patches aren't supported, and no `patch` program is needed.
+- **Where:** the pristine sources stay as they are (their checksums are
+  checked as always, and a [vendor directory](vendoring.md) keeps its own);
+  the patched copy is kept in `<cache>/patched/` and reused. A patch may not
+  change the package's `cx.toml`, because dependencies are resolved before
+  patches apply: use a fork with `git` for that. A path dependency can't be
+  patched with `files`: edit it.
+- **Only the root counts**, like Cargo's `[patch]`: in a workspace, the
+  root's `cx.toml`. `cx package` leaves `[patch]` out of the archive and warns
+  that its users get the unpatched dependencies. A `[patch]` for a name
+  nothing depends on gets a warning.
+- **Compiled dependencies** in the [artifact cache](build-cache.md) include
+  the patches in their identity, so a patched build never reuses an unpatched
+  one.
+
+The repository's
+[`examples/19-mirror-and-patch`](https://github.com/AKJ7/cortex/tree/master/examples/19-mirror-and-patch)
+fixes a bug in a registry package with a patch written by `git diff`.
 
 ## When resolution fails
 
