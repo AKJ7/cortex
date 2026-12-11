@@ -44,6 +44,13 @@ run/test. The first line of the error usually says which:
   clang-tidy cx uses, and where they come from (`CXX`, `toolchain.cxx`, a
   managed `toolchain.compiler`, PATH).
 - **`--message-format json`** gives diagnostics as structured data.
+- **Slow builds:** `cx build --timings` writes
+  `target/cx-timings/cx-timing.html`: how long resolving, configuring and
+  compiling took, each package's compile time, how busy the jobs were (idle
+  cores mean everything waits on one dependency), and the slowest steps. With
+  Clang, `--timings=trace` names the headers and templates that cost most. A
+  configure on every build means the configure arguments keep changing
+  (`cx -v build` shows them).
 
 ## Step 3: resolution failures
 

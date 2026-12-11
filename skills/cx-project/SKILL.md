@@ -57,6 +57,7 @@ link it. A test is a program; exit code 0 means pass.
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
 | test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
 | benchmarks | `cx bench` (release profile) |
+| why is the build slow? | `cx build --timings` → `target/cx-timings/cx-timing.html` (`--timings=trace` with Clang: costly headers and templates) |
 | on every save | `cx watch` (check), `cx watch test parser`, `cx watch run -- args` (restarts), `cx watch -x 'cx fmt' -x 'cx test'` |
 | a one-file program | `cx run hello.cpp` with `// /// cx` ... `// ///` comment lines holding `[dependencies]`; `cx add fmt --script hello.cpp`; `#!/usr/bin/env -S cx run --script` |
 | coverage | `cx test --coverage` (summary; `--report html\|lcov\|cobertura`, `--output`; GCC+gcov or Clang+llvm-cov) |
@@ -67,6 +68,7 @@ link it. A test is a program; exit code 0 means pass.
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
 | shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |
+| Tab completion | `cx completions bash > ~/.local/share/bash-completion/completions/cx` (also `zsh`, `fish`, `powershell`) |
 
 Output lands in `target/<profile>/` (`debug`, `release`, `coverage`, `fuzz`,
 or a custom one).

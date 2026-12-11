@@ -33,6 +33,30 @@ You can also download an archive from the
 anywhere. Each release lists the archives' checksums in `SHA256SUMS`, and has
 GitHub build provenance (`gh attestation verify <file> --repo AKJ7/cortex`).
 
+## Shell completions
+
+`cx completions <shell>` prints a script that completes commands, options and
+their values on Tab, including the project's binaries, examples, tests,
+features, profiles, members and dependencies:
+
+```sh
+# bash (needs the bash-completion package)
+cx completions bash > ~/.local/share/bash-completion/completions/cx
+# zsh: a directory in $fpath, e.g. with `fpath+=(~/.zfunc)` before `compinit` in ~/.zshrc
+cx completions zsh > ~/.zfunc/_cx
+# fish
+cx completions fish > ~/.config/fish/completions/cx.fish
+# PowerShell
+cx completions powershell >> $PROFILE
+```
+
+Or load it each time the shell starts: `eval "$(cx completions bash)"` in
+`~/.bashrc`, `source <(cx completions zsh)` in `~/.zshrc` (after `compinit`).
+Release archives also carry the four scripts in `completions/`. Regenerate
+the script after updating cx, so new commands and options are in it. External
+`cx-<name>` commands and `[alias]` names are completed too, but not their
+arguments.
+
 ## Updating cx
 
 ```sh

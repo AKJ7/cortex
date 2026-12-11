@@ -1,7 +1,10 @@
 # Commands {#reference-commands}
 
 Run `cx help <command>` or `cx <command> --help` for the same information in
-the terminal.
+the terminal. Commands with subcommands (`cache`, `config`, `fuzz`, `index`,
+`owner`, `self`, `tools` and `toolchain`) list them, and each subcommand has its
+own help: `cx cache gc --help` or `cx help cache gc`. The command's options
+(such as `--registry` for `cx owner`) go before or after the subcommand's name.
 
 ## Options for every command
 
@@ -81,6 +84,7 @@ Compiles the package and its dependencies.
 | `--example <NAME>` | also build this example (repeatable); without `NAME`, lists the examples |
 | `--benches` | also build the benchmarks |
 | `--all-targets` | also build tests, examples and benchmarks |
+| `--timings[=<KIND>]` | write a report of where the build's time went to `target/cx-timings/` (see [Build timings](../output.md#build-timings)): `html` (the default), `json` (also `timing-info` messages with `--message-format json`) or `trace` (also Clang's `-ftime-trace` of the package's own sources) |
 
 ## cx run
 
@@ -780,6 +784,19 @@ Updates cx itself, like `uv self update`. See
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | `update`: show what would be installed, and change nothing |
+
+## cx completions
+
+```
+cx completions <SHELL>
+```
+
+Prints the Tab-completion script for `bash`, `zsh`, `fish` or `powershell`
+on stdout; see [Shell completions](../installation.md#shell-completions). The
+script completes commands, subcommands, options and their fixed values, and
+asks cx for what depends on the project (binaries, examples, tests, features,
+profiles, workspace members, dependencies) through a hidden
+`cx __complete`, which only reads `cx.toml` and `cx.lock`.
 
 ## cx login / cx logout
 

@@ -8,6 +8,7 @@ add_executable(cx_unit_tests
     unit/test_check.cpp
     unit/test_cmake_gen.cpp
     unit/test_compile_commands.cpp
+    unit/test_completions.cpp
     unit/test_credential.cpp
     unit/test_discover.cpp
     unit/test_audit.cpp
@@ -39,6 +40,7 @@ add_executable(cx_unit_tests
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
+    unit/test_timings.cpp
     unit/test_toml.cpp
     unit/test_test_runner.cpp
     unit/test_toolchain.cpp

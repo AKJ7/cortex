@@ -62,6 +62,32 @@ no_tar() { PATH="$WORK/no-tar:$PATH" "$@"; }
 
 cd "$WORK"
 
+step "help: commands with subcommands"
+out="$("$CX" cache --help)"
+expect_contains "$out" "Usage: cx cache [OPTIONS] <COMMAND>"
+expect_contains "$out" "Commands:"
+expect_contains "$out" "  gc "
+# Every subcommand has its own help, also through `cx help`, with only its options.
+for sub in "cache info" "cache gc" "cache clean" "fuzz list" "fuzz run" "fuzz reproduce" "fuzz minimize" \
+    "index keygen" "index sign" "index search" "index pubkey" "owner list" "owner add" "owner remove" \
+    "config list" "config get" "config set" "config unset" "tools list" "tools install" "toolchain list" \
+    "toolchain install" "toolchain remove" "self update" "self version"; do
+    # shellcheck disable=SC2086 # split "cache gc" into its words
+    out="$("$CX" $sub --help)" || fail "cx $sub --help failed"
+    expect_contains "$out" "Usage: cx $sub [OPTIONS]"
+    # shellcheck disable=SC2086
+    expect_eq "$("$CX" help $sub)" "$out"
+done
+expect_contains "$("$CX" cache gc --help)" "--max-age <AGE>"
+[[ "$("$CX" cache info --help)" != *"--max-age"* ]] || fail "cx cache info --help lists gc's options"
+expect_contains "$("$CX" fuzz run --help)" "Arguments passed to libFuzzer"
+if out="$("$CX" cache 2>&1)"; then fail "cx cache without a subcommand succeeded"; fi
+expect_contains "$out" "\`cx cache\` needs a subcommand: \`info\`, \`gc\` or \`clean\`"
+if out="$("$CX" config frob 2>&1)"; then fail "cx config frob succeeded"; fi
+expect_contains "$out" "unknown subcommand \`frob\` for \`cx config\`"
+if out="$("$CX" cache info --max-age 1d 2>&1)"; then fail "cx cache info took gc's option"; fi
+expect_contains "$out" "see \`cx cache info --help\`"
+
 step "binary package: new, build, run"
 "$CX" -q new app --vcs none
 cd app
@@ -3260,6 +3286,96 @@ EOF2
     # Typos get a suggestion.
     if out="$("$CX" buidl 2>&1)"; then fail "cx buidl succeeded"; fi
     expect_contains "$out" "did you mean \`build\`?"
+)
+cd "$WORK"
+
+step "completions: scripts for bash, zsh, fish and PowerShell, and cx __complete"
+(
+    mkdir -p "$WORK/completions"
+    cd "$WORK/completions"
+    for shell in bash zsh fish powershell; do
+        "$CX" completions "$shell" > "cx.$shell"
+        # Every built-in command is in every script.
+        for command in $("$CX" --help | sed -n '/^Commands:/,/^$/p' | awk 'NR > 1 && NF { print $1 }'); do
+            grep -q -- "$command" "cx.$shell" || fail "\`cx completions $shell\` has no \`$command\`"
+        done
+    done
+    if out="$("$CX" completions tcsh 2>&1)"; then fail "cx completions tcsh succeeded"; fi
+    expect_contains "$out" "use \`bash\`, \`zsh\`, \`fish\` or \`powershell\`"
+    bash -n cx.bash
+    if command -v zsh >/dev/null; then zsh -n cx.zsh; else echo "(zsh not installed)"; fi
+    if command -v fish >/dev/null; then fish -n cx.fish; else echo "(fish not installed)"; fi
+
+    # A project for the values that depend on it.
+    "$CX" -q new tabapp --vcs none
+    cd tabapp
+    mkdir -p src/bin examples
+    echo 'int main() { return 0; }' > src/bin/tool.cpp
+    echo 'int main() { return 0; }' > examples/demo.cpp
+    printf '\n[features]\nfast = []\n\n[profile.asan]\ninherits = "debug"\n' >> cx.toml
+    expect_eq "$("$CX" __complete bin | tr '\n' ' ')" "tabapp tool "
+    expect_eq "$("$CX" __complete feature)" "fast"
+    expect_contains "$("$CX" __complete profile | tr '\n' ' ')" "asan coverage debug"
+    expect_eq "$("$CX" __complete example)" "demo"
+    expect_eq "$("$CX" __complete no-such-kind)" ""
+    # Outside a project: nothing, and no error.
+    expect_eq "$(cd "$WORK" && "$CX" __complete bin 2>&1)" ""
+
+    # What Tab offers in bash, through the script itself (cx must be in PATH for it).
+    PATH="$(dirname "$CX"):$PATH"
+    source ../cx.bash
+    tab() {
+        COMP_WORDS=(cx "$@")
+        COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+        COMPREPLY=()
+        _cx
+        echo "${COMPREPLY[*]}"
+    }
+    expect_eq "$(tab bui)" "build"
+    expect_eq "$(tab build --tim)" "--timings"
+    expect_eq "$(tab build --timings "")" "html json trace"
+    expect_eq "$(tab build --color = al)" "always"
+    expect_eq "$(tab run --bin t)" "tabapp tool"
+    expect_eq "$(tab -v build -F "")" "fast"
+    expect_eq "$(tab cache "")" "info gc clean"
+    expect_eq "$(tab cache gc --kind too)" "tools toolchains"
+    expect_eq "$(tab help comp)" "completions"
+    expect_eq "$(tab completions "")" "bash zsh fish powershell"
+)
+cd "$WORK"
+
+step "timings: cx build --timings writes a report and timing-info messages"
+(
+    cd "$WORK"
+    "$CX" -q new timedlib --lib --vcs none
+    "$CX" -q new timed --vcs none
+    cd timed
+    "$CX" -q add timedlib --path ../timedlib
+    out="$("$CX" build --timings=json --message-format json 2>err.txt)"
+    expect_contains "$(cat err.txt)" "Timing report saved to"
+    [[ -f target/cx-timings/cx-timing.html ]] || fail "no target/cx-timings/cx-timing.html"
+    ls target/cx-timings/cx-timing-*Z.html >/dev/null || fail "no time-stamped report"
+    report="$(cat target/cx-timings/cx-timing.html)"
+    expect_contains "$report" "resolve and fetch"
+    expect_contains "$report" "configure"
+    [[ "$report" != *"<script"* ]] || fail "the report has a script"
+    if [[ -f target/debug/build/build.ninja ]]; then
+        # One message per package that compiled something, the root and its dependency.
+        expect_contains "$out" '"reason":"timing-info","format_version":1,"package":"timed"'
+        expect_contains "$out" '"package":"timedlib"'
+        expect_contains "$report" "<svg"
+        # A rebuild with nothing to do has phases, but no steps.
+        "$CX" -q build --timings
+        [[ "$(cat target/cx-timings/cx-timing.html)" != *"Slowest steps"* ]] || fail "an up-to-date build had steps"
+    else
+        expect_contains "$(cat err.txt)" "doesn't use Ninja"
+    fi
+    if out="$("$CX" build --timings=csv 2>&1)"; then fail "--timings=csv was accepted"; fi
+    expect_contains "$out" "expected \`html\`, \`json\` or \`trace\`"
+    # Without --timings, nothing is written.
+    rm -rf target/cx-timings
+    "$CX" -q build
+    [[ ! -d target/cx-timings ]] || fail "a build without --timings wrote a report"
 )
 cd "$WORK"
 

@@ -1,0 +1,133 @@
+# setup-cx (roadmap 50): installs cx, caches its downloads between runs, and turns cx's
+# and the compilers' diagnostics into annotations.
+#
+#   - uses: AKJ7/cortex/setup-cx@v1
+#   - run: cx build --locked
+#
+# A composite action (no JavaScript to maintain), versioned with cx's own tags plus a
+# moving `v1` tag. Composite actions can't run steps at the end of a job, so the cache
+# is trimmed right after it's restored (only when the key didn't match exactly, as an
+# exact hit is never saved again); actions/cache saves it at the end of the job.
+name: Set up cx
+description: Install cx, the package manager and build tool for C and C++, cache its downloads, and annotate its diagnostics.
+author: AKJ7
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  version:
+    description: >-
+      The cx to install: an exact version such as 1.2.0, or `latest` (the default). The project's
+      `package.cx-version` is checked against it.
+    required: false
+    default: latest
+  cache:
+    description: Cache cx's downloads (registry archives and index files, git repositories, tools) between runs.
+    required: false
+    default: "true"
+  artifact-cache:
+    description: Also cache compiled dependencies (`<cache>/artifacts`, for `build.artifact-cache`).
+    required: false
+    default: "false"
+  toolchains:
+    description: Also cache managed compilers (`<cache>/toolchains`, for `toolchain.compiler`); they are large.
+    required: false
+    default: "false"
+  gc-max-age:
+    description: Before a cache is saved, remove what wasn't used for this long (`cx cache gc --max-age`).
+    required: false
+    default: 30d
+  working-directory:
+    description: The project's directory (with cx.toml), for `package.cx-version` and `cx cache gc`.
+    required: false
+    default: "."
+  problem-matcher:
+    description: Turn cx's and the compilers' warnings and errors into annotations.
+    required: false
+    default: "true"
+  release-keys:
+    description: >-
+      Release signing keys (`ed25519:<base64>`, separated by commas). With keys, the release's
+      cx-release.toml must carry a valid signature by one of them (checked with OpenSSL 3).
+    required: false
+    default: ""
+  releases:
+    description: Where cx's releases are (a mirror, or a fork's releases page).
+    required: false
+    default: https://github.com/AKJ7/cortex/releases
+
+outputs:
+  cx-version:
+    description: The version of cx that was installed.
+    value: ${{ steps.install.outputs.version }}
+  cache-hit:
+    description: Whether the cache was restored from an exact key match.
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cx-home:
+    description: The cache directory cx uses (`CX_HOME`).
+    value: ${{ steps.install.outputs.cx-home }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cx
+      id: install
+      shell: bash
+      env:
+        SETUP_CX_VERSION: ${{ inputs.version }}
+        SETUP_CX_RELEASES: ${{ inputs.releases }}
+        SETUP_CX_KEYS: ${{ inputs.release-keys }}
+        SETUP_CX_DIRECTORY: ${{ inputs.working-directory }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    - name: Annotate diagnostics
+      if: inputs.problem-matcher == 'true'
+      shell: bash
+      run: echo "::add-matcher::$GITHUB_ACTION_PATH/cx-matcher.json"
+
+    # What a locked build reads: archives and index files (registry/), git repositories,
+    # tools, patched copies, and the record of last uses that `cx cache gc` goes by.
+    - name: Choose what to cache
+      id: paths
+      if: inputs.cache == 'true'
+      shell: bash
+      env:
+        HOME_DIR: ${{ steps.install.outputs.cx-home }}
+        ARTIFACTS: ${{ inputs.artifact-cache }}
+        TOOLCHAINS: ${{ inputs.toolchains }}
+      run: |
+        kinds=(registry git tools patched last-use.toml)
+        [[ "$ARTIFACTS" == true ]] && kinds+=(artifacts)
+        [[ "$TOOLCHAINS" == true ]] && kinds+=(toolchains)
+        {
+          echo "paths<<CX_PATHS_END"
+          for kind in "${kinds[@]}"; do echo "$HOME_DIR/$kind"; done
+          echo "CX_PATHS_END"
+        } >> "$GITHUB_OUTPUT"
+
+    # The key: the runner, cx's version and every cx.lock in the repository; a prefix
+    # restores the newest cache of the same cx (or any cx) when cx.lock changed.
+    - name: Restore the cache
+      id: cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.paths.outputs.paths }}
+        key: cx-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.version }}-${{ inputs.artifact-cache }}${{ inputs.toolchains }}-${{ hashFiles('**/cx.lock') }}
+        restore-keys: |
+          cx-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.version }}-${{ inputs.artifact-cache }}${{ inputs.toolchains }}-
+          cx-${{ runner.os }}-${{ runner.arch }}-
+
+    # Only what this cache will be saved as: an exact hit isn't saved again. gc never
+    # removes what the project's cx.lock needs.
+    - name: Trim the cache
+      if: inputs.cache == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MAX_AGE: ${{ inputs.gc-max-age }}
+      run: |
+        if ! cx cache gc --max-age "$MAX_AGE"; then
+          echo "::warning title=setup-cx::\`cx cache gc\` failed; the cache is saved untrimmed"
+        fi

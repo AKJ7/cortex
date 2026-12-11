@@ -92,7 +92,10 @@ Hello, world!
 - `cx test --coverage` (GCC or Clang; summary, HTML, lcov, Cobertura) and
   `cx fuzz` for libFuzzer targets in `fuzz/`.
 - `cx watch` re-runs a command on every change; precompiled headers and unity
-  builds from `cx.toml`.
+  builds from `cx.toml`; `cx build --timings` shows where a build's time goes.
+- Tab completion for bash, zsh, fish and PowerShell (`cx completions`), and a
+  GitHub Action (`AKJ7/cortex/setup-cx`) that installs cx and caches its
+  downloads.
 - Single-file programs: `cx run hello.cpp` with dependencies declared in the
   file itself, and `#!/usr/bin/env -S cx run --script`.
 - Tools from packages (`[build-dependencies]`) for code generators, built for
@@ -177,7 +180,7 @@ dependencies, and the version in `cx.toml`.
 | --- | --- |
 | `cx new <path> [--lib] [--c]` | Create a package in a new directory |
 | `cx init [path] [--lib] [--c]` | Create a package in an existing directory |
-| `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more) |
+| `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more; `--timings` for a report of where the time went) |
 | `cx check` | Check the sources for errors without generating code or linking |
 | `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
 | `cx run hello.cpp [-- args]` | Build and run a single-file program (dependencies in a `// /// cx` block) |
@@ -221,6 +224,7 @@ dependencies, and the version in `cx.toml`.
 | `cx toolchain list/install/remove` | Manage the compilers `toolchain.compiler = "clang@22"` downloads |
 | `cx version [--short]` | Print the package's version (each member's in a workspace) |
 | `cx self update` / `cx self version` | Update cx itself, or show which cx this is (`cx --version` prints cx's version) |
+| `cx completions <shell>` | Print the Tab-completion script for bash, zsh, fish or PowerShell |
 | `cx <name>` / `cx --list` | Run an `[alias]` or a `cx-<name>` program / list commands, aliases and external commands |
 
 Common options:

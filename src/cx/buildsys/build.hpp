@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "cx/buildsys/timings.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/project/layout.hpp"
 #include "cx/project/manifest.hpp"
@@ -41,6 +42,8 @@ struct BuildOptions {
     bool coverage_dependencies = false;
     /** `cx fuzz` (roadmap 36): also build the fuzz targets. */
     bool build_fuzz = false;
+    /** `cx build --timings` (roadmap 51): measure the build and write `target/cx-timings/`. */
+    std::optional<timings::Options> timings = std::nullopt;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.

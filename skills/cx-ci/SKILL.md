@@ -20,16 +20,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install cx
-        run: |
-          # a pinned release (checked against its SHA-256); or build cx from source with CMake
-          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.1.0 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: AKJ7/cortex/setup-cx@v1   # installs cx, caches its downloads, annotates diagnostics
+        with:
+          version: 1.2.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
       - run: cx lint --locked
 ```
+
+`setup-cx` checks the release's SHA-256 (and with `release-keys`, its
+signature), puts cx on PATH, sets `CX_HOME`, caches `registry/`, `git/`,
+`tools/` and `patched/` keyed on every `cx.lock` (inputs `artifact-cache:
+true`, `toolchains: true` add those), trims the cache with `cx cache gc
+--max-age 30d` (`gc-max-age`), and turns cx's and the compilers' warnings
+into annotations. Outputs: `cx-version`, `cache-hit`, `cx-home`. Use
+`working-directory:` when cx.toml isn't at the repository root. Other CI
+systems: install with
+`curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | sh`,
+cache `$CX_HOME` keyed on `cx.lock`, and run `cx cache gc --max-age 30d`
+before saving it (the book's CI chapter has GitLab and Azure versions).
 
 Why each flag matters:
 
@@ -104,8 +114,14 @@ and `cx fuzz reproduce <name> <file>` replays one.
 - **Compiler cache:** `build.compiler-cache = "auto"` (the default) uses
   sccache or ccache when installed; install one on the runner and cache its
   directory (`~/.cache/ccache`, or sccache's remote backend).
-- **cx's own cache:** cache `~/.cache/cx` (or set `CX_HOME`) keyed on
-  `cx.lock`; a fully locked build with a warm cache makes no network requests.
+- **cx's own cache:** `setup-cx` does it; elsewhere cache `$CX_HOME` keyed on
+  `cx.lock`. A fully locked build with a warm cache makes no network requests
+  (`cx build --locked --offline` proves it).
+- **Find the slow part:** `cx build --timings` writes
+  `target/cx-timings/cx-timing.html` (phases, per-package compile time, job
+  usage, slowest steps; needs Ninja); upload it as an artifact.
+  `--timings=trace` (Clang) adds the most expensive headers and templates,
+  `--timings=json` a `timing-info` message per package.
 - **Artifact cache:** `CX_ARTIFACT_CACHE=1` stores compiled registry/git
   dependencies in `$CX_HOME/artifacts/` and reuses them when sources,
   features, compiler and flags match exactly. Cache that directory too.
@@ -133,7 +149,8 @@ index files a hard error.
 
 `cx build --message-format json` prints one JSON object per line on stdout:
 `compiler-message` (file, line, column, level, message), `artifact`,
-`resolved`, `build-finished`. Turn diagnostics into annotations:
+`resolved`, `build-finished` (and `timing-info` with `--timings=json`).
+`setup-cx` already annotates diagnostics; without it:
 
 ```yaml
       - run: |

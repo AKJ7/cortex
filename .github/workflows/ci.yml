@@ -24,10 +24,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # zsh and fish: the e2e test checks their completion scripts (roadmap 49) when they're installed.
           - name: linux-gcc
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
+            apt: zsh fish
             werror: "ON"
           # Clang 19 or newer: with Clang 18 (the runner's default), libstdc++'s
           # <expected> sees __cpp_concepts < 202002L and declares no std::expected.

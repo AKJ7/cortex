@@ -335,6 +335,11 @@ function(cx_profile_settings target)
   if(CX_COVERAGE STREQUAL "ROOT")
     target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
   endif()
+  # `cx build --timings=trace` (roadmap 51): Clang writes <object>.json next to each object.
+  if(CX_TIME_TRACE)
+    target_compile_options("${target}" PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-ftime-trace>
+                                               $<$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>:-ftime-trace>)
+  endif()
   if(CX_UNITY)
     set_target_properties("${target}" PROPERTIES UNITY_BUILD ON)
     if(CX_UNITY_BATCH_SIZE)

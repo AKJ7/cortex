@@ -7,6 +7,41 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Shell completions: `cx completions <shell>`.** Prints a Tab-completion
+  script for bash, zsh, fish or PowerShell, generated from the command table,
+  so every command, subcommand, option and fixed value (`--color`,
+  `--message-format`, `cx cache gc --kind`...) is in it. Project values
+  (binaries, examples, tests, features, profiles, members, dependencies,
+  `cx.lock`'s packages, aliases and `cx-*` commands) come from a hidden
+  `cx __complete`, which only reads cx.toml and cx.lock. Release archives
+  carry the scripts in `completions/`.
+  ([Installation](docs/src/installation.md#shell-completions))
+- **`cx build --timings`.** Writes a self-contained HTML report to
+  `target/cx-timings/`: cx's phases, each package's compile time, a timeline,
+  how many jobs were busy, and the slowest steps, from Ninja's log.
+  `--timings=json` adds a `timing-info` message per package with
+  `--message-format json`; `--timings=trace` compiles the package with
+  Clang's `-ftime-trace` and lists the headers and templates that cost the
+  most. ([Build output](docs/src/output.md#build-timings))
+- **A GitHub Action: `AKJ7/cortex/setup-cx`.** Installs cx (checked against
+  `cx-release.toml`, `SHA256SUMS` and optionally release keys), caches its
+  downloads keyed on every `cx.lock` and trims the cache with `cx cache gc`,
+  and annotates cx's and the compilers' diagnostics. A new book chapter covers
+  it and the same setup for GitLab and Azure.
+  ([Continuous integration](docs/src/ci.md))
+
+### Changed
+
+- **Subcommands have their own help.** `cx cache`, `config`, `fuzz`,
+  `index`, `owner`, `self`, `tools` and `toolchain` list their subcommands
+  in `--help`, and `cx cache gc --help` (or `cx help cache gc`) shows that
+  subcommand's arguments and only the options it takes. An option given to
+  the wrong subcommand (`cx cache info --max-age 1d`) or a missing argument
+  (`cx config get`) is now an error from the parser. See
+  [Commands](docs/src/reference/commands.md).
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

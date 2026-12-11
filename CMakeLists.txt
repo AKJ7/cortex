@@ -62,10 +62,12 @@ add_library(cx_core STATIC
     src/cx/buildsys/install.cpp
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
+    src/cx/buildsys/timings.cpp
     src/cx/buildsys/toolchain.cpp
     src/cx/buildsys/visibility.cpp
     src/cx/cli/args.cpp
     src/cx/cli/cli.cpp
+    src/cx/cli/completions.cpp
     src/cx/cli/external.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp

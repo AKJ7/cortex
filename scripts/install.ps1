@@ -69,6 +69,7 @@ try {
             Write-Host "cx-install: added $dir to your PATH; open a new terminal to use cx"
         }
     }
+    Write-Host "cx-install: for Tab completion, add this to your profile: cx completions powershell | Out-String | Invoke-Expression"
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
 }
