@@ -1,3 +1,10 @@
+/**
+ * @file provider.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The interface through which the solver asks for versions and dependencies.
+ */
 #pragma once
 
 #include "cx/resolve/semver.hpp"
@@ -40,8 +47,9 @@ public:
     /// solve; it is not treated as "no solution".
     virtual Result<std::vector<Requirement>> dependencies(PackageId package, const Version& version) = 0;
 
-    /// The version to try first if it is allowed (normally the locked one).
-    virtual std::optional<Version> preferred(PackageId package) = 0;
+    /// The versions to try first, in order, if they are allowed (normally the locked one;
+    /// after a lockfile merge, both sides' versions, roadmap 55).
+    virtual std::vector<Version> preferred(PackageId package) = 0;
 
     /// Without a preferred version: which of the allowed versions (in the order they
     /// would be tried) to pick instead of the first, e.g. the newest that fits the root's

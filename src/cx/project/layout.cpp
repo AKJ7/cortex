@@ -331,15 +331,24 @@ std::string_view executable_suffix() {
 }
 
 path executable_path(const path& output_dir, const Target& target) {
-    const auto file = target.name + std::string{executable_suffix()};
+    auto dir = output_dir;
     switch (target.kind) {
-    case Target::Kind::Example: return output_dir / "examples" / file;
-    case Target::Kind::Bench: return output_dir / "benches" / file;
-    case Target::Kind::Fuzz: return output_dir / "fuzz" / file;
+    case Target::Kind::Example: dir /= "examples"; break;
+    case Target::Kind::Bench: dir /= "benches"; break;
+    case Target::Kind::Fuzz: dir /= "fuzz"; break;
     case Target::Kind::Bin:
     case Target::Kind::Test: break;
     }
-    return output_dir / file;
+    const auto file = dir / (target.name + std::string{executable_suffix()});
+    // WebAssembly targets (roadmap 56) name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI).
+    if (!fs::exists(file)) {
+        for (std::string_view suffix : {".js", ".wasm"}) {
+            if (auto other = dir / (target.name + std::string{suffix}); fs::exists(other)) {
+                return other;
+            }
+        }
+    }
+    return file;
 }
 
 bool features_enabled(const Target& target, const std::vector<std::string>& enabled) {

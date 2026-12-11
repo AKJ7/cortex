@@ -26,6 +26,7 @@ add_executable(cx_unit_tests
     unit/test_mirror.cpp
     unit/test_number.cpp
     unit/test_pkg_config.cpp
+    unit/test_policy.cpp
     unit/test_process.cpp
     unit/test_output.cpp
     unit/test_owners.cpp
@@ -36,12 +37,15 @@ add_executable(cx_unit_tests
     unit/test_sbom.cpp
     unit/test_semver.cpp
     unit/test_semver_check.cpp
+    unit/test_reproducible.cpp
     unit/test_script.cpp
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
     unit/test_timings.cpp
     unit/test_toml.cpp
+    unit/test_target_preset.cpp
+    unit/test_template.cpp
     unit/test_test_runner.cpp
     unit/test_toolchain.cpp
     unit/test_tools.cpp

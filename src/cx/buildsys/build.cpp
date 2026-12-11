@@ -14,6 +14,7 @@
 #include "cx/buildsys/compile_commands.hpp"
 #include "cx/buildsys/foreign.hpp"
 #include "cx/buildsys/provision.hpp"
+#include "cx/buildsys/reproducible.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/config/config.hpp"
 #include "cx/support/fs.hpp"
@@ -222,9 +223,10 @@ using PackageRoots = std::vector<std::pair<path, std::string>>;
 /** The `--timings` collector of the build, when there is one. */
 using MaybeCollector = std::optional<std::reference_wrapper<timings::Collector>>;
 
-Result<void> compile(const path &build_dir, unsigned jobs, const Profile &profile, bool default_build,
-                     const std::vector<std::string> &targets, const PackageRoots &roots,
-                     MaybeCollector collector = std::nullopt) {
+Result<void> compile(const path& build_dir, unsigned jobs, const Profile& profile, bool default_build,
+                     const std::vector<std::string>& targets, const PackageRoots& roots,
+                     MaybeCollector collector = std::nullopt,
+                     const std::vector<std::pair<std::string, std::string>>& env = {}) {
     // `--config` picks the configuration of multi-config generators (Visual Studio,
     // Xcode); single-config generators ignore it.
     std::vector<std::string> args{cmake_program(),
@@ -240,10 +242,12 @@ Result<void> compile(const path &build_dir, unsigned jobs, const Profile &profil
     const bool json = messages::json_mode();
     const auto invoke = [&](const std::vector<std::string> &argv) -> Result<void> {
         if (!bar && !json) {
-            return process::run_checked(argv, {.stdout_to_stderr = true}).transform([](const process::Output &) {});
+            return process::run_checked(argv, {.stdout_to_stderr = true, .env = env})
+                .transform([](const process::Output&) {});
         }
         BuildOutput output{bar, json, roots};
-        auto result = process::run_checked(argv, {.on_output = [&](std::string_view chunk) { output.feed(chunk); }});
+        auto result =
+            process::run_checked(argv, {.on_output = [&](std::string_view chunk) { output.feed(chunk); }, .env = env});
         output.finish(result.has_value());
         return std::move(result).transform([](const process::Output &) {});
     };
@@ -361,6 +365,42 @@ void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOp
                  executable_path(output_dir, t));
         }
     }
+}
+
+/// An environment variable, if it's set.
+std::optional<std::string> environment(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::optional<std::string>{value} : std::nullopt;
+}
+
+/// cx's cache directory, if it can be found (a reproducible build maps it to `/cx`).
+std::optional<path> cache_dir_or_none() {
+    auto dir = fs::cache_dir();
+    return dir ? std::optional<path>{*dir} : std::nullopt;
+}
+
+/// The binaries and libraries a build made for its packages: what `cx-outputs.sha256` lists.
+std::vector<path> built_outputs(const std::vector<BuiltPackage>& packages, const path& output_dir,
+                                const BuildOptions& options) {
+    std::vector<path> out;
+    for (const auto& p : packages) {
+        if (p.layout.compiles_library()) {
+            for (const auto& file : library_files(output_dir, p.manifest)) {
+                out.push_back(file);
+            }
+        }
+        for (const auto& t : p.layout.targets) {
+            const bool wanted = t.kind == Target::Kind::Bin ||
+                                (t.kind == Target::Kind::Example && options.build_examples) ||
+                                (t.kind == Target::Kind::Bench && options.build_benches);
+            if (wanted && features_enabled(t, p.features)) {
+                out.push_back(executable_path(output_dir, t));
+            }
+        }
+    }
+    std::erase_if(out, [](const path& file) { return !fs::is_regular_file(file); });
+    std::ranges::sort(out);
+    return out;
 }
 
 /// Targets whose `required-features` are not enabled are not built; say so.
@@ -663,7 +703,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
             }
             phase_start = Clock::now();
             return generate(resolution)
-                .and_then([&](const path &source_dir) {
+                .and_then([&](const path& source_dir) {
                     if (packages.size() == 1) {
                         const auto &m = packages.front().manifest;
                         term::status(options.check_only ? "Preparing" : "Compiling", "{} v{} ({})", m.name, m.version,
@@ -685,6 +725,12 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     // `--timings=trace` compiles the root package with -ftime-trace (cmake_gen.cpp).
                     host_args->push_back(std::format("-DCX_TIME_TRACE={}",
                                                      options.timings && options.timings->trace ? "ON" : "OFF"));
+                    // Roadmap 52: the paths a reproducible build maps (cmake_gen.cpp applies them).
+                    host_args->push_back(std::format("-DCX_REPRODUCIBLE={}", profile.reproducible ? "ON" : "OFF"));
+                    host_args->push_back(std::format(
+                        "-DCX_PREFIX_MAPS={}",
+                        profile.reproducible ? cmake_list(reproducible::prefix_maps(manifest.root, cache_dir_or_none()))
+                                             : std::string{}));
                     timed("generate and prepare", phase_start);
                     phase_start = Clock::now();
                     return configure(source_dir, build_dir, output_dir, profile, toolchain,
@@ -727,8 +773,22 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         roots.emplace_back(manifest.root, manifest.name);
                     }
                     phase_start = Clock::now();
+                    // Roadmap 52: a fixed date for __DATE__/__TIME__ and the tools that read it.
+                    std::vector<std::pair<std::string, std::string>> env;
+                    if (profile.reproducible) {
+                        auto epoch =
+                            options.source_date_epoch
+                                ? Result<std::string>{*options.source_date_epoch}
+                                : reproducible::source_date_epoch(environment("SOURCE_DATE_EPOCH"),
+                                                                  reproducible::last_commit_time(manifest.root));
+                        if (!epoch) {
+                            return Result<void>{std::unexpected(epoch.error())};
+                        }
+                        env.emplace_back("SOURCE_DATE_EPOCH", *epoch);
+                        env.emplace_back("ZERO_AR_DATE", "1"); // Apple's ar and ld64
+                    }
                     auto compiled = compile(build_dir, jobs, profile, !options.package && !options.check_only, targets,
-                                            roots, collected());
+                                            roots, collected(), env);
                     timed("compile", phase_start);
                     if (!compiled && messages::json_mode()) {
                         auto done = messages::message("build-finished");
@@ -746,7 +806,8 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     if (*store && !options.check_only) {
                         phase_start = Clock::now();
                         return artifact_store::store(**store, artifact_store::listed(build_dir))
-                            .transform([&](std::size_t) { timed("artifact store upload", phase_start); });
+                            .transform([&](std::size_t) {
+                    timed("artifact store upload", phase_start); });
                     }
                     return {};
                 })
@@ -756,6 +817,18 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     }
                     return report_timings(*collector, *options.timings, resolution, packages, manifest, profile, jobs,
                                           build_dir);
+                })
+                .and_then([&]() -> Result<void> {
+                    // Roadmap 52: the hashes of what a reproducible build made, for attestations.
+                    if (!profile.reproducible || options.check_only) {
+                        return {};
+                    }
+                    return reproducible::hash_outputs(output_dir, built_outputs(packages, output_dir, options))
+                        .and_then([&](const reproducible::Outputs& outputs) {
+                            return fs::write_if_changed(output_dir / reproducible::kOutputsFile,
+                                                        reproducible::format_outputs(outputs));
+                        })
+                        .transform([](bool) {});
                 })
                 .transform([&] {
                     for (const auto &p : packages) {
@@ -775,6 +848,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         term::status("Finished", "`{}` profile [{}] in {:.2f}s", profile.name, profile.describe(),
                                      elapsed.count());
                     }
+                    auto outputs = built_outputs(packages, output_dir, options);
                     return BuildResult{
                         .resolution = std::move(resolution),
                         .profile = profile,
@@ -782,6 +856,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         .build_dir = build_dir,
                         .output_dir = output_dir,
                         .packages = std::move(packages),
+                        .outputs = std::move(outputs),
                     };
                 });
         });

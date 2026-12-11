@@ -89,6 +89,10 @@ struct ResolveOptions {
     std::optional<std::string> platform = std::nullopt;
     /// Use the dependencies of every platform (`cx vendor`).
     bool all_platforms = false;
+    /** Use this lockfile instead of reading cx.lock (`cx lock` after a merge, roadmap 55). */
+    std::optional<Lockfile> lockfile = std::nullopt;
+    /** More versions to prefer, after the locked ones: the other side of a lockfile merge. */
+    std::vector<LockedPackage> lock_alternatives = {};
 };
 
 /// Solves versions for the full dependency graph of `root` (PubGrub), fetches the

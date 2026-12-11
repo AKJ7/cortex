@@ -53,6 +53,9 @@ void apply(Profile& profile, const ProfileSpec& s) {
     if (s.unity_batch_size) {
         profile.unity_batch_size = *s.unity_batch_size;
     }
+    if (s.reproducible) {
+        profile.reproducible = *s.reproducible;
+    }
     profile.defines.insert(profile.defines.end(), s.defines.begin(), s.defines.end());
     profile.flags.insert(profile.flags.end(), s.flags.begin(), s.flags.end());
     profile.link_flags.insert(profile.link_flags.end(), s.link_flags.begin(), s.link_flags.end());
@@ -86,6 +89,9 @@ std::string Profile::describe() const {
     }
     if (unity) {
         out += " + unity";
+    }
+    if (reproducible) {
+        out += " + reproducible";
     }
     return out;
 }

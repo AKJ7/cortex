@@ -435,12 +435,11 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
     }
     return index_versions(package).transform([&](const std::vector<IndexVersion>* list) {
         const Package& p = packages_[package];
-        const auto* lock = locked(p);
         std::vector<Version> out;
         const bool deny = root_.resolver.incompatible_standards == ResolverSpec::Standards::Deny;
         const bool deny_cx = root_.resolver.incompatible_cx_versions == ResolverSpec::Policy::Deny;
         for (auto it = list->rbegin(); it != list->rend(); ++it) {
-            const bool is_locked = lock != nullptr && lock->version == it->version.to_string();
+            const bool is_locked = pinned(p, it->version);
             if ((it->yanked || (it->version.is_prerelease() && !p.allow_prerelease)) && !is_locked) {
                 continue;
             }
@@ -699,20 +698,39 @@ Result<std::vector<Requirement>> Provider::dependencies(PackageId package, const
     });
 }
 
-std::optional<Version> Provider::preferred(PackageId package) {
+std::vector<Version> Provider::preferred(PackageId package) {
+    std::vector<Version> out;
     if (package == kRoot) {
-        return std::nullopt;
+        return out;
     }
     const Package& pkg = packages_[packages_[package].base.value_or(package)];
-    if (!pkg.declaration) {
-        return std::nullopt;
+    const auto* lock = pkg.declaration ? locked(pkg) : nullptr;
+    if (lock == nullptr) {
+        return out;
     }
+    if (auto version = Version::parse(lock->version)) {
+        out.push_back(*version);
+    }
+    // After a lockfile merge, the other side's version is the next best choice (roadmap 55).
+    for (const auto& other : options_.lock_alternatives) {
+        if (other.name == pkg.name && other.source == pkg.source) {
+            if (auto version = Version::parse(other.version)) {
+                out.push_back(*version);
+            }
+        }
+    }
+    return out;
+}
+
+bool Provider::pinned(const Package& pkg, const Version& version) const {
     const auto* lock = locked(pkg);
-    if (lock == nullptr || lock->version.empty()) {
-        return std::nullopt;
+    if (lock == nullptr) {
+        return false;
     }
-    auto version = Version::parse(lock->version);
-    return version ? std::optional{*version} : std::nullopt;
+    const auto text = version.to_string();
+    return lock->version == text || std::ranges::any_of(options_.lock_alternatives, [&](const LockedPackage& other) {
+               return other.name == pkg.name && other.source == pkg.source && other.version == text;
+           });
 }
 
 bool Provider::too_new(std::optional<std::string_view> language, std::optional<int> standard) const {

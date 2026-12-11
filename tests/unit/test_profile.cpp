@@ -179,3 +179,18 @@ TEST_CASE("profile: unity builds (roadmap 39)") {
     TempDir missing;
     CHECK_ERR(load(missing, "[build]\nprecompiled-headers = [\"src/nope.hpp\"]\n"));
 }
+
+TEST_CASE("profile: reproducible is inherited (roadmap 52)") {
+    TempDir dir;
+    auto m = load(dir, "[profile.release]\nreproducible = true\n[profile.dist]\ninherits = \"release\"\n");
+    REQUIRE_OK(m);
+    auto dist = resolve_profile(*m, "dist");
+    REQUIRE_OK(dist);
+    CHECK(dist->reproducible);
+    CHECK(dist->describe().contains("reproducible"));
+    auto debug = resolve_profile(*m, "debug");
+    REQUIRE_OK(debug);
+    CHECK(!debug->reproducible);
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"profile.<name>.reproducible"});
+    CHECK_ERR(load(dir, "[profile.release]\nreproducible = \"yes\"\n"));
+}

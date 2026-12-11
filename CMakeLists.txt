@@ -62,6 +62,8 @@ add_library(cx_core STATIC
     src/cx/buildsys/install.cpp
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
+    src/cx/buildsys/reproducible.cpp
+    src/cx/buildsys/target_preset.cpp
     src/cx/buildsys/timings.cpp
     src/cx/buildsys/toolchain.cpp
     src/cx/buildsys/visibility.cpp
@@ -73,6 +75,7 @@ add_library(cx_core STATIC
     src/cx/commands/audit.cpp
     src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
+    src/cx/commands/policy.cpp
     src/cx/commands/doc.cpp
     src/cx/commands/sbom.cpp
     src/cx/commands/semver_check.cpp
@@ -94,6 +97,7 @@ add_library(cx_core STATIC
     src/cx/formats/json.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
+    src/cx/formats/spdx.cpp
     src/cx/formats/toml.cpp
     src/cx/formats/toml_schema.cpp
     src/cx/formats/xz.cpp
@@ -105,6 +109,7 @@ add_library(cx_core STATIC
     src/cx/project/manifest_edit.cpp
     src/cx/project/profile.cpp
     src/cx/project/scaffold.cpp
+    src/cx/project/template.cpp
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/index.cpp

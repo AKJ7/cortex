@@ -3379,4 +3379,281 @@ step "timings: cx build --timings writes a report and timing-info messages"
 )
 cd "$WORK"
 
+step "cx lock: --check, a conflicted cx.lock, and the git merge driver"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A header-only package per version.
+    lockpkg() {
+        local dir="$WORK/src/$1-$2"
+        mkdir -p "$dir/include/$1"
+        printf '[package]\nname = "%s"\nversion = "%s"\n' "$1" "$2" > "$dir/cx.toml"
+        printf 'inline int %s_version() { return 1; }\n' "$1" > "$dir/include/$1/$1.hpp"
+        publish "$1" "$2" cx "$dir"
+    }
+    lockpkg lockalpha 1.0.0
+    lockpkg lockbeta 1.0.0
+    cd "$WORK"
+    "$CX" -q new locker --vcs git
+    cd locker
+    "$CX" -q add lockalpha@^1
+    "$CX" -q lock --check
+    git add -A && git commit -qm base && git branch -m main
+    # --check fails on an out-of-date cx.lock and leaves it alone.
+    cp cx.lock cx.lock.before
+    printf 'lockbeta = "^1"\n' >> cx.toml
+    if out="$("$CX" lock --check 2>&1)"; then fail "cx lock --check passed with a stale cx.lock"; fi
+    expect_contains "$out" "--locked"
+    cmp -s cx.lock cx.lock.before || fail "cx lock --check changed cx.lock"
+    git checkout -q -- cx.toml && rm cx.lock.before
+    # Branch a updates lockalpha to 1.1.0 and adds lockbeta; branch b updates lockalpha to 1.2.0.
+    git checkout -qb a
+    lockpkg lockalpha 1.1.0
+    "$CX" -q update lockalpha
+    "$CX" -q add lockbeta
+    git commit -qam a
+    git checkout -q main && git checkout -qb b
+    lockpkg lockalpha 1.2.0
+    "$CX" -q update lockalpha
+    git commit -qam b
+    git checkout -q a
+    # Without the driver, git leaves a conflict; commands name `cx lock`, which resolves it.
+    if git merge -q b >/dev/null 2>&1; then fail "the lockfiles merged without a conflict"; fi
+    grep -q '^<<<<<<<' cx.lock || fail "cx.lock has no conflict markers"
+    if out="$("$CX" build 2>&1)"; then fail "cx build accepted a conflicted cx.lock"; fi
+    expect_contains "$out" "has merge conflicts; run \`cx lock\` to resolve them"
+    if out="$("$CX" lock --check 2>&1)"; then fail "cx lock --check accepted a conflicted cx.lock"; fi
+    out="$("$CX" lock 2>&1)"
+    expect_contains "$out" "Merged lockalpha v1.2.0 from theirs (ours had v1.1.0)"
+    expect_contains "$(cat cx.lock)" 'version = "1.2.0"'
+    expect_contains "$(cat cx.lock)" 'name = "lockbeta"'
+    "$CX" -q lock --check
+    git merge --abort
+    # With the driver, git merges cx.lock itself.
+    git config merge.cx-lock.driver "\"$CX\" lock --merge %O %A %B"
+    echo "cx.lock merge=cx-lock" > .gitattributes
+    git merge -q b -m merged >/dev/null 2>&1 || fail "the merge driver left a conflict"
+    expect_contains "$(cat cx.lock)" 'version = "1.2.0"'
+    expect_contains "$(cat cx.lock)" 'name = "lockbeta"'
+    "$CX" -q lock --check
+    # The driver needs its three files.
+    if out="$("$CX" lock --merge 2>&1)"; then fail "cx lock --merge without files succeeded"; fi
+    expect_contains "$out" "merge.cx-lock.driver"
+)
+cd "$WORK"
+
+step "cx new --template: a git template with placeholders, --define, [templates] and --offline"
+(
+    cd "$WORK"
+    mkdir -p tplrepo/service/src
+    printf '[template]\ndescription = "Acme service"\nexclude = ["AUTHORS-OF-TEMPLATE.md"]\n\n[placeholders.port]\nprompt = "Port to listen on"\ndefault = "8080"\n' \
+        > tplrepo/service/cx-template.toml
+    printf '[package]\nname = "{{name}}"\nversion = "0.1.0"\nauthors = {{authors}}\n' > tplrepo/service/cx.toml
+    printf '#include <print>\nint main() { std::println("{{name}}/{{id}} listens on {{port}}"); }\n' \
+        > tplrepo/service/src/main.cpp
+    echo "only for template authors" > tplrepo/service/AUTHORS-OF-TEMPLATE.md
+    (cd tplrepo && git init -q && git add -A && git commit -qm template && git tag v1)
+    # A git template in a subdirectory, at a tag, with a placeholder from --define.
+    "$CX" -q new my-svc --template "${FILE_URL}$WORK/tplrepo?dir=service" --tag v1 --define port=9000 --vcs none \
+        </dev/null
+    expect_eq "$(cd my-svc && "$CX" -q run 2>/dev/null)" "my-svc/my_svc listens on 9000"
+    expect_contains "$(cat my-svc/cx.toml)" 'authors = [{ name = "cx", email = "cx@example.invalid" }]'
+    [[ ! -e my-svc/AUTHORS-OF-TEMPLATE.md ]] || fail "an excluded file was copied"
+    [[ ! -e my-svc/cx-template.toml ]] || fail "cx-template.toml was copied"
+    grep -qx '/target' my-svc/.gitignore || fail ".gitignore doesn't ignore /target"
+    # A named template from config.toml, the default value, and --offline from the cache (the ref fetched before).
+    export XDG_CONFIG_HOME="$WORK/template-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx"
+    printf '[templates]\nacme-service = "%s"\n' "${FILE_URL}$WORK/tplrepo?dir=service" > "$XDG_CONFIG_HOME/cx/config.toml"
+    "$CX" -q --offline new other-svc --template acme-service --tag v1 --vcs none </dev/null
+    expect_eq "$(cd other-svc && "$CX" -q run 2>/dev/null)" "other-svc/other_svc listens on 8080"
+    # Placeholders without a value fail without a terminal, and leave nothing behind.
+    printf '\n[placeholders.owner]\n' >> tplrepo/service/cx-template.toml
+    if out="$("$CX" new third --template tplrepo/service --vcs none </dev/null 2>&1)"; then
+        fail "a placeholder without a value was accepted"
+    fi
+    expect_contains "$out" "--define owner=<VALUE>"
+    [[ ! -e third ]] || fail "a failed template left a directory behind"
+    # A template whose cx.toml doesn't parse leaves nothing behind either.
+    printf 'not toml [' >> tplrepo/service/cx.toml
+    if "$CX" -q new fourth --template tplrepo/service --define owner=x --vcs none </dev/null 2>/dev/null; then
+        fail "an invalid cx.toml from a template was accepted"
+    fi
+    [[ ! -e fourth ]] || fail "an invalid template left a directory behind"
+    if out="$("$CX" new fifth --template no-such-template 2>&1)"; then fail "an unknown template was accepted"; fi
+    expect_contains "$out" "unknown template \`no-such-template\`"
+)
+cd "$WORK"
+
+step "policy: cx audit checks licenses, sources and denied packages against [policy]"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A header-only package with a license (or none).
+    licensed() {
+        local dir="$WORK/src/$1-1.0.0"
+        mkdir -p "$dir/include/$1"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\n' "$1" > "$dir/cx.toml"
+        if [[ -n "$2" ]]; then printf 'license = "%s"\n' "$2" >> "$dir/cx.toml"; fi
+        printf 'inline int %s_value() { return 1; }\n' "$1" > "$dir/include/$1/$1.hpp"
+        publish "$1" 1.0.0 cx "$dir"
+    }
+    licensed polmit MIT
+    licensed polgpl GPL-3.0-only
+    licensed polnone ""
+    cd "$WORK"
+    "$CX" -q new policed --vcs none
+    cd policed
+    "$CX" -q add polmit
+    "$CX" -q add polgpl
+    "$CX" -q add polnone --dev
+    cat >> cx.toml <<EOF
+
+[policy]
+licenses = ["MIT", "Apache-2.0"]
+unlicensed = "deny"
+sources = ["registry+${FILE_URL}$INDEX"]
+EOF
+    # Without an advisory database, only the policy is checked.
+    if out="$("$CX" audit 2>&1)"; then fail "cx audit passed with a GPL and an unlicensed dependency"; fi
+    expect_contains "$out" "only [policy] is checked"
+    expect_contains "$out" "denied: polgpl v1.0.0: is licensed \`GPL-3.0-only\`, and \`policy.licenses\` doesn't allow \`GPL-3.0-only\`"
+    expect_contains "$out" "denied: polnone v1.0.0 (dev-dependency): has no license"
+    expect_contains "$out" "└── polgpl v1.0.0"
+    expect_contains "$out" 'license = "GPL-3.0-only"'
+    expect_contains "$out" "cx.lock has 2 policy violations"
+    [[ "$out" != *"polmit"*"denied"* ]] || fail "the MIT package was denied"
+    # Exceptions, and dev = false, make it pass; an exception that allows nothing is reported.
+    cat >> cx.toml <<'EOF'
+dev = false
+
+[[policy.exception]]
+package = "polgpl"
+license = "GPL-3.0-only"
+reason = "only linked into an internal tool"
+
+[[policy.exception]]
+package = "polmit"
+license = "MIT"
+reason = "not needed"
+EOF
+    out="$("$CX" audit --policy-only 2>&1)" || fail "cx audit failed after the exceptions: $out"
+    expect_contains "$out" "the \`[[policy.exception]]\` for \`polmit\` allows nothing"
+    expect_contains "$out" "Checked 2 packages against [policy]"
+    # A denied package fails whatever its license, and a source outside the list too.
+    perl -0pi -e 's/dev = false/dev = false\ndeny = ["polmit@<2"]/' cx.toml
+    if out="$("$CX" audit --policy-only 2>&1)"; then fail "a denied package passed"; fi
+    expect_contains "$out" "denied: polmit v1.0.0: is denied by \`policy.deny\` entry \`polmit@<2\`"
+    perl -0pi -e 's/deny = \["polmit\@<2"\]\n//; s/sources = \[[^\n]*\]/sources = ["git+https:\/\/example.com\/*"]/' cx.toml
+    if out="$("$CX" audit --policy-only 2>&1)"; then fail "a registry outside policy.sources passed"; fi
+    expect_contains "$out" "which \`policy.sources\` doesn't allow"
+    # The policy never changes cx.lock.
+    cp cx.lock cx.lock.before
+    "$CX" audit --policy-only >/dev/null 2>&1 || true
+    cmp -s cx.lock cx.lock.before || fail "cx audit changed cx.lock"
+)
+cd "$WORK"
+
+step "reproducible builds: reproducible = true, cx-outputs.sha256 and cx verify --rebuild"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A compiled registry package whose code embeds its own path.
+    dir="$WORK/src/repro_where-1.0.0"
+    mkdir -p "$dir/include/repro_where" "$dir/src"
+    printf '[package]\nname = "repro_where"\nversion = "1.0.0"\n' > "$dir/cx.toml"
+    printf '#pragma once\nconst char* repro_where();\n' > "$dir/include/repro_where/repro_where.hpp"
+    printf '#include <repro_where/repro_where.hpp>\nconst char* repro_where() { return __FILE__; }\n' > "$dir/src/where.cpp"
+    publish repro_where 1.0.0 cx "$dir"
+    cd "$WORK"
+    "$CX" -q new reproapp --vcs none
+    cd reproapp
+    "$CX" -q add repro_where
+    printf '#include <repro_where/repro_where.hpp>\n#include <cstdio>\nint main() { std::printf("%%s %%s\\n", repro_where(), __FILE__); }\n' \
+        > src/main.cpp
+    printf '\n[profile.release]\nreproducible = true\n' >> cx.toml
+    out="$("$CX" verify --rebuild --release 2>&1)" || fail "cx verify --rebuild failed: $out"
+    expect_contains "$out" "[optimized + reproducible]"
+    expect_contains "$out" "Verified 1 outputs are the same when built at another path"
+    [[ ! -e "../.reproapp-cx-rebuild" ]] || fail "the rebuild's copy was left behind"
+    # The binary names neither the project's nor the cache's absolute path, and the hashes are listed.
+    out="$(./target/release/reproapp)"
+    [[ "$out" == /cx/registry/*/src/repro_where-1.0.0/src/where.cpp" ./src/main.cpp" ]] || fail "unmapped paths: $out"
+    expect_contains "$(cat target/release/cx-outputs.sha256)" "  reproapp"
+    # The same with Clang, where it's installed.
+    if command -v clang++ >/dev/null && command -v clang >/dev/null; then
+        CC=clang CXX=clang++ "$CX" -q verify --rebuild --release >/dev/null 2>&1 || fail "Clang's builds differ"
+    fi
+    # A profile without it embeds the absolute paths, so the builds differ.
+    if out="$("$CX" verify --rebuild 2>&1)"; then fail "a debug build with __FILE__ was reproducible"; fi
+    expect_contains "$out" "profile \`debug\` doesn't set \`reproducible = true\`"
+    expect_contains "$out" "differs: reproapp"
+    expect_contains "$out" "1 of 1 outputs differ between the two builds"
+    # __DATE__ in the package gets -Wdate-time's warning (GCC and Clang).
+    printf '#include <cstdio>\nint main() { std::puts(__DATE__); }\n' > src/main.cpp
+    expect_contains "$("$CX" build --release 2>&1)" "Wdate-time"
+)
+cd "$WORK"
+
+step "target presets: cx target list/add, cmake-defines, and the Android runner through adb"
+if [[ -z "$WINDOWS" ]]; then
+(
+    cd "$WORK"
+    # A fake NDK whose toolchain file only reports what it was given, and a fake adb whose
+    # "device" is a directory.
+    mkdir -p fakendk/build/cmake fakeadb fakedevice
+    printf 'message(STATUS "fake NDK: ${ANDROID_ABI} ${ANDROID_PLATFORM}")\n' > fakendk/build/cmake/android.toolchain.cmake
+    cat > fakeadb/adb <<'EOF'
+#!/bin/sh
+case "$1" in
+    push) mkdir -p "$FAKE_DEVICE$(dirname "$3")" && cp "$2" "$FAKE_DEVICE$3" ;;
+    shell) shift; sh -c "$(printf '%s ' "$@" | sed "s#/data/local/tmp#$FAKE_DEVICE/data/local/tmp#g")" ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x fakeadb/adb
+    export FAKE_DEVICE="$WORK/fakedevice" ANDROID_NDK_HOME="$WORK/fakendk" PATH="$WORK/fakeadb:$PATH"
+    "$CX" -q new droid --vcs none
+    cd droid
+    out="$("$CX" target list)"
+    expect_contains "$out" "aarch64-linux-android"
+    expect_contains "$out" "SDK: $WORK/fakendk"
+    "$CX" -q target add aarch64-linux-android --api 26
+    expect_contains "$(cat .cx/config.toml)" 'cmake-defines = { ANDROID_ABI = "arm64-v8a", ANDROID_PLATFORM = "android-26" }'
+    expect_contains "$(cat .cx/config.toml)" '"__run-android"]'
+    if out="$("$CX" target add aarch64-linux-android 2>&1)"; then fail "a second cx target add replaced the first"; fi
+    expect_contains "$out" "is already configured"
+    # The values reach CMake, and the program runs "on the device", with its arguments and exit code.
+    out="$("$CX" -v build --target aarch64-linux-android 2>&1)"
+    expect_contains "$out" "-DANDROID_ABI=arm64-v8a"
+    expect_contains "$out" "fake NDK: arm64-v8a android-26"
+    printf '#include <cstdio>\nint main(int argc, char** argv) { std::printf("%%s\\n", argc > 1 ? argv[1] : "none"); return 3; }\n' \
+        > src/main.cpp
+    out="$("$CX" -q run --target aarch64-linux-android -- "two words" 2>/dev/null)" && fail "the exit code was lost"
+    expect_eq "$out" "two words"
+    [[ ! -e "$FAKE_DEVICE/data/local/tmp/cx/droid" ]] || fail "the runner left the program on the device"
+    # ctest runs the tests through it too.
+    mkdir -p tests
+    printf 'int main() { return 0; }\n' > tests/ok.cpp
+    "$CX" -q test --target aarch64-linux-android >/dev/null 2>&1 || fail "cx test --target didn't run through adb"
+    # Without the SDK, the error names the variable to set.
+    if out="$(env -u ANDROID_NDK_HOME "$CX" target add x86_64-linux-android 2>&1)"; then fail "no NDK was accepted"; fi
+    expect_contains "$out" "ANDROID_NDK_HOME"
+    if out="$("$CX" target add riscv64-unknown-elf 2>&1)"; then fail "an unknown preset was accepted"; fi
+    expect_contains "$out" "cx has no preset for \`riscv64-unknown-elf\`"
+)
+fi
+# With a real emsdk (CI installs one), a program and its tests run under Node.
+if command -v emcc >/dev/null && command -v node >/dev/null; then
+(
+    cd "$WORK"
+    "$CX" -q new --lib wasmlib --vcs none
+    cd wasmlib
+    "$CX" -q target add wasm32-unknown-emscripten
+    "$CX" -q test --target wasm32-unknown-emscripten >/dev/null 2>&1 || fail "the tests didn't pass under Node"
+    printf '#include <cstdio>\nint main() { std::puts("hello from wasm"); }\n' > src/main.cpp
+    expect_eq "$("$CX" -q run --target wasm32-unknown-emscripten 2>/dev/null)" "hello from wasm"
+)
+else
+    echo "skipped: Emscripten (no emcc or node)"
+fi
+cd "$WORK"
+
 printf '\nall e2e checks passed\n'

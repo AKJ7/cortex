@@ -165,6 +165,15 @@ struct Config {
      * @return The names, sorted
      */
     [[nodiscard]] std::vector<std::string> alias_names() const;
+
+    /**
+     * @brief A named project template from `[templates]` (roadmap 54).
+     *
+     * @param name The template's name, e.g. "acme-lib"
+     * @return Its source (a directory, relative ones resolved against the file's project, or a
+     *         git URL) and the file it came from, or nullopt when there is no such template
+     */
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> template_source(std::string_view name) const;
 };
 
 /// A function that returns the registry's token when a request first needs it, so a

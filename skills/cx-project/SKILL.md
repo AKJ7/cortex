@@ -29,7 +29,14 @@ $ cx init                    # in an existing directory; never overwrites files
 $ cx init --from CMakeLists.txt --from vcpkg.json   # draft cx.toml from an existing build (--dry-run to look first)
 $ cx new app --vcs none      # skip `git init`
 $ cx new app --author-from none   # don't copy git's user.name/user.email into `authors`
+$ cx new svc --template ../templates/service -D port=9000   # from a template (dir, git URL with ?dir=, or [templates] name)
 ```
+
+A template is a directory with `cx-template.toml` (`[template] description`,
+`exclude` globs; `[placeholders.<name>] prompt`/`default`) and the files,
+including `cx.toml`. `{{name}}`, `{{id}}`, `{{authors}}`, `{{year}}` and the
+template's placeholders are replaced in contents and file names; templates
+never run code.
 
 ## The layout (cx finds files; cx.toml doesn't list them)
 
@@ -129,7 +136,10 @@ For every key, read `references/manifest.md`.
   inherits = "debug"
   sanitizers = ["address", "undefined"]
   ```
-  `cx test --profile asan`. Sanitizers and LTO apply to every package.
+  `cx test --profile asan`. Sanitizers and LTO apply to every package, and so
+  does `reproducible = true` (maps paths to `.`/`/cx`, fixes the date with
+  `SOURCE_DATE_EPOCH`, writes `target/<profile>/cx-outputs.sha256`; check it
+  with `cx verify --rebuild --release`).
 - Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
   "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
   unity build fails when two files define `static` helpers with one name.
@@ -143,6 +153,11 @@ For every key, read `references/manifest.md`.
   runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"
   ```
   `cx build --target aarch64-linux-gnu`. `CC`/`CXX` override `[toolchain]`.
+  `cmake-defines = { KEY = "value" }` adds `-D` values. For WebAssembly,
+  Android and iOS, `cx target list` and `cx target add <triple>` (e.g.
+  `wasm32-unknown-emscripten`, `wasm32-wasip1`, `aarch64-linux-android --api
+  26`, `aarch64-apple-ios-sim`) write `[target.*]` to `.cx/config.toml` from
+  the installed SDK (`EMSDK`, `WASI_SDK_PATH`, `ANDROID_NDK_HOME`, Xcode).
 - **A compiler cx downloads:** `[toolchain] compiler = "clang@22"` (not with
   `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
   the official LLVM release into its cache on first build. `cx toolchain

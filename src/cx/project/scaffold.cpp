@@ -15,7 +15,9 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 namespace cx {
 namespace {
@@ -206,6 +208,44 @@ Result<void> scaffold(const std::filesystem::path& dir, const ScaffoldOptions& o
         })
         .and_then([&] { return ensure_gitignore(dir); })
         .and_then([&] { return fs::write_file(dir / kManifestName, manifest_text(options, standard)); });
+}
+
+Result<void> scaffold_files(const std::filesystem::path& dir, const std::vector<templates::File>& files,
+                            bool init_git) {
+    if (!std::ranges::contains(files, std::filesystem::path{kManifestName}, &templates::File::path)) {
+        return fail("the template has no `{}` at its top level", kManifestName);
+    }
+    for (const auto& file : files) {
+        if (fs::exists(dir / file.path)) {
+            return fail("`{}` already exists; cx never overwrites files", (dir / file.path).string());
+        }
+    }
+    return fs::create_directories(dir)
+        .and_then([&]() -> Result<void> {
+            const bool create_repo = init_git && !git::inside_work_tree(dir);
+            for (const auto& file : files) {
+                const auto target = dir / file.path;
+                auto written = fs::create_directories(target.parent_path()).and_then([&] {
+                    return fs::write_file(target, file.content);
+                });
+                if (!written) {
+                    return written;
+                }
+                if (file.executable) {
+                    std::error_code ignored;
+                    std::filesystem::permissions(target,
+                                                 std::filesystem::perms::owner_exec |
+                                                     std::filesystem::perms::group_exec |
+                                                     std::filesystem::perms::others_exec,
+                                                 std::filesystem::perm_options::add, ignored);
+                }
+            }
+            if (create_repo) {
+                git::init_repository(dir);
+            }
+            return {};
+        })
+        .and_then([&] { return ensure_gitignore(dir); });
 }
 
 Result<void> scaffold_manifest(const std::filesystem::path& dir, std::string_view manifest, bool init_git) {

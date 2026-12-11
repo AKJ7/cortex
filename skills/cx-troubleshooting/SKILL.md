@@ -62,6 +62,11 @@ lock pins something that no longer fits. "no versions of X[feature]" means no
 version defines that feature. "is not in the registry" means a wrong name or
 registry (`cx config get registries.default`).
 
+"`cx.lock` has merge conflicts": resolve any conflict in `cx.toml`, then run
+`cx lock` (never pick one side of `cx.lock` by hand). To avoid it next time:
+`git config merge.cx-lock.driver "cx lock --merge %O %A %B"` and
+`cx.lock merge=cx-lock` in `.gitattributes`.
+
 ## Step 4: build failures that are really configuration
 
 | Symptom | Likely cause and fix |

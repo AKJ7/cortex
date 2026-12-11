@@ -183,6 +183,8 @@ struct PlatformSpec {
     std::optional<std::vector<std::string>> runner;      // runs target programs, e.g. qemu
     std::optional<std::string> cc;
     std::optional<std::string> cxx;
+    /** `cmake-defines` (roadmap 56): `-D<KEY>=<VALUE>` for configuring, e.g. `ANDROID_ABI`. */
+    std::optional<std::map<std::string, std::string>> cmake_defines = std::nullopt;
 };
 
 /// `[resolver]` in the root manifest (roadmap 24).
@@ -208,6 +210,36 @@ struct TestSpec {
     std::optional<std::int64_t> timeout;
 };
 
+/** @brief A `[[policy.exception]]`: a package the policy lets through anyway, and why. */
+struct PolicyException {
+    std::string package;
+    /** The license expression allowed for it; nullopt with no `source` either: any license. */
+    std::optional<std::string> license = std::nullopt;
+    /** A source glob allowed for it. */
+    std::optional<std::string> source = std::nullopt;
+    std::string reason;
+};
+
+/**
+ * @brief `[policy]` (roadmap 53): rules for the dependencies that `cx audit` checks.
+ *
+ * Like profiles, only the root's (the workspace root's) count.
+ */
+struct PolicySpec {
+    /** What to do with packages that have no license. */
+    enum class Unlicensed { Deny, Warn, Allow };
+    /** Allowed SPDX licenses; nullopt: licenses aren't checked. */
+    std::optional<std::vector<std::string>> licenses = std::nullopt;
+    Unlicensed unlicensed = Unlicensed::Warn;
+    /** Globs over cx.lock source ids; nullopt: sources aren't checked. */
+    std::optional<std::vector<std::string>> sources = std::nullopt;
+    /** Packages never allowed: `name` or `name@<requirement>`. */
+    std::vector<std::string> deny = {};
+    /** Whether dev- and build-dependencies are checked too. */
+    bool dev = true;
+    std::vector<PolicyException> exceptions = {};
+};
+
 /// Orders language standards: C++98 < C++11 < ... and C90 < C99 < C11 ...
 int standard_year(Language language, int standard);
 
@@ -221,6 +253,8 @@ struct ProfileSpec {
     /** Unity builds (roadmap 39), and how many sources go into one (CMake's default: 8). */
     std::optional<bool> unity = std::nullopt;
     std::optional<int> unity_batch_size = std::nullopt;
+    /** Reproducible output (roadmap 52): mapped paths, a fixed date, deterministic archives and links. */
+    std::optional<bool> reproducible = std::nullopt;
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
@@ -307,6 +341,8 @@ struct Manifest {
     /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
     std::map<std::string, PatchSpec> patches;
     TestSpec test;                                  // [test]
+    /** `[policy]` (roadmap 53): only the root's (the workspace root's) counts. */
+    std::optional<PolicySpec> policy = std::nullopt;
 
     /// Whether building the package runs its own code: generators or a build.cmake.
     [[nodiscard]] bool has_build_scripts() const;

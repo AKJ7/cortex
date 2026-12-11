@@ -38,6 +38,8 @@ struct Profile {
     bool unity = false;
     /** Sources per unity batch; 0 is CMake's default. */
     int unity_batch_size = 0;
+    /** Reproducible output (roadmap 52); applies to every package, like `sanitizers`. */
+    bool reproducible = false;
     // Root package only, after [build]'s.
     std::vector<std::string> defines;
     std::vector<std::string> flags;

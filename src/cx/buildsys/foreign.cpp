@@ -155,6 +155,8 @@ std::optional<std::string> vcpkg_triplet(const cfg::Platform& platform) {
         arch = "arm64";
     } else if (platform.arch == "x86" || platform.arch == "arm" || platform.arch == "riscv64") {
         arch = platform.arch;
+    } else if (platform.arch == "wasm32" && platform.os == "emscripten") {
+        return "wasm32-emscripten"; // roadmap 56's preset
     } else {
         return std::nullopt;
     }

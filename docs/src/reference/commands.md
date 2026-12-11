@@ -62,6 +62,9 @@ directory (default: `.`) and never overwrites files.
 | `--author-from <SOURCE>` | where `package.authors` comes from: `auto` (default: git's author, if git knows one), `git` (an error if it doesn't) or `none` |
 | `--from <FILE>` | `init` only: draft cx.toml from an existing `CMakeLists.txt` or `vcpkg.json`; repeat it to read both. See [Importing an existing project](../importing.md) |
 | `--dry-run` | with `--from`: print the cx.toml instead of writing it |
+| `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory) or a name from `[templates]`. See [Project templates](../getting-started.md#project-templates) |
+| `--define <KEY=VALUE>`, `-D` | with `--template`: a placeholder's value (repeatable) |
+| `--tag`, `--branch`, `--rev` | with a git `--template`: the ref to use |
 
 ## cx build
 
@@ -312,6 +315,22 @@ them), and writes `cx.lock`.
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
 | `--script <FILE>` | resolve this [single-file program](../scripts.md), and write `<FILE>.lock` next to it |
 
+## cx lock
+
+```
+cx lock [OPTIONS]
+cx lock --merge BASE OURS THEIRS
+```
+
+Resolves the dependencies and writes `cx.lock`, building nothing. A
+`cx.lock` with merge-conflict markers is resolved: every version either side
+pinned is preferred (see [merge conflicts](../lockfile.md#merge-conflicts)).
+
+| Option | Meaning |
+| --- | --- |
+| `--check` | fail if cx.lock is out of date or conflicted, and change nothing |
+| `--merge` | merge BASE, OURS and THEIRS into OURS (a git merge driver: `cx lock --merge %O %A %B`) |
+
 ## cx search
 
 ```
@@ -531,12 +550,21 @@ its platform and path too.
 ## cx audit
 
 ```
-cx audit [--db <URL>] [--deny warnings]
+cx audit [--db <URL>] [--deny warnings] [--policy-only]
 ```
 
 Checks `cx.lock` against an advisory database (`--db`, `audit.database` or
-`CX_AUDIT_DB`). Fails on vulnerabilities, and with `--deny warnings` on
-informational advisories too. See [Security](../security.md#auditing).
+`CX_AUDIT_DB`), and the dependencies against the root's `[policy]`. Fails on
+vulnerabilities, policy violations, and with `--deny warnings` on
+informational advisories too. Without a database, only `[policy]` is checked
+(and without either, it's an error). See [Security](../security.md#auditing)
+and [Dependency policy](../security.md#dependency-policy).
+
+| Option | Meaning |
+| --- | --- |
+| `--db <URL>` | advisory database: a git URL or directory (default: `audit.database`) |
+| `--deny warnings` | also fail on informational advisories (unmaintained packages and the like) |
+| `--policy-only` | only check `[policy]` |
 
 ## cx sbom
 
@@ -562,11 +590,22 @@ the feature options, `-p` and `--workspace`.
 
 ```
 cx verify
+cx verify --rebuild [--release | --profile <NAME>] [--target <TRIPLE>]
 ```
 
 Downloads every locked registry archive again (ignoring the cache) and checks
 it against `cx.lock` and the index; checks that locked git commits and tags
 are unchanged. See [Security](../security.md#verifying-the-lockfile).
+
+With `--rebuild`, builds the package, then a copy of it at another path, and
+compares their binaries and libraries; fails if any differ (shown with
+`diffoscope` when it's installed). See
+[Reproducible builds](../profiles.md#reproducible-builds).
+
+| Option | Meaning |
+| --- | --- |
+| `--rebuild` | build twice, in different directories, and compare the outputs |
+| `--release`, `--profile <NAME>`, `--target <TRIPLE>`, `--jobs <N>`, `-p <NAME>`, `--workspace` | with `--rebuild`: what to build, as for `cx build` |
 
 ## cx index
 
@@ -760,6 +799,27 @@ the releases `toolchain.compiler` names.
   project's `toolchain.compiler`, into `<cache>/toolchains/`, unless it's
   there already. Use it before working offline or with `--locked`.
 - **`remove`** deletes every installed release matching `COMPILER`.
+
+## cx target
+
+```
+cx target list
+cx target add <TRIPLE> [--api <LEVEL>]
+```
+
+[Target presets](../toolchains.md#target-presets-webassembly-android-and-ios)
+for WebAssembly, Android and iOS.
+
+- **`list`** prints each preset, whether its SDK was found (and where), and
+  its runner, on stdout. It never downloads anything.
+- **`add`** writes the preset's `[target.<TRIPLE>]` (`cmake-toolchain-file`,
+  `runner`, `cmake-defines`) to the project's `.cx/config.toml`. It fails if
+  the SDK isn't found (naming the variable to set) or the target is already
+  configured.
+
+| Option | Meaning |
+| --- | --- |
+| `--api <LEVEL>` | Android: the API level (default: 24); iOS: the deployment target (default: 15.0) |
 
 ## cx self
 

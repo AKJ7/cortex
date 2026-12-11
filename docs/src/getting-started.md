@@ -28,6 +28,74 @@ out. Other variants:
 | `cx new --c hello` | a C program |
 | `cx init` | a package in the current directory, without overwriting existing files |
 | `cx init --from CMakeLists.txt` | a `cx.toml` drafted from the project's CMake build (and `--from vcpkg.json`); see [Importing an existing project](importing.md) |
+| `cx new svc --template <SOURCE>` | a package from your team's template; see [Project templates](#project-templates) |
+
+## Project templates
+
+Teams usually have their own starting point: a CI workflow, a
+`.clang-tidy`, a test setup, license headers, registry configuration. Put it
+in a template, and `cx new` starts from it:
+
+```console
+$ cx new my-service --template https://github.com/acme/cx-template-service
+$ cx new my-service --template ../templates/service --define port=9000
+$ cx new my-lib --template acme-lib                  # a name from [templates]
+$ cx new my-lib --template "https://github.com/acme/cx-templates?dir=lib" --tag v2
+```
+
+`--template` takes a directory, a git URL (anything with `://`, or ending in
+`.git`; `?dir=<subdirectory>` picks a template inside the repository, and
+`--tag`, `--branch` or `--rev` a ref, as for dependencies) or a name from the
+`[templates]` table of your [configuration](configuration.md):
+
+```toml
+# ~/.config/cx/config.toml
+[templates]
+acme-lib = "https://github.com/acme/cx-templates?dir=lib"
+service = "../templates/service"     # relative to the directory with .cx/ (or ~/.config/cx/)
+```
+
+A template is a directory with a `cx-template.toml` and the files to copy,
+including a `cx.toml` at its top level:
+
+```toml
+# cx-template.toml
+[template]
+description = "Acme HTTP service"
+exclude = ["README.template-authors.md"]   # globs of files not to copy
+
+[placeholders.port]
+prompt = "Port to listen on"
+default = "8080"
+```
+
+```toml
+# cx.toml in the template
+[package]
+name = "{{name}}"
+version = "0.1.0"
+authors = {{authors}}
+```
+
+- **Placeholders** are replaced in file contents and file names:
+  `{{name}}` (the package name), `{{id}}` (its identifier form, `my_service`),
+  `{{authors}}` (a TOML list from git's author, as `cx new` writes it, or
+  `[]`), `{{year}}`, and the template's own `[placeholders.<name>]`. Other
+  `{{...}}` text (a CI file's `${{ matrix.os }}`) stays as it is, and files
+  with a NUL byte are copied unchanged.
+- **Values:** `--define KEY=VALUE` (`-D`) sets a placeholder. Otherwise cx
+  asks on a terminal, showing the prompt and default; without a terminal it
+  uses the default, and fails with the `--define` options to add when a
+  placeholder has none.
+- **`cx new`'s rules still hold:** the directory must be new, `git init`
+  runs unless `--vcs none`, and `.gitignore` ignores `/target`. The
+  resulting `cx.toml` must parse; otherwise cx fails and leaves nothing
+  behind. `--lib`, `--bin`, `--c` and `--std` don't apply: the template
+  decides.
+- **Git templates are cached** like git dependencies (`cx cache` kind `git`),
+  so `--offline` works with a template and ref used before.
+- **Templates never run code.** There are no hooks: a template is data, so
+  `cx new --template <url>` is as safe as downloading the files.
 
 ## Build and run
 

@@ -32,6 +32,54 @@ All notable changes to cx are listed here. The format follows
   it and the same setup for GitLab and Azure.
   ([Continuous integration](docs/src/ci.md))
 
+- **`cx lock`, and lockfile merge conflicts.** `cx lock` resolves and writes
+  `cx.lock` without building; `cx lock --check` fails if it's out of date. A
+  `cx.lock` with conflict markers now stops every command with a pointer to
+  `cx lock`, which reads both sides (and the base, with `diff3` markers),
+  prefers every version either side pinned (the newer one first, so a merge
+  never downgrades) and solves again. `cx lock --merge %O %A %B` is a git
+  merge driver that merges lockfiles entry by entry.
+  ([The lockfile](docs/src/lockfile.md#merge-conflicts))
+
+- **Project templates: `cx new --template`.** Starts a package from a
+  directory, a git repository (`?dir=` for a subdirectory, `--tag`/`--branch`/
+  `--rev`, cached for `--offline`) or a name from the new `[templates]`
+  configuration table. A template's `cx-template.toml` declares placeholders
+  (with prompts and defaults; `--define KEY=VALUE` sets them) and files to
+  exclude; `{{name}}`, `{{id}}`, `{{authors}}` and `{{year}}` are built in.
+  Templates never run code.
+  ([Getting started](docs/src/getting-started.md#project-templates))
+
+- **Dependency policy: `[policy]` in cx.toml.** `cx audit` now also checks
+  the dependencies against the root's allowed SPDX `licenses` (with `OR`,
+  `AND`, `WITH` and `+` understood), packages without a license
+  (`unlicensed = "deny" | "warn" | "allow"`), allowed `sources` (globs over
+  cx.lock source ids) and `deny`ed packages (`openssl@<3`). Each violation
+  shows its path from the root and the `[[policy.exception]]` to add if it's
+  intended; dev- and build-dependencies are labeled (`dev = false` skips
+  them). `cx audit --policy-only` skips the advisories, and without an
+  advisory database only the policy is checked.
+  ([Security](docs/src/security.md#dependency-policy))
+
+- **Reproducible builds: `reproducible = true` in a profile.** Maps the
+  project to `.` and cx's cache to `/cx` in compiled output, builds with
+  `SOURCE_DATE_EPOCH` (the environment's, the last commit's, or 0), warns
+  about `__DATE__`/`__TIME__` in the package, makes archives and build ids
+  deterministic (MSVC: `/Brepro`, `/pathmap`), and writes
+  `target/<profile>/cx-outputs.sha256`. `cx verify --rebuild` builds a copy
+  at another path and lists every output that differs.
+  ([Profiles](docs/src/profiles.md#reproducible-builds))
+
+- **Target presets: `cx target list` and `cx target add`.** Write
+  `[target.<triple>]` to `.cx/config.toml` for `wasm32-unknown-emscripten`
+  (run with Node), `wasm32-wasip1` (wasmtime), `aarch64-linux-android` and
+  `x86_64-linux-android` (`--api`; a built-in runner pushes programs with
+  `adb` and passes their exit code through), and `aarch64-apple-ios[-sim]`,
+  from the SDK found through `EMSDK`, `WASI_SDK_PATH`, `ANDROID_NDK_HOME` or
+  `xcrun`. `[target.*]` gets `cmake-defines` for more `-D` values, and
+  `cx run` finds `.js`/`.wasm` programs.
+  ([Toolchains](docs/src/toolchains.md#target-presets-webassembly-android-and-ios))
+
 ### Changed
 
 - **Subcommands have their own help.** `cx cache`, `config`, `fuzz`,

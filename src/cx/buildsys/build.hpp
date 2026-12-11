@@ -44,6 +44,8 @@ struct BuildOptions {
     bool build_fuzz = false;
     /** `cx build --timings` (roadmap 51): measure the build and write `target/cx-timings/`. */
     std::optional<timings::Options> timings = std::nullopt;
+    /** Roadmap 52: `SOURCE_DATE_EPOCH` for a reproducible profile; nullopt: the environment's, git's, or 0. */
+    std::optional<std::string> source_date_epoch = std::nullopt;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.
@@ -61,6 +63,8 @@ struct BuildResult {
     std::filesystem::path output_dir; // target/<profile>
     /// The root package, or the workspace members that were built (all, or the `-p` one).
     std::vector<BuiltPackage> packages;
+    /** The binaries and libraries built for `packages` (those that exist), sorted. */
+    std::vector<std::filesystem::path> outputs = {};
 };
 
 /// Resolves dependencies, generates the CMake project, configures it if needed and builds it.

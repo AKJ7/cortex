@@ -18,6 +18,7 @@
 #include "cx/project/manifest.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +33,8 @@ struct Toolchain {
     std::optional<std::filesystem::path> toolchain_file;
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::string> runner;          // prefix for running target programs
+    /** `[target.<triple>] cmake-defines` (roadmap 56): passed as `-D<KEY>=<VALUE>`. */
+    std::map<std::string, std::string> cmake_defines;
     /** The effective `toolchain.compiler` ("system" when none is set). */
     compilers::Spec compiler;
     /** Where `compiler` comes from, e.g. "`toolchain.compiler` in cx.toml" ("" for the default). */

@@ -39,7 +39,7 @@ public:
 
     Result<std::vector<Version>> versions(solver::PackageId package) override;
     Result<std::vector<solver::Requirement>> dependencies(solver::PackageId package, const Version& version) override;
-    std::optional<Version> preferred(solver::PackageId package) override;
+    std::vector<Version> preferred(solver::PackageId package) override;
     std::optional<Version> choose(solver::PackageId package, const std::vector<Version>& allowed) override;
     [[nodiscard]] bool prefer_lowest() const override { return options_.lowest; }
     [[nodiscard]] std::string name(solver::PackageId package) const override;
@@ -121,6 +121,8 @@ private:
     void lookahead(const std::vector<solver::PackageId>& ids, const std::vector<const Dependency*>& deps);
 
     [[nodiscard]] const LockedPackage* locked(const Package& pkg) const;
+    /** Whether `version` of `pkg` is pinned by cx.lock or, after a merge, by the other side (roadmap 55). */
+    [[nodiscard]] bool pinned(const Package& pkg, const Version& version) const;
     /// Whether a version needs a newer language standard than the root allows (roadmap 24).
     [[nodiscard]] bool too_new(std::optional<std::string_view> language, std::optional<int> standard) const;
     /** Whether a version needs a newer cx than this one (roadmap 34), unless `allow`. */

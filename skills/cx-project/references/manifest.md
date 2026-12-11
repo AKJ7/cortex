@@ -144,6 +144,7 @@ cmake-toolchain-file = "cmake/aarch64.cmake"
 sysroot = "/opt/sysroots/aarch64"
 runner = "qemu-aarch64 -L /opt/sysroots/aarch64"   # used by cx run, cx test, cx bench
 cxx = "aarch64-linux-gnu-g++"
+cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # more -D values (strings, numbers, booleans)
 ```
 
 `CC`/`CXX` in the environment win. `--target <triple>` builds into

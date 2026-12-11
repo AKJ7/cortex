@@ -41,6 +41,9 @@ std::vector<std::string> Toolchain::cmake_args() const {
     if (sysroot) {
         out.push_back("-DCMAKE_SYSROOT=" + sysroot->generic_string());
     }
+    for (const auto& [key, value] : cmake_defines) {
+        out.push_back(std::format("-D{}={}", key, value));
+    }
     // ctest runs test programs through it; `cx run` prepends it itself.
     std::string emulator;
     for (const auto& arg : runner) {
@@ -102,11 +105,13 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
             merged.runner = c.runner ? c.runner : merged.runner;
             merged.cc = c.cc ? c.cc : merged.cc;
             merged.cxx = c.cxx ? c.cxx : merged.cxx;
+            merged.cmake_defines = c.cmake_defines ? c.cmake_defines : merged.cmake_defines;
         }
         out.triple = triple;
         out.toolchain_file = merged.toolchain_file;
         out.sysroot = merged.sysroot;
         out.runner = merged.runner.value_or(std::vector<std::string>{});
+        out.cmake_defines = merged.cmake_defines.value_or(std::map<std::string, std::string>{});
         if (merged.cc) {
             cc = merged.cc;
             cc_key = std::format("target.{}.cc", *triple);

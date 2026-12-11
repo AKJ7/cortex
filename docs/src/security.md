@@ -119,6 +119,69 @@ patched = [">=1.2.0"]            # optional, shown in the report
 There is no public advisory database for cx packages yet; the format is
 ready for one.
 
+## Dependency policy
+
+Rules that have nothing to do with vulnerabilities (only permissive licenses,
+nothing from git, nothing from outside the company registry, never a
+particular package) go into `[policy]` in the root `cx.toml` (the workspace
+root's in a workspace; members' are ignored), and `cx audit` checks them:
+
+```toml
+[policy]
+licenses = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "Zlib"]
+unlicensed = "deny"          # packages without a license: deny | warn | allow (default warn)
+sources = ["registry+https://index.example.com", "git+https://github.com/acme/*"]
+deny = ["openssl@<3", "leftpad"]
+
+[[policy.exception]]
+package = "readline"
+license = "GPL-3.0-or-later"
+reason = "only used by the dev REPL example"
+```
+
+```console
+$ cx audit                   # advisories (if a database is configured) and the policy
+$ cx audit --policy-only     # only the policy
+denied: readline v8.2.0 (dev-dependency): is licensed `GPL-3.0-or-later`, and `policy.licenses` doesn't allow `GPL-3.0-or-later`
+    app v0.1.0 (/home/me/app)
+    └── readline v8.2.0 (readline = "^8", [dev-dependencies] of app)
+  if it's intended, add to cx.toml:
+    [[policy.exception]]
+    package = "readline"
+    license = "GPL-3.0-or-later"
+    reason = "..."
+     Checked 23 packages against [policy]
+error: cx.lock has 1 policy violation
+```
+
+- **Licenses** are SPDX expressions, from the same places `cx sbom` reads:
+  the `license` key on the dependency in `cx.toml`, the package's own
+  `cx.toml`, or its index entry. `MIT OR Apache-2.0` passes if either is
+  allowed, `MIT AND Zlib` only if both are. `+` and `WITH` are part of the
+  license: `GPL-2.0-only WITH Classpath-exception-2.0` needs that whole text
+  in `licenses`. Identifiers are compared case-insensitively; an invalid
+  expression is a violation. Without `licenses`, licenses aren't checked,
+  but `unlicensed` still applies.
+- **Sources** are globs (`*` within one `/`-separated part, `**` across
+  them) over the `cx.lock` source ids: `registry+<url>`,
+  `git+<url>?tag=...`, `path+<path>`. Path packages inside the workspace
+  always pass, and system and vcpkg packages have no source to check.
+- **`deny`** takes package names, optionally with a version requirement
+  (`openssl@<3`); a requirement never matches a system package, whose version
+  cx doesn't know. Exceptions don't apply to denied packages.
+- **Dev- and build-dependencies** are checked too, and labeled;
+  `dev = false` skips them. Every platform's dependencies and every feature's
+  optional ones are checked, since `cx.lock` holds them all.
+- **Exceptions** name a `package`, a `reason`, and what they allow: a
+  `license` expression (compared after normalizing), a `source` glob, or,
+  with neither, any license and source. An exception that allows nothing gets
+  a warning, so stale ones don't pile up.
+- **Exit status:** non-zero for any denied item; `unlicensed = "warn"`
+  only warns. Workspace members themselves aren't checked.
+- **No changes:** like advisories, the policy never changes resolution or
+  `cx.lock`. It reads the resolution `cx.lock` describes, so a stale
+  `cx.lock` is an error (run `cx lock` first).
+
 ## Software bill of materials
 
 `cx sbom` writes an SBOM of what the package's build uses, from `cx.lock`
@@ -162,6 +225,10 @@ $ cx sbom --with-vulnerabilities              # cx audit's findings (CycloneDX o
 
 It reports every mismatch and exits non-zero if there are any. Path packages
 are skipped.
+
+`cx verify --rebuild` checks the other end: that building the project again,
+at another path, gives the same bytes. See
+[Reproducible builds](profiles.md#reproducible-builds).
 
 ## cx releases
 

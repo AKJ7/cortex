@@ -45,7 +45,7 @@ Why each flag matters:
 
 - **`--locked`** fails when `cx.lock` would change, so CI tests exactly what
   was committed (and catches a dependency moving to another source). Commit
-  `cx.lock`.
+  `cx.lock`. `cx lock --check` is the same check without building.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
 - **`cx test --no-fail-fast`** runs every test and names all failures in the
@@ -133,6 +133,7 @@ and `cx fuzz reproduce <name> <file>` replays one.
 ```yaml
       - run: cx audit --db https://github.com/your-org/advisory-db --deny warnings
       - run: cx verify            # re-downloads locked archives and re-checks commits/tags
+      - run: cx verify --rebuild --release   # with `reproducible = true` in [profile.release]: same bytes from another path
       - run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cx sbom --output sbom.cdx.json   # CycloneDX; --format spdx
 ```
 
@@ -140,6 +141,23 @@ and `cx fuzz reproduce <name> <file>` replays one.
 `--include-dev` for dev/build dependencies, `--with-vulnerabilities` for
 `cx audit`'s findings); a dependency without a license gets a warning that
 says where to add one (`license = "..."` on a plain CMake dependency).
+
+License and source rules go in the root `cx.toml`; the same `cx audit` step
+fails on violations (`cx audit --policy-only` without an advisory database):
+
+```toml
+[policy]
+licenses = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSL-1.0", "Zlib"]
+unlicensed = "deny"                                   # or "warn" (default), "allow"
+sources = ["registry+https://index.example.com"]      # globs over cx.lock source ids
+deny = ["openssl@<3"]
+dev = false                                           # skip dev/build-dependencies
+
+[[policy.exception]]
+package = "readline"
+license = "GPL-3.0-or-later"
+reason = "only used by the dev REPL example"
+```
 
 For private registries: `CX_TOKEN_<NAME>` from CI secrets, never in config
 files. Signed indexes (`keys = [...]` in the registry config) make tampered

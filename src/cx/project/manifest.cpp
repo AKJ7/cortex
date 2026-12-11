@@ -8,6 +8,7 @@
 #include "cx/project/manifest.hpp"
 
 #include "cx/buildsys/compilers.hpp"
+#include "cx/formats/spdx.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cstddef>
 #include <functional>
@@ -738,6 +740,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"sanitizers", Kind::StringArray},
                                             {"unity", Kind::Bool},
                                             {"unity-batch-size", Kind::Integer},
+                                            {"reproducible", Kind::Bool},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
@@ -761,6 +764,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         spec.debug = view->boolean("debug");
         spec.lto = view->boolean("lto");
         spec.unity = view->boolean("unity");
+        spec.reproducible = view->boolean("reproducible");
         if (const auto batch = view->integer("unity-batch-size")) {
             if (*batch < 1 || *batch > 1000) {
                 return fail("`{}.unity-batch-size` must be between 1 and 1000, not {}", where, *batch);
@@ -844,6 +848,100 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
                 }
                 manifest.test.timeout = *timeout;
             }
+            return {};
+        });
+}
+
+/// `[policy]` (roadmap 53), with its `[[policy.exception]]` array.
+Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "policy",
+                               {{"licenses", Kind::StringArray},
+                                {"unlicensed", Kind::String},
+                                {"sources", Kind::StringArray},
+                                {"deny", Kind::StringArray},
+                                {"dev", Kind::Bool},
+                                {"exception", Kind::Any}})
+        .and_then([&](const TableView& p) -> Result<void> {
+            PolicySpec policy;
+            if (p.get("licenses") != nullptr) {
+                policy.licenses = p.strings("licenses");
+                for (const auto& license : *policy.licenses) {
+                    auto parsed = spdx::parse(license);
+                    if (!parsed) {
+                        return fail("`policy.licenses`: {}", parsed.error().message());
+                    }
+                    if ((*parsed)->kind != spdx::Expression::Kind::License) {
+                        return fail("`policy.licenses`: `{}` is an expression; list each allowed license on its own",
+                                    license);
+                    }
+                }
+            }
+            const auto unlicensed = p.string("unlicensed").value_or("warn");
+            if (unlicensed == "deny") {
+                policy.unlicensed = PolicySpec::Unlicensed::Deny;
+            } else if (unlicensed == "warn") {
+                policy.unlicensed = PolicySpec::Unlicensed::Warn;
+            } else if (unlicensed == "allow") {
+                policy.unlicensed = PolicySpec::Unlicensed::Allow;
+            } else {
+                return fail("unknown `policy.unlicensed` \"{}\" (expected \"deny\", \"warn\" or \"allow\")",
+                            unlicensed);
+            }
+            if (p.get("sources") != nullptr) {
+                policy.sources = p.strings("sources");
+            }
+            policy.deny = p.strings("deny");
+            for (const auto& entry : policy.deny) {
+                const auto at = entry.find('@');
+                const auto name = entry.substr(0, at);
+                if (!is_valid_package_name(name)) {
+                    return fail("`policy.deny`: `{}` is not a package name (write `name` or `name@<requirement>`)",
+                                entry);
+                }
+                if (at != std::string::npos) {
+                    if (auto req = VersionSet::parse_requirement(entry.substr(at + 1)); !req) {
+                        return fail("`policy.deny`: `{}`: {}", entry, req.error().message());
+                    }
+                }
+            }
+            policy.dev = p.boolean("dev").value_or(true);
+            if (const auto* exceptions = p.get("exception")) {
+                if (!exceptions->is_array()) {
+                    return fail("`policy.exception` must be an array of tables: write `[[policy.exception]]`");
+                }
+                std::size_t i = 0;
+                for (const auto& item : exceptions->as_array()) {
+                    const auto where = std::format("policy.exception[{}]", i++);
+                    if (!item.is_table()) {
+                        return fail("`{}` must be a table: write `[[policy.exception]]`", where);
+                    }
+                    auto e = TableView::validate(item.as_table(), where,
+                                                 {{"package", Kind::String},
+                                                  {"license", Kind::String},
+                                                  {"source", Kind::String},
+                                                  {"reason", Kind::String}});
+                    if (!e) {
+                        return forward_error(e);
+                    }
+                    PolicyException exception{.package = e->string("package").value_or(""),
+                                              .license = e->string("license"),
+                                              .source = e->string("source"),
+                                              .reason = e->string("reason").value_or("")};
+                    if (exception.package.empty() || exception.reason.empty()) {
+                        return fail("`{}` needs `package` and `reason` (why the exception is fine)", where);
+                    }
+                    if (exception.license) {
+                        if (auto parsed = spdx::parse(*exception.license); !parsed) {
+                            return fail("`{}.license`: {}", where, parsed.error().message());
+                        }
+                    }
+                    policy.exceptions.push_back(std::move(exception));
+                }
+            }
+            manifest.policy = std::move(policy);
             return {};
         });
 }
@@ -1303,7 +1401,8 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
         .and_then([&] { return parse_patches(top.table("patch"), manifest); })
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
         .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
-        .and_then([&] { return parse_test(top.table("test"), manifest); });
+        .and_then([&] { return parse_test(top.table("test"), manifest); })
+        .and_then([&] { return parse_policy(top.table("policy"), manifest); });
 }
 
 /// Roadmap 34: a manifest for a newer cx stops before anything else is read, so its
@@ -1351,6 +1450,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"resolver", Kind::Table},
                                    {"test", Kind::Table},
                                    {"patch", Kind::Table},
+                                   {"policy", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1402,6 +1502,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
+                .and_then([&] { return parse_policy(top.table("policy"), manifest); })
                 .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
@@ -1546,6 +1647,13 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
               {1, 2, 0, {}, {}},
               std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.license.has_value(); }) ||
                   std::ranges::any_of(m.dev_dependencies, [](const Dependency& d) { return d.license.has_value(); })},
+        Entry{"[policy]", {1, 3, 0, {}, {}}, m.policy.has_value()},
+        Entry{"target.<triple>.cmake-defines",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.platforms, [](const auto& p) { return p.second.cmake_defines.has_value(); })},
+        Entry{"profile.<name>.reproducible",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -1645,6 +1753,7 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"runner", Kind::Any},
                                                         {"cc", Kind::String},
                                                         {"cxx", Kind::String},
+                                                        {"cmake-defines", Kind::Table},
                                                         {"dependencies", Kind::Table},
                                                         {"dev-dependencies", Kind::Table}},
                                                        what, where)
@@ -1653,7 +1762,8 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"sysroot", Kind::String},
                                                         {"runner", Kind::Any},
                                                         {"cc", Kind::String},
-                                                        {"cxx", Kind::String}},
+                                                        {"cxx", Kind::String},
+                                                        {"cmake-defines", Kind::Table}},
                                                        what, where);
     return std::move(validated).and_then([&](const TableView& t) -> Result<PlatformSpec> {
             const auto absolute = [&](const std::optional<std::string>& p) -> std::optional<std::filesystem::path> {
@@ -1689,6 +1799,28 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                     return fail("`{}.runner` must be a command, e.g. \"qemu-aarch64 -L /opt/sysroot\"", context);
                 }
                 out.runner = std::move(argv);
+            }
+            // `cmake-defines = { ANDROID_ABI = "arm64-v8a" }` (roadmap 56): strings, numbers or booleans.
+            if (const auto* defines = t.table("cmake-defines")) {
+                std::map<std::string, std::string> values;
+                for (const auto& [key, value] : *defines) {
+                    const bool valid_key = !key.empty() && std::ranges::all_of(key, [](char c) {
+                        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+                    });
+                    if (!valid_key) {
+                        return fail("`{}.cmake-defines`: `{}` is not a CMake variable name", context, key);
+                    }
+                    if (value.is_string()) {
+                        values.emplace(key, value.as_string());
+                    } else if (value.is_integer()) {
+                        values.emplace(key, std::to_string(value.as_integer()));
+                    } else if (value.is_bool()) {
+                        values.emplace(key, value.as_bool() ? "ON" : "OFF");
+                    } else {
+                        return fail("`{}.cmake-defines.{}` must be a string, a number or a boolean", context, key);
+                    }
+                }
+                out.cmake_defines = std::move(values);
             }
             return out;
         });

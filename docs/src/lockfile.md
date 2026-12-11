@@ -59,6 +59,17 @@ $ cx update --resolution=lowest  # oldest allowed versions
 `--resolution=lowest` is useful in CI to check that the lower bounds in your
 requirements are real: `cx update --resolution=lowest && cx test`.
 
+## Locking without building
+
+```console
+$ cx lock            # resolve and write cx.lock, build nothing
+$ cx lock --check    # fail if cx.lock is out of date (or conflicted), change nothing
+```
+
+`cx lock` is what `cargo generate-lockfile` and `uv lock` are: it resolves
+(and fetches the selected sources, like any resolution), writes `cx.lock`
+and stops. `cx lock --check` is `--locked` without a build.
+
 ## In CI
 
 ```console
@@ -66,7 +77,58 @@ $ cx build --locked
 ```
 
 `--locked` fails if `cx.lock` would change. That catches a `cx.toml` that
-was edited without updating the lockfile.
+was edited without updating the lockfile. `cx lock --check` does the same
+check on its own, in a job that doesn't build.
+
+## Merge conflicts
+
+Two branches that each add or update a dependency both change `cx.lock`, and
+merging them can leave conflict markers in it. Every command that reads such
+a `cx.lock` stops:
+
+```
+error: `/home/me/app/cx.lock` has merge conflicts; run `cx lock` to resolve them
+```
+
+Resolve the conflicts in `cx.toml` first (if there are any), then run
+`cx lock`. It reads both sides of every conflict (and the merge base, with
+git's `diff3` or `zdiff3` conflict style), prefers every version that either
+side pinned, and solves again:
+
+- **Packages that only one side has** stay at their locked version.
+- **Packages both sides pinned differently:** the side that changed the
+  package since the merge base wins (only known with `diff3` markers);
+  otherwise the newer version is tried first, so a merge never downgrades a
+  package that one side updated. If that version doesn't fit the merged
+  `cx.toml`, the other side's version is tried next, then the usual order.
+- **Git packages that both sides moved to different commits** can't be
+  ordered, so cx resolves their ref again, as `cx update <name>` would.
+
+The summary says which side's version was kept:
+
+```
+      Merged fmt v11.1.4 from theirs (ours had v11.0.2)
+    Finished resolved the merge conflicts in `/home/me/app/cx.lock`
+```
+
+`--locked` (and `cx lock --check`) still fail on a conflicted lockfile.
+
+### A git merge driver
+
+With a merge driver, the conflict never reaches you:
+
+```console
+$ git config merge.cx-lock.driver "cx lock --merge %O %A %B"
+$ echo "cx.lock merge=cx-lock" >> .gitattributes
+```
+
+`cx lock --merge BASE OURS THEIRS` merges the three lockfiles entry by entry
+with the rules above and writes the result to `OURS` (git's `%A`). It does
+not solve: while git merges, the work tree's `cx.toml` may not be merged yet,
+so the next command that resolves (or `cx lock --check` in CI) checks the
+result against the merged manifests. When both sides moved a git package to
+different commits, the driver exits with an error, and git leaves a normal
+conflict for `cx lock` to resolve.
 
 ## Lockfile version 1
 

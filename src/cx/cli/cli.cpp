@@ -15,6 +15,8 @@
 #include "cx/buildsys/compilers.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/provision.hpp"
+#include "cx/buildsys/reproducible.hpp"
+#include "cx/buildsys/target_preset.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
 #include "cx/cli/completions.hpp"
@@ -24,6 +26,7 @@
 #include "cx/commands/coverage.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
+#include "cx/commands/policy.hpp"
 #include "cx/commands/sbom.hpp"
 #include "cx/commands/self_update.hpp"
 #include "cx/commands/semver_check.hpp"
@@ -60,6 +63,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +72,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -173,6 +178,21 @@ std::vector<Option> scaffold_options() {
                  "Fill in `package.authors`: auto (default: from git, if it knows you), git or none"},
                 {"auto", "git", "none"}),
     });
+}
+
+/// `cx new` can start from a template (roadmap 54).
+std::vector<Option> new_options() {
+    auto options = scaffold_options();
+    options.insert(options.end(),
+                   {completing({"template", 0, "SOURCE",
+                                "Start from a template: a directory, a git URL (`?dir=` for a subdirectory) or a name "
+                                "from `[templates]`"},
+                               Complete::Dir),
+                    {"define", 'D', "KEY=VALUE", "With --template: a placeholder's value (repeatable)", true},
+                    {"tag", 0, "TAG", "With a git --template: the tag to use"},
+                    {"branch", 0, "BRANCH", "With a git --template: the branch to use"},
+                    {"rev", 0, "REV", "With a git --template: the commit to use"}});
+    return options;
 }
 
 /// `cx init` also imports an existing build (roadmap 28).
@@ -416,7 +436,109 @@ Result<int> run_scaffold(const Matches& m, const path& dir, bool is_new) {
     });
 }
 
-Result<int> cmd_new(const Matches& m) { return run_scaffold(m, *m.positional(0), true); }
+/// `cx new --template` (roadmap 54): where the template is, named ones first.
+Result<path> template_dir(const Matches& m) {
+    std::string text = *m.value("template");
+    if (is_valid_package_name(text) && !fs::exists(text)) {
+        if (auto named = config::current().template_source(text)) {
+            text = named->first;
+        } else if (text.find('/') == std::string::npos) {
+            return fail("unknown template `{}`: it's neither a directory nor a name in `[templates]` (add one with "
+                        "`cx config set templates.{} <directory or git URL>`)",
+                        text, text);
+        }
+    }
+    return templates::parse_source(text, m.value("tag"), m.value("branch"), m.value("rev")).and_then(templates::fetch);
+}
+
+/// Asks for a placeholder on the terminal: "Port to listen on [8080]: ".
+std::optional<std::string> ask_placeholder(const templates::Placeholder& placeholder) {
+    std::print(stderr, "{}{}: ", placeholder.prompt.value_or(placeholder.name),
+               placeholder.default_value ? std::format(" [{}]", *placeholder.default_value) : std::string{});
+    std::fflush(stderr);
+    std::string line;
+    if (!std::getline(std::cin, line)) {
+        return std::nullopt;
+    }
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+    }
+    return line;
+}
+
+Result<int> new_from_template(const Matches& m, const path& dir) {
+    for (std::string_view flag : {"lib", "bin", "c"}) {
+        if (m.flag(flag)) {
+            return fail("`--{}` doesn't apply with `--template`: the template decides the package's files", flag);
+        }
+    }
+    if (m.value("std")) {
+        return fail("`--std` doesn't apply with `--template`: the template's cx.toml sets the standard");
+    }
+    std::map<std::string, std::string, std::less<>> defines;
+    for (const auto& define : m.values("define")) {
+        const auto eq = define.find('=');
+        if (eq == std::string::npos || eq == 0) {
+            return fail("`--define {}`: expected KEY=VALUE", define);
+        }
+        defines.insert_or_assign(define.substr(0, eq), define.substr(eq + 1));
+    }
+    return scaffold_settings(m, dir).and_then([&](const ScaffoldOptions& options) -> Result<int> {
+        if (!is_valid_package_name(options.name)) {
+            return fail("invalid package name `{}`: use letters, digits, `-` and `_`, starting with a letter",
+                        options.name);
+        }
+        auto tmpl = template_dir(m).and_then(templates::load);
+        if (!tmpl) {
+            return forward_error(tmpl);
+        }
+        const auto now =
+            std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now())};
+        const std::map<std::string, std::string, std::less<>> builtins{
+            {"name", options.name},
+            {"id", to_identifier(options.name)},
+            {"authors", options.author ? std::format("[{}]", author_toml(*options.author)) : std::string{"[]"}},
+            {"year", std::format("{}", static_cast<int>(now.year()))}};
+        std::optional<templates::Ask> ask;
+        if (term::stdin_is_terminal()) {
+            ask = ask_placeholder;
+        }
+        auto files = templates::values(*tmpl, builtins, defines, ask).and_then([&](const auto& values) {
+            return templates::render(*tmpl, values);
+        });
+        if (!files) {
+            return forward_error(files);
+        }
+        // A template that doesn't make a valid package leaves nothing behind (the directory is new).
+        return scaffold_files(dir, *files, options.init_git)
+            .and_then([&] { return load_manifest(dir); })
+            .transform([&](const Manifest& manifest) {
+                term::status("Created", "`{}` package from the template{}", manifest.name,
+                             tmpl->description.empty() ? std::string{} : " `" + tmpl->description + "`");
+                return 0;
+            })
+            .or_else([&](Error error) -> Result<int> {
+                (void)fs::remove_all(dir);
+                return std::unexpected(std::move(error));
+            });
+    });
+}
+
+Result<int> cmd_new(const Matches& m) {
+    const path dir = *m.positional(0);
+    if (!m.value("template")) {
+        for (std::string_view option : {"define", "tag", "branch", "rev"}) {
+            if (!m.values(option).empty()) {
+                return fail("`--{}` only applies with `--template`", option);
+            }
+        }
+        return run_scaffold(m, dir, true);
+    }
+    if (fs::exists(dir)) {
+        return fail("destination `{}` already exists; templates only create new directories", dir.string());
+    }
+    return new_from_template(m, dir);
+}
 
 /// `cx init --from CMakeLists.txt --from vcpkg.json`: a cx.toml drafted from the build the
 /// project already has, with what couldn't be translated listed (roadmap 28).
@@ -2049,6 +2171,128 @@ Result<int> cmd_update(const Matches& m) {
     });
 }
 
+// --- lock (roadmap 55) --------------------------------------------------------
+
+/// "v1.2.0" or "v1.2.0 (abcdef012345)".
+std::string locked_text(const LockedPackage& p) {
+    return p.commit ? std::format("v{} ({})", p.version, p.commit->substr(0, 12)) : "v" + p.version;
+}
+
+/// `cx lock --merge BASE OURS THEIRS`: git's merge driver. Merges entry by entry and writes
+/// the result to OURS. It can't solve: while git merges, the work tree's cx.toml may not be
+/// merged yet, so the next command that resolves (or `cx lock`) checks the result.
+Result<int> lock_merge(const Matches& m) {
+    const auto base = m.positional(0);
+    const auto ours = m.positional(1);
+    const auto theirs = m.positional(2);
+    if (!base || !ours || !theirs) {
+        return fail("`cx lock --merge` takes the base, ours and theirs files: configure git with\n  git config "
+                    "merge.cx-lock.driver \"cx lock --merge %O %A %B\"");
+    }
+    const auto read = [](const std::string& file) -> Result<Lockfile> {
+        return fs::read_file(file).and_then([&](const std::string& text) -> Result<Lockfile> {
+            if (has_conflict_markers(text)) {
+                return parse_conflicted_lockfile(text).transform(
+                    [](const ConflictedLockfile& c) { return merge_lockfiles(c.ours, c.theirs, c.base).merged; });
+            }
+            return parse_lockfile_text(text).transform_error(context(std::format("`{}` is malformed", file)));
+        });
+    };
+    auto base_lock = read(*base);
+    auto ours_lock = read(*ours);
+    auto theirs_lock = read(*theirs);
+    for (auto* r : {&base_lock, &ours_lock, &theirs_lock}) {
+        if (!*r) {
+            return forward_error(*r);
+        }
+    }
+    auto merge = merge_lockfiles(*ours_lock, *theirs_lock, *base_lock);
+    if (!merge.conflicts.empty()) {
+        std::string names;
+        for (const auto& name : merge.conflicts) {
+            names += (names.empty() ? "`" : ", `") + name + "`";
+        }
+        return fail("both sides changed {} to different commits; resolve cx.toml, then run `cx lock` (git leaves "
+                    "cx.lock conflicted)",
+                    names);
+    }
+    for (const auto& other : merge.alternatives) {
+        if (const auto* won = merge.merged.find(other.name)) {
+            term::status("Merging", "{} {} (not {})", other.name, locked_text(*won), locked_text(other));
+        }
+    }
+    return fs::write_file(*ours, serialize_lockfile(merge.merged)).transform([] { return 0; });
+}
+
+Result<int> cmd_lock(const Matches& m) {
+    if (m.flag("merge")) {
+        if (m.flag("check")) {
+            return fail("use either `--merge` or `--check`, not both");
+        }
+        return lock_merge(m);
+    }
+    if (m.positional(0)) {
+        return fail("`cx lock` takes files only with `--merge`");
+    }
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        Manifest root = project.workspace ? workspace_root_manifest(*project.workspace, {}) : *project.package;
+        ResolveOptions options;
+        options.locked = m.flag("check");
+        const auto file = root.lockfile_path();
+        std::optional<ConflictedLockfile> sides;
+        if (fs::exists(file)) {
+            auto text = fs::read_file(file);
+            if (!text) {
+                return forward_error(text);
+            }
+            if (has_conflict_markers(*text)) {
+                if (options.locked) {
+                    return fail("`{}` has merge conflicts; run `cx lock` to resolve them", file.string());
+                }
+                auto parsed = parse_conflicted_lockfile(*text);
+                if (!parsed) {
+                    return forward_error(parsed);
+                }
+                sides = std::move(*parsed);
+                auto merge = merge_lockfiles(sides->ours, sides->theirs, sides->base);
+                options.lockfile = std::move(merge.merged);
+                options.lock_alternatives = std::move(merge.alternatives);
+                // Both sides moved a git dependency: its commits can't be ordered, so resolve the ref again.
+                options.update_packages = std::move(merge.conflicts);
+            }
+        }
+        return resolve(root, options).transform([&](const Resolution& resolution) {
+            if (sides) {
+                // Where the sides differed, say which one's choice was kept.
+                for (const auto& chosen : resolution.lockfile.packages) {
+                    const auto* a = sides->ours.find(chosen.name);
+                    const auto* b = sides->theirs.find(chosen.name);
+                    if (a == nullptr || b == nullptr || (a->version == b->version && a->commit == b->commit)) {
+                        continue;
+                    }
+                    const auto same = [&](const LockedPackage* p) {
+                        return p->version == chosen.version && p->commit == chosen.commit;
+                    };
+                    if (same(a)) {
+                        term::status("Merged", "{} {} from ours (theirs had {})", chosen.name, locked_text(*a),
+                                     locked_text(*b));
+                    } else if (same(b)) {
+                        term::status("Merged", "{} {} from theirs (ours had {})", chosen.name, locked_text(*b),
+                                     locked_text(*a));
+                    } else {
+                        term::status("Merged", "{} {} (ours had {}, theirs {})", chosen.name, locked_text(chosen),
+                                     locked_text(*a), locked_text(*b));
+                    }
+                }
+                term::status("Finished", "resolved the merge conflicts in `{}`", file.string());
+            } else {
+                term::status("Finished", "`{}` is up to date", file.string());
+            }
+            return 0;
+        });
+    });
+}
+
 // --- search / info / outdated (roadmap 31) ----------------------------------
 
 /// The registry `search` and `info` use: `--registry`, else the default one.
@@ -2676,6 +2920,94 @@ Result<Lockfile> project_lockfile(const Project& project) {
     return load_lockfile(file);
 }
 
+/// How many vulnerabilities and warnings the advisory database has for cx.lock (printed as found).
+struct AdvisoryCounts {
+    std::size_t vulnerabilities = 0;
+    std::size_t warnings = 0;
+};
+
+Result<AdvisoryCounts> audit_advisories(const Matches& m, const Lockfile& lock) {
+    return advisory_database(m)
+        .and_then([](const path& dir) { return audit::load_database(dir); })
+        .transform([&](const std::vector<audit::Advisory>& advisories) {
+            const auto findings = audit::check(lock, advisories);
+            AdvisoryCounts counts;
+            for (const auto& f : findings) {
+                const bool warning = f.is_warning();
+                (warning ? counts.warnings : counts.vulnerabilities) += 1;
+                const auto label =
+                    warning ? std::format("warning ({})", *f.advisory->informational) : std::string{"vulnerability"};
+                std::println("{}: {} v{}: {}: {}",
+                             term::paint(label, warning ? term::Style::Warning : term::Style::Error, term::Stream::Out),
+                             bold(f.package->name), f.package->version, f.advisory->id, f.advisory->title);
+                std::string ranges;
+                for (const auto& r : f.advisory->affected_text) {
+                    ranges += (ranges.empty() ? "" : " or ") + r;
+                }
+                std::string fixed;
+                for (const auto& r : f.advisory->patched) {
+                    fixed += (fixed.empty() ? "" : " or ") + r;
+                }
+                std::println("  affected: {}{}", ranges, fixed.empty() ? "" : "; patched: " + fixed);
+                if (f.advisory->url) {
+                    std::println("  {}", dim(*f.advisory->url));
+                }
+            }
+            term::status("Scanned", "{} locked packages against {} advisories", lock.packages.size(),
+                         advisories.size());
+            return counts;
+        });
+}
+
+/// Indents every line of `text` by `prefix`.
+std::string indented(std::string_view text, std::string_view prefix) {
+    std::string out;
+    for (auto line : text | std::views::split('\n')) {
+        if (!std::ranges::empty(line)) {
+            out += std::string{prefix} + std::string{line.begin(), line.end()} + "\n";
+        }
+    }
+    return out;
+}
+
+/// Roadmap 53: checks the resolution against the root's `[policy]` and prints each violation
+/// with its path from the root and the exception that would allow it. Returns the failures.
+Result<std::size_t> audit_policy(const Project& project, const PolicySpec& spec) {
+    Manifest root = project.workspace ? workspace_root_manifest(*project.workspace, {}) : *project.package;
+    ResolveOptions options;
+    options.locked = true;        // a report: never change cx.lock
+    options.all_platforms = true; // every platform's dependencies, and every feature's
+    options.features.all_features = !project.workspace;
+    return resolve(root, options)
+        .transform_error(context("the policy is checked against cx.lock as it is; run `cx lock` first"))
+        .transform([&](const Resolution& res) {
+            const auto report = policy::check(spec, sbom::components(res, true), res.root.workspace_members);
+            std::size_t failures = 0;
+            for (const auto& v : report.violations) {
+                failures += v.warning ? 0 : 1;
+                const auto scope = v.scope == sbom::Scope::Dev     ? std::string{" (dev-dependency)"}
+                                   : v.scope == sbom::Scope::Build ? std::string{" (build-dependency)"}
+                                                                   : std::string{};
+                std::println("{}: {}{}{}: {}",
+                             term::paint(v.warning ? "warning" : "denied",
+                                         v.warning ? term::Style::Warning : term::Style::Error, term::Stream::Out),
+                             bold(v.package), v.version ? " v" + *v.version : std::string{}, scope, v.reason);
+                if (auto path = tree::why(res, v.package)) {
+                    std::print("{}", indented(*path, "    "));
+                }
+                if (!v.exception.empty()) {
+                    std::println("  {}", dim("if it's intended, add to cx.toml:"));
+                    std::print("{}", indented(v.exception, "    "));
+                }
+            }
+            for (const auto& name : report.unused_exceptions) {
+                term::warn(std::format("the `[[policy.exception]]` for `{}` allows nothing; remove it", name));
+            }
+            term::status("Checked", "{} packages against [policy]", report.checked);
+            return failures;
+        });
+}
+
 Result<int> cmd_audit(const Matches& m) {
     const auto deny = m.values("deny");
     for (const auto& d : deny) {
@@ -2683,49 +3015,52 @@ Result<int> cmd_audit(const Matches& m) {
             return fail("unknown `--deny` value `{}` (expected `warnings`)", d);
         }
     }
-    return load_project().and_then([&](const Project& project) {
-        return project_lockfile(project).and_then([&](const Lockfile& lock) {
-            return advisory_database(m)
-                .and_then([](const path& dir) { return audit::load_database(dir); })
-                .and_then([&](const std::vector<audit::Advisory>& advisories) -> Result<int> {
-                    const auto findings = audit::check(lock, advisories);
-                    std::size_t vulnerabilities = 0;
-                    for (const auto& f : findings) {
-                        const bool warning = f.is_warning();
-                        vulnerabilities += warning ? 0 : 1;
-                        const auto label = warning ? std::format("warning ({})", *f.advisory->informational)
-                                                   : std::string{"vulnerability"};
-                        std::println("{}: {} v{}: {}: {}",
-                                     term::paint(label, warning ? term::Style::Warning : term::Style::Error,
-                                                 term::Stream::Out),
-                                     bold(f.package->name), f.package->version, f.advisory->id, f.advisory->title);
-                        std::string ranges;
-                        for (const auto& r : f.advisory->affected_text) {
-                            ranges += (ranges.empty() ? "" : " or ") + r;
-                        }
-                        std::string fixed;
-                        for (const auto& r : f.advisory->patched) {
-                            fixed += (fixed.empty() ? "" : " or ") + r;
-                        }
-                        std::println("  affected: {}{}", ranges, fixed.empty() ? "" : "; patched: " + fixed);
-                        if (f.advisory->url) {
-                            std::println("  {}", dim(*f.advisory->url));
-                        }
-                    }
-                    const auto warnings = findings.size() - vulnerabilities;
-                    term::status("Scanned", "{} locked packages against {} advisories", lock.packages.size(),
-                                 advisories.size());
-                    if (vulnerabilities > 0 || (warnings > 0 && !deny.empty())) {
-                        return fail("cx.lock has {} vulnerabilit{} and {} warning{}{}", vulnerabilities,
-                                    vulnerabilities == 1 ? "y" : "ies", warnings, warnings == 1 ? "" : "s",
-                                    vulnerabilities == 0 ? " (denied with `--deny warnings`)" : "");
-                    }
-                    if (warnings > 0) {
-                        term::warn(std::format("{} advisor{} with warnings", warnings, warnings == 1 ? "y" : "ies"));
-                    }
-                    return 0;
-                });
-        });
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        const auto& spec = project.root_manifest().policy;
+        const bool policy_only = m.flag("policy-only");
+        if (policy_only && !spec) {
+            return fail("`--policy-only`: `{}` has no [policy]", project.root_manifest().manifest_path().string());
+        }
+        const bool has_database = m.value("db") || config::current().audit_database();
+        AdvisoryCounts counts;
+        if (!policy_only && (has_database || !spec)) {
+            auto lock = project_lockfile(project);
+            if (!lock) {
+                return forward_error(lock);
+            }
+            auto found = audit_advisories(m, *lock);
+            if (!found) {
+                return forward_error(found);
+            }
+            counts = *found;
+        } else if (!policy_only) {
+            term::note("no advisory database is configured (`audit.database` or `--db`), so only [policy] is checked");
+        }
+        std::size_t policy_failures = 0;
+        if (spec) {
+            auto checked = audit_policy(project, *spec);
+            if (!checked) {
+                return forward_error(checked);
+            }
+            policy_failures = *checked;
+        }
+        std::vector<std::string> problems;
+        if (counts.vulnerabilities > 0 || (counts.warnings > 0 && !deny.empty())) {
+            problems.push_back(std::format("{} vulnerabilit{} and {} warning{}{}", counts.vulnerabilities,
+                                           counts.vulnerabilities == 1 ? "y" : "ies", counts.warnings,
+                                           counts.warnings == 1 ? "" : "s",
+                                           counts.vulnerabilities == 0 ? " (denied with `--deny warnings`)" : ""));
+        }
+        if (policy_failures > 0) {
+            problems.push_back(std::format("{} policy violation{}", policy_failures, policy_failures == 1 ? "" : "s"));
+        }
+        if (!problems.empty()) {
+            return fail("cx.lock has {}", problems.size() == 1 ? problems[0] : problems[0] + " and " + problems[1]);
+        }
+        if (counts.warnings > 0) {
+            term::warn(std::format("{} advisor{} with warnings", counts.warnings, counts.warnings == 1 ? "y" : "ies"));
+        }
+        return 0;
     });
 }
 
@@ -2822,7 +3157,86 @@ GitSource parse_git_source(std::string_view id) {
     return out;
 }
 
-Result<int> cmd_verify(const Matches&) {
+/// `cx verify --rebuild` (roadmap 52): builds the project, then a copy of it next to it (so
+/// relative path dependencies still resolve) at another path, and compares their outputs.
+Result<int> verify_rebuild(const Matches& m) {
+    return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+        auto options = build_options(m);
+        if (!options) {
+            return forward_error(options);
+        }
+        options->resolve.locked = true; // both builds use cx.lock as it is
+        const auto root = ctx.root.root;
+        auto epoch = reproducible::source_date_epoch(std::getenv("SOURCE_DATE_EPOCH") != nullptr
+                                                         ? std::optional<std::string>{std::getenv("SOURCE_DATE_EPOCH")}
+                                                         : std::nullopt,
+                                                     reproducible::last_commit_time(root));
+        if (!epoch) {
+            return forward_error(epoch);
+        }
+        options->source_date_epoch = *epoch; // the copy has no .git
+        auto first = build(ctx.root, *options);
+        if (!first) {
+            return forward_error(first);
+        }
+        if (!first->profile.reproducible) {
+            term::warn(std::format("profile `{0}` doesn't set `reproducible = true`, so the builds will likely differ; "
+                                   "add it to `[profile.{0}]` in cx.toml",
+                                   first->profile.name));
+        }
+        const auto copy = root.parent_path() / ("." + root.filename().string() + "-cx-rebuild");
+        term::status("Rebuilding", "a copy in `{}`", copy.string());
+        auto compared =
+            fs::copy_tree(root, copy)
+                .and_then([&] { return find_project(copy); })
+                .and_then([&](const Project& project) {
+                    Manifest copy_root =
+                        project.workspace
+                            ? workspace_root_manifest(*project.workspace, {.member = ctx.member, .features = {}})
+                            : *project.package;
+                    return build(copy_root, *options);
+                })
+                .and_then([&](const BuildResult& second) -> Result<int> {
+                    auto a = reproducible::hash_outputs(first->output_dir, first->outputs);
+                    auto b = reproducible::hash_outputs(second.output_dir, second.outputs);
+                    if (!a || !b) {
+                        return forward_error(!a ? a : b);
+                    }
+                    const auto result = reproducible::compare(*a, *b);
+                    const auto diffoscope = process::find_program("diffoscope");
+                    for (const auto& file : result.differ) {
+                        std::println("{}: {}", term::paint("differs", term::Style::Error, term::Stream::Out), file);
+                        if (diffoscope) {
+                            (void)process::run({diffoscope->string(), (first->output_dir / file).string(),
+                                                (second.output_dir / file).string()});
+                        }
+                    }
+                    for (const auto& file : result.missing) {
+                        std::println("{}: {} (built only once)",
+                                     term::paint("differs", term::Style::Error, term::Stream::Out), file);
+                    }
+                    if (!result.same()) {
+                        return fail("{} of {} outputs differ between the two builds{}",
+                                    result.differ.size() + result.missing.size(), a->size(),
+                                    diffoscope ? std::string{} : std::string{"; install diffoscope to see how"});
+                    }
+                    term::status("Verified", "{} outputs are the same when built at another path", a->size());
+                    return 0;
+                });
+        (void)fs::remove_all(copy);
+        return compared;
+    });
+}
+
+Result<int> cmd_verify(const Matches& m) {
+    if (m.flag("rebuild")) {
+        return verify_rebuild(m);
+    }
+    for (std::string_view option : {"release", "profile", "target", "jobs", "package", "workspace"}) {
+        if (m.flag(option) || m.value(option)) {
+            return fail("`--{}` only applies with `--rebuild`", option);
+        }
+    }
     return load_project().and_then([&](const Project& project) {
         return project_lockfile(project).and_then([&](const Lockfile& lock) -> Result<int> {
             std::map<std::string, registry::Index> indexes;
@@ -3868,6 +4282,79 @@ Result<int> cmd_tools(const Matches& m) {
     return tools_install(m.positional(0));
 }
 
+// --- target presets (roadmap 56) ----------------------------------------------
+
+Result<int> target_list() {
+    const auto env = presets::Environment::system();
+    std::println("{}", bold(std::format("{:<28} {:<10} {}", "TARGET", "SDK", "RUNNER")));
+    for (const auto& preset : presets::all()) {
+        auto found = presets::settings(preset.triple, {}, env);
+        const auto sdk = found ? std::string{"found"} : std::string{"missing"};
+        std::println("{} {} {}", term::paint_padded(preset.triple, 28, term::Style::Literal, term::Stream::Out),
+                     term::paint_padded(sdk, 10, found ? term::Style::Header : term::Style::Warning, term::Stream::Out),
+                     preset.runner);
+        std::println("    {}", dim(preset.summary));
+        std::println("    {}", dim(found ? "SDK: " + found->sdk : "SDK through " + preset.sdk_hint));
+    }
+    return 0;
+}
+
+Result<int> target_add(const Matches& m) {
+    const auto triple = *m.positional(0);
+    auto file = fs::current_path().transform([](const path& cwd) {
+        if (auto existing = config::find_project_file(cwd)) {
+            return *existing;
+        }
+        return find_project_root(cwd).value_or(cwd) / ".cx" / "config.toml";
+    });
+    if (!file) {
+        return forward_error(file);
+    }
+    if (config::current().platforms.contains(triple)) {
+        return fail("`[target.{}]` is already configured; edit it, or remove it to write the preset again", triple);
+    }
+    if (auto project = load_project(); project && project->root_manifest().platforms.contains(triple)) {
+        return fail("`{}` already has `[target.{}]`, which `.cx/config.toml` would override field by field; edit it "
+                    "there instead",
+                    project->root_manifest().manifest_path().string(), triple);
+    }
+    auto settings = presets::settings(triple, {.api = m.value("api")}, presets::Environment::system());
+    if (!settings) {
+        return forward_error(settings);
+    }
+    auto existing = fs::exists(*file) ? fs::read_file(*file) : Result<std::string>{""};
+    if (!existing) {
+        return forward_error(existing);
+    }
+    auto text = *existing;
+    if (!text.empty() && text.back() != '\n') {
+        text += '\n';
+    }
+    text += presets::config_section(triple, *settings);
+    if (auto parsed = toml::parse(text, file->string()); !parsed) {
+        return fail("`{}` wouldn't parse with the preset added ({}); add `[target.{}]` by hand", file->string(),
+                    parsed.error().message(), triple);
+    }
+    return fs::create_directories(file->parent_path())
+        .and_then([&] { return fs::write_file(*file, text); })
+        .transform([&] {
+            term::status("Added", "`[target.{}]` to `{}`", triple, file->string());
+            for (const auto& note : settings->notes) {
+                term::note(note);
+            }
+            term::status("Next", "`cx build --target {0}` (or `cx test --target {0}`)", triple);
+            return 0;
+        });
+}
+
+Result<int> cmd_target(const Matches& m) {
+    const auto action = *m.subcommand();
+    if (action == "add") {
+        return target_add(m);
+    }
+    return target_list();
+}
+
 // --- managed compilers (roadmap 30) -------------------------------------------
 
 /// The spec `cx toolchain install` acts on: the argument, else the project's `toolchain.compiler`.
@@ -4135,7 +4622,7 @@ const std::vector<Entry>& commands() {
         {{"new",
           "Create a new cx package in a new directory",
           {completing({"PATH", "Directory to create", true}, Complete::Dir)},
-          scaffold_options(),
+          new_options(),
           std::nullopt},
          cmd_new},
         {{"init",
@@ -4167,8 +4654,9 @@ const std::vector<Entry>& commands() {
                {"bins", 0, "", "Build the binaries (they are always built)"},
                {"tests", 0, "", "Also build the test executables"},
                {"examples", 0, "", "Also build the examples"},
-               completing({"example", 0, "NAME", "Also build this example (repeatable; no NAME lists them)", true, true},
-                          Complete::Example),
+               completing(
+                   {"example", 0, "NAME", "Also build this example (repeatable; no NAME lists them)", true, true},
+                   Complete::Example),
                {"benches", 0, "", "Also build the benchmarks"},
                {"all-targets", 0, "", "Also build tests, examples and benchmarks"},
                choices({"timings", 0, "KIND",
@@ -4180,19 +4668,20 @@ const std::vector<Entry>& commands() {
          cmd_build},
         {{"run",
           "Build and run a binary or example of the package, or a single-file program",
-          {completing({"SCRIPT", "A C or C++ file with an embedded manifest to build and run instead (see --script)",
-                       false},
-                      Complete::File)},
+          {completing(
+              {"SCRIPT", "A C or C++ file with an embedded manifest to build and run instead (see --script)", false},
+              Complete::File)},
           with_common(with_features(
               {kRelease,
                kProfile,
                kPlatform,
                kJobs,
                kLocked,
-               completing({"bin", 0, "NAME", "Binary to run (default: the only one, or `default-run`; no NAME lists them)",
-                           false, true},
+               completing({"bin", 0, "NAME",
+                           "Binary to run (default: the only one, or `default-run`; no NAME lists them)", false, true},
                           Complete::Bin),
-               completing({"example", 0, "NAME", "Example to run (no NAME lists them)", false, true}, Complete::Example),
+               completing({"example", 0, "NAME", "Example to run (no NAME lists them)", false, true},
+                          Complete::Example),
                {"script", 0, "", "SCRIPT is a single-file program, whatever its extension (for `#!` lines)"},
                kCoverage,
                kCoverageReport,
@@ -4252,22 +4741,19 @@ const std::vector<Entry>& commands() {
         {{"bench",
           "Build the benchmarks in benches/ (release profile) and run them",
           {},
-          with_common(
-              with_features({kProfile,
-                             kPlatform,
-                             kJobs,
-                             kLocked,
-                             completing({"bench", 0, "NAME", "Only run this benchmark"}, Complete::Bench)})),
+          with_common(with_features({kProfile, kPlatform, kJobs, kLocked,
+                                     completing({"bench", 0, "NAME", "Only run this benchmark"}, Complete::Bench)})),
           "Arguments passed to each benchmark"},
          cmd_bench},
         {{"clean",
           "Remove the target directory",
           {},
-          with_common({{"release", 'r', "", "Only remove release artifacts"},
-                       {"debug", 0, "", "Only remove debug artifacts"},
-                       completing({"profile", 0, "NAME", "Only remove the artifacts of this profile"}, Complete::Profile),
-                       {"target", 0, "TRIPLE", "Only remove the artifacts built for this target"},
-                       {"gc", 0, "", "Only remove stale directories: removed profiles, targets unused for 90 days"}}),
+          with_common(
+              {{"release", 'r', "", "Only remove release artifacts"},
+               {"debug", 0, "", "Only remove debug artifacts"},
+               completing({"profile", 0, "NAME", "Only remove the artifacts of this profile"}, Complete::Profile),
+               {"target", 0, "TRIPLE", "Only remove the artifacts built for this target"},
+               {"gc", 0, "", "Only remove stale directories: removed profiles, targets unused for 90 days"}}),
           std::nullopt},
          cmd_clean},
         {{"cache",
@@ -4284,7 +4770,10 @@ const std::vector<Entry>& commands() {
              kCacheKind,
              kDryRun},
             std::nullopt},
-           {"clean", "Remove every cache entry (or every one of the given kinds)", {}, {kCacheKind, kDryRun},
+           {"clean",
+            "Remove every cache entry (or every one of the given kinds)",
+            {},
+            {kCacheKind, kDryRun},
             std::nullopt}}},
          cmd_cache},
         {{"add",
@@ -4299,7 +4788,8 @@ const std::vector<Entry>& commands() {
               {"system", 0, "", "Use an installed package found with CMake's find_package()"},
               {"vcpkg", 0, "", "Install the vcpkg port NAME, then find it with find_package()"},
               {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
-              choices({"build-system", 0, "SYSTEM", "How a git/path source without cx.toml builds: cmake, configure, scons"},
+              choices({"build-system", 0, "SYSTEM",
+                       "How a git/path source without cx.toml builds: cmake, configure, scons"},
                       {"cmake", "configure", "scons"}),
               {"lib", 0, "NAME", "Library a configure/SCons project builds (repeatable; default: NAME)", true},
               {"registry", 0, "NAME", "Registry to use (default: $CX_REGISTRY)"},
@@ -4317,17 +4807,19 @@ const std::vector<Entry>& commands() {
               {"public", 0, "", "Part of the library's interface: users get its headers too"},
               {"build", 0, "", "Add to [build-dependencies]: a tool whose binaries `[[generate]]` runs"},
               {"platform", 0, "COND", "Only on these platforms: `cfg(...)` or a triple ([target.<COND>.dependencies])"},
-              completing({"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead of cx.toml"},
-                         Complete::File),
+              completing(
+                  {"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead of cx.toml"},
+                  Complete::File),
           }),
           std::nullopt},
          cmd_add},
         {{"remove",
           "Remove a dependency from cx.toml",
           {completing({"NAME", "Dependency name", true}, Complete::Dependency)},
-          with_common({{"dev", 0, "", "Remove from dev-dependencies"},
-                       completing({"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead"},
-                                  Complete::File)}),
+          with_common(
+              {{"dev", 0, "", "Remove from dev-dependencies"},
+               completing({"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead"},
+                          Complete::File)}),
           std::nullopt},
          cmd_remove},
         {trailing({"update",
@@ -4339,22 +4831,30 @@ const std::vector<Entry>& commands() {
                                 completing({"script", 0, "FILE",
                                             "Resolve this single-file program, and write `<FILE>.lock` next to it"},
                                            Complete::File),
-                                kPackage,
-                                kWorkspace}),
+                                kPackage, kWorkspace}),
                    "Only update these packages (default: all)"},
                   Complete::Locked),
          cmd_update},
+        {{"lock",
+          "Resolve the dependencies and write cx.lock, building nothing (also resolves merge conflicts)",
+          {completing({"BASE", "With --merge: the merge base's cx.lock (git's %O)", false}, Complete::File),
+           completing({"OURS", "With --merge: our cx.lock, which receives the result (git's %A)", false},
+                      Complete::File),
+           completing({"THEIRS", "With --merge: their cx.lock (git's %B)", false}, Complete::File)},
+          with_common({{"check", 0, "", "Fail if cx.lock is out of date or conflicted, and change nothing"},
+                       {"merge", 0, "", "Merge BASE, OURS and THEIRS into OURS (a git merge driver)"}}),
+          std::nullopt},
+         cmd_lock},
         {{"tree",
           "Display the dependency tree",
           {},
-          with_common(
-              with_features({kLocked,
-                             {"target", 0, "TRIPLE", "Show the dependencies used for this target"},
-                             completing({"invert", 'i', "NAME", "Show what depends on NAME, up to the root"},
-                                        Complete::Locked),
-                             {"depth", 0, "N", "Show only N levels below the first line"},
-                             choices({"edges", 'e', "KIND", "`features`: also show which features each edge enables"},
-                                     {"features"})})),
+          with_common(with_features(
+              {kLocked,
+               {"target", 0, "TRIPLE", "Show the dependencies used for this target"},
+               completing({"invert", 'i', "NAME", "Show what depends on NAME, up to the root"}, Complete::Locked),
+               {"depth", 0, "N", "Show only N levels below the first line"},
+               choices({"edges", 'e', "KIND", "`features`: also show which features each edge enables"},
+                       {"features"})})),
           std::nullopt},
          cmd_tree},
         {{"why",
@@ -4418,9 +4918,9 @@ const std::vector<Entry>& commands() {
             std::nullopt},
            {"sign",
             "Sign every index file in a directory, or one file",
-            {completing({"PATH", "The index directory (default: .), or one file such as a release's cx-release.toml",
-                         false},
-                        Complete::File)},
+            {completing(
+                {"PATH", "The index directory (default: .), or one file such as a release's cx-release.toml", false},
+                Complete::File)},
             {completing({"key", 0, "FILE", "The secret key to sign with"}, Complete::File)},
             std::nullopt},
            {"search",
@@ -4428,8 +4928,11 @@ const std::vector<Entry>& commands() {
             {completing({"DIR", "The index directory (default: .)", false}, Complete::Dir)},
             {completing({"key", 0, "FILE", "Also sign search.toml with this secret key"}, Complete::File)},
             std::nullopt},
-           {"pubkey", "Print the public key of a secret key", {},
-            {completing({"key", 0, "FILE", "The secret key"}, Complete::File)}, std::nullopt}}},
+           {"pubkey",
+            "Print the public key of a secret key",
+            {},
+            {completing({"key", 0, "FILE", "The secret key"}, Complete::File)},
+            std::nullopt}}},
          cmd_index},
         {{"fmt",
           "Format the package's sources with clang-format",
@@ -4456,11 +4959,13 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_doc},
         {{"audit",
-          "Check cx.lock against an advisory database",
+          "Check cx.lock against an advisory database, and the dependencies against cx.toml's [policy]",
           {},
-          with_common({{"db", 0, "URL", "Advisory database: a git URL or directory (default: `audit.database`)"},
-                       choices({"deny", 0, "KIND", "Also fail on `warnings` (unmaintained packages and the like)", true},
-                               {"warnings"})}),
+          with_common(
+              {{"db", 0, "URL", "Advisory database: a git URL or directory (default: `audit.database`)"},
+               choices({"deny", 0, "KIND", "Also fail on `warnings` (unmaintained packages and the like)", true},
+                       {"warnings"}),
+               {"policy-only", 0, "", "Only check [policy] (licenses, sources, denied packages)"}}),
           std::nullopt},
          cmd_audit},
         {{"sbom",
@@ -4478,9 +4983,17 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_sbom},
         {{"verify",
-          "Download every locked package again and check it against cx.lock",
+          "Download every locked package again and check it against cx.lock; or build twice and compare (--rebuild)",
           {},
-          with_common({}),
+          with_common(
+              {{"rebuild", 0, "",
+                "Build the package, then a copy at another path, and compare the outputs (reproducible builds)"},
+               kRelease,
+               kProfile,
+               kPlatform,
+               kJobs,
+               kPackage,
+               kWorkspace}),
           std::nullopt},
          cmd_verify},
         {{"install",
@@ -4508,8 +5021,8 @@ const std::vector<Entry>& commands() {
         {{"uninstall",
           "Remove a package that `cx install` installed",
           {{"NAME", "The package", true}},
-          with_common({completing({"root", 0, "DIR", "Where it was installed (default: $CX_INSTALL_ROOT, else ~/.local)"},
-                                  Complete::Dir)}),
+          with_common({completing(
+              {"root", 0, "DIR", "Where it was installed (default: $CX_INSTALL_ROOT, else ~/.local)"}, Complete::Dir)}),
           std::nullopt},
          cmd_uninstall},
         {{"vendor",
@@ -4534,31 +5047,33 @@ const std::vector<Entry>& commands() {
           with_common(
               {{"baseline", 0, "VERSION", "Compare with this published version (default: the newest older one)"},
                {"registry", 0, "NAME", "Registry to compare with (default: the default registry)"},
-               completing({"index", 0, "DIR", "Compare with the versions in this local index directory"}, Complete::Dir)}),
+               completing({"index", 0, "DIR", "Compare with the versions in this local index directory"},
+                          Complete::Dir)}),
           std::nullopt},
          cmd_semver_check},
         {{"publish",
           "Package the current package and upload it to a registry",
           {},
-          with_common({{"registry", 0, "NAME", "Registry to publish to (default: the default registry)"},
-                       completing({"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
-                                  Complete::Dir),
-                       {"dry-run", 0, "", "Do everything except uploading"},
-                       {"no-verify", 0, "", "Don't build the unpacked archive"},
-                       {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
-                       completing({"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"},
-                                  Complete::File)}),
+          with_common(
+              {{"registry", 0, "NAME", "Registry to publish to (default: the default registry)"},
+               completing({"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
+                          Complete::Dir),
+               {"dry-run", 0, "", "Do everything except uploading"},
+               {"no-verify", 0, "", "Don't build the unpacked archive"},
+               {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
+               completing({"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"},
+                          Complete::File)}),
           std::nullopt},
          cmd_publish},
         {{"yank",
           "Mark a published version as yanked (or not, with --undo)",
           {{"NAME@VERSION", "The version to yank", true}},
-          with_common({{"undo", 0, "", "Undo a yank"},
-                       {"registry", 0, "NAME", "Registry (default: the default registry)"},
-                       completing({"index", 0, "DIR", "Yank in this local index directory (a static registry)"},
-                                  Complete::Dir),
-                       completing({"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"},
-                                  Complete::File)}),
+          with_common(
+              {{"undo", 0, "", "Undo a yank"},
+               {"registry", 0, "NAME", "Registry (default: the default registry)"},
+               completing({"index", 0, "DIR", "Yank in this local index directory (a static registry)"}, Complete::Dir),
+               completing({"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"},
+                          Complete::File)}),
           std::nullopt},
          cmd_yank},
         {{"owner",
@@ -4567,7 +5082,10 @@ const std::vector<Entry>& commands() {
           with_common({{"registry", 0, "NAME", "Registry (default: the default registry)"}}),
           std::nullopt,
           {{"list", "List the owners of a package", {kOwnerPackage}, {}, std::nullopt},
-           {"add", "Add an owner (needs the token of a user who owns the package)", {kOwnerPackage, kOwner}, {},
+           {"add",
+            "Add an owner (needs the token of a user who owns the package)",
+            {kOwnerPackage, kOwner},
+            {},
             std::nullopt},
            {"remove", "Remove an owner (never the last one)", {kOwnerPackage, kOwner}, {}, std::nullopt}}},
          cmd_owner},
@@ -4578,11 +5096,16 @@ const std::vector<Entry>& commands() {
           std::nullopt,
           {{"list", "Show every setting and the file (or variable) it comes from", {}, {}, std::nullopt},
            {"get", "Print a setting's value", {kConfigKey}, {}, std::nullopt},
-           {"set", "Change a setting in the user's config.toml (or the project's)",
-            {kConfigKey, {"VALUE", "The new value (a list: comma-separated or as TOML)", true}}, {kConfigProject},
+           {"set",
+            "Change a setting in the user's config.toml (or the project's)",
+            {kConfigKey, {"VALUE", "The new value (a list: comma-separated or as TOML)", true}},
+            {kConfigProject},
             std::nullopt},
-           {"unset", "Remove a setting from the user's config.toml (or the project's)", {kConfigKey},
-            {kConfigProject}, std::nullopt}}},
+           {"unset",
+            "Remove a setting from the user's config.toml (or the project's)",
+            {kConfigKey},
+            {kConfigProject},
+            std::nullopt}}},
          cmd_config},
         {{"tools",
           "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make, "
@@ -4590,8 +5113,7 @@ const std::vector<Entry>& commands() {
           {},
           with_common({}),
           std::nullopt,
-          {{"list", "Show each tool's version, the program cx runs and why (never downloads)", {}, {},
-            std::nullopt},
+          {{"list", "Show each tool's version, the program cx runs and why (never downloads)", {}, {}, std::nullopt},
            {"install",
             "Download and unpack a tool's pinned release, unless it's cached",
             {choices({"TOOL",
@@ -4607,7 +5129,10 @@ const std::vector<Entry>& commands() {
           {},
           with_common({}),
           std::nullopt,
-          {{"list", "Show the installed compilers and the ones cx can download for this platform", {}, {},
+          {{"list",
+            "Show the installed compilers and the ones cx can download for this platform",
+            {},
+            {},
             std::nullopt},
            {"install",
             "Download the newest pinned release matching COMPILER, unless it's installed",
@@ -4620,6 +5145,24 @@ const std::vector<Entry>& commands() {
             {},
             std::nullopt}}},
          cmd_toolchain},
+        {{"target",
+          "List the WebAssembly, Android and iOS target presets, or add one to .cx/config.toml",
+          {},
+          with_common({}),
+          std::nullopt,
+          {{"list",
+            "Show each preset, and whether its SDK and runner were found (never downloads)",
+            {},
+            {},
+            std::nullopt},
+           {"add",
+            "Write a preset's `[target.<TRIPLE>]` (toolchain file, runner, CMake values) to .cx/config.toml",
+            {choices({"TRIPLE", "The preset, e.g. `wasm32-unknown-emscripten` or `aarch64-linux-android`", true},
+                     {"wasm32-unknown-emscripten", "wasm32-wasip1", "aarch64-linux-android", "x86_64-linux-android",
+                      "aarch64-apple-ios", "aarch64-apple-ios-sim"})},
+            {{"api", 0, "LEVEL", "Android: the API level (default: 24); iOS: the deployment target (default: 15.0)"}},
+            std::nullopt}}},
+         cmd_target},
         {{"self",
           "Update cx itself to the latest release (or another version), or show which cx this is",
           {},
@@ -4967,6 +5510,18 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
     // project, one per line. It never fails loudly: a broken project completes nothing.
     if (name == "__complete") {
         return complete_values(rest);
+    }
+    // Roadmap 56: the runner `cx target add` writes for Android targets.
+    if (name == "__run-android") {
+        if (rest.empty()) {
+            return fail("usage: `cx __run-android <PROGRAM> [ARGS]...` (the runner of Android targets)");
+        }
+        const auto adb = process::find_program("adb");
+        if (!adb) {
+            return fail(
+                "`adb` isn't in PATH; install Android's platform tools to run programs on a device or emulator");
+        }
+        return presets::run_android(*adb, rest[0], {rest.begin() + 1, rest.end()});
     }
     if (name == "help") {
         if (rest.empty()) {

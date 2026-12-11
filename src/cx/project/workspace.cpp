@@ -215,6 +215,7 @@ Manifest workspace_root_manifest(const Workspace& ws, const MemberSelection& sel
     root.test = ws.manifest.test;
     root.resolver = ws.manifest.resolver;
     root.patches = ws.manifest.patches; // roadmap 45: like the profiles, only the root's
+    root.policy = ws.manifest.policy;   // roadmap 53: the same
     // Only the root's toolchain counts, as with its profiles.
     root.toolchain = ws.manifest.toolchain;
     root.platforms = ws.manifest.platforms;

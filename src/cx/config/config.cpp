@@ -105,7 +105,8 @@ Result<std::vector<std::string>> provider_value(const toml::Value& value, std::s
 }
 
 constexpr std::string_view kKnownKeys =
-    "`registries.<name>`, `alias.<name>`, `net.offline`, `net.retries`, `build.jobs`, `build.compiler-cache`, "
+    "`registries.<name>`, `alias.<name>`, `templates.<name>`, `net.offline`, `net.retries`, `build.jobs`, "
+    "`build.compiler-cache`, "
     "`build.artifact-cache`, "
     "`term.color`, `source.vendor`, `audit.database`, `tools.cmake`, `tools.ninja`, `tools.clang-format`, "
     "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, "
@@ -160,6 +161,15 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
         if (words.empty() || std::ranges::any_of(words, &std::string::empty)) {
             return fail("`{}` must be a command, e.g. \"build --release\" or [\"test\", \"--features\", \"full\"]",
                         key);
+        }
+        return {};
+    }
+    if (key.starts_with("templates.")) {
+        if (!valid_registry_name(key.substr(10))) {
+            return fail("invalid template name `{}`: use letters, digits, `-` and `_`", key.substr(10));
+        }
+        if (!value.is_string() || value.as_string().empty()) {
+            return fail("`{}` must be a template's directory or git URL", key);
         }
         return {};
     }
@@ -290,6 +300,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
     return TableView::validate(layer.table, "",
                                {{"registries", Kind::Table},
                                 {"alias", Kind::Table},
+                                {"templates", Kind::Table},
                                 {"net", Kind::Table},
                                 {"build", Kind::Table},
                                 {"term", Kind::Table},
@@ -379,6 +390,14 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
+            // Roadmap 54: a relative template directory is relative to the file's project.
+            if (const auto* templates = top.table("templates")) {
+                for (const auto& [name, value] : *templates) {
+                    if (auto r = add("templates." + name, resolve_path(value)); !r) {
+                        return r;
+                    }
+                }
+            }
             // Later files replace single fields, so a user file can set `cc` and a
             // project file `min-version`.
             const auto take = [](auto& into, const auto& from) {
@@ -414,6 +433,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     take(merged.runner, parsed->runner);
                     take(merged.cc, parsed->cc);
                     take(merged.cxx, parsed->cxx);
+                    take(merged.cmake_defines, parsed->cmake_defines);
                 }
             }
             if (const auto* registry = top.table("registry")) {
@@ -789,6 +809,14 @@ std::optional<std::pair<std::vector<std::string>, std::string>> Config::alias(st
     return std::pair{alias_words(entry->value), entry->origin};
 }
 
+std::optional<std::pair<std::string, std::string>> Config::template_source(std::string_view name) const {
+    const auto* entry = find("templates." + std::string{name});
+    if (entry == nullptr || !entry->value.is_string()) {
+        return std::nullopt;
+    }
+    return std::pair{entry->value.as_string(), entry->origin};
+}
+
 std::vector<std::string> Config::alias_names() const {
     std::vector<std::string> out;
     for (const auto& [key, _] : entries) {
@@ -910,6 +938,12 @@ Result<void> check_key(std::string_view key) {
     if (key.starts_with("alias.")) {
         if (!valid_registry_name(key.substr(6))) {
             return fail("invalid alias name `{}`: use letters, digits, `-` and `_`", key.substr(6));
+        }
+        return {};
+    }
+    if (key.starts_with("templates.")) {
+        if (!valid_registry_name(key.substr(10))) {
+            return fail("invalid template name `{}`: use letters, digits, `-` and `_`", key.substr(10));
         }
         return {};
     }

@@ -193,7 +193,10 @@ dependency).
 
 ## Security checks
 
-`cx audit --db <git url or dir>` checks `cx.lock` against advisories;
+`cx audit --db <git url or dir>` checks `cx.lock` against advisories, and
+the root's `[policy]` (allowed `licenses`, `unlicensed`, `sources` globs,
+`deny = ["name@<req>"]`, `[[policy.exception]]` with `package`, `license` or
+`source`, and `reason`; see the cx-ci skill); `--policy-only` skips advisories;
 `cx verify` re-downloads locked packages and re-checks checksums and commits.
 Signed registries: `[registries.default] index = "..."` plus
 `keys = ["ed25519:..."]`.

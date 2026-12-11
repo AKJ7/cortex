@@ -10,8 +10,11 @@
 #include "cx/support/error.hpp"
 
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cx {
@@ -42,7 +45,75 @@ struct Lockfile {
 };
 
 /// Loads cx.lock (version 1 or 2); returns an empty lockfile if it does not exist.
+/// A file with merge-conflict markers fails with a message that names `cx lock`.
 Result<Lockfile> load_lockfile(const std::filesystem::path& path);
+
+/**
+ * @brief Parses the text of a lockfile (version 1 or 2).
+ *
+ * @param text The contents of a `cx.lock` without conflict markers
+ * @return The lockfile, or an error if the text is not a valid lockfile
+ */
+Result<Lockfile> parse_lockfile_text(std::string_view text);
+
+/**
+ * @brief The sides of a `cx.lock` with git merge-conflict markers (roadmap 55).
+ *
+ * Lines outside the markers belong to every side. `base` is only set for
+ * diff3-style conflicts (`|||||||` sections).
+ */
+struct ConflictedLockfile {
+    Lockfile ours;
+    Lockfile theirs;
+    std::optional<Lockfile> base = std::nullopt;
+};
+
+/**
+ * @brief Tells whether `text` contains git merge-conflict markers.
+ *
+ * @param text The contents of a lockfile
+ * @return True if a line starts with `<<<<<<<`
+ */
+bool has_conflict_markers(std::string_view text);
+
+/**
+ * @brief Splits a conflicted lockfile into its sides and parses each one.
+ *
+ * @param text The contents of a `cx.lock` with `<<<<<<<`, `=======` and `>>>>>>>` markers (and
+ *        optionally `|||||||` for the merge base)
+ * @return The parsed sides, or an error if the markers are unbalanced or a side is not a valid lockfile
+ */
+Result<ConflictedLockfile> parse_conflicted_lockfile(std::string_view text);
+
+/** @brief Which side of a lockfile merge a package's entry came from. */
+enum class MergeSide { Both, Ours, Theirs };
+
+/** @brief The result of merging two lockfiles entry by entry. */
+struct LockMerge {
+    /** One entry per package: the side that wins is tried first by the solver. */
+    Lockfile merged;
+    /** The losing side's version of each package whose sides differ, tried second. */
+    std::vector<LockedPackage> alternatives;
+    /** Where each package's entry in `merged` came from, by name. */
+    std::map<std::string, MergeSide, std::less<>> sides;
+    /** Packages both sides changed to different git commits, which no rule can order. */
+    std::vector<std::string> conflicts;
+};
+
+/**
+ * @brief Merges two lockfiles (and their base, if known) entry by entry.
+ *
+ * A package on one side only is kept. When the sides differ, a side that changed the
+ * package since `base` wins over one that didn't; otherwise the newer version wins, so a
+ * merge never downgrades a package that one side updated. Git packages at different
+ * commits that both sides changed are listed in `conflicts`; ours wins in `merged`.
+ *
+ * @param ours The lockfile of the branch being merged into
+ * @param theirs The lockfile of the branch being merged
+ * @param base The lockfile of their common ancestor, if known
+ * @return The merged lockfile with the losing sides' versions as alternatives
+ */
+LockMerge merge_lockfiles(const Lockfile& ours, const Lockfile& theirs, const std::optional<Lockfile>& base);
 
 /// Serializes a lockfile as version 2 (packages sorted by name).
 std::string serialize_lockfile(const Lockfile& lockfile);

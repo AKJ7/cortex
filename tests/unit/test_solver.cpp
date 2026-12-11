@@ -1,3 +1,10 @@
+/**
+ * @file test_solver.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for the PubGrub solver: scenarios, failure reports and a randomized exhaustive check.
+ */
 #include "test.hpp"
 
 #include "cx/solver/pubgrub.hpp"
@@ -43,7 +50,9 @@ public:
         packages_[id(name)][v(version)] = std::move(reqs);
     }
 
-    void prefer(const std::string& name, std::string_view version) { preferred_[id(name)] = v(version); }
+    void prefer(const std::string& name, std::string_view version) { preferred_[id(name)] = {v(version)}; }
+    /// Another preferred version, tried after the earlier ones (a lockfile merge's other side).
+    void prefer_also(const std::string& name, std::string_view version) { preferred_[id(name)].push_back(v(version)); }
     void set_lowest(bool lowest) { lowest_ = lowest; }
 
     Result<std::vector<Version>> versions(PackageId package) override {
@@ -66,9 +75,9 @@ public:
         return it->second;
     }
 
-    std::optional<Version> preferred(PackageId package) override {
+    std::vector<Version> preferred(PackageId package) override {
         auto it = preferred_.find(package);
-        return it == preferred_.end() ? std::nullopt : std::optional{it->second};
+        return it == preferred_.end() ? std::vector<Version>{} : it->second;
     }
 
     /// Versions `choose` skips, as a provider does for ones that need a newer standard.
@@ -105,7 +114,7 @@ public:
 
 private:
     std::vector<std::string> names_;
-    std::map<PackageId, Version> preferred_;
+    std::map<PackageId, std::vector<Version>> preferred_;
     std::map<PackageId, std::vector<Version>> avoided_;
     bool lowest_ = false;
 };
@@ -226,6 +235,26 @@ TEST_CASE("solver: prefers the locked version, then the newest") {
     CHECK(run(p) == Map{{"foo", "1.0.0"}});
 }
 
+TEST_CASE("solver: preferred versions are tried in order (lockfile merges)") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"foo", "^1.0.0"}, {"bar", "^1.0.0"}});
+    p.add("foo", "1.0.0");
+    p.add("foo", "1.1.0");
+    p.add("foo", "1.2.0", {{"bar", "^2.0.0"}});
+    p.add("foo", "1.3.0");
+    p.add("bar", "1.0.0");
+    p.add("bar", "1.1.0");
+    p.prefer("bar", "1.1.0");
+    // The first preferred version of foo can't be used with bar ^1; the second one can.
+    p.prefer("foo", "1.2.0");
+    p.prefer_also("foo", "1.1.0");
+    CHECK(run(p) == Map{{"foo", "1.1.0"}, {"bar", "1.1.0"}});
+    // A preferred version that isn't allowed is skipped for the next one.
+    p.prefer("foo", "3.0.0");
+    p.prefer_also("foo", "1.0.0");
+    CHECK(run(p) == Map{{"foo", "1.0.0"}, {"bar", "1.1.0"}});
+}
+
 TEST_CASE("solver: missing packages and versions") {
     TestProvider p;
     p.add("root", "1.0.0", {{"foo", "^2.0.0"}});
@@ -259,7 +288,7 @@ TEST_CASE("solver: provider errors abort the solve") {
             }
             return std::vector<Requirement>{};
         }
-        std::optional<Version> preferred(PackageId) override { return std::nullopt; }
+        std::vector<Version> preferred(PackageId) override { return {}; }
         [[nodiscard]] std::string name(PackageId package) const override { return package == 0 ? "root" : "x"; }
     } provider;
     const auto outcome = solve(provider, v("1.0.0"));

@@ -335,6 +335,10 @@ function(cx_profile_settings target)
   if(CX_COVERAGE STREQUAL "ROOT")
     target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
   endif()
+  # Roadmap 52: a reproducible build warns about __DATE__ and __TIME__ in the root's code.
+  if(CX_REPRODUCIBLE AND NOT MSVC)
+    target_compile_options("${target}" PRIVATE -Wdate-time)
+  endif()
   # `cx build --timings=trace` (roadmap 51): Clang writes <object>.json next to each object.
   if(CX_TIME_TRACE)
     target_compile_options("${target}" PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-ftime-trace>
@@ -458,6 +462,39 @@ if(CX_FUZZ)
                         "or CC=clang CXX=clang++.")
   endif()
   add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
+# --- profile: reproducible output (roadmap 52). Every package: a dependency's objects embed
+# paths too. cx passes the path maps (the project to ".", its cache to "/cx") and runs the
+# build with SOURCE_DATE_EPOCH set.
+if(CX_REPRODUCIBLE)
+  set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+  if(MSVC)
+    add_compile_options(/Brepro)
+    foreach(_cx_map IN LISTS CX_PREFIX_MAPS)
+      add_compile_options("/pathmap:${_cx_map}")
+    endforeach()
+    add_link_options(/Brepro)
+    string(APPEND CMAKE_STATIC_LINKER_FLAGS " /Brepro")
+  else()
+    foreach(_cx_map IN LISTS CX_PREFIX_MAPS)
+      add_compile_options("-ffile-prefix-map=${_cx_map}")
+    endforeach()
+    if(_cx_compiler_id STREQUAL "GNU")
+      # GCC derives some symbol names from a random seed; make it the object's (relative) path.
+      foreach(_cx_lang IN ITEMS C CXX)
+        string(REPLACE "<FLAGS>" "<FLAGS> -frandom-seed=<OBJECT>" CMAKE_${_cx_lang}_COMPILE_OBJECT
+               "${CMAKE_${_cx_lang}_COMPILE_OBJECT}")
+      endforeach()
+    endif()
+    if(NOT APPLE)
+      # Archives without timestamps, owners or modes, and build ids from the contents.
+      foreach(_cx_lang IN ITEMS C CXX)
+        set(CMAKE_${_cx_lang}_ARCHIVE_CREATE "<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>")
+        set(CMAKE_${_cx_lang}_ARCHIVE_APPEND "<CMAKE_AR> qD <TARGET> <LINK_FLAGS> <OBJECTS>")
+      endforeach()
+      add_link_options(LINKER:--build-id=sha1)
+    endif()
+  endif()
 endif()
 
 )cmake";

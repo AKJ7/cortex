@@ -55,6 +55,9 @@ clang-format = "managed"
 [alias]           # see Aliases and external commands
 br = "build --release"
 
+[templates]       # see Project templates
+acme-lib = "https://github.com/acme/cx-templates?dir=lib"
+
 [registries.signed]                  # the table form: an index plus trusted signing keys
 index = "https://signed.example/index"
 keys = ["ed25519:…"]
@@ -87,8 +90,9 @@ keys = ["ed25519:…"]
 | `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `"auto"` ([External tools](external-tools.md)) |
 | `tools.mirror` | URL or directory | `CX_TOOLS_MIRROR` | none ([External tools](external-tools.md)) |
 | `alias.<name>` | string (split on whitespace) or list of strings | | none ([Aliases](extending.md#aliases)) |
+| `templates.<name>` | directory or git URL | | none ([Project templates](getting-started.md#project-templates)) |
 
-A relative registry path (and a relative `tools.*` path) is relative to the directory that contains `.cx/`
+A relative registry path (and a relative `tools.*` or `templates.*` path) is relative to the directory that contains `.cx/`
 (for the project file) or to `~/.config/cx/` (for the user file), not to the
 directory you run cx in.
 

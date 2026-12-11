@@ -1,3 +1,10 @@
+/**
+ * @file resolver.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Running the solver with locked versions preferred, and writing `cx.lock`.
+ */
 #include "cx/resolve/resolver.hpp"
 
 #include "cx/registry/provider.hpp"
@@ -62,11 +69,22 @@ Result<Resolution> write_lockfile(const Manifest& root, const Lockfile& before, 
     if (current && *current == text) {
         return resolution;
     }
+    if (current && has_conflict_markers(*current) && locked) {
+        return fail("`{}` has merge conflicts; run `cx lock` to resolve them", path.string());
+    }
     if (locked) {
         return fail("`{}` needs to be updated but --locked was passed", path.string());
     }
     report_changes(before, resolution.lockfile);
     return fs::write_file(path, text).transform([&] { return std::move(resolution); });
+}
+
+/// The lockfile to start from: the one given (`cx lock` after a merge), else cx.lock.
+Result<Lockfile> starting_lockfile(const Manifest& root, const ResolveOptions& options) {
+    if (options.lockfile) {
+        return *options.lockfile;
+    }
+    return load_lockfile(root.lockfile_path());
 }
 
 } // namespace
@@ -76,7 +94,7 @@ Result<std::map<std::string, Version>> solve_versions(const Manifest& root, cons
     if (!root_version) {
         return forward_error(root_version);
     }
-    return load_lockfile(root.lockfile_path()).and_then([&](const Lockfile& lock) {
+    return starting_lockfile(root, options).and_then([&](const Lockfile& lock) {
         registry::Provider provider{root, options.update ? Lockfile{} : lock, options};
         return solver::solve(provider, *root_version)
             .and_then([&](const solver::SolveOutcome& outcome) -> Result<std::map<std::string, Version>> {
@@ -101,7 +119,7 @@ Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options) 
     if (!root_version) {
         return forward_error(root_version);
     }
-    return load_lockfile(root.lockfile_path()).and_then([&](const Lockfile& before) {
+    return starting_lockfile(root, options).and_then([&](const Lockfile& before) {
         // Locked versions are tried first, so a lockfile that still satisfies the
         // manifests resolves to itself without any backtracking.
         registry::Provider provider{root, options.update ? Lockfile{} : before, options};

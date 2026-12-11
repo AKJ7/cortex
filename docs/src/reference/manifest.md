@@ -56,6 +56,7 @@ min-version = "17"
 cmake-toolchain-file = "cmake/aarch64.cmake"
 sysroot = "/opt/sysroots/aarch64"   # also `cc`/`cxx`; see Toolchains
 runner = "qemu-aarch64"
+cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # more -D values for CMake
 
 [target.'cfg(windows)'.dependencies]   # only on matching platforms; see Dependencies
 wil = "^1.0"
@@ -82,6 +83,18 @@ timeout = 120                   # seconds per test program (default: no limit)
 
 [patch.zlib]                    # see Patching a dependency; only the root's count
 files = ["patches/zlib.patch"]  # unified diffs; or `path`, or `git` (+ `tag`/`branch`/`rev`, `version`)
+
+[policy]                        # what `cx audit` allows, see Security; only the root's counts
+licenses = ["MIT", "Apache-2.0", "BSL-1.0"]   # allowed SPDX licenses (default: any)
+unlicensed = "warn"             # packages without a license: "deny", "warn" (default) or "allow"
+sources = ["registry+https://index.example.com"]  # globs over cx.lock source ids (default: any)
+deny = ["openssl@<3", "leftpad"]  # names, optionally with a version requirement
+dev = true                      # also check dev- and build-dependencies (default)
+
+[[policy.exception]]            # a package allowed anyway
+package = "readline"
+license = "GPL-3.0-or-later"    # or `source = "<glob>"`; neither: any license and source
+reason = "only used by the dev REPL example"
 ```
 
 `standard` also accepts strings such as `"c++20"` or `"c17"`.
@@ -99,8 +112,8 @@ fmt = "^11.1"
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
 `[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]`,
-`[test]` and `[patch.*]` are allowed. Like profiles, only the workspace
-root's `[test]` and `[patch.*]` count.
+`[test]`, `[patch.*]` and `[policy]` are allowed. Like profiles, only the
+workspace root's `[test]`, `[patch.*]` and `[policy]` count.
 
 ## Minimum cx version
 
@@ -187,7 +200,8 @@ these fit together.
 ## Profile keys
 
 `[profile.<name>]` takes `inherits`, `opt-level`, `debug`, `lto`,
-`sanitizers`, `unity`, `unity-batch-size`, `defines`, `flags` and `link-flags`. See
+`sanitizers`, `unity`, `unity-batch-size`, `reproducible`, `defines`, `flags`
+and `link-flags`. See
 [Profiles](../profiles.md). Profile names follow the rules for package names;
 `cx` and `package` are reserved. `debug`, `release`, `coverage` and `fuzz`
 are built in; a section with one of their names adjusts it.
