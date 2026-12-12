@@ -10,7 +10,9 @@ their own builds, code coverage and fuzz targets for libFuzzer.
 
 A test program usually holds many cases, written with a framework. With
 `[test] framework`, cx asks each program for its cases, and each case becomes a
-test of its own, called `<program>/<case>`:
+test of its own, called `<program>/<case>`. The repository's
+[`examples/22-test-cases-and-baselines`](https://github.com/AKJ7/cortex/tree/master/examples/22-test-cases-and-baselines)
+has a harness with the `cx` protocol and a bench baseline:
 
 ```toml
 [test]

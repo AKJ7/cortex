@@ -1,0 +1,22 @@
+# Dependencies from Conan and xmake. Needs the network on the first build.
+#   - zlib comes from ConanCenter: cx runs `conan install` before configuring and finds it with
+#     find_package(ZLIB), linked as ZLIB::ZLIB. Conan's settings come from cx (platform,
+#     profile, standard), and every package is static. `options` would be the recipe's,
+#     e.g. options = ["fPIC=True"].
+#   - xxhash comes from xmake-repo through `xrepo`, linked as xxhash::xxhash.
+#   - Their versions are pinned in cx-conan.lock and cx-xmake.lock (commit both), never in
+#     cx.lock. Conan and xmake are used from PATH, or cx downloads its pinned releases.
+#
+#   cx run < cx.toml                     # the size before and after zlib, and the xxh64 hash
+#   cx tree                              # zlib (conan: zlib/1.3.1) and xxhash (xmake: ...) are leaves
+#   cx run --offline < cx.toml           # warm builds never run Conan or xrepo again
+#   cx add lz4 --conan lz4/1.10.0        # adds another Conan package (--xmake "<spec>" for xrepo)
+[package]
+name = "squash"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+zlib = { conan = "zlib/1.3.1", package = "ZLIB", targets = ["ZLIB::ZLIB"] }
+xxhash = { xmake = "xxhash 0.8.3" }

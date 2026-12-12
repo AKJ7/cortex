@@ -109,6 +109,9 @@ Its value is one of these:
     uses the Visual Studio generator, which finds MSVC without a developer
     prompt. Ninja with MSVC only works from one.
   - **Python** in `PATH` (`python3`, then `python`) must be 3.7 or newer.
+  - **Conan** in `PATH` must be 2.0 or newer: cx skips a Conan 1 and uses
+    its own Conan 2 instead. With `"system"` or a program, a Conan 1 is an
+    error.
   - **vcpkg** is `$VCPKG_ROOT/vcpkg` before the one in `PATH`.
   - **make** is `gmake`, `make` or `mingw32-make`, the first in `PATH`.
   - **LLDB** is `lldb`, then a versioned `lldb-22` ... `lldb-19`.

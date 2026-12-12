@@ -1,0 +1,23 @@
+# A CMake project that keeps its CMakeLists.txt and gets its dependencies from cx.
+#   - `build = "cmake"`: cx doesn't build this package; CMakeLists.txt does. cx only resolves,
+#     locks and fetches the [dependencies], and answers CMake's find_package() for them through a
+#     dependency provider, with the same targets (textutil::textutil), features and options as a
+#     cx build. Other names (Threads here) fall through to CMake's own search.
+#   - `cx init --cmake-preset` wrote cx-provider.cmake and the `cx` preset in CMakePresets.json,
+#     so IDEs that open CMake projects work unchanged.
+#
+#   cmake --preset cx                    # runs `cx cmake-provider` on a fresh checkout
+#   cmake --build build/cx
+#   ./build/cx/wordfreq < CMakeLists.txt # the most frequent words, lowercased (feature `lowercase`)
+#   # Without presets: cmake -S . -B build -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$(cx cmake-provider)"
+#   # Edit cx.toml (e.g. drop `features`) and build again: CMake reconfigures and cx runs again.
+#   cx build                             # refused: CMakeLists.txt builds this package
+[package]
+name = "wordfreq"
+version = "2.0.0"
+build = "cmake"
+language = "c++"
+standard = 23
+
+[dependencies]
+textutil = { path = "third_party/textutil", features = ["lowercase"] }

@@ -34,7 +34,9 @@ out. Other variants:
 
 Teams usually have their own starting point: a CI workflow, a
 `.clang-tidy`, a test setup, license headers, registry configuration. Put it
-in a template, and `cx new` starts from it:
+in a template, and `cx new` starts from it (the repository's
+[`examples/24-project-template`](https://github.com/AKJ7/cortex/tree/master/examples/24-project-template)
+is one to start from):
 
 ```console
 $ cx new my-service --template https://github.com/acme/cx-template-service

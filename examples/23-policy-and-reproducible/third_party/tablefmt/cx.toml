@@ -1,0 +1,6 @@
+[package]
+name = "tablefmt"
+version = "1.4.0"
+license = "MIT"
+language = "c++"
+standard = 23

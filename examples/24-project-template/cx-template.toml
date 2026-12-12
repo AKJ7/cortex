@@ -1,0 +1,24 @@
+# A project template: `cx new --template` copies this directory, replacing placeholders in
+# file contents and names. {{name}}, {{id}}, {{authors}} and {{year}} are built in; the
+# [placeholders.*] below are this template's own. Other {{...}} text, such as the CI file's
+# ${{ matrix.os }}, stays as it is. Templates never run code.
+#
+#   cx new greeter --template examples/24-project-template --define greeting=Howdy
+#   cd greeter && cx run -- Ada                  # Howdy, Ada!
+#   cx test                                      # the template's test, renamed tests/test_greeter.cpp
+#   cx new other --template examples/24-project-template   # asks for the values on a terminal
+#
+# Or give it a name in ~/.config/cx/config.toml and use `cx new greeter --template team-cli`:
+#   [templates]
+#   team-cli = "/path/to/examples/24-project-template"   # or a git URL, with ?dir=<subdirectory>
+[template]
+description = "A command-line program with a library, a test and CI"
+exclude = ["cx-template.toml"]
+
+[placeholders.greeting]
+prompt = "Greeting the program prints"
+default = "Hello"
+
+[placeholders.license]
+prompt = "SPDX license of the new package"
+default = "MIT"

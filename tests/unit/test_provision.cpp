@@ -7,10 +7,14 @@
 #include "cx/support/fs.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
 
 using namespace cx;
 
@@ -388,3 +392,56 @@ TEST_CASE("provision: a configured SCons runs as it is") {
     REQUIRE_OK(command);
     CHECK(*command == std::vector<std::string>{program.string()});
 }
+
+#ifndef _WIN32
+namespace {
+
+/// Writes an executable `conan` into `dir` that prints `version` as Conan does.
+void write_conan(const std::filesystem::path& dir, std::string_view version) {
+    const auto program = dir / "conan";
+    (void)fs::write_file(program, std::format("#!/bin/sh\necho 'Conan version {}'\n", version));
+    std::error_code ec;
+    std::filesystem::permissions(program, std::filesystem::perms::owner_all, std::filesystem::perm_options::add, ec);
+}
+
+} // namespace
+
+TEST_CASE("provision: Conan 1 in PATH is skipped for the pinned Conan 2") {
+    TempDir dir;
+    TempDir home;
+    write_conan(dir.path(), "1.66.0");
+    ScopedEnv cache{"CX_HOME", home.path().string()};
+    ScopedEnv path{"PATH", dir.path().string()};
+    ScopedEnv env{"CX_CONAN", "auto"};
+    auto choice = provision::choose(provision::Tool::Conan);
+    if (!provision::downloadable(provision::Tool::Conan)) {
+        REQUIRE(!choice);
+        CHECK(choice.error().message().find("Conan 1.66.0, but cx needs 2.0 or newer") != std::string::npos);
+        return;
+    }
+    REQUIRE_OK(choice);
+    CHECK(!choice->found);
+    CHECK(choice->download);
+    CHECK(choice->reason.find("Conan 1.66.0, but cx needs 2.0 or newer") != std::string::npos);
+}
+
+TEST_CASE("provision: a Conan 2 in PATH is used") {
+    TempDir dir;
+    write_conan(dir.path(), "2.35.0");
+    ScopedEnv path{"PATH", dir.path().string()};
+    ScopedEnv env{"CX_CONAN", "system"};
+    auto choice = provision::choose(provision::Tool::Conan);
+    REQUIRE_OK(choice);
+    REQUIRE(choice->found.has_value());
+    CHECK_EQ(choice->found->version, std::string{"2.35.0"});
+}
+
+TEST_CASE("provision: a configured Conan 1 is an error") {
+    TempDir dir;
+    write_conan(dir.path(), "1.66.0");
+    ScopedEnv env{"CX_CONAN", (dir.path() / "conan").string()};
+    auto choice = provision::choose(provision::Tool::Conan);
+    REQUIRE(!choice);
+    CHECK(choice.error().message().find("is Conan 1.66.0, but cx needs 2.0 or newer") != std::string::npos);
+}
+#endif

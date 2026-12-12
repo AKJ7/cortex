@@ -129,7 +129,9 @@ CMake library, next to the `cx.toml` drafted from it.
 
 Moving a large project to `cx.toml` can wait, or never happen: a CMake
 project can get its dependencies from cx and keep its own build. It adds a
-`cx.toml` that only declares dependencies:
+`cx.toml` that only declares dependencies (the repository's
+[`examples/25-cmake-provider`](https://github.com/AKJ7/cortex/tree/master/examples/25-cmake-provider)
+is such a project):
 
 ```toml
 [package]

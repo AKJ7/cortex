@@ -1,0 +1,27 @@
+# Test cases and benchmark baselines:
+#   - [test] framework = "cx": tests/checksums.cpp is one program with several cases. It speaks
+#     cx's two-option protocol (`--cx-list` prints the cases, `<program> <case>` runs one), so each
+#     case becomes a test of its own, named `checksums/<case>`. With gtest, Catch2 or doctest, set
+#     `framework` to theirs instead; cx never guesses it.
+#   - [[bench]] harness = "nanobench": cx reads the results the bench writes to `CX_BENCH_OUTPUT`.
+#     To need no download, benches/checksums.cpp times itself and writes the fields cx reads from
+#     nanobench's JSON template (with nanobench itself: `bench.render(templates::json(), file)`).
+#
+#   cx test --list                                # checksums/adler32/empty, checksums/fnv1a/abc, ...
+#   cx test adler32                               # only the cases whose name contains "adler32"
+#   cx test --test checksums                      # every case of the program
+#   cx bench --save-baseline main                 # stores target/bench/main/checksums.json
+#   cx bench --baseline main                      # compares with it: change, or "within noise"
+#   cx bench --baseline main --threshold 5%       # fails if a benchmark got 5% slower (beyond noise)
+[package]
+name = "checksum"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[test]
+framework = "cx"
+
+[[bench]]
+name = "checksums"
+harness = "nanobench"

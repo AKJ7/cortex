@@ -83,6 +83,10 @@ nothing. `--all-targets` also checks tests, examples and benches.
 
 ## Unused dependencies
 
+The repository's
+[`examples/26-inspection-and-metadata`](https://github.com/AKJ7/cortex/tree/master/examples/26-inspection-and-metadata)
+tries this section's commands, `cx expand` and `cx asm` on a small library.
+
 ```console
 $ cx check --unused-deps
 warning: dependency `spdlog` seems unused by `mylib`: none of its headers is included in its files

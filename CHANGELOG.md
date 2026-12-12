@@ -18,7 +18,7 @@ All notable changes to cx are listed here. The format follows
   `cx-xmake.lock`, never in `cx.lock`; stamps keep warm builds from running
   either tool, offline too. `cx add --conan`/`--xmake`, `conan.profile`,
   `conan.remotes` and `conan.home` settings, and pinned Conan 2 and xmake
-  releases (`tools.conan`, `tools.xmake`).
+  releases (`tools.conan`, `tools.xmake`; a Conan 1 in PATH is skipped).
   ([Dependencies](docs/src/dependencies.md#conan))
 - **cx dependencies in plain CMake projects: `cx cmake-provider`.** A CMake
   project adds a cx.toml with `build = "cmake"`; `find_package()` of its
@@ -132,6 +132,13 @@ All notable changes to cx are listed here. The format follows
   `xcrun`. `[target.*]` gets `cmake-defines` for more `-D` values, and
   `cx run` finds `.js`/`.wasm` programs.
   ([Toolchains](docs/src/toolchains.md#target-presets-webassembly-android-and-ios))
+
+- **Examples `22-test-cases-and-baselines` to `27-conan-xmake`:** test cases
+  through the `cx` protocol and a bench baseline; a dependency policy with an
+  exception and a reproducible release build; a `cx new --template`
+  template; a CMake project fed by `cx cmake-provider`; `[package.metadata]`,
+  feature-set checks, `cx expand` and `cx asm`; and Conan and xmake packages
+  (needs the network). ([examples/README.md](examples/README.md))
 
 ### Changed
 

@@ -124,7 +124,10 @@ ready for one.
 Rules that have nothing to do with vulnerabilities (only permissive licenses,
 nothing from git, nothing from outside the company registry, never a
 particular package) go into `[policy]` in the root `cx.toml` (the workspace
-root's in a workspace; members' are ignored), and `cx audit` checks them:
+root's in a workspace; members' are ignored), and `cx audit` checks them
+(the repository's
+[`examples/23-policy-and-reproducible`](https://github.com/AKJ7/cortex/tree/master/examples/23-policy-and-reproducible)
+has a policy with an exception, and a reproducible release build):
 
 ```toml
 [policy]

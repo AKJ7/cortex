@@ -148,7 +148,9 @@ zlib    = { conan = true, version = "1.3.1" }   # the Conan package `zlib`
 A Conan dependency is a package from [ConanCenter](https://conan.io/center)
 or one of your Conan remotes, which Conan 2 installs; cx then finds it with
 `find_package()` (`package`, `components` and `targets` mean the same as for
-vcpkg). `conan` is a reference, `name/version[@user/channel]`, with Conan's
+vcpkg). The repository's
+[`examples/27-conan-xmake`](https://github.com/AKJ7/cortex/tree/master/examples/27-conan-xmake)
+uses a Conan and an xmake package. `conan` is a reference, `name/version[@user/channel]`, with Conan's
 version ranges written as Conan writes them, or `true` for the dependency's
 name at any version (or at `version`). `cx add openssl --conan openssl/3.3.2`
 writes the first line.
@@ -177,8 +179,9 @@ writes the first line.
   lockfile, with recipe revisions): commit it. Builds install from it;
   `cx update` forgets the pins; `--locked` fails when the packages aren't in
   it.
-- **Conan itself:** `tools.conan` (default `auto`: `conan` in PATH, else the
-  pinned Conan 2 release cx downloads; see
+- **Conan itself:** `tools.conan` (default `auto`: `conan` in PATH if it's
+  Conan 2, else the pinned Conan 2 release cx downloads; Conan 1 is never
+  used; see
   [External tools](external-tools.md)).
 
 ## xmake

@@ -1254,6 +1254,66 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         expect_eq "$(PATH="$PWD/21-aliases-and-commands/tools:$PATH" run_in 21-aliases-and-commands "$CX" lines)" \
             "greeter 0.3.0: 1 source file, 7 lines"
     fi
+    # 22: a test program's cases through the `cx` protocol, and a bench baseline (no --threshold:
+    # timings vary on CI machines).
+    expect_eq "$(run_in 22-test-cases-and-baselines "$CX" -q test --list | grep '^checksums/' | tr '\n' ' ')" \
+        "checksums/adler32/empty checksums/adler32/wikipedia checksums/fnv1a/empty checksums/fnv1a/abc "
+    expect_contains "$(cd 22-test-cases-and-baselines && "$CX" test adler32 2>&1)" "Finished 2 passed"
+    run_in 22-test-cases-and-baselines "$CX" -q bench --save-baseline main >/dev/null ||
+        fail "22-test-cases-and-baselines: cx bench --save-baseline failed"
+    [[ -f 22-test-cases-and-baselines/target/bench/main/checksums.json ]] || fail "22: no saved baseline"
+    out="$(cd 22-test-cases-and-baselines && "$CX" -q bench --baseline main 2>/dev/null)" ||
+        fail "22-test-cases-and-baselines: cx bench --baseline failed"
+    expect_contains "$out" "adler32 64 KiB"
+    # 23: the policy passes thanks to its exception and fails without it; the release build reproduces.
+    run_in 23-policy-and-reproducible "$CX" -q lock || fail "23-policy-and-reproducible: cx lock failed"
+    expect_contains "$(cd 23-policy-and-reproducible && "$CX" audit --policy-only 2>&1)" \
+        "Checked 2 packages against [policy]"
+    run_in 23-policy-and-reproducible "$CX" -q test >/dev/null || fail "23-policy-and-reproducible: cx test failed"
+    expect_eq "$(run_in 23-policy-and-reproducible "$CX" -q run --release -- 2)" $'n  n^2\n1  1\n2  4'
+    expect_contains "$(cd 23-policy-and-reproducible && "$CX" verify --rebuild --release 2>&1)" \
+        "Verified 1 outputs are the same when built at another path"
+    sed '/^\[\[policy.exception\]\]/,$d' 23-policy-and-reproducible/cx.toml > "$WORK/policy-cx.toml"
+    cp "$WORK/policy-cx.toml" 23-policy-and-reproducible/cx.toml
+    if out="$(cd 23-policy-and-reproducible && "$CX" audit --policy-only 2>&1)"; then
+        fail "23-policy-and-reproducible: the GPL dev-dependency passed without its exception"
+    fi
+    expect_contains "$out" "slowdiff v0.2.0 (dev-dependency): is licensed \`GPL-3.0-or-later\`"
+    # 24: a package from the template, with a placeholder given, one defaulted and names replaced.
+    "$CX" -q new greeter24 --template 24-project-template --define greeting=Howdy --vcs none </dev/null ||
+        fail "24-project-template: cx new --template failed"
+    [[ -f greeter24/include/greeter24/greeter24.hpp && -f greeter24/tests/test_greeter24.cpp ]] ||
+        fail "24-project-template: file names weren't rendered: $(cd greeter24 && find . -type f)"
+    [[ ! -e greeter24/cx-template.toml ]] || fail "24-project-template: cx-template.toml was copied"
+    expect_contains "$(cat greeter24/cx.toml)" 'license = "MIT"'
+    expect_contains "$(cat greeter24/.github/workflows/ci.yml)" 'runs-on: ${{ matrix.os }}'
+    expect_eq "$(run_in greeter24 "$CX" -q run -- Ada)" "Howdy, Ada!"
+    expect_contains "$(cd greeter24 && "$CX" test 2>&1)" "Finished 2 passed"
+    rm -rf greeter24
+    # 25: a CMake project whose find_package(textutil) cx answers.
+    (
+        cd 25-cmake-provider
+        if out="$("$CX" build 2>&1)"; then fail "25-cmake-provider: cx build built it"; fi
+        expect_contains "$out" "cmake --preset cx"
+        PATH="$(dirname "$CX"):$PATH" cmake --preset cx >/dev/null 2>&1 || fail "25-cmake-provider: cmake --preset cx failed"
+        cmake --build build/cx >/dev/null 2>&1 || fail "25-cmake-provider: the CMake build failed"
+        program=build/cx/wordfreq
+        [[ -n "$WINDOWS" ]] && program="$(find build/cx -name wordfreq.exe | head -n 1)"
+        expect_eq "$(printf 'The cat. the CAT and a dog\n' | "$program" | tr -d '\r')" $'   2 cat\n   2 the\n   1 a'
+    )
+    # 26: feature sets (the empty one skipped), metadata, and the inspection commands.
+    expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run -- warn disk full)" "[warn] disk full"
+    expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run --features jsonw -- warn disk full)" \
+        '{"level": "warn", "message": "disk full"}'
+    expect_contains "$(cd 26-inspection-and-metadata && "$CX" check --unused-deps 2>&1)" "every dependency is used"
+    out="$(cd 26-inspection-and-metadata && "$CX" check --each-feature 2>&1)" ||
+        fail "26-inspection-and-metadata: cx check --each-feature failed: $out"
+    expect_contains "$out" "Finished 3 feature sets"
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" metadata)" '"tag-prefix":"logfmt-v"'
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" expand src/logfmt.cpp)" 'std::format("[{}] {}"'
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" asm src/logfmt.cpp logfmt::escape --release)" \
+        "logfmt::escape"
+    # 27 downloads Conan, xmake and their packages, so it isn't run here.
 )
 cd "$WORK"
 

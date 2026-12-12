@@ -344,6 +344,7 @@ std::optional<std::string_view> minimum_version(Tool tool) {
     switch (tool) {
     case Tool::CMake: return kMinCMake;
     case Tool::Python: return kMinPython;
+    case Tool::Conan: return kMinConan;
     default: return std::nullopt;
     }
 }

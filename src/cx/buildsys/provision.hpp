@@ -84,6 +84,8 @@ std::string_view pinned_version(Tool tool);
 inline constexpr std::string_view kMinCMake = "3.25";
 /// SCons 4 needs at least this Python.
 inline constexpr std::string_view kMinPython = "3.7";
+/** cx runs Conan 2's commands (`conan profile detect --name`, lockfiles, `CONAN_HOME`); Conan 1 has none of them. */
+inline constexpr std::string_view kMinConan = "2.0";
 
 /// "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64",
 /// "windows-aarch64", or nullopt for platforms cx has no downloads for.

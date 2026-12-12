@@ -26,6 +26,7 @@
 #include <format>
 #include <map>
 #include <print>
+#include <ranges>
 #include <set>
 #include <string>
 #include <vector>
@@ -406,10 +407,6 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
         return fail("`--locked`, but there is no `cx-conan.lock` to install the Conan packages from; build once "
                     "without `--locked` and commit the file");
     }
-    auto conan = provision::require(provision::Tool::Conan);
-    if (!conan) {
-        return forward_error(conan);
-    }
     const auto home = conan_home();
     // Every build that uses Conan's home keeps it from `cx cache gc`, warm ones included.
     if (auto cache = fs::cache_dir(); cache && home && path{*home} == *cache / "conan") {
@@ -422,15 +419,10 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
     const auto compilers = std::format("{}\n{}\n{}", toolchain.cc ? toolchain.cc->string() : "",
                                        toolchain.cxx ? toolchain.cxx->string() : "", toolchain.triple.value_or(""));
     const auto profile = configured_profile.value_or("cx-" + fs::hex(fs::fnv1a(compilers)));
-    std::vector<std::string> argv{conan->program.string(),
-                                  "install",
-                                  dir.string(),
-                                  "--output-folder=" + output.string(),
-                                  "--build=missing",
-                                  "-pr:h",
-                                  profile,
-                                  "-pr:b",
-                                  profile};
+    // argv[0] is Conan's program, filled in once it's needed: locating Conan runs `conan --version`, which a
+    // warm build must not.
+    std::vector<std::string> argv{"", "install", dir.string(), "--output-folder=" + output.string(), "--build=missing"};
+    argv.insert(argv.end(), {"-pr:h", profile, "-pr:b", profile});
     for (const auto& [key, value] : settings) {
         argv.insert(argv.end(), {"-s:h", key + "=" + value});
     }
@@ -453,8 +445,10 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
         }
     }
     // The stamp: everything but the lockfile arguments (they depend on whether it exists yet), then the lockfile.
-    std::string key = std::format("{}\n{}\n{}\n", conan->program.string(), home.value_or("<user>"), *text);
-    for (const auto& a : argv) {
+    // `tools.conan` stands for the program: a different setting installs again.
+    std::string key =
+        std::format("{}\n{}\n{}\n", provision::setting(provision::Tool::Conan).value, home.value_or("<user>"), *text);
+    for (const auto& a : argv | std::views::drop(1)) {
         key += a + "\n";
     }
     if (context.locked) {
@@ -476,6 +470,11 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
                     "without `--offline`",
                     names_of(packages));
     }
+    auto conan = provision::require(provision::Tool::Conan);
+    if (!conan) {
+        return forward_error(conan);
+    }
+    argv.front() = conan->program.string();
     process::Options options;
     if (home) {
         options.env.emplace_back("CONAN_HOME", *home);
