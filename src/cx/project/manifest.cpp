@@ -838,8 +838,48 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
     }
-    return TableView::validate(*table, "test", {{"timeout", Kind::Integer}})
+    return TableView::validate(*table, "test",
+                               {{"timeout", Kind::Integer}, {"framework", Kind::String}, {"programs", Kind::Table}})
         .and_then([&](const TableView& t) -> Result<void> {
+            if (const auto framework = t.string("framework")) {
+                if (manifest.is_virtual) {
+                    return fail("`test.framework` applies to a package's own tests, and a virtual workspace has "
+                                "none; set it in each member's cx.toml");
+                }
+                if (auto checked = check_test_framework(*framework, "test.framework"); !checked) {
+                    return forward_error(checked);
+                }
+                manifest.test.framework = *framework;
+            }
+            // `[test.programs.<name>]`: one test program's own framework (`[[test]]` would clash with `[test]`).
+            if (const auto* programs = t.table("programs")) {
+                if (manifest.is_virtual) {
+                    return fail("`[test.programs]` applies to a package's own tests, and a virtual workspace has "
+                                "none; set it in the member's cx.toml");
+                }
+                for (const auto& [name, value] : *programs) {
+                    if (!value.is_table()) {
+                        return fail("`test.programs.{0}` must be a table: write `[test.programs.{0}]` with "
+                                    "`framework = \"...\"`",
+                                    name);
+                    }
+                    auto program =
+                        TableView::validate(value.as_table(), "test.programs." + name, {{"framework", Kind::String}});
+                    if (!program) {
+                        return forward_error(program);
+                    }
+                    const auto framework = program->string("framework");
+                    if (!framework) {
+                        return fail("`[test.programs.{}]` needs a `framework`", name);
+                    }
+                    if (auto checked = check_test_framework(*framework, "test.programs." + name + ".framework");
+                        !checked) {
+                        return forward_error(checked);
+                    }
+                    manifest.tests.push_back(
+                        {.name = name, .path = std::nullopt, .required_features = {}, .harness = *framework});
+                }
+            }
             if (const auto timeout = t.integer("timeout")) {
                 if (*timeout <= 0) {
                     return fail("`test.timeout` must be a positive number of seconds, not {}; leave it out for no "
@@ -966,7 +1006,19 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
         });
 }
 
-/// `[[bin]]`, `[[example]]` or `[[bench]]`.
+/// `[[bench]] harness` (roadmap 57); the same values as `bench::parse_harness`.
+Result<void> check_bench_harness(std::string_view harness) {
+    for (std::string_view known : {"google-benchmark", "nanobench", "catch2", "none"}) {
+        if (harness == known) {
+            return {};
+        }
+    }
+    return fail("unknown `harness = \"{}\"` in `[[bench]]` (expected \"google-benchmark\", \"nanobench\", "
+                "\"catch2\" or \"none\")",
+                harness);
+}
+
+/// `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]`.
 Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::string_view section) {
     std::vector<TargetSpec> out;
     if (value == nullptr) {
@@ -984,9 +1036,19 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
                                             {"name", Kind::String},
                                             {"path", Kind::String},
                                             {"required-features", Kind::StringArray},
+                                            {"harness", Kind::String},
                                         });
         if (!view) {
             return forward_error(view);
+        }
+        const auto harness = view->string("harness");
+        if (harness) {
+            if (section != "bench") {
+                return fail("`harness` is only for `[[bench]]`, not `[[{}]]`", section);
+            }
+            if (auto checked = check_bench_harness(*harness); !checked) {
+                return forward_error(checked);
+            }
         }
         const auto name = view->string("name");
         if (!name) {
@@ -1003,6 +1065,7 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
             .name = *name,
             .path = view->string("path"),
             .required_features = view->strings("required-features"),
+            .harness = harness,
         });
     }
     return out;
@@ -1605,6 +1668,16 @@ std::string cx_version_text(const Version& version) {
     return version.patch == 0 ? std::format("{}.{}", version.major, version.minor) : version.release().to_string();
 }
 
+Result<void> check_test_framework(std::string_view framework, std::string_view where) {
+    for (std::string_view known : {"gtest", "catch2", "doctest", "cx", "none"}) {
+        if (framework == known) {
+            return {};
+        }
+    }
+    return fail("unknown `{} = \"{}\"` (expected \"gtest\", \"catch2\", \"doctest\", \"cx\" or \"none\")", where,
+                framework);
+}
+
 Result<void> check_cx_version(std::string_view package, const Version& required, const Version& running) {
     if (running >= required) {
         return {};
@@ -1651,6 +1724,10 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"target.<triple>.cmake-defines",
               {1, 3, 0, {}, {}},
               std::ranges::any_of(m.platforms, [](const auto& p) { return p.second.cmake_defines.has_value(); })},
+        Entry{"test.framework", {1, 3, 0, {}, {}}, m.test.framework.has_value() || !m.tests.empty()},
+        Entry{"bench.harness",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.benches, [](const TargetSpec& t) { return t.harness.has_value(); })},
         Entry{"profile.<name>.reproducible",
               {1, 3, 0, {}, {}},
               std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},

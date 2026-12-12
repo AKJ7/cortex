@@ -114,6 +114,16 @@ std::optional<std::int64_t> Value::as_integer() const {
     return std::nullopt;
 }
 
+std::optional<double> Value::as_number() const {
+    if (const auto* i = std::get_if<std::int64_t>(&data_)) {
+        return static_cast<double>(*i);
+    }
+    if (const auto* d = std::get_if<double>(&data_)) {
+        return *d;
+    }
+    return std::nullopt;
+}
+
 const Value* Value::find(std::string_view key) const {
     const auto* object = as_object();
     if (object == nullptr) {

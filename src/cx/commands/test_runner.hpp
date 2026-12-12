@@ -1,8 +1,16 @@
+/**
+ * @file test_runner.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx test` (roadmap 33): selecting tests, and reading ctest's progress lines.
+ *
+ * ctest still runs the tests; cx picks which ones (by listing them first with `ctest -N`),
+ * translates its own options into ctest's, and reads ctest's progress lines to report
+ * events and a final summary. With a `[test] framework` (roadmap 58), each case of a test
+ * program is a ctest test named `<program>/<case>`.
+ */
 #pragma once
-
-// `cx test` (roadmap 33). ctest still runs the tests; cx picks which ones (by listing
-// them first with `ctest -N`), translates its own options into ctest's, and reads
-// ctest's progress lines to report events and a final summary.
 
 #include "cx/formats/json.hpp"
 #include "cx/support/error.hpp"
@@ -11,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::test_runner {
@@ -33,6 +42,8 @@ struct Selection {
     /// Inside a member of a workspace with several members: only its tests (named
     /// `<member>/<stem>`), matched by stem.
     std::optional<std::string> member = std::nullopt;
+    /** Programs whose cases are tests (roadmap 58), by ctest name: `--test` with one picks all its cases. */
+    std::vector<std::string> programs = {};
 };
 
 /// The tests of `all` that `selection` picks. A filter or `--test` that matches
@@ -54,8 +65,15 @@ struct Event {
     std::string detail = {};           // "SegFault" in "***Exception: SegFault"
 };
 
-/// Parses one line of ctest's output (without the newline or ANSI escapes).
-std::optional<Event> parse_line(std::string_view line);
+/**
+ * @brief Parses one line of ctest's output (without the newline or ANSI escapes).
+ *
+ * @param line The line
+ * @param names The tests' names, if known: a result line's name is the longest of
+ *        them it starts with, since test cases may have spaces in their names
+ * @return The event, or nullopt if the line isn't a progress line
+ */
+std::optional<Event> parse_line(std::string_view line, const std::vector<std::string>& names = {});
 
 /// "3 passed, 1 failed (core/parser), 1 timed out (net/http), 2 not run".
 /// `selected` is how many tests were meant to run; the ones without a result
@@ -69,6 +87,9 @@ json::Value message(const Event& event);
 /// Collects ctest's output as it arrives: whole lines are parsed into events.
 class Collector {
 public:
+    Collector() = default;
+    /** @brief A collector that knows the names of the tests (see `parse_line`). @param names The names */
+    explicit Collector(std::vector<std::string> names) : names_(std::move(names)) {}
     /// Feeds raw output; returns the events of the lines it completed.
     std::vector<Event> feed(std::string_view chunk);
     /// Handles a last line without a newline.
@@ -78,6 +99,7 @@ public:
 private:
     std::vector<Event> handle(std::string_view line);
 
+    std::vector<std::string> names_;
     std::string pending_;
     std::vector<Event> finished_;
 };

@@ -140,12 +140,18 @@ members, tests are called `<member>/<stem>`; inside a member's directory (or
 with `-p`), `FILTER` and `--test` match the stem. A `FILTER` or `--test` that
 matches nothing is an error that lists the tests there are.
 
+With a `[test] framework` (see [Test cases](../testing.md#test-cases)), each
+case of a test program is a test of its own, called `<program>/<case>`
+(`<member>/<program>/<case>` in a workspace with several members): `FILTER`,
+`--exact`, `--list`, `--timeout`, the summary and the JSON messages all work per
+case, and `--test <program>` runs every case of the program.
+
 | Option | Meaning |
 | --- | --- |
-| `--test <NAME>` | only this test program (repeatable); the whole name or the stem |
+| `--test <NAME>` | only this test program (repeatable; with a framework, all of its cases); the whole name or the stem |
 | `--exact` | `FILTER` must be the whole name (or the stem), not a part of it |
 | `--no-fail-fast` | run every test, even after one failed |
-| `--timeout <SECS>` | seconds each test program may run; default: `[test] timeout` in `cx.toml`, else no limit |
+| `--timeout <SECS>` | seconds each test (a program, or a case) may run; default: `[test] timeout` in `cx.toml`, else no limit |
 | `--junit <FILE>` | also write a JUnit XML report (ctest's) to `FILE` |
 | `--list` | print the names of the selected tests, and run none |
 | `--message-format json` | adds `test-started` and `test-finished` [messages](../output.md); ctest's output goes to stderr |
@@ -156,7 +162,8 @@ matches nothing is an error that lists the tests there are.
 
 ```console
 $ cx test parser                  # tests whose name contains "parser"
-$ cx test --test parser_tests     # exactly this program
+$ cx test --test parser_tests     # exactly this program (with a framework: all its cases)
+$ cx test "parser: rejects tabs"  # with a framework: cases whose name contains this
 $ cx test --no-fail-fast --timeout 60 --junit target/junit.xml
 $ cx test --coverage --report lcov --output coverage.info
 ```
@@ -173,9 +180,27 @@ Builds the benchmarks in `benches/` with the `release` profile (or
 benchmark framework: a benchmark is a program. The exit code is the first
 non-zero one.
 
+For benches whose framework cx can read (Google Benchmark, nanobench or
+Catch2; see [Benchmark baselines](../testing.md#benchmark-baselines)), cx can
+also store the results and compare later runs with them.
+
 | Option | Meaning |
 | --- | --- |
 | `--bench <NAME>` | only run this benchmark |
+| `--save-baseline <NAME>` | store the results as the baseline `NAME`, in `target/bench/<NAME>/` |
+| `--baseline <NAME>` | compare the results with the baseline `NAME` and print a table |
+| `--threshold <PCT>` | with `--baseline`: fail if a benchmark got more than `PCT`% slower (`3%` or `3`); changes within noise never fail |
+| `--message-format json` | adds a `bench-result` [message](../output.md) per benchmark; the benches' output goes to stderr |
+
+```console
+$ cx bench --save-baseline main
+$ git switch my-change
+$ cx bench --baseline main --threshold 3%
+Benchmark                      main         now          change
+parse/small                    1.21 µs      1.18 µs       -2.5%   (within noise)
+parse/large                    84.0 µs      97.3 µs      +15.8%   slower
+error: 1 benchmark got slower than the 3% threshold: parse/large (+15.8%)
+```
 
 ## cx watch
 

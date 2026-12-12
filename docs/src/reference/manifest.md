@@ -48,6 +48,10 @@ name = "tool"
 path = "tools/tool.cpp"
 required-features = ["cli"]
 
+[[bench]]
+name = "parse"
+harness = "google-benchmark"    # "google-benchmark", "nanobench", "catch2" or "none" (default: guessed); see Benchmark baselines
+
 [toolchain]                     # see Toolchains
 cxx = "clang++"                 # or `compiler = "clang@22"`: a compiler cx downloads (not with cc/cxx)
 min-version = "17"
@@ -79,7 +83,11 @@ max-standard = 20               # default: package.standard
 incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback", "deny" or "allow"
 
 [test]                          # see `cx test`
-timeout = 120                   # seconds per test program (default: no limit)
+timeout = 120                   # seconds per test, a program or a case (default: no limit)
+framework = "gtest"             # each case is a test: "gtest", "catch2", "doctest", "cx" or "none" (default); see Test cases
+
+[test.programs.smoke]           # one test program's own framework
+framework = "none"
 
 [patch.zlib]                    # see Patching a dependency; only the root's count
 files = ["patches/zlib.patch"]  # unified diffs; or `path`, or `git` (+ `tag`/`branch`/`rev`, `version`)
@@ -113,7 +121,9 @@ fmt = "^11.1"
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
 `[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]`,
 `[test]`, `[patch.*]` and `[policy]` are allowed. Like profiles, only the
-workspace root's `[test]`, `[patch.*]` and `[policy]` count.
+workspace root's `[test]`, `[patch.*]` and `[policy]` count; the exception is
+`[test] framework` (and `[test.programs.*]`), which each member sets for its own
+tests, and which a virtual workspace can't have.
 
 ## Minimum cx version
 

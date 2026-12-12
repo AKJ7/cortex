@@ -52,7 +52,14 @@ Why each flag matters:
   final `Finished ...` line (the default stops at the first). `--timeout`
   (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,
   and `--junit FILE` writes a report CI systems can show
-  (`--message-format json` adds `test-finished` events).
+  (`--message-format json` adds `test-finished` events). With
+  `[test] framework` set, all of these count cases, not programs.
+- **Benchmark regressions:** `cx bench --save-baseline main` on the base
+  branch, then `cx bench --baseline main --threshold 5%` on the change fails
+  when a benchmark got more than 5% slower (changes within the framework's
+  reported noise never fail). Baselines live in `target/bench/`, so cache that
+  directory or run both on the same runner: timings from different machines
+  don't compare.
 - **`cx fmt --check`** lists unformatted files and exits non-zero; `cx lint`
   builds first and fails on any clang-tidy finding. Both use the project's
   `.clang-format` / `.clang-tidy` when present.

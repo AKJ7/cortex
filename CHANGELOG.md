@@ -9,6 +9,24 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **Test cases: `[test] framework`.** With `framework = "gtest"`, `"catch2"`,
+  `"doctest"` or `"cx"` (a two-option protocol for home-grown harnesses:
+  `--cx-list`, then a case's name), each case of a test program becomes a
+  ctest test named `<program>/<case>`. `cx test <filter>`, `--exact`,
+  `--list`, `--timeout`, fail-fast, the summary and the `test-started`/
+  `test-finished` messages then work per case, and `--test <program>` runs a
+  program's cases. Cases are listed when ctest runs, never during the build;
+  `[test.programs.<name>]` sets one program's framework. cx's own unit tests
+  use the `cx` protocol. ([Test cases](docs/src/testing.md#test-cases))
+- **Benchmark baselines: `cx bench --save-baseline` / `--baseline`.** For
+  benches written with Google Benchmark, nanobench or Catch2 (guessed from the
+  dependencies, or `[[bench]] harness`), cx reads the framework's own results,
+  stores them in `target/bench/<baseline>/`, and prints a comparison table.
+  `--threshold 3%` fails on a larger slowdown; a change within the reported
+  spread counts as noise and never fails. `--message-format json` adds
+  `bench-result` messages.
+  ([Benchmark baselines](docs/src/testing.md#benchmark-baselines))
+
 - **Shell completions: `cx completions <shell>`.** Prints a Tab-completion
   script for bash, zsh, fish or PowerShell, generated from the command table,
   so every command, subcommand, option and fixed value (`--color`,

@@ -593,3 +593,36 @@ TEST_CASE("manifest: the cx version a manifest needs (roadmap 34)") {
     CHECK_EQ(needed_cx_version(*t).first.to_string(), "1.1.0");
     CHECK_EQ(needed_cx_version(*t).second, "test.timeout");
 }
+
+TEST_CASE("manifest: [test] framework and [test.programs] (roadmap 58)") {
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"p\"\n[test]\nframework = \"gtest\"\n"
+                             "[test.programs.unit]\nframework = \"cx\"\n");
+    REQUIRE_OK(m);
+    CHECK_EQ(m->test.framework, std::optional<std::string>{"gtest"});
+    REQUIRE(m->tests.size() == 1);
+    CHECK_EQ(m->tests[0].name, "unit");
+    CHECK_EQ(m->tests[0].harness, std::optional<std::string>{"cx"});
+    CHECK_EQ(needed_cx_version(*m).first.to_string(), "1.3.0");
+    TempDir unknown;
+    CHECK_ERR(load(unknown, "[package]\nname = \"p\"\n[test]\nframework = \"boost\"\n"));
+    TempDir missing;
+    CHECK_ERR(load(missing, "[package]\nname = \"p\"\n[test.programs.unit]\ntimeout = 3\n"));
+    TempDir flat;
+    CHECK_ERR(load(flat, "[package]\nname = \"p\"\n[test]\nprograms = { unit = \"cx\" }\n"));
+    TempDir virt;
+    CHECK_ERR(load(virt, "[workspace]\nmembers = []\n[test]\nframework = \"cx\"\n"));
+}
+
+TEST_CASE("manifest: [[bench]] harness (roadmap 57)") {
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"p\"\n[[bench]]\nname = \"parse\"\nharness = \"nanobench\"\n");
+    REQUIRE_OK(m);
+    REQUIRE(m->benches.size() == 1);
+    CHECK_EQ(m->benches[0].harness, std::optional<std::string>{"nanobench"});
+    CHECK_EQ(needed_cx_version(*m).second, "bench.harness");
+    TempDir unknown;
+    CHECK_ERR(load(unknown, "[package]\nname = \"p\"\n[[bench]]\nname = \"parse\"\nharness = \"criterion\"\n"));
+    TempDir bin;
+    CHECK_ERR(load(bin, "[package]\nname = \"p\"\n[[bin]]\nname = \"tool\"\nharness = \"catch2\"\n"));
+}

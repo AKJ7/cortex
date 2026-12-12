@@ -146,3 +146,49 @@ TEST_CASE("test runner: summary and messages") {
     CHECK_EQ(test_runner::message({.kind = Event::Kind::Started, .name = "core/a"}).dump(),
              std::string{R"({"reason":"test-started","format_version":1,"name":"core/a"})"});
 }
+
+TEST_CASE("test runner: test cases with spaces in their names (roadmap 58)") {
+    const auto names = test_runner::parse_list("  Test  #1: unit/manifest: [test] timeout\n"
+                                               "  Test  #2: unit/why: the shortest path\n");
+    CHECK_EQ(names, (std::vector<std::string>{"unit/manifest: [test] timeout", "unit/why: the shortest path"}));
+    const auto started = test_runner::parse_line("    Start  2: unit/why: the shortest path");
+    REQUIRE(started.has_value());
+    CHECK_EQ(started->name, "unit/why: the shortest path");
+    const auto finished =
+        test_runner::parse_line("2/2 Test  #2: unit/why: the shortest path ......***Failed    0.02 sec", names);
+    REQUIRE(finished.has_value());
+    CHECK_EQ(finished->name, "unit/why: the shortest path");
+    CHECK(finished->outcome == Outcome::Failed);
+    CHECK(finished->duration > 0.019 && finished->duration < 0.021);
+    // The longest known name wins over a shorter one it starts with.
+    const auto longest = test_runner::parse_line("1/2 Test  #1: a b c ....   Passed    0.01 sec", {"a b", "a b c"});
+    REQUIRE(longest.has_value());
+    CHECK_EQ(longest->name, "a b c");
+    test_runner::Collector collector{names};
+    (void)collector.feed("1/2 Test  #1: unit/manifest: [test] timeout ...   Passed    0.01 sec\n");
+    REQUIRE(collector.finished().size() == 1);
+    CHECK_EQ(collector.finished()[0].name, "unit/manifest: [test] timeout");
+}
+
+TEST_CASE("test runner: selecting test cases by program (roadmap 58)") {
+    const std::vector<std::string> all{"unit/manifest: x", "unit/why: y", "smoke", "units"};
+    auto r = test_runner::select(all, {.tests = {"unit"}, .programs = {"unit"}});
+    REQUIRE_OK(r);
+    CHECK_EQ(*r, (std::vector<std::string>{"unit/manifest: x", "unit/why: y"}));
+    r = test_runner::select(all, {.filter = "why"});
+    REQUIRE_OK(r);
+    CHECK_EQ(*r, std::vector<std::string>{"unit/why: y"});
+    r = test_runner::select(all, {.filter = "unit/why: y", .exact = true});
+    REQUIRE_OK(r);
+    CHECK_EQ(*r, std::vector<std::string>{"unit/why: y"});
+    // Without the program list, `unit` names no test.
+    CHECK_ERR(test_runner::select(all, {.tests = {"unit"}}));
+    // In a workspace: <member>/<program>/<case>, matched inside the member without `<member>/`.
+    const std::vector<std::string> ws{"core/unit/a", "core/unit/b", "cli/unit/a"};
+    r = test_runner::select(ws, {.tests = {"unit"}, .member = "core", .programs = {"core/unit", "cli/unit"}});
+    REQUIRE_OK(r);
+    CHECK_EQ(*r, (std::vector<std::string>{"core/unit/a", "core/unit/b"}));
+    r = test_runner::select(ws, {.tests = {"cli/unit"}, .programs = {"core/unit", "cli/unit"}});
+    REQUIRE_OK(r);
+    CHECK_EQ(*r, std::vector<std::string>{"cli/unit/a"});
+}

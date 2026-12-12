@@ -151,6 +151,8 @@ struct TargetSpec {
     std::string name;
     std::optional<std::string> path; // relative to the package root
     std::vector<std::string> required_features;
+    /** `[[bench]] harness` (roadmap 57) or `[test.programs.<name>] framework` (roadmap 58); nullopt: the default. */
+    std::optional<std::string> harness = std::nullopt;
 };
 
 /// `[lib] kind`: what the root package's library is built as.
@@ -206,9 +208,23 @@ struct ResolverSpec {
 /// `[test]` (roadmap 33): settings for `cx test`. Like profiles, only the root's
 /// (the workspace root's) count.
 struct TestSpec {
-    /// Seconds each test program may run before it counts as timed out; nullopt: no limit.
+    /// Seconds each test (a program, or a case) may run before it counts as timed out; nullopt: no limit.
     std::optional<std::int64_t> timeout;
+    /**
+     * `framework` (roadmap 58): how the package's test programs list their cases: "gtest",
+     * "catch2", "doctest", "cx" or "none" (nullopt). Unlike `timeout`, each package's own counts.
+     */
+    std::optional<std::string> framework = std::nullopt;
 };
+
+/**
+ * @brief Checks a `[test] framework` or `[test.programs.<name>] framework` value.
+ *
+ * @param framework The value as written
+ * @param where The key, for the message (`test.framework`)
+ * @return Nothing, or an error that lists the valid values
+ */
+Result<void> check_test_framework(std::string_view framework, std::string_view where);
 
 /** @brief A `[[policy.exception]]`: a package the policy lets through anyway, and why. */
 struct PolicyException {
@@ -332,6 +348,8 @@ struct Manifest {
     std::vector<TargetSpec> benches;
     /** `[[fuzz]]` (roadmap 36): libFuzzer targets outside `fuzz/`, or their `required-features`. */
     std::vector<TargetSpec> fuzz_targets;
+    /** `[test.programs.<name>]` (roadmap 58): a test program's own `framework` (in `harness`). */
+    std::vector<TargetSpec> tests = {};
     /// [profile.<name>]: only the root package's count.
     std::map<std::string, ProfileSpec> profiles;
     ToolchainSpec toolchain;

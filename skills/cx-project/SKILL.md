@@ -63,7 +63,9 @@ link it. A test is a program; exit code 0 means pass.
 | build | `cx build` (`-r` release, `--profile asan`, `-j 8`) |
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
 | test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
+| test cases | `[test] framework = "gtest"` (or `catch2`, `doctest`, `cx`): each case is a test `<program>/<case>`, so `cx test <case>` and the summary work per case; `[test.programs.<name>] framework` per program |
 | benchmarks | `cx bench` (release profile) |
+| bench baselines | `cx bench --save-baseline main`, later `cx bench --baseline main [--threshold 3%]` (Google Benchmark, nanobench, Catch2; `[[bench]] harness` when it can't be guessed) |
 | why is the build slow? | `cx build --timings` → `target/cx-timings/cx-timing.html` (`--timings=trace` with Clang: costly headers and templates) |
 | on every save | `cx watch` (check), `cx watch test parser`, `cx watch run -- args` (restarts), `cx watch -x 'cx fmt' -x 'cx test'` |
 | a one-file program | `cx run hello.cpp` with `// /// cx` ... `// ///` comment lines holding `[dependencies]`; `cx add fmt --script hello.cpp`; `#!/usr/bin/env -S cx run --script` |

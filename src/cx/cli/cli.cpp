@@ -23,6 +23,7 @@
 #include "cx/cli/external.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/bench.hpp"
 #include "cx/commands/coverage.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
@@ -1098,7 +1099,8 @@ Result<std::size_t> positive_number(const Matches& m, std::string_view option, s
 /// The tests `cx test` runs: listed with `ctest -N`, then narrowed by FILTER, `--test`
 /// and the member the command runs in.
 Result<std::pair<std::vector<std::string>, std::vector<std::string>>>
-select_tests(const Matches& m, const Context& ctx, const std::vector<std::string>& ctest_base) {
+select_tests(const Matches& m, const Context& ctx, const std::vector<std::string>& ctest_base,
+             const std::vector<std::string>& programs) {
     auto list_argv = ctest_base;
     list_argv.emplace_back("--show-only");
     return process::run_checked(list_argv, {.capture_stdout = true})
@@ -1114,6 +1116,7 @@ select_tests(const Matches& m, const Context& ctx, const std::vector<std::string
                 if (ctx.member && ctx.root.workspace_members.size() > 1) {
                     selection.member = *ctx.member;
                 }
+                selection.programs = programs;
                 return test_runner::select(all, selection).transform([&](std::vector<std::string> selected) {
                     return std::pair{std::move(all), std::move(selected)};
                 });
@@ -1155,7 +1158,17 @@ Result<int> cmd_test(const Matches& m) {
                 const std::vector<std::string> base{provision::ctest(*cmake).string(), "--test-dir",
                                                     result.build_dir.string(), "-C",
                                                     std::string{result.profile.cmake_build_type()}};
-                auto tests = select_tests(m, ctx, base);
+                // Roadmap 58: the programs whose cases are the tests, by ctest name.
+                std::vector<std::string> programs;
+                for (const auto& p : result.packages) {
+                    for (const auto* t : p.layout.of(Target::Kind::Test)) {
+                        if (t->harness && *t->harness != "none") {
+                            programs.push_back(ctx.root.workspace_members.size() > 1 ? p.manifest.name + "/" + t->name
+                                                                                     : t->name);
+                        }
+                    }
+                }
+                auto tests = select_tests(m, ctx, base, programs);
                 if (!tests) {
                     return forward_error(tests);
                 }
@@ -1233,7 +1246,7 @@ Result<int> cmd_test(const Matches& m) {
                 // With --message-format json, stdout only carries JSON, and ctest's output goes to stderr.
                 const bool json = messages::json_mode();
                 std::FILE* stream = json ? stderr : stdout;
-                test_runner::Collector collector;
+                test_runner::Collector collector{selected};
                 const auto report = [&](const std::vector<test_runner::Event>& events) {
                     if (json) {
                         for (const auto& event : events) {
@@ -1557,8 +1570,50 @@ Result<int> cmd_fuzz(const Matches& m) {
     });
 }
 
+/// The harness of a bench (roadmap 57): `[[bench]] harness`, else guessed from the package's dependencies.
+bench::Harness bench_harness(const Target& target, const Manifest& manifest) {
+    if (target.harness) {
+        if (auto harness = bench::parse_harness(*target.harness)) {
+            return *harness;
+        }
+    }
+    std::vector<std::string> names;
+    for (const auto* list : {&manifest.dependencies, &manifest.dev_dependencies}) {
+        for (const auto& d : *list) {
+            names.push_back(d.name);
+        }
+    }
+    return bench::detect(names).value_or(bench::Harness::None);
+}
+
 Result<int> cmd_bench(const Matches& m) {
+    const auto save = m.value("save-baseline");
+    const auto baseline = m.value("baseline");
+    std::optional<double> threshold;
+    if (const auto text = m.value("threshold")) {
+        if (!baseline) {
+            return fail("`--threshold` compares with a baseline: add `--baseline <NAME>`");
+        }
+        auto parsed = bench::parse_threshold(*text);
+        if (!parsed) {
+            return forward_error(parsed);
+        }
+        threshold = *parsed;
+    }
+    for (const auto& name : {save, baseline}) {
+        if (name) {
+            if (auto checked = bench::check_baseline_name(*name); !checked) {
+                return forward_error(checked);
+            }
+        }
+    }
     return load_context(m).and_then([&](const Context& ctx) {
+        const auto baselines = ctx.root.target_dir() / "bench";
+        if (baseline && !fs::is_directory(baselines / *baseline)) {
+            return Result<int>{fail("there is no baseline named `{}` in `{}`; save one first with `cx bench "
+                                    "--save-baseline {}`",
+                                    *baseline, baselines.string(), *baseline)};
+        }
         return context_build_options(m, ctx).and_then([&](BuildOptions options) {
             // Benchmarks measure optimized code unless a profile is given explicitly.
             if (!m.value("profile")) {
@@ -1566,13 +1621,17 @@ Result<int> cmd_bench(const Matches& m) {
             }
             options.build_benches = true;
             return build(ctx.root, options).and_then([&](const BuildResult& result) -> Result<int> {
-                std::vector<const Target*> benches;
+                struct Selected {
+                    const Target* target;
+                    const BuiltPackage* package;
+                };
+                std::vector<Selected> benches;
                 std::vector<const Target*> all;
                 for (const auto& p : result.packages) {
                     for (const auto* t : p.layout.of(Target::Kind::Bench)) {
                         all.push_back(t);
                         if (features_enabled(*t, p.features) && (!m.value("bench") || t->name == *m.value("bench"))) {
-                            benches.push_back(t);
+                            benches.push_back({t, &p});
                         }
                     }
                 }
@@ -1583,14 +1642,117 @@ Result<int> cmd_bench(const Matches& m) {
                     term::warn("no benchmarks found: add files to `benches/` (each file becomes a benchmark)");
                     return 0;
                 }
+                const bool json = messages::json_mode();
+                const auto results_dir = result.output_dir / "bench-results";
+                if (auto made = fs::create_directories(results_dir); !made) {
+                    return forward_error(made);
+                }
                 int status = 0;
-                for (const auto* bench : benches) {
-                    auto code = run_executable(executable_path(result.output_dir, *bench), m.trailing(),
-                                               result.toolchain.runner);
-                    if (!code) {
-                        return forward_error(code);
+                std::vector<bench::Row> rows;
+                std::vector<std::string> regressions;
+                for (const auto& [target, package] : benches) {
+                    const auto harness = bench_harness(*target, package->manifest);
+                    // Baselines are per bench; in a workspace, per member too.
+                    const auto file_name = (result.packages.size() > 1 ? package->manifest.name + "." : std::string{}) +
+                                           target->name + ".json";
+                    const auto output = results_dir / file_name;
+                    (void)fs::remove_file(output);
+                    auto args = bench::output_arguments(harness, output);
+                    args.insert(args.end(), m.trailing().begin(), m.trailing().end());
+                    std::vector<std::string> argv = result.toolchain.runner;
+                    argv.push_back(executable_path(result.output_dir, *target).string());
+                    term::status("Running", "`{}`{}", target->name,
+                                 harness == bench::Harness::None ? std::string{}
+                                                                 : std::format(" ({})", bench::to_string(harness)));
+                    std::fflush(stderr);
+                    argv.insert(argv.end(), args.begin(), args.end());
+                    // With --message-format json, stdout only carries JSON: the bench's output goes to stderr.
+                    auto run = process::run(argv, {.stdout_to_stderr = json,
+                                                   .env = {{std::string{bench::kOutputVariable}, output.string()}}});
+                    if (!run) {
+                        return forward_error(run);
                     }
-                    status = status != 0 ? status : *code;
+                    if (run->exit_code != 0) {
+                        status = status != 0 ? status : run->exit_code;
+                        continue;
+                    }
+                    if (harness == bench::Harness::None) {
+                        if (save || baseline) {
+                            term::warn(std::format("`{0}` has no benchmark framework cx can read, so it has no "
+                                                   "results to save or compare; set `harness` in its `[[bench]]` "
+                                                   "entry (`name = \"{0}\"`)",
+                                                   target->name));
+                        }
+                        continue;
+                    }
+                    auto text = fs::read_file(output);
+                    if (!text) {
+                        term::warn(std::format(
+                            "`{}` wrote no results to `{}`{}", target->name, output.string(),
+                            harness == bench::Harness::Nanobench
+                                ? "; with nanobench, render `ankerl::nanobench::templates::json()` to the file "
+                                  "named by the environment variable `CX_BENCH_OUTPUT`"
+                                : ""));
+                        continue;
+                    }
+                    auto measured = bench::parse_results(harness, *text)
+                                        .transform_error(context(std::format("failed to read the results of `{}` "
+                                                                             "in `{}`",
+                                                                             target->name, output.string())));
+                    if (!measured) {
+                        return forward_error(measured);
+                    }
+                    std::vector<bench::Measurement> before;
+                    if (baseline) {
+                        const auto stored = baselines / *baseline / file_name;
+                        if (fs::is_regular_file(stored)) {
+                            auto read = fs::read_file(stored).and_then(
+                                [](const std::string& t) { return bench::read_baseline(t); });
+                            if (!read) {
+                                return fail("failed to read the baseline `{}`: {}", stored.string(),
+                                            read.error().message());
+                            }
+                            before = std::move(*read);
+                        } else {
+                            term::warn(
+                                std::format("the baseline `{}` has no results for `{}`", *baseline, target->name));
+                        }
+                    }
+                    const auto compared = bench::compare(before, *measured);
+                    for (const auto& row : compared) {
+                        if (json) {
+                            messages::emit(bench::message(target->name, row, baseline ? baseline : std::nullopt));
+                        }
+                        if (threshold && bench::exceeds(row, *threshold)) {
+                            regressions.push_back(std::format("{} ({})", row.name, bench::format_change(*row.change)));
+                        }
+                    }
+                    rows.insert(rows.end(), compared.begin(), compared.end());
+                    if (save) {
+                        const auto dir = baselines / *save;
+                        auto written = fs::create_directories(dir).and_then(
+                            [&] { return fs::write_file(dir / file_name, bench::write_baseline(*measured)); });
+                        if (!written) {
+                            return forward_error(written);
+                        }
+                    }
+                }
+                if (baseline && !json && !rows.empty()) {
+                    std::print("{}", bench::table(*baseline, rows));
+                    std::fflush(stdout);
+                }
+                if (save) {
+                    term::status("Saved", "baseline `{}` in `{}`", *save, (baselines / *save).string());
+                }
+                if (!regressions.empty()) {
+                    return fail("{} {} slower than the {}% threshold: {}", regressions.size(),
+                                regressions.size() == 1 ? "benchmark got" : "benchmarks got", *threshold * 100.0, [&] {
+                                    std::string out;
+                                    for (const auto& r : regressions) {
+                                        out += (out.empty() ? "" : ", ") + r;
+                                    }
+                                    return out;
+                                }());
                 }
                 return status;
             });
@@ -4741,8 +4903,15 @@ const std::vector<Entry>& commands() {
         {{"bench",
           "Build the benchmarks in benches/ (release profile) and run them",
           {},
-          with_common(with_features({kProfile, kPlatform, kJobs, kLocked,
-                                     completing({"bench", 0, "NAME", "Only run this benchmark"}, Complete::Bench)})),
+          with_common(with_features(
+              {kProfile,
+               kPlatform,
+               kJobs,
+               kLocked,
+               completing({"bench", 0, "NAME", "Only run this benchmark"}, Complete::Bench),
+               {"save-baseline", 0, "NAME", "Store the results as the baseline NAME (in target/bench/)"},
+               {"baseline", 0, "NAME", "Compare the results with the baseline NAME"},
+               {"threshold", 0, "PCT", "With --baseline: fail if a benchmark got more than PCT% slower"}})),
           "Arguments passed to each benchmark"},
          cmd_bench},
         {{"clean",

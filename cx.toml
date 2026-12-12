@@ -18,3 +18,8 @@ third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher"
 [build]
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.
 defines = ['CX_VERSION="1.2.0"']
+
+[test]
+# tests/unit/ speaks cx's test-case protocol (`--cx-list`), so `cx test` runs and
+# reports each TEST_CASE on its own: `cx test manifest`, `cx test --list`.
+framework = "cx"

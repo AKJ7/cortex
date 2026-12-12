@@ -65,6 +65,8 @@ public:
     [[nodiscard]] std::optional<bool> as_bool() const;
     /** @brief The value as an integer: an integer, or a number without a fraction; else nullopt. */
     [[nodiscard]] std::optional<std::int64_t> as_integer() const;
+    /** @brief The value as a floating-point number: any number; else nullopt. */
+    [[nodiscard]] std::optional<double> as_number() const;
     /// For objects: the last member named `key` (as JSON parsers usually do), or nullptr.
     [[nodiscard]] const Value* find(std::string_view key) const;
 

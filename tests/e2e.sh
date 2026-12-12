@@ -2637,6 +2637,109 @@ sleep_one"
 )
 cd "$WORK"
 
+step "cx test: test cases with [test] framework (the cx protocol and a gtest stub)"
+(
+    "$CX" -q new cases --lib --vcs none
+    cd cases
+    rm tests/*
+    # A home-grown harness that speaks cx's protocol: --cx-list, then one case by name.
+    cat > tests/unit.cpp <<'EOF'
+#include <cstdio>
+#include <cstring>
+int main(int argc, char** argv) {
+    const char* names[] = {"math: adds", "math: fails [x]", "text; splits"};
+    if (argc > 1 && std::strcmp(argv[1], "--cx-list") == 0) {
+        for (const char* n : names) {
+            std::puts(n);
+        }
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "math: fails [x]") == 0) {
+        std::puts("case output");
+        return 1;
+    }
+    return argc > 1 ? 0 : 2;
+}
+EOF
+    # Mimics GoogleTest's --gtest_list_tests and --gtest_filter, so no download is needed.
+    cat > tests/gt.cpp <<'EOF'
+#include <cstdio>
+#include <cstring>
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--gtest_list_tests") == 0) {
+        std::puts("Parser.\n  Small\n  DISABLED_Big\nValues/P.\n  Works/0  # GetParam() = 1");
+        return 0;
+    }
+    return argc > 1 && std::strncmp(argv[1], "--gtest_filter=", 15) == 0 ? 0 : 3;
+}
+EOF
+    echo 'int main() { return 0; }' > tests/plain.cpp
+    printf '\n[test]\nframework = "cx"\n\n[test.programs.gt]\nframework = "gtest"\n\n[test.programs.plain]\nframework = "none"\n' >> cx.toml
+    expect_eq "$("$CX" test --list 2>/dev/null)" "gt/Parser.Small
+gt/Values/P.Works/0
+unit/math: adds
+unit/math: fails [x]
+unit/text; splits
+plain"
+    out="$("$CX" test adds 2>&1)" || fail "cx test adds failed: $out"
+    expect_contains "$out" "Finished 1 passed"
+    out="$("$CX" test --test gt 2>&1)" || fail "cx test --test gt failed: $out"
+    expect_contains "$out" "Finished 2 passed"
+    if out="$("$CX" test --no-fail-fast --test unit 2>&1)"; then fail "a failing case passed"; fi
+    expect_contains "$out" "case output"
+    expect_contains "$out" "Finished 2 passed, 1 failed (unit/math: fails [x])"
+    json="$("$CX" test --message-format json --no-fail-fast 2>/dev/null)" && fail "a failing case passed"
+    expect_contains "$json" '"name":"unit/math: fails [x]","outcome":"failed"'
+    expect_contains "$json" '"name":"unit/text; splits","outcome":"passed"'
+    # Plain ctest sees the same cases: they are listed when ctest runs.
+    expect_contains "$(ctest --test-dir target/debug/build -N)" "unit/text; splits"
+)
+cd "$WORK"
+
+step "cx bench: baselines, comparison, --threshold and bench-result messages"
+(
+    "$CX" -q new benched --lib --vcs none
+    cd benched
+    mkdir -p benches
+    # Writes a fixed Google Benchmark JSON file: no real framework, so it runs offline.
+    cat > benches/parse.cpp <<'EOF'
+#include <cstring>
+#include <fstream>
+#ifndef LARGE
+#define LARGE 84000
+#endif
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strncmp(argv[i], "--benchmark_out=", 16) == 0) {
+            std::ofstream(argv[i] + 16)
+                << "{\"benchmarks\": ["
+                   "{\"name\": \"parse/small\", \"run_type\": \"iteration\", \"real_time\": 1.21, \"time_unit\": \"us\"},"
+                   "{\"name\": \"parse/large\", \"run_type\": \"iteration\", \"real_time\": "
+                << LARGE << ", \"time_unit\": \"ns\"}]}";
+            return 0;
+        }
+    }
+    return 2;
+}
+EOF
+    printf '\n[[bench]]\nname = "parse"\nharness = "google-benchmark"\n' >> cx.toml
+    if out="$("$CX" bench --baseline main 2>&1)"; then fail "a missing baseline was accepted"; fi
+    expect_contains "$out" "cx bench --save-baseline main"
+    out="$("$CX" bench --save-baseline main 2>&1)" || fail "cx bench --save-baseline failed: $out"
+    expect_contains "$out" "Saved baseline \`main\`"
+    [[ -f target/bench/main/parse.json ]] || fail "the baseline was not stored in target/bench/main/"
+    sed -i.bak 's/#define LARGE 84000/#define LARGE 97300/' benches/parse.cpp
+    out="$("$CX" bench --baseline main 2>/dev/null)" || fail "cx bench --baseline failed"
+    expect_contains "$out" "parse/large  84.0 µs     97.3 µs       +15.8%   slower"
+    if out="$("$CX" bench --baseline main --threshold 3% 2>&1)"; then fail "--threshold 3% passed a 15.8% slowdown"; fi
+    expect_contains "$out" "1 benchmark got slower than the 3% threshold: parse/large (+15.8%)"
+    "$CX" -q bench --baseline main --threshold 20 >/dev/null 2>&1 || fail "--threshold 20 failed a 15.8% slowdown"
+    json="$("$CX" bench --baseline main --message-format json 2>/dev/null)" || fail "cx bench json failed"
+    expect_contains "$json" '"reason":"bench-result","format_version":1,"bench":"parse","name":"parse/large","nanoseconds":97300'
+    expect_contains "$json" '"verdict":"slower"'
+)
+cd "$WORK"
+
 step "cx test --coverage: GCC and Clang, summary and reports"
 (
     cd "$WORK"

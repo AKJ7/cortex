@@ -61,7 +61,8 @@ std::string build_interface(const std::filesystem::path& dir) {
 /// A CMake bracket argument: the text exactly, without escapes.
 std::string cmake_bracket(std::string_view text) {
     std::string equals;
-    while (text.find("]" + equals + "]") != std::string_view::npos) {
+    // `text]` too: a text that ends in `]` would close a bracket of its level early.
+    while ((std::string{text} + "]").find("]" + equals + "]") != std::string::npos) {
         equals += '=';
     }
     return std::format("[{0}[{1}]{0}]", equals, text);
@@ -162,6 +163,169 @@ function(cx_link_exact target scope dep)
     endif()
     cx_link_item("${target}" ${scope} "${candidate}")
   endforeach()
+endfunction()
+
+)cmake";
+
+// Test cases (roadmap 58): `cx_test_cases()` registers a test program whose cases ctest
+// lists when it runs (like CMake's `DISCOVERY_MODE PRE_TEST`), so a build never runs test
+// code. The script it writes runs the program's list command, through the runner when
+// cross-compiling, and turns each case into a ctest test named `<program>/<case>`.
+constexpr std::string_view kTestCaseHelpers = R"cmake(# --- test cases (roadmap 58), listed when ctest runs
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/cx_test_cases.cmake" @ONLY CONTENT [====[
+# Written by cx: lists a test program's cases when ctest runs.
+function(_cx_bracket out text)
+  set(eq "")
+  while("${text}]" MATCHES "\\]${eq}\\]")
+    string(APPEND eq "=")
+  endwhile()
+  set(${out} "[${eq}[${text}]${eq}]" PARENT_SCOPE)
+endfunction()
+
+function(cx_list_test_cases)
+  cmake_parse_arguments(PARSE_ARGV 0 arg "" "FRAMEWORK;EXE;PROGRAM;PREFIX;WORKDIR;OUT;PATH_PREPEND" "EMULATOR")
+  set(emulator "")
+  foreach(e IN LISTS arg_EMULATOR)
+    _cx_bracket(b "${e}")
+    string(APPEND emulator " ${b}")
+  endforeach()
+  _cx_bracket(exe "${arg_EXE}")
+  _cx_bracket(workdir "${arg_WORKDIR}")
+  set(props "WORKING_DIRECTORY ${workdir}")
+  if(arg_PATH_PREPEND)
+    _cx_bracket(env "PATH=path_list_prepend:${arg_PATH_PREPEND}")
+    string(APPEND props " ENVIRONMENT_MODIFICATION ${env}")
+    set(old_path "$ENV{PATH}")
+    set(ENV{PATH} "${arg_PATH_PREPEND};$ENV{PATH}")
+  endif()
+  if(arg_FRAMEWORK STREQUAL "gtest")
+    set(list_args --gtest_list_tests)
+  elseif(arg_FRAMEWORK STREQUAL "catch2")
+    set(list_args --list-tests --verbosity quiet)
+  elseif(arg_FRAMEWORK STREQUAL "doctest")
+    set(list_args --list-test-cases --no-version)
+  else()
+    set(list_args --cx-list)
+  endif()
+  execute_process(COMMAND ${arg_EMULATOR} "${arg_EXE}" ${list_args}
+                  WORKING_DIRECTORY "${arg_WORKDIR}" OUTPUT_VARIABLE output ERROR_VARIABLE errors
+                  RESULT_VARIABLE status TIMEOUT 60)
+  if(arg_PATH_PREPEND)
+    set(ENV{PATH} "${old_path}")
+  endif()
+  _cx_bracket(program "${arg_PROGRAM}")
+  set(content "# Written by cx when ctest ran: the cases of ${arg_PROGRAM} (${arg_FRAMEWORK}).\n")
+  if(NOT status STREQUAL "0")
+    message(WARNING "cx: could not list the ${arg_FRAMEWORK} test cases of `${arg_PROGRAM}` (${status}), so it "
+                    "runs as one test. ${errors}")
+    string(APPEND content "add_test(${program}${emulator} ${exe})\nset_tests_properties(${program} PROPERTIES ${props})\n")
+    file(WRITE "${arg_OUT}" "${content}")
+    return()
+  endif()
+  # Lines become list items: hide the characters CMake lists treat specially.
+  string(ASCII 1 semicolon)
+  string(ASCII 2 open)
+  string(ASCII 3 close)
+  string(REPLACE ";" "${semicolon}" output "${output}")
+  string(REPLACE "[" "${open}" output "${output}")
+  string(REPLACE "]" "${close}" output "${output}")
+  string(REPLACE "\r" "" output "${output}")
+  string(REPLACE "\n" ";" lines "${output}")
+  set(suite "")
+  set(found FALSE)
+  foreach(line IN LISTS lines)
+    string(REPLACE "${semicolon}" ";" line "${line}")
+    string(REPLACE "${open}" "[" line "${line}")
+    string(REPLACE "${close}" "]" line "${line}")
+    set(case "")
+    if(arg_FRAMEWORK STREQUAL "gtest")
+      # "Suite." lines, then "  Case" lines (with "  # GetParam() = ..." after some).
+      if(line MATCHES "^  ([^ #]+)")
+        set(test "${CMAKE_MATCH_1}")
+        set(case "${suite}${test}")
+        if(suite MATCHES "^DISABLED_" OR test MATCHES "^DISABLED_")
+          set(case "")
+        endif()
+        set(run "--gtest_filter=${case}")
+      elseif(line MATCHES "^([^ #]+)")
+        set(suite "${CMAKE_MATCH_1}")
+      endif()
+    elseif(arg_FRAMEWORK STREQUAL "catch2")
+      if(NOT line STREQUAL "")
+        set(case "${line}")
+        set(run "${line}")
+        foreach(c "\\" "," "[" "]" "*" "\"" "~")
+          string(REPLACE "${c}" "\\${c}" run "${run}")
+        endforeach()
+      endif()
+    elseif(arg_FRAMEWORK STREQUAL "doctest")
+      if(NOT line STREQUAL "" AND NOT line MATCHES "^\\[doctest\\]" AND NOT line MATCHES "^=+$")
+        set(case "${line}")
+        string(REPLACE "," "\\," run "--test-case=${line}")
+      endif()
+    elseif(NOT line STREQUAL "")
+      set(case "${line}")
+      set(run "${line}")
+    endif()
+    if(NOT case STREQUAL "")
+      _cx_bracket(name "${arg_PREFIX}${case}")
+      _cx_bracket(argument "${run}")
+      string(APPEND content "add_test(${name}${emulator} ${exe} ${argument})\nset_tests_properties(${name} PROPERTIES ${props})\n")
+      set(found TRUE)
+    endif()
+  endforeach()
+  # A program that lists no cases still runs, as one test, rather than vanishing.
+  if(NOT found)
+    string(APPEND content "add_test(${program}${emulator} ${exe})\nset_tests_properties(${program} PROPERTIES ${props})\n")
+  endif()
+  file(WRITE "${arg_OUT}" "${content}")
+endfunction()
+]====])
+
+# Registers `target`'s cases through a TEST_INCLUDE_FILES script that lists them when ctest
+# runs (again whenever the program or either script is newer than the list).
+function(cx_test_cases target framework program workdir path_prepend)
+  set(emulator "")
+  if(CMAKE_CROSSCOMPILING)
+    if(NOT CMAKE_CROSSCOMPILING_EMULATOR)
+      message(WARNING "cx: cross-compiling without a `runner`, so the cases of `${program}` can't be listed; it "
+                      "runs as one test.")
+      add_test(NAME "${program}" COMMAND ${target} WORKING_DIRECTORY "${workdir}")
+      return()
+    endif()
+    foreach(e IN LISTS CMAKE_CROSSCOMPILING_EMULATOR)
+      string(APPEND emulator " [==[${e}]==]")
+    endforeach()
+  endif()
+  set(path_arg "")
+  if(NOT path_prepend STREQUAL "")
+    set(path_arg " PATH_PREPEND [==[${path_prepend}]==]")
+  endif()
+  set(dir "${CMAKE_BINARY_DIR}/cx-test-cases")
+  get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(multi)
+    set(include_file "${dir}/${target}-include-$<CONFIG>.cmake")
+  else()
+    set(include_file "${dir}/${target}-include.cmake")
+  endif()
+  set(body "set(_cx_exe [==[$<TARGET_FILE:${target}>]==])
+set(_cx_out [==[${dir}/${target}-$<CONFIG>.cmake]==])
+if(NOT EXISTS \"\${_cx_exe}\")
+  add_test([==[${program}]==] \"\${_cx_exe}\")
+else()
+  if(NOT EXISTS \"\${_cx_out}\" OR \"\${_cx_exe}\" IS_NEWER_THAN \"\${_cx_out}\" OR [==[${include_file}]==] IS_NEWER_THAN \"\${_cx_out}\" OR [==[${CMAKE_BINARY_DIR}/cx_test_cases.cmake]==] IS_NEWER_THAN \"\${_cx_out}\")
+    include([==[${CMAKE_BINARY_DIR}/cx_test_cases.cmake]==])
+    cx_list_test_cases(FRAMEWORK ${framework} EXE \"\${_cx_exe}\" PROGRAM [==[${program}]==] PREFIX [==[${program}/]==] WORKDIR [==[${workdir}]==] OUT \"\${_cx_out}\"${path_arg} EMULATOR${emulator})
+  endif()
+  include(\"\${_cx_out}\")
+endif()
+")
+  file(GENERATE OUTPUT "${include_file}" CONTENT "${body}")
+  if(multi)
+    file(WRITE "${dir}/${target}-include.cmake"
+         "include(\"${dir}/${target}-include-\${CTEST_CONFIGURATION_TYPE}.cmake\" OPTIONAL)\n")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${dir}/${target}-include.cmake")
 endfunction()
 
 )cmake";
@@ -669,6 +833,9 @@ public:
             })) {
             out_ += kVcpkgPrelude;
         }
+        if (!host_ && uses_test_cases()) {
+            out_ += kTestCaseHelpers;
+        }
 
         for (const auto& pkg : res_.packages) {
             if (!emitted_here(pkg)) {
@@ -736,6 +903,16 @@ private:
     std::set<std::string> bin_vars_;     // `{bin:...}` variables already defined
 
     [[nodiscard]] bool is_member(std::string_view name) const { return std::ranges::contains(members_, name); }
+
+    /** Whether a member has a test program with a `framework` (roadmap 58). */
+    [[nodiscard]] bool uses_test_cases() const {
+        return std::ranges::any_of(members_, [&](const std::string& member) {
+            const auto it = layouts_.find(member);
+            return it != layouts_.end() && std::ranges::any_of(it->second.targets, [](const Target& t) {
+                       return t.kind == Target::Kind::Test && t.harness && *t.harness != "none";
+                   });
+        });
+    }
 
     /// What a package's compiled output depends on, apart from the toolchain: its
     /// source (checksum or commit), its cx.toml, its features, cx's version, and the
@@ -1599,6 +1776,13 @@ private:
                 break;
             case Target::Kind::Test:
                 line("add_dependencies({} {})", kTestsTarget, target);
+                if (t.harness && *t.harness != "none") {
+                    // Roadmap 58: one ctest test per case, listed when ctest runs.
+                    const bool dll_path = m.library_kind != LibraryKind::Static && layout.compiles_library();
+                    line("cx_test_cases({} {} {} {} {})", target, *t.harness, q(test_name(name, t)), q(m.root),
+                         dll_path ? "\"$<$<BOOL:${WIN32}>:${CX_OUTPUT_DIR}>\"" : "\"\"");
+                    break;
+                }
                 line("add_test(NAME {} COMMAND {} WORKING_DIRECTORY {})", q(test_name(name, t)), target, q(m.root));
                 if (m.library_kind != LibraryKind::Static && layout.compiles_library()) {
                     // Tests stay in the build tree, and Windows has no RPATH: the DLL in the

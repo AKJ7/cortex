@@ -12,6 +12,7 @@ add_executable(cx_unit_tests
     unit/test_credential.cpp
     unit/test_discover.cpp
     unit/test_audit.cpp
+    unit/test_bench.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
     unit/test_diff.cpp

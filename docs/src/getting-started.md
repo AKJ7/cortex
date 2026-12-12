@@ -153,6 +153,11 @@ unless you pass `--no-fail-fast`; `--timeout <SECS>` (or `[test] timeout`
 in `cx.toml`) limits how long each may run. Arguments after `--` go to
 `ctest`. See [`cx test`](reference/commands.md#cx-test).
 
+If your tests use GoogleTest, Catch2 or doctest, `[test] framework = "gtest"`
+(or `"catch2"`, `"doctest"`) makes each case a test of its own, so
+`cx test <name>` picks cases and the summary names the case that failed; see
+[Test cases](testing.md#test-cases).
+
 ## Inspect
 
 ```console

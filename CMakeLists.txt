@@ -73,6 +73,7 @@ add_library(cx_core STATIC
     src/cx/cli/external.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
+    src/cx/commands/bench.cpp
     src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
     src/cx/commands/policy.cpp

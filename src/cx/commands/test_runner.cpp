@@ -1,3 +1,10 @@
+/**
+ * @file test_runner.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx test` (roadmap 33): selecting tests, and reading ctest's progress lines.
+ */
 #include "cx/commands/test_runner.hpp"
 
 #include "cx/buildsys/build_output.hpp"
@@ -94,8 +101,9 @@ std::vector<std::string> parse_list(std::string_view output) {
         if (!line.starts_with("Test ")) {
             continue;
         }
+        // The rest of the line is the name: test cases (roadmap 58) may have spaces in theirs.
         if (auto rest = after_number(line.substr(5), true); rest && !rest->empty()) {
-            out.emplace_back(first_word(*rest));
+            out.emplace_back(*rest);
         }
     }
     return out;
@@ -113,6 +121,12 @@ Result<std::vector<std::string>> select(const std::vector<std::string>& all, con
     const auto exactly = [&](const std::string& name, std::string_view wanted) {
         return name == wanted || stem_of(name) == wanted;
     };
+    // `--test <program>` also picks every case of a program whose cases are tests (roadmap 58).
+    const auto picks = [&](const std::string& name, std::string_view wanted) {
+        return exactly(name, wanted) || std::ranges::any_of(selection.programs, [&](const std::string& program) {
+                   return (program == wanted || stem_of(program) == wanted) && name.starts_with(program + "/");
+               });
+    };
     const auto shown = [&](const std::string& name) {
         return std::string{selection.member ? stem_of(name) : std::string_view{name}};
     };
@@ -126,7 +140,7 @@ Result<std::vector<std::string>> select(const std::vector<std::string>& all, con
             }
         }
         if (!selection.tests.empty() &&
-            std::ranges::none_of(selection.tests, [&](const std::string& t) { return exactly(name, t); })) {
+            std::ranges::none_of(selection.tests, [&](const std::string& t) { return picks(name, t); })) {
             continue;
         }
         out.push_back(name);
@@ -137,7 +151,7 @@ Result<std::vector<std::string>> select(const std::vector<std::string>& all, con
     }
     const auto available = names.empty() ? std::string{"there are none"} : "tests: " + join(names);
     for (const auto& t : selection.tests) {
-        if (std::ranges::none_of(candidates, [&](const std::string& name) { return exactly(name, t); })) {
+        if (std::ranges::none_of(candidates, [&](const std::string& name) { return picks(name, t); })) {
             return fail("no test program named `{}` ({})", t, available);
         }
     }
@@ -158,14 +172,14 @@ std::string_view to_string(Outcome outcome) {
     return "failed";
 }
 
-std::optional<Event> parse_line(std::string_view raw) {
+std::optional<Event> parse_line(std::string_view raw, const std::vector<std::string>& names) {
     const auto line = trim(raw);
     if (line.starts_with("Start ")) {
         auto rest = after_number(line.substr(6), false);
         if (!rest || rest->empty()) {
             return std::nullopt;
         }
-        return Event{.kind = Event::Kind::Started, .name = std::string{first_word(*rest)}};
+        return Event{.kind = Event::Kind::Started, .name = std::string{*rest}};
     }
     // "<i>/<n> Test #<k>: <name> ....<status> <seconds> sec"
     std::size_t i = 0;
@@ -188,7 +202,15 @@ std::optional<Event> parse_line(std::string_view raw) {
     if (!after || after->empty()) {
         return std::nullopt;
     }
-    Event event{.kind = Event::Kind::Finished, .name = std::string{first_word(*after)}};
+    // The longest known name the text starts with (names may have spaces), else the first word.
+    std::string_view name = first_word(*after);
+    for (const auto& known : names) {
+        if (known.size() > name.size() && after->starts_with(known) &&
+            (after->size() == known.size() || (*after)[known.size()] == ' ')) {
+            name = known;
+        }
+    }
+    Event event{.kind = Event::Kind::Finished, .name = std::string{name}};
     auto status = after->substr(event.name.size());
     while (!status.empty() && (status.front() == ' ' || status.front() == '.' || status.front() == '*')) {
         status.remove_prefix(1);
@@ -288,7 +310,7 @@ std::vector<Event> Collector::finish() {
 }
 
 std::vector<Event> Collector::handle(std::string_view line) {
-    auto event = parse_line(strip_ansi(line));
+    auto event = parse_line(strip_ansi(line), names_);
     if (!event) {
         return {};
     }
