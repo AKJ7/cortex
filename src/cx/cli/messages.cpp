@@ -16,6 +16,8 @@ std::string_view kind_name(ResolvedPackage::Kind kind) {
     case ResolvedPackage::Kind::Vcpkg: return "vcpkg";
     case ResolvedPackage::Kind::Configure: return "configure";
     case ResolvedPackage::Kind::SCons: return "scons";
+    case ResolvedPackage::Kind::Conan: return "conan";
+    case ResolvedPackage::Kind::Xmake: return "xmake";
     }
     return "cx";
 }
@@ -53,10 +55,9 @@ json::Value package(const ResolvedPackage& pkg, const Resolution& resolution) {
     out.set("name", pkg.name);
     out.set("version", pkg.version ? json::Value{pkg.version->to_string()} : json::Value{});
     const auto* locked = resolution.lockfile.find(pkg.name);
-    out.set("source", locked != nullptr                         ? json::Value{locked->source}
-                      : pkg.kind == ResolvedPackage::Kind::System ? json::Value{"system+" + pkg.declaration.system.package}
-                      : pkg.kind == ResolvedPackage::Kind::Vcpkg  ? json::Value{"vcpkg+" + pkg.declaration.vcpkg.port}
-                                                                  : json::Value{});
+    out.set("source", locked != nullptr  ? json::Value{locked->source}
+                      : pkg.is_external() ? json::Value{external_source_id(pkg.declaration)}
+                                          : json::Value{});
     out.set("kind", kind_name(pkg.kind));
     if (!pkg.is_external()) {
         out.set("source_dir", pkg.source_dir.generic_string());

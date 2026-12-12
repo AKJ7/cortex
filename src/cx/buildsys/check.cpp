@@ -352,7 +352,7 @@ bool is_msvc(std::string_view compiler) {
     return name == "cl" || name == "cl.exe" || name == "clang-cl" || name == "clang-cl.exe";
 }
 
-std::vector<std::string> syntax_only(std::vector<std::string> arguments, const path& depfile) {
+std::vector<std::string> without_outputs(const std::vector<std::string>& arguments) {
     if (arguments.empty()) {
         return arguments;
     }
@@ -386,7 +386,15 @@ std::vector<std::string> syntax_only(std::vector<std::string> arguments, const p
         }
         out.push_back(a);
     }
-    if (msvc) {
+    return out;
+}
+
+std::vector<std::string> syntax_only(std::vector<std::string> arguments, const path& depfile) {
+    if (arguments.empty()) {
+        return arguments;
+    }
+    auto out = without_outputs(arguments);
+    if (is_msvc(arguments.front())) {
         out.insert(out.begin() + 1, "/Zs");
     } else {
         out.insert(out.begin() + 1, {"-fsyntax-only", "-MD", "-MF", depfile.string()});

@@ -121,8 +121,10 @@ integration:
     {"name": "app", "version": "0.1.0", "authors": [{"name": "Ada Lovelace", "email": "ada@example.com"}],
      "source": "path+.", "kind": "cx", "features": [],
      "dependencies": ["fmt"], "dev_dependencies": [],
-     "targets": [{"kind": "bin", "name": "app", "sources": ["/home/me/app/src/main.cpp"], "required_features": []}]}
-  ]
+     "targets": [{"kind": "bin", "name": "app", "sources": ["/home/me/app/src/main.cpp"], "required_features": []}],
+     "metadata": {"cx-bloat": {"ignore": ["third_party/*"]}}}
+  ],
+  "workspace_metadata": null
 }
 ```
 
@@ -131,3 +133,8 @@ resolution uses, with the same fields as in `resolved`, plus `targets` and
 `authors` for cx packages (`lib` with its sources, and every binary, example,
 bench and test; `authors` as in cx.toml, each with `name` and/or `email`). `--profile` or `--release` change the directories. In a workspace,
 `members` lists the members, and the workspace's root is the root.
+`metadata` is a cx package's `[package.metadata]` and `workspace_metadata`
+the workspace's `[workspace.metadata]`, as JSON objects (`null` when there is
+none; see [Settings for tools](extending.md#settings-for-tools-packagemetadata)).
+Conan and xmake packages have `"kind": "conan"` or `"xmake"` and a source
+such as `"conan+openssl/3.3.2"`.

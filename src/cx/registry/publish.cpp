@@ -206,6 +206,19 @@ Result<std::string> inline_dependency(const Dependency& dep) {
             fields.push_back("components = " + list(dep.system.components));
         }
         break;
+    case Dependency::Kind::Conan:
+        fields.push_back("conan = " + toml::quote(dep.conan.reference.to_string()));
+        if (dep.conan.remote) {
+            fields.push_back("remote = " + toml::quote(*dep.conan.remote));
+        }
+        if (dep.system.package != dep.name) {
+            fields.push_back("package = " + toml::quote(dep.system.package));
+        }
+        if (!dep.system.components.empty()) {
+            fields.push_back("components = " + list(dep.system.components));
+        }
+        break;
+    case Dependency::Kind::Xmake: fields.push_back("xmake = " + toml::quote(dep.xmake.to_string())); break;
     case Dependency::Kind::Path:
         return fail("dependency `{}` comes from the workspace as a path dependency, which a package archive can't "
                     "contain",
@@ -338,6 +351,12 @@ Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) 
 }
 
 Result<void> check_publishable(const Manifest& m) {
+    if (m.cmake_build) {
+        return fail("`{}` sets `build = \"cmake\"`, so it isn't a cx package that others can build from its "
+                    "cx.toml; add it to an index as a plain CMake package instead (an entry with `url`, "
+                    "as in the book's \"Upstream archives and overlays\")",
+                    m.name);
+    }
     std::vector<std::string> missing;
     if (!m.description || m.description->empty()) {
         missing.emplace_back("description = \"...\"");
@@ -387,7 +406,9 @@ Result<IndexVersion> make_index_entry(
         const auto& dep = *dep_ptr;
         switch (dep.kind) {
         case Dependency::Kind::System:
-        case Dependency::Kind::Vcpkg: continue; // read from the package's cx.toml, not the index
+        case Dependency::Kind::Vcpkg:
+        case Dependency::Kind::Conan:
+        case Dependency::Kind::Xmake: continue; // read from the package's cx.toml, not the index
         case Dependency::Kind::Git:
         case Dependency::Kind::Path:
             return fail("dependency `{0}` is a {1} dependency; a registry package can only depend on registry "

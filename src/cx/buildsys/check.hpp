@@ -37,6 +37,16 @@ std::vector<std::string> split_command(std::string_view command, bool windows);
 /// Whether a compiler takes MSVC-style options (cl, clang-cl).
 bool is_msvc(std::string_view compiler);
 
+/**
+ * @brief A compile command without its outputs: the object file, the depfile and a precompiled header's use.
+ *
+ * Shared by `cx check` and `cx expand`/`cx asm` (roadmap 66), which add their own outputs.
+ *
+ * @param arguments The command, compiler first
+ * @return The command without those arguments
+ */
+std::vector<std::string> without_outputs(const std::vector<std::string>& arguments);
+
 /// A compile command turned into a syntax-only check: no object file, and (except for
 /// MSVC) dependencies written to `depfile`.
 std::vector<std::string> syntax_only(std::vector<std::string> arguments, const std::filesystem::path& depfile);

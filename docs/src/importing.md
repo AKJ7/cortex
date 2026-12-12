@@ -124,3 +124,62 @@ The repository's
 [`examples/16-migrate-cmake`](https://github.com/AKJ7/cortex/tree/master/examples/16-migrate-cmake)
 is a small project imported this way: its `CMakeLists.txt`, with a vendored
 CMake library, next to the `cx.toml` drafted from it.
+
+## Keeping your CMakeLists.txt
+
+Moving a large project to `cx.toml` can wait, or never happen: a CMake
+project can get its dependencies from cx and keep its own build. It adds a
+`cx.toml` that only declares dependencies:
+
+```toml
+[package]
+name = "bigapp"
+version = "3.1.0"
+build = "cmake"          # cx doesn't generate this package's targets
+
+[dependencies]
+fmt = "^11"
+spdlog = { version = "^1.14", features = ["fmt-external"] }
+```
+
+```cmake
+find_package(fmt REQUIRED)           # answered by cx: resolved, locked, built from source
+target_link_libraries(bigapp PRIVATE fmt::fmt)
+```
+
+`cx init --cmake-preset` sets this up: it writes the `cx.toml` above (if
+there is none), a `cx-provider.cmake` to commit, and a configure preset named
+`cx` in `CMakePresets.json` (added to an existing file). Then:
+
+```console
+$ cmake --preset cx              # or: cmake -S . -B build -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=$(cx cmake-provider)
+$ cmake --build build/cx
+```
+
+IDEs that open CMake projects (CLion, VS Code's CMake Tools, Visual Studio)
+pick the preset up unchanged.
+
+- **`cx cmake-provider`** resolves the dependencies (writing `cx.lock`),
+  fetches them, writes their CMake into `target/cx/provider/`, and prints the
+  path of the `provider.cmake` there. `cx-provider.cmake` runs it when a fresh
+  checkout has no `target/` yet (cx must be in PATH).
+- **How CMake asks:** `provider.cmake` registers a
+  [dependency provider](https://cmake.org/cmake/help/latest/command/cmake_language.html#dependency-providers)
+  (CMake 3.24 or newer; cx needs 3.25). `find_package()` and
+  `FetchContent_MakeAvailable()` of a name cx resolved add the dependencies'
+  project once and report the package found, with its version; they get the
+  same `<name>::<name>` targets, features, options and links as a cx build. A
+  name answers ignoring case, as written or with `_` for `-`, and as the
+  namespace of its `targets`. Other names, and system or vcpkg dependencies,
+  fall through to CMake's own search.
+- **Staying current:** `provider.cmake` records cx.toml's and cx.lock's hashes
+  and runs `cx cmake-provider` again when they change; CMake reconfigures
+  when you edit either, so editing cx.toml and rebuilding works.
+- **Offline and locked:** `CX_OFFLINE` reaches the cx it runs; set the cache
+  variable `CX_PROVIDER_LOCKED=ON` to pass `--locked`.
+- **What `build = "cmake"` means:** `cx build`, `cx run` and `cx test` refuse
+  the package (its CMakeLists.txt builds it), `[lib]`, `[[bin]]` and the other
+  target sections are errors, and `cx publish` refuses it: add it to an index
+  as a plain CMake package instead (see
+  [Upstream archives and overlays](registries.md#upstream-archives-and-overlays)).
+  Nothing can depend on it as a cx package, and it can't be a workspace root.

@@ -152,13 +152,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Install: return "install";
     case Kind::Scripts: return "scripts";
     case Kind::Patched: return "patched";
+    case Kind::Conan: return "conan";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
     return {Kind::Registry,   Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,
-            Kind::Toolchains, Kind::Install, Kind::Scripts, Kind::Patched};
+            Kind::Toolchains, Kind::Install, Kind::Scripts, Kind::Patched, Kind::Conan};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -168,7 +169,7 @@ Result<Kind> parse_kind(std::string_view text) {
         }
     }
     return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
-                "scripts or patched)",
+                "scripts, patched or conan)",
                 text);
 }
 
@@ -264,6 +265,10 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     // Dependencies with [patch] files applied (roadmap 45), one per source and set of patches.
     for (const auto& p : children(cache / "patched")) {
         add(Kind::Patched, p);
+    }
+    // Conan's home (roadmap 70), one entry: Conan manages what's inside.
+    if (fs::is_directory(cache / "conan")) {
+        add(Kind::Conan, cache / "conan");
     }
     std::ranges::sort(out, {}, &Entry::key);
     return out;

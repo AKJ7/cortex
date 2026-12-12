@@ -87,7 +87,10 @@ keys = ["ed25519:…"]
 | `registries.<name>.mirror-archives` | boolean | | `true` |
 | `registries.<name>.mirror-credential-provider` | string or list (a provider) | | none: no token is sent to the mirror |
 | `registry.global-credential-providers` | list of providers | | `["cx:token"]` ([Credential providers](#credential-providers)) |
-| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `"auto"` ([External tools](external-tools.md)) |
+| `tools.cmake`, `tools.ninja`, `tools.clang-format`, `tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, `tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config`, `tools.gdb`, `tools.lldb`, `tools.devenv`, `tools.conan`, `tools.xmake` | `"auto"`, `"system"`, `"managed"` or a program | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG`, `CX_GDB`, `CX_LLDB`, `CX_DEVENV`, `CX_CONAN`, `CX_XMAKE` | `"auto"` ([External tools](external-tools.md)) |
+| `conan.profile` | a Conan profile name or path | | a profile Conan detects for cx's compilers ([Conan](dependencies.md#conan)) |
+| `conan.remotes` | list of Conan remote names | | Conan's own list |
+| `conan.home` | `"isolated"` or `"user"` | `CONAN_HOME` (a directory) | `"isolated"`: `<cache>/conan` |
 | `tools.mirror` | URL or directory | `CX_TOOLS_MIRROR` | none ([External tools](external-tools.md)) |
 | `alias.<name>` | string (split on whitespace) or list of strings | | none ([Aliases](extending.md#aliases)) |
 | `templates.<name>` | directory or git URL | | none ([Project templates](getting-started.md#project-templates)) |

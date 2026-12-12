@@ -56,8 +56,10 @@ add_library(cx_core STATIC
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp
     src/cx/buildsys/compile_commands.cpp
+    src/cx/buildsys/conan_xmake.cpp
     src/cx/buildsys/compilers.cpp
     src/cx/buildsys/cmake_gen.cpp
+    src/cx/buildsys/cmake_provider.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
     src/cx/buildsys/pkg_config.cpp
@@ -76,6 +78,8 @@ add_library(cx_core STATIC
     src/cx/commands/bench.cpp
     src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
+    src/cx/commands/hygiene.cpp
+    src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp
     src/cx/commands/doc.cpp
     src/cx/commands/sbom.cpp

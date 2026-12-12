@@ -435,4 +435,35 @@ Value strings(const std::vector<std::string>& items) {
     return out;
 }
 
+Value from_toml(const toml::Table& table) {
+    Object out;
+    for (const auto& [key, value] : table) {
+        out.emplace_back(key, from_toml(value));
+    }
+    return out;
+}
+
+Value from_toml(const toml::Value& value) {
+    if (value.is_string()) {
+        return value.as_string();
+    }
+    if (value.is_integer()) {
+        return value.as_integer();
+    }
+    if (value.is_float()) {
+        return value.as_float();
+    }
+    if (value.is_bool()) {
+        return value.as_bool();
+    }
+    if (value.is_array()) {
+        Array out;
+        for (const auto& item : value.as_array()) {
+            out.push_back(from_toml(item));
+        }
+        return out;
+    }
+    return from_toml(value.as_table());
+}
+
 } // namespace cx::json

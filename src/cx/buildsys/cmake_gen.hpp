@@ -47,6 +47,18 @@ Result<std::string> generate_cmake(const Resolution& resolution);
 /// (and what they need), so their binaries can be built for the host first.
 Result<std::string> generate_host_cmake(const Resolution& resolution);
 
+/**
+ * @brief The CMake project of a package's dependencies only, for `cx cmake-provider` (roadmap 68).
+ *
+ * Every dependency's targets, features, links and options are those of a cx build; the
+ * root package's targets are left out, and the project is called `cx_dependencies`, so
+ * adding it to the user's project with `add_subdirectory()` changes none of its variables.
+ *
+ * @param resolution The resolved graph
+ * @return The CMakeLists.txt text, or an error as `generate_cmake` gives
+ */
+Result<std::string> generate_provider_cmake(const Resolution& resolution);
+
 /// The CMake cache variable a host build passes a build-dependency's binary in.
 std::string host_bin_variable(std::string_view package, std::string_view binary);
 

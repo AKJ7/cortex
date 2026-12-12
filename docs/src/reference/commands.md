@@ -62,6 +62,7 @@ directory (default: `.`) and never overwrites files.
 | `--author-from <SOURCE>` | where `package.authors` comes from: `auto` (default: git's author, if git knows one), `git` (an error if it doesn't) or `none` |
 | `--from <FILE>` | `init` only: draft cx.toml from an existing `CMakeLists.txt` or `vcpkg.json`; repeat it to read both. See [Importing an existing project](../importing.md) |
 | `--dry-run` | with `--from`: print the cx.toml instead of writing it |
+| `--cmake-preset` | `init` only, in a CMake project: keep its `CMakeLists.txt` and get cx.toml's dependencies from cx. Writes a cx.toml with `build = "cmake"` (if there is none), `cx-provider.cmake` and a `cx` preset in `CMakePresets.json`. See [Keeping your CMakeLists.txt](../importing.md#keeping-your-cmakeliststxt) |
 | `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory) or a name from `[templates]`. See [Project templates](../getting-started.md#project-templates) |
 | `--define <KEY=VALUE>`, `-D` | with `--template`: a placeholder's value (repeatable) |
 | `--tag`, `--branch`, `--rev` | with a git `--template`: the ref to use |
@@ -87,6 +88,9 @@ Compiles the package and its dependencies.
 | `--example <NAME>` | also build this example (repeatable); without `NAME`, lists the examples |
 | `--benches` | also build the benchmarks |
 | `--all-targets` | also build tests, examples and benchmarks |
+| `--unused-deps` | warn about dependencies none of the package's files include. Also on `check` and `test`. See [Unused dependencies](../dev-tools.md#unused-dependencies) |
+| `--each-feature` | build once per feature on its own, plus with none and all, each in `target/cx-features/`. Also on `check` and `test`. See [Feature combinations](../dev-tools.md#feature-combinations) |
+| `--feature-powerset` (with `--depth <N>`) | build once per combination of features (of at most `N`) |
 | `--timings[=<KIND>]` | write a report of where the build's time went to `target/cx-timings/` (see [Build timings](../output.md#build-timings)): `html` (the default), `json` (also `timing-info` messages with `--message-format json`) or `trace` (also Clang's `-ftime-trace` of the package's own sources) |
 
 ## cx run
@@ -296,6 +300,8 @@ version>"`.
 | `--path <PATH>` | path dependency |
 | `--system` with `--package <NAME>`, `--component <NAME>` | system dependency |
 | `--vcpkg` with `--package <NAME>`, `--component <NAME>` | vcpkg dependency: the port `NAME` (`vcpkg = true`) |
+| `--conan [<REFERENCE>]` with `--remote <REMOTE>`, `--package`, `--component` | [Conan](../dependencies.md#conan) dependency: `conan = "<REFERENCE>"`, or `conan = true` without one |
+| `--xmake [<SPEC>]` | [xmake](../dependencies.md#xmake) dependency: `xmake = "<SPEC>"`, or `xmake = true` without one |
 | `--pkg-config <MODULE>` (with `--version <REQ>`) | system dependency found with [pkg-config](../dependencies.md#pkg-config) |
 | `--build-system <SYSTEM>` | with `--git`/`--path`: `cmake`, `configure` or `scons` |
 | `--lib <NAME>` | a library a configure or SCons project builds (repeatable; `libs`) |
@@ -333,7 +339,9 @@ cx update [OPTIONS] [PACKAGES]...
 ```
 
 Resolves again, ignoring the locked versions of `PACKAGES` (default: all of
-them), and writes `cx.lock`.
+them), and writes `cx.lock`. It also forgets the pinned versions of
+[Conan and xmake](../dependencies.md#conan) packages (`cx-conan.lock`,
+`cx-xmake.lock`), which the next build pins again.
 
 | Option | Meaning |
 | --- | --- |
@@ -528,7 +536,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts` or `patched` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched` or `conan` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -540,8 +548,69 @@ cx check [OPTIONS]
 Compiles the package's sources for errors only (`-fsyntax-only`, MSVC `/Zs`),
 without generating code or linking. Accepts the options of `cx build`
 (`--release`, `--profile`, `--target`, `--jobs`, `--locked`, features, `-p`).
-`--all-targets` also checks tests, examples and benches. See
-[cx check](../dev-tools.md#cx-check).
+`--all-targets` also checks tests, examples and benches. `--unused-deps`,
+`--each-feature` and `--feature-powerset [--depth <N>]` work as on `cx
+build`. See [cx check](../dev-tools.md#cx-check).
+
+## cx expand
+
+```
+cx expand [OPTIONS] <FILE>
+```
+
+Prints a source file after the preprocessor, on stdout, with the build's
+exact flags and defines (`CX_FEATURE_*` included), from
+`compile_commands.json`. `--line-markers` keeps the `# <line> "<file>"`
+lines. Accepts the options of `cx check`. See
+[cx expand and cx asm](../dev-tools.md#cx-expand-and-cx-asm).
+
+## cx asm
+
+```
+cx asm [OPTIONS] <FILE> [FILTER]
+```
+
+Prints the assembly the build's compiler generates for a source file, without
+the assembler's bookkeeping, or only the functions whose demangled name (or
+symbol) contains `FILTER`.
+
+| Option | Meaning |
+| --- | --- |
+| `--intel` / `--att` | Intel or AT&T syntax (x86) |
+| `--source` | interleave the source lines |
+
+Accepts the options of `cx check` (`--release` to see optimized code).
+
+## cx debug
+
+```
+cx debug [OPTIONS] [-- <ARGS>...]
+```
+
+Builds, then starts the program `cx run` would run (or `--bin`, `--example`,
+`--test <NAME>`) under a debugger, with `ARGS`. Programs run in the current
+directory, test programs in their package's directory, as `cx test` runs them.
+
+| Option | Meaning |
+| --- | --- |
+| `--debugger <NAME>` | `gdb`, `lldb`, `vs` (Visual Studio), or a debugger's path (default: LLDB for Clang and on macOS, Visual Studio's for MSVC, GDB otherwise) |
+| `--test <NAME>` | debug a test program |
+| `--gdb-port <PORT>` | with a QEMU runner (`--target`): the port the program waits on (default `1234`) |
+
+Accepts the options of `cx run`. See [cx debug](../dev-tools.md#cx-debug).
+
+## cx cmake-provider
+
+```
+cx cmake-provider [OPTIONS]
+```
+
+For a CMake project with a cx.toml (`build = "cmake"`): resolves and fetches
+the dependencies (writing `cx.lock`), writes their CMake and a
+`provider.cmake` into `target/cx/provider/`, and prints that file's path, to
+pass to CMake as `CMAKE_PROJECT_TOP_LEVEL_INCLUDES`. Accepts `--locked` and
+the feature options. See
+[Keeping your CMakeLists.txt](../importing.md#keeping-your-cmakeliststxt).
 
 ## cx metadata
 

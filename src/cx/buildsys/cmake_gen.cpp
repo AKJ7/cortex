@@ -461,6 +461,29 @@ list(APPEND CMAKE_FIND_ROOT_PATH "${CX_VCPKG_PREFIX}")
 
 )cmake";
 
+// Roadmap 70: Conan's CMakeDeps package files, installed before configuring.
+constexpr std::string_view kConanPrelude = R"cmake(# --- Conan: the packages cx installed before configuring
+if(NOT CX_CONAN_PREFIX)
+  message(FATAL_ERROR "cx: this project has Conan dependencies, but CX_CONAN_PREFIX is not set. Build with cx, "
+                      "which installs them first.")
+endif()
+list(PREPEND CMAKE_PREFIX_PATH "${CX_CONAN_PREFIX}")
+list(APPEND CMAKE_FIND_ROOT_PATH "${CX_CONAN_PREFIX}")
+# CMakeDeps' config files, not CMake's own Find modules of the same names.
+set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
+
+)cmake";
+
+// Roadmap 70: xrepo has no CMake package files; cx writes imported targets from `xrepo fetch`.
+constexpr std::string_view kXrepoPrelude = R"cmake(# --- xmake: the packages cx installed with xrepo before configuring
+if(NOT CX_XREPO_CMAKE)
+  message(FATAL_ERROR "cx: this project has xmake dependencies, but CX_XREPO_CMAKE is not set. Build with cx, "
+                      "which installs them first.")
+endif()
+include("${CX_XREPO_CMAKE}")
+
+)cmake";
+
 // The profile's root-only settings, from the cache variables cx passes at configure
 // time (see build.cpp). Later options win, so -O<n> here overrides the build type's.
 constexpr std::string_view kProfileHelpers =
@@ -700,12 +723,13 @@ set(_cx_artifact_dirs "")
 
 class Generator {
 public:
-    Generator(const Resolution& resolution, std::map<std::string, PackageLayout> layouts, bool host = false)
+    Generator(const Resolution& resolution, std::map<std::string, PackageLayout> layouts, bool host = false,
+              bool provider = false)
         : res_(resolution), layouts_(std::move(layouts)),
-          members_(host                                     ? std::vector<std::string>{}
+          members_(host || provider                         ? std::vector<std::string>{}
                    : resolution.root.is_workspace_resolution() ? resolution.root.workspace_members
                                                                : std::vector<std::string>{resolution.root.name}),
-          host_(host) {
+          host_(host), provider_(provider) {
         compute_identities();
         // Build-dependencies (roadmap 25), and in host mode everything they need.
         for (const auto& name : build_tools(res_)) {
@@ -730,7 +754,7 @@ public:
         const bool workspace = res_.root.is_workspace_resolution();
         bool use_c = false;
         bool use_cxx = false;
-        if (!workspace && !host_) {
+        if (!workspace && !host_ && !provider_) {
             const auto& root_layout = layout_of(res_.root.name);
             use_c = res_.root.language == Language::C || root_layout.uses_c;
             use_cxx = res_.root.language == Language::Cxx || root_layout.uses_cxx;
@@ -759,8 +783,9 @@ public:
                                     return p.manifest && p.manifest->import_std;
                                 });
         line("cmake_minimum_required(VERSION {})", import_std ? "3.30" : modules ? "3.28" : "3.25");
-        line("project({} VERSION {} LANGUAGES{}{})", q(res_.root.name), cmake_version(res_.root.version),
-             use_c ? " C" : "", use_cxx ? " CXX" : "");
+        // Roadmap 68: added to the user's project, whose `<project>_SOURCE_DIR` (a cache entry) must stay its own.
+        line("project({} VERSION {} LANGUAGES{}{})", provider_ ? q("cx_dependencies") : q(res_.root.name),
+             cmake_version(res_.root.version), use_c || (provider_ && !use_cxx) ? " C" : "", use_cxx ? " CXX" : "");
         line("");
         if (modules) {
             line("# C++20 modules need a generator that understands them.");
@@ -833,6 +858,16 @@ public:
             })) {
             out_ += kVcpkgPrelude;
         }
+        if (std::ranges::any_of(res_.packages, [&](const ResolvedPackage& p) {
+                return emitted_here(p) && p.kind == ResolvedPackage::Kind::Conan;
+            })) {
+            out_ += kConanPrelude;
+        }
+        if (std::ranges::any_of(res_.packages, [&](const ResolvedPackage& p) {
+                return emitted_here(p) && p.kind == ResolvedPackage::Kind::Xmake;
+            })) {
+            out_ += kXrepoPrelude;
+        }
         if (!host_ && uses_test_cases()) {
             out_ += kTestCaseHelpers;
         }
@@ -845,8 +880,8 @@ public:
                 return forward_error(emitted);
             }
         }
-        if (host_) {
-            return std::move(out_); // only the tools: no root, no artifact store bookkeeping
+        if (host_ || provider_) {
+            return std::move(out_); // only the tools or the dependencies: no root, no artifact store bookkeeping
         }
         line("if(_cx_use_artifacts)");
         line("  list(JOIN _cx_artifact_dirs \"\\n\" _cx_artifact_lines)");
@@ -896,6 +931,8 @@ private:
     std::map<std::string, std::optional<std::string>> identities_;
     std::string out_;
     bool host_ = false;
+    /** Roadmap 68: the dependencies of a `build = "cmake"` package, for `cx cmake-provider`. */
+    bool provider_ = false;
     /** find_package(PkgConfig) was emitted already. */
     bool pkg_config_found_ = false;
     std::set<std::string> tools_;        // build-dependencies, whose binaries generators run
@@ -1004,11 +1041,19 @@ private:
     Result<void> emit_package(const ResolvedPackage& pkg) {
         switch (pkg.kind) {
         case ResolvedPackage::Kind::System:
-        case ResolvedPackage::Kind::Vcpkg: emit_system(pkg); return {};
+        case ResolvedPackage::Kind::Vcpkg:
+        case ResolvedPackage::Kind::Conan: emit_system(pkg); return {};
+        case ResolvedPackage::Kind::Xmake: emit_xmake(pkg); return {};
         case ResolvedPackage::Kind::CMake: return emit_cmake_subdir(pkg);
         case ResolvedPackage::Kind::Configure:
         case ResolvedPackage::Kind::SCons: emit_foreign(pkg); return {};
         case ResolvedPackage::Kind::Native:
+            if (pkg.manifest->cmake_build) {
+                return fail("`{0}` sets `build = \"cmake\"`, so cx can't build it as a dependency of `{1}`; depend "
+                            "on its CMake project directly by removing `build = \"cmake\"` from its cx.toml, or "
+                            "make it a cx package",
+                            pkg.name, res_.root.name);
+            }
             return emit_native(pkg.name, *pkg.manifest, pkg.dependencies, pkg.features, is_member(pkg.name));
         }
         return {};
@@ -1022,6 +1067,8 @@ private:
         }
         if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
             line("# --- {} (vcpkg port {})", pkg.name, pkg.declaration.vcpkg.port);
+        } else if (pkg.kind == ResolvedPackage::Kind::Conan) {
+            line("# --- {} (Conan package {})", pkg.name, pkg.declaration.conan.reference.to_string());
         } else {
             line("# --- {} (system)", pkg.name);
         }
@@ -1034,6 +1081,17 @@ private:
             args += " COMPONENTS" + join_quoted(sys.components);
         }
         line("find_package({})", args);
+        line("");
+    }
+
+    /// An xrepo package (roadmap 70): its imported target comes from CX_XREPO_CMAKE.
+    void emit_xmake(const ResolvedPackage& pkg) {
+        line("# --- {} (xmake package {})", pkg.name, pkg.declaration.xmake.to_string());
+        line("if(NOT TARGET {0}::{0})", pkg.name);
+        line("  message(FATAL_ERROR \"cx: xrepo didn't provide '{}': `{}` has no target for it. Build with cx \"",
+             pkg.name, "${CX_XREPO_CMAKE}");
+        line("    \"again, which writes it.\")");
+        line("endif()");
         line("");
     }
 
@@ -1225,33 +1283,7 @@ private:
                 }
                 includes = std::move(*scanned);
             }
-            visibility::DependencyHeaders headers{.name = dep_name, .include_dirs = {}, .aliases = {}};
-            if (dep->kind == ResolvedPackage::Kind::Native && dep->manifest) {
-                headers.include_dirs.push_back(dep->manifest->root / "include");
-                for (const auto& d : dep->manifest->build.include_dirs) {
-                    headers.include_dirs.push_back(dep->manifest->root / d);
-                }
-            } else if (dep->kind == ResolvedPackage::Kind::CMake) {
-                headers.include_dirs.push_back(dep->source_dir / "include");
-            } else if (dep->kind == ResolvedPackage::Kind::SCons) {
-                for (const auto& d : foreign::include_dirs(*dep)) {
-                    headers.include_dirs.push_back(dep->source_dir / d);
-                }
-            } else if (dep->kind == ResolvedPackage::Kind::Configure) {
-                // Its headers are installed at build time; in the sources, they are usually
-                // at the top or in include/.
-                headers.include_dirs.push_back(dep->source_dir);
-                headers.include_dirs.push_back(dep->source_dir / "include");
-            } else if (dep->is_external()) {
-                headers.aliases.push_back(dep->declaration.system.package);
-            }
-            for (const auto& target : dep->declaration.targets) {
-                // "GTest::gtest" -> "GTest" and "gtest".
-                if (const auto colons = target.find("::"); colons != std::string::npos) {
-                    headers.aliases.push_back(target.substr(0, colons));
-                    headers.aliases.push_back(target.substr(colons + 2));
-                }
-            }
+            const auto headers = visibility::headers_of(*dep);
             const auto used = std::ranges::find_if(
                 *includes, [&](const visibility::Include& inc) { return visibility::belongs_to(inc.path, headers); });
             if (used == includes->end()) {
@@ -1542,7 +1574,10 @@ private:
                 queue.insert(queue.end(), pkg->dependencies.begin(), pkg->dependencies.end());
                 break;
             case ResolvedPackage::Kind::System:
-            case ResolvedPackage::Kind::Vcpkg: systems.push_back(pkg); break;
+            case ResolvedPackage::Kind::Vcpkg:
+            case ResolvedPackage::Kind::Conan: systems.push_back(pkg); break;
+            // xrepo writes no CMake package files that a find_dependency() could find.
+            case ResolvedPackage::Kind::Xmake:
             case ResolvedPackage::Kind::CMake:
             case ResolvedPackage::Kind::Configure:
             case ResolvedPackage::Kind::SCons: plain.push_back(pkg->name); break;
@@ -2112,7 +2147,7 @@ private:
 };
 
 /// Scans the layout of the members and every native dependency.
-Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resolution) {
+Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resolution, bool with_root = true) {
     std::map<std::string, PackageLayout> layouts;
     const auto add = [&](const std::string& name, const Manifest& manifest) -> Result<void> {
         return scan_layout(manifest).transform([&](PackageLayout layout) {
@@ -2121,8 +2156,8 @@ Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resoluti
         });
     };
     // A workspace's synthetic root has no sources of its own.
-    auto result =
-        resolution.root.is_workspace_resolution() ? Result<void>{} : add(resolution.root.name, resolution.root);
+    auto result = resolution.root.is_workspace_resolution() || !with_root ? Result<void>{}
+                                                                          : add(resolution.root.name, resolution.root);
     for (const auto& pkg : resolution.packages) {
         if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
             result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest); });
@@ -2177,6 +2212,12 @@ Result<std::string> generate_cmake(const Resolution& resolution) {
 Result<std::string> generate_host_cmake(const Resolution& resolution) {
     return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts), true}.run();
+    });
+}
+
+Result<std::string> generate_provider_cmake(const Resolution& resolution) {
+    return scan_all(resolution, false).and_then([&](std::map<std::string, PackageLayout> layouts) {
+        return Generator{resolution, std::move(layouts), false, true}.run();
     });
 }
 

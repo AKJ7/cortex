@@ -43,7 +43,7 @@ export XDG_CONFIG_HOME="$WORK/config"
 export NO_COLOR=1
 # Never download CMake, Ninja, the LLVM tools, Doxygen, Python or SCons (no internet): use what is installed.
 export CX_CMAKE=system CX_NINJA=system CX_CLANG_FORMAT=system CX_CLANG_TIDY=system CX_DOXYGEN=system CX_PYTHON=system \
-    CX_SCONS=system CX_PKG_CONFIG=system
+    CX_SCONS=system CX_PKG_CONFIG=system CX_CONAN=system CX_XMAKE=system
 # Make sure git commits work regardless of the user's configuration.
 export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
@@ -3757,6 +3757,198 @@ if command -v emcc >/dev/null && command -v node >/dev/null; then
 else
     echo "skipped: Emscripten (no emcc or node)"
 fi
+cd "$WORK"
+
+step "package metadata: [package.metadata] and [workspace.metadata] (roadmap 69)"
+(
+    cd "$WORK"
+    "$CX" -q new metapkg --lib --vcs none
+    cd metapkg
+    edit 's/^\[package\]$/[package]\ndescription = "m"\nlicense = "MIT"/' cx.toml
+    printf '\n[package.metadata.cx-bloat]\nignore = ["third_party/*"]\nlimits = { size = 3 }\n' >> cx.toml
+    out="$("$CX" metadata 2>&1)"
+    [[ "$out" != *"unused manifest key"* ]] || fail "metadata keys were warned about: $out"
+    expect_contains "$out" '"metadata":{"cx-bloat":{"ignore":["third_party/*"],"limits":{"size":3}}}'
+    expect_contains "$out" '"workspace_metadata":null'
+    "$CX" -q package --no-verify
+    tar -xzf target/package/metapkg-0.1.0.tar.gz -O metapkg-0.1.0/cx.toml | grep -q 'package.metadata.cx-bloat' ||
+        fail "cx package dropped [package.metadata]"
+    # A workspace's own table.
+    mkdir -p "$WORK/metaws" && cd "$WORK/metaws"
+    printf '[workspace]\nmembers = ["one"]\n\n[workspace.metadata.release]\ntag-prefix = "v"\n' > cx.toml
+    "$CX" -q new one --lib --vcs none
+    expect_contains "$("$CX" metadata 2>/dev/null)" '"workspace_metadata":{"release":{"tag-prefix":"v"}}'
+)
+
+step "inspection: cx expand, cx asm and cx debug (roadmap 66)"
+(
+    cd "$WORK"
+    "$CX" -q new inspect --vcs none
+    cd inspect
+    printf '[features]\nfast = []\n' >> cx.toml
+    printf '#include <cstdio>\nint square_it(int v) { return v * v; }\n#ifdef CX_FEATURE_INSPECT_FAST\nint mode() { return 1; }\n#endif\nint main(int argc, char**) { std::printf("%%d\\n", square_it(argc)); }\n' > src/main.cpp
+    out="$("$CX" expand src/main.cpp --features fast 2>/dev/null)"
+    expect_contains "$out" "int mode() { return 1; }"
+    [[ "$out" != *"#ifdef"* ]] || fail "cx expand left a directive in"
+    out="$("$CX" asm src/main.cpp square_it 2>/dev/null)"
+    expect_contains "$out" "square_it"
+    [[ "$out" != *"main:"* ]] || fail "cx asm printed more than the function asked for"
+    if out="$("$CX" asm src/main.cpp no_such_function 2>&1)"; then fail "an unknown function was accepted"; fi
+    expect_contains "$out" "no function matches \`no_such_function\`"
+    # A stand-in debugger reports what it was started with, and from where.
+    printf '#!/bin/sh\necho "cwd=$(pwd)"\nfor a in "$@"; do echo "arg=$a"; done\n' > "$WORK/stub-gdb"
+    chmod +x "$WORK/stub-gdb"
+    out="$("$CX" debug --debugger "$WORK/stub-gdb" -- one two 2>/dev/null)"
+    expect_contains "$out" "arg=--args"
+    expect_contains "$out" "arg=$WORK/inspect/target/debug/inspect"
+    expect_contains "$out" $'arg=one\narg=two'
+    mkdir -p tests && printf 'int main() { return 0; }\n' > tests/unit.cpp
+    cd src
+    out="$("$CX" debug --test unit --debugger "$WORK/stub-gdb" -- parser 2>/dev/null)"
+    expect_contains "$out" "cwd=$WORK/inspect"
+    expect_contains "$out" "cx_test_unit"
+    expect_contains "$out" "arg=parser"
+)
+
+step "dependency hygiene: --unused-deps and feature combinations (roadmap 67)"
+(
+    cd "$WORK"
+    mkdir -p hyg/used/include/used hyg/unused/include/unused hyg/app/src
+    printf '[package]\nname = "used"\n' > hyg/used/cx.toml
+    printf 'inline int used_value() { return 0; }\n' > hyg/used/include/used/used.hpp
+    printf '[package]\nname = "unused"\n' > hyg/unused/cx.toml
+    printf 'inline int nope() { return 1; }\n' > hyg/unused/include/unused/unused.hpp
+    cd hyg/app
+    printf '[package]\nname = "app"\n\n[dependencies]\nused = { path = "../used" }\nunused = { path = "../unused" }\n\n[features]\njson = []\nxml = []\nboth = ["json", "xml"]\n' > cx.toml
+    printf '#include <used/used.hpp>\n#if defined(CX_FEATURE_APP_JSON) && !defined(CX_FEATURE_APP_XML)\n#error json needs xml\n#endif\nint main() { return used_value(); }\n' > src/main.cpp
+    out="$("$CX" check --unused-deps 2>&1)"
+    expect_contains "$out" "dependency \`unused\` seems unused by \`app\`"
+    [[ "$out" != *"\`used\` seems unused"* ]] || fail "a used dependency was reported"
+    printf '\n[package.metadata.cx]\nused-dependencies = ["unused"]\n' >> cx.toml
+    expect_contains "$("$CX" check --unused-deps 2>&1)" "every dependency is used"
+    # Default and all features build; json alone doesn't, and is reported with its flags.
+    "$CX" -q build >/dev/null 2>&1 || fail "the default build failed"
+    "$CX" -q build --all-features >/dev/null 2>&1 || fail "the all-features build failed"
+    if out="$("$CX" check --each-feature 2>&1)"; then fail "a broken feature set passed"; fi
+    expect_contains "$out" "1 of 4 feature sets failed"
+    expect_contains "$out" "cx check --no-default-features --features json"
+    [[ "$out" != *"--features both"* ]] || fail "a feature that only enables others wasn't folded"
+    [[ -d target/cx-features ]] || fail "feature sets weren't built in target/cx-features"
+    printf 'skip-feature-sets = [["json"]]\n' >> cx.toml
+    out="$("$CX" check --feature-powerset --depth 2 2>&1)" || fail "skip-feature-sets didn't skip: $out"
+    if out="$("$CX" check --each-feature --features json 2>&1)"; then fail "--features was accepted with --each-feature"; fi
+)
+
+step "plain CMake projects: cx cmake-provider and cx init --cmake-preset (roadmap 68)"
+(
+    cd "$WORK"
+    mkdir -p cmakeprov/lib/include/provlib cmakeprov/app/src
+    printf '[package]\nname = "provlib"\nversion = "2.1.0"\n' > cmakeprov/lib/cx.toml
+    printf 'inline int provlib_value() { return 42; }\n' > cmakeprov/lib/include/provlib/provlib.hpp
+    cd cmakeprov/app
+    cat > CMakeLists.txt <<'EOT'
+cmake_minimum_required(VERSION 3.25)
+project(bigapp CXX)
+find_package(provlib REQUIRED)
+find_package(Threads)
+message(STATUS "provlib ${provlib_FOUND} ${provlib_VERSION}; Threads ${Threads_FOUND}")
+add_executable(bigapp src/main.cpp)
+target_link_libraries(bigapp PRIVATE provlib::provlib)
+EOT
+    printf '#include <provlib/provlib.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", provlib_value()); }\n' > src/main.cpp
+    "$CX" -q init --cmake-preset
+    expect_contains "$(cat cx.toml)" 'build = "cmake"'
+    expect_contains "$(cat CMakePresets.json)" '"name": "cx"'
+    [[ -f cx-provider.cmake ]] || fail "no cx-provider.cmake"
+    edit 's/^\[dependencies\]$/[dependencies]\nprovlib = { path = "..\/lib" }/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "cx build built a build = \"cmake\" package"; fi
+    expect_contains "$out" "cmake --preset cx"
+    provider="$("$CX" cmake-provider 2>/dev/null)"
+    expect_eq "$provider" "$WORK/cmakeprov/app/target/cx/provider/provider.cmake"
+    out="$(cmake -S . -B build -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$provider" 2>&1)"
+    expect_contains "$out" "provlib TRUE 2.1.0; Threads TRUE"
+    cmake --build build >/dev/null 2>&1 || fail "the CMake project didn't build"
+    expect_eq "$(./build/bigapp)" "42"
+    # A changed cx.toml makes the next configure run cx again.
+    printf '\n[package.metadata.note]\nx = 1\n' >> cx.toml
+    expect_contains "$(cmake -S . -B build 2>&1)" "running \`cx cmake-provider\`"
+    # The preset works from a fresh checkout, with this cx first in PATH.
+    rm -rf target build
+    PATH="$(dirname "$CX"):$PATH" cmake --preset cx >/dev/null 2>&1 || fail "cmake --preset cx failed"
+    # A second --cmake-preset leaves the preset alone.
+    expect_contains "$("$CX" init --cmake-preset 2>&1)" "already has a \`cx\` preset"
+)
+
+step "Conan and xmake dependencies with stand-in tools (roadmap 70)"
+(
+    cd "$WORK"
+    mkdir -p stubtools
+    # A stand-in Conan 2: logs its command line, writes CMakeDeps-like package files and a lockfile.
+    cat > stubtools/conan <<'EOT'
+#!/bin/sh
+echo "conan $*" >> "$STUB_LOG"
+[ "$1" = "--version" ] && { echo "Conan version 2.35.0"; exit 0; }
+[ "$1" = "install" ] || exit 0
+dir=$2; out=""; lockout=""
+for a in "$@"; do case "$a" in --output-folder=*) out=${a#--output-folder=};; --lockfile-out=*) lockout=${a#--lockfile-out=};; esac; done
+mkdir -p "$out/include"
+sed -n '/\[requires\]/,/^$/p' "$dir/conanfile.txt" | grep / | while read -r ref; do
+  name=${ref%%/*}
+  printf 'inline int %s_value() { return 7; }\n' "$name" > "$out/include/$name.h"
+  printf 'add_library(%s::%s INTERFACE IMPORTED)\nset_target_properties(%s::%s PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "%s/include")\n' "$name" "$name" "$name" "$name" "$out" > "$out/$name-config.cmake"
+done
+[ -n "$lockout" ] && echo '{"version": "0.5"}' > "$lockout"
+exit 0
+EOT
+    # A stand-in xmake, called as `xmake lua private.xrepo <command> ... <spec>`.
+    cat > stubtools/xmake <<'EOT'
+#!/bin/sh
+echo "xmake $*" >> "$STUB_LOG"
+[ "$1" = "--version" ] && { echo "xmake v3.1.3"; exit 0; }
+shift 2; cmd=$1; shift
+for a in "$@"; do last=$a; done
+name=${last%% *}; dir="$STUB_ROOT/$name"
+case "$cmd" in
+  install) mkdir -p "$dir/include"; printf 'inline int %s_x() { return 3; }\n' "$name" > "$dir/include/$name.h" ;;
+  fetch) printf '[{"version":"3.4","includedirs":["%s/include"],"syslinks":["m"],"defines":["XR_%s=1"]}]\n' "$dir" "$name" ;;
+esac
+EOT
+    chmod +x stubtools/conan stubtools/xmake
+    export CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" STUB_LOG="$WORK/stub.log" \
+        STUB_ROOT="$WORK/xrepo-packages"
+    "$CX" -q new foreignpkgs --vcs none
+    cd foreignpkgs
+    printf 'openssl = { conan = "openssl/3.3.2", options = ["no_deprecated=True"] }\nglfw = { xmake = "glfw", version = "3.4", options = ["wayland=true"] }\n' >> cx.toml
+    printf '#include <openssl.h>\n#include <glfw.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", openssl_value() + glfw_x() + XR_glfw); }\n' > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "11"
+    log="$(cat "$STUB_LOG")"
+    expect_contains "$log" "-s:h build_type=Debug -s:h compiler.cppstd=23"
+    expect_contains "$log" "lua private.xrepo install -y -p "
+    expect_contains "$log" "-m debug -k static --configs=wayland=true glfw 3.4"
+    expect_contains "$(cat target/conan/debug/conanfile.txt)" "openssl/*:no_deprecated=True"
+    expect_contains "$(cat cx-xmake.lock)" 'version = "3.4"'
+    [[ -f cx-conan.lock ]] || fail "no cx-conan.lock"
+    ! grep -q "openssl\|glfw" cx.lock || fail "cx.lock mentions Conan or xmake packages"
+    # Warm: neither tool runs, offline and locked work.
+    rm -f "$STUB_LOG"
+    "$CX" -q build --offline --locked >/dev/null 2>&1 || fail "a warm build needed the tools"
+    [[ ! -e "$STUB_LOG" ]] || fail "a warm build ran Conan or xrepo: $(cat "$STUB_LOG")"
+    # A changed option needs xrepo: not offline, not --locked.
+    edit 's/wayland=true/wayland=false/' cx.toml
+    if out="$("$CX" build --offline 2>&1)"; then fail "an offline build installed packages"; fi
+    expect_contains "$out" "\`glfw\` need to be installed"
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted a lockfile change"; fi
+    expect_contains "$out" "cx-xmake.lock"
+    "$CX" -q build >/dev/null 2>&1 || fail "the build after the change failed"
+    expect_contains "$(cat cx-xmake.lock)" 'wayland=false'
+    # cx update forgets the pins.
+    "$CX" -q update >/dev/null 2>&1
+    [[ ! -e cx-xmake.lock && ! -e cx-conan.lock ]] || fail "cx update kept the Conan or xmake pins"
+    # cx add writes the declarations.
+    "$CX" -q add zlib --conan zlib/1.3.1 >/dev/null 2>&1 || true
+    expect_contains "$(cat cx.toml)" 'zlib = { conan = "zlib/1.3.1" }'
+    expect_contains "$("$CX" tree 2>/dev/null)" "(conan: openssl/3.3.2)"
+)
 cd "$WORK"
 
 printf '\nall e2e checks passed\n'

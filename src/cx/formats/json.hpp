@@ -11,6 +11,7 @@
  */
 #pragma once
 
+#include "cx/formats/toml.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -82,5 +83,23 @@ std::string quote(std::string_view text);
 
 /// An array of strings.
 Value strings(const std::vector<std::string>& items);
+
+/**
+ * @brief The JSON form of a TOML value: tables become objects (keys sorted), arrays arrays.
+ *
+ * cx's TOML subset has no dates, so every value has a JSON form (roadmap 69).
+ *
+ * @param value The TOML value
+ * @return The JSON value
+ */
+Value from_toml(const toml::Value& value);
+
+/**
+ * @brief The JSON object for a TOML table, as `from_toml` makes it.
+ *
+ * @param table The TOML table
+ * @return The JSON object
+ */
+Value from_toml(const toml::Table& table);
 
 } // namespace cx::json

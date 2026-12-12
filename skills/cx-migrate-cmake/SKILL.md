@@ -90,6 +90,13 @@ directory (and cx.toml) per library, a root `cx.toml` with
 
 ## Step 4: decide about the old build
 
+- **Keep CMake for good, take cx's dependencies:** a cx.toml with
+  `build = "cmake"` and only `[dependencies]`; `cx init --cmake-preset`
+  writes it with a `cx` preset, then `cmake --preset cx` (or
+  `-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=$(cx cmake-provider)`). Its
+  `find_package(fmt)` is answered by cx (`fmt::fmt`); other names use CMake's
+  own search. `cx build` refuses such a package; IDEs open it as a CMake
+  project.
 - **Keep both** while others still use CMake: leave the CMakeLists.txt in
   place. cx ignores it for a cx package (it uses cx.toml), and CMake users
   are unaffected.

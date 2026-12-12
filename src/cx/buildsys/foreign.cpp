@@ -7,6 +7,7 @@
  */
 #include "cx/buildsys/foreign.hpp"
 
+#include "cx/buildsys/conan_xmake.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/json.hpp"
@@ -238,8 +239,25 @@ bool needs_autoreconf(const ResolvedPackage& pkg) {
 }
 
 Result<std::vector<std::string>> prepare(const Resolution& resolution, const Toolchain& toolchain,
-                                         const path& target_dir, bool host_build) {
+                                         const path& target_dir, bool host_build, std::string_view profile,
+                                         std::string_view build_type, bool locked) {
     std::vector<std::string> args;
+    // Roadmap 70: Conan and xmake packages, each with its own stamp.
+    const conan_xmake::Context context{.target_dir = target_dir,
+                                       .root_dir = resolution.root.root,
+                                       .profile = std::string{host_build ? "host-" : ""} + std::string{profile},
+                                       .build_type = std::string{build_type},
+                                       .locked = locked};
+    auto conan = conan_xmake::prepare_conan(resolution, toolchain, context);
+    if (!conan) {
+        return forward_error(conan);
+    }
+    args.insert(args.end(), conan->begin(), conan->end());
+    auto xmake = conan_xmake::prepare_xmake(resolution, toolchain, context);
+    if (!xmake) {
+        return forward_error(xmake);
+    }
+    args.insert(args.end(), xmake->begin(), xmake->end());
     bool configure = false;
     bool autoreconf = false;
     bool scons = false;

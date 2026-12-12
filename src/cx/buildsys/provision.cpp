@@ -39,6 +39,8 @@ struct Download {
     /// Unpack only `program` (a .tar.gz with much else in it: Doxygen's has doxywizard,
     /// the search tools and the manual, 120 MB that cx never runs).
     bool program_only = false;
+    /** The download is the program itself, not an archive (xmake's single-file bundle). */
+    bool raw = false;
 };
 
 // The pinned releases. To update one, take the URLs and SHA-256 sums from
@@ -50,7 +52,10 @@ struct Download {
 // `install_only_stripped` archives), SCons from https://pypi.org/pypi/SCons/json (its
 // wheel is pure Python, the same file everywhere), Doxygen from
 // https://github.com/doxygen/doxygen/releases (the assets' sha256 digests; there are no
-// Linux AArch64 or Windows Arm64 builds). Then check the program paths inside.
+// Linux AArch64 or Windows Arm64 builds), Conan from https://github.com/conan-io/conan/releases
+// and xmake from https://github.com/xmake-io/xmake/releases (the assets' sha256 digests;
+// xmake's Linux and macOS downloads are single-file bundles, and there is no Linux AArch64
+// one). Then check the program paths inside.
 constexpr std::string_view kCMakeVersion = "4.5.1";
 constexpr std::array<Download, 6> kCMakeDownloads{{
     {"linux-x86_64", "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz",
@@ -188,6 +193,41 @@ constexpr std::array<Download, 6> kSConsDownloads{{
 #undef CX_SCONS_WHEEL
 #undef CX_SCONS_SHA256
 
+// Roadmap 70: Conan's self-contained executables need the `_internal/` directory next to them.
+#define CX_CONAN "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-"
+constexpr std::string_view kConanVersion = "2.35.0";
+constexpr std::array<Download, 6> kConanDownloads{{
+    {"linux-x86_64", CX_CONAN "linux-x86_64.tgz", "686271a6d00cf0f37673c93682d4ef87bbb0c5107997124c24dca912494ef520",
+     "bin/conan"},
+    {"linux-aarch64", CX_CONAN "linux-aarch64.tgz", "d32c3e4d69fa7f300c1a2e45ee0def12b4fac4b4d8e1d7aa8ad6a4e767230305",
+     "bin/conan"},
+    {"macos-x86_64", CX_CONAN "macos-x86_64.tgz", "d792ffb48f2f0a4352fd5c2e1bc8366473e3743d173c219977d22ac1e7dbdda3",
+     "bin/conan"},
+    {"macos-aarch64", CX_CONAN "macos-arm64.tgz", "659ba5be052b8b94ba18d46d841d0965e3de324511b6f27f4c1afae77df7381f",
+     "bin/conan"},
+    {"windows-x86_64", CX_CONAN "windows-x86_64.zip",
+     "f2d5b4a5d8c4b38422f8c312fe2776b32adcbb4a8f65c6e571ce741760fd7d4d", "conan.exe"},
+    {"windows-aarch64", CX_CONAN "windows-arm64.zip",
+     "b4688d86a9f149414fb800ab7bd24e98cd0b7ae7e0577c1acc28cf2635976a53", "conan.exe"},
+}};
+#undef CX_CONAN
+
+#define CX_XMAKE "https://github.com/xmake-io/xmake/releases/download/v3.1.3/"
+constexpr std::string_view kXmakeVersion = "3.1.3";
+constexpr std::array<Download, 5> kXmakeDownloads{{
+    {"linux-x86_64", CX_XMAKE "xmake-bundle-v3.1.3.linux.x86_64",
+     "7bafe5bfde5cd57bc961c4fd6fe1b8bc20b349ee02cdbc9b45d63f44daa621af", "xmake", false, true},
+    {"macos-x86_64", CX_XMAKE "xmake-bundle-v3.1.3.macos.x86_64",
+     "87683694c27528a203d8a1a1d621cb54e4e3a87e3e0973024d2d427a04a1c542", "xmake", false, true},
+    {"macos-aarch64", CX_XMAKE "xmake-bundle-v3.1.3.macos.arm64",
+     "6d32c0c94b2c4dcc3a6bad691f7cad84de4d3868a42682c70ad307b5ed34e3b8", "xmake", false, true},
+    {"windows-x86_64", CX_XMAKE "xmake-v3.1.3.win64.zip",
+     "8f16f3753b4df38b2f5dc45c106d7ff853dbd8cffc406b6c70c7eda909e5eb3f", "xmake/xmake.exe"},
+    {"windows-aarch64", CX_XMAKE "xmake-v3.1.3.arm64.zip",
+     "83af05f04048314355a94fca7b9c99cea81174b6f3eaf11c6384fef3851c58e1", "xmake/xmake.exe"},
+}};
+#undef CX_XMAKE
+
 std::span<const Download> downloads(Tool tool) {
     switch (tool) {
     case Tool::CMake: return kCMakeDownloads;
@@ -197,6 +237,11 @@ std::span<const Download> downloads(Tool tool) {
     case Tool::Doxygen: return kDoxygenDownloads;
     case Tool::Python: return kPythonDownloads;
     case Tool::SCons: return kSConsDownloads;
+    case Tool::Conan: return kConanDownloads;
+    case Tool::Xmake: return kXmakeDownloads;
+    case Tool::Gdb:
+    case Tool::Lldb:
+    case Tool::Devenv:
     case Tool::Vcpkg:
     case Tool::Make:
     case Tool::Autoreconf:
@@ -244,6 +289,14 @@ std::string_view install_hint(Tool tool) {
     case Tool::Gcov: return "install the gcov of your GCC (it comes with GCC, e.g. `apt install gcc`)";
     case Tool::PkgConfig:
         return "install pkg-config or pkgconf, e.g. `apt install pkg-config` or `brew install pkgconf`";
+    case Tool::Gdb: return "install GDB, e.g. `apt install gdb`, or choose another with `--debugger`";
+    case Tool::Lldb:
+        return "install LLDB, e.g. `apt install lldb` or `xcode-select --install`, or choose another with "
+               "`--debugger`";
+    case Tool::Devenv:
+        return "install Visual Studio and run cx from a developer prompt, or choose another with `--debugger`";
+    case Tool::Conan: return "install Conan 2 (https://conan.io/downloads, `pip install conan`)";
+    case Tool::Xmake: return "install xmake (https://xmake.io/#/getting_started)";
     }
     return "";
 }
@@ -264,6 +317,11 @@ std::string_view display_name(Tool tool) {
     case Tool::LlvmCov: return "llvm-cov";
     case Tool::Gcov: return "gcov";
     case Tool::PkgConfig: return "pkg-config";
+    case Tool::Gdb: return "GDB";
+    case Tool::Lldb: return "LLDB";
+    case Tool::Devenv: return "the Visual Studio debugger";
+    case Tool::Conan: return "Conan";
+    case Tool::Xmake: return "xmake";
     }
     return "";
 }
@@ -275,6 +333,8 @@ std::vector<std::string> path_names(Tool tool) {
     // gmake first: on the BSDs, `make` is not GNU make.
     case Tool::Make: return {"gmake", "make", "mingw32-make"};
     case Tool::PkgConfig: return {"pkg-config", "pkgconf"};
+    // The LLDB of a versioned LLVM install (`lldb-20`) is the usual one on Debian and Ubuntu.
+    case Tool::Lldb: return {"lldb", "lldb-22", "lldb-21", "lldb-20", "lldb-19"};
     default: return {std::string{name(tool)}};
     }
 }
@@ -366,6 +426,20 @@ InPath find_in_path(Tool tool) {
 }
 
 Result<void> unpack(std::string_view archive, const Download& download, std::string_view url, const path& into) {
+    if (download.raw) {
+        const auto program = into / path{std::string{download.program}};
+        return fs::write_file(program, archive).and_then([&]() -> Result<void> {
+            std::error_code ec;
+            std::filesystem::permissions(program,
+                                         std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec |
+                                             std::filesystem::perms::others_exec,
+                                         std::filesystem::perm_options::add, ec);
+            if (ec) {
+                return fail("could not make `{}` executable: {}", program.string(), ec.message());
+            }
+            return {};
+        });
+    }
     if (url.ends_with(".zip") || url.ends_with(".whl")) {
         return zip::extract(archive, into);
     }
@@ -412,6 +486,11 @@ std::string_view name(Tool tool) {
     case Tool::LlvmCov: return "llvm-cov";
     case Tool::Gcov: return "gcov";
     case Tool::PkgConfig: return "pkg-config";
+    case Tool::Gdb: return "gdb";
+    case Tool::Lldb: return "lldb";
+    case Tool::Devenv: return "devenv";
+    case Tool::Conan: return "conan";
+    case Tool::Xmake: return "xmake";
     }
     return "";
 }
@@ -434,6 +513,11 @@ std::string_view pinned_version(Tool tool) {
     case Tool::Doxygen: return kDoxygenVersion;
     case Tool::Python: return kPythonVersion;
     case Tool::SCons: return kSConsVersion;
+    case Tool::Conan: return kConanVersion;
+    case Tool::Xmake: return kXmakeVersion;
+    case Tool::Gdb:
+    case Tool::Lldb:
+    case Tool::Devenv:
     case Tool::Vcpkg:
     case Tool::Make:
     case Tool::Autoreconf:

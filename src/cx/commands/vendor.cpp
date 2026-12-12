@@ -7,6 +7,7 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
+#include <format>
 #include <algorithm>
 
 namespace cx::vendor {
@@ -100,6 +101,12 @@ Result<std::size_t> write(const Resolution& resolution, const path& dir) {
     std::size_t count = 0;
     for (const auto& pkg : resolution.packages) {
         const auto kind = pkg.declaration.kind;
+        // Roadmap 70: Conan and xrepo keep their packages in their own caches.
+        if (pkg.kind == ResolvedPackage::Kind::Conan || pkg.kind == ResolvedPackage::Kind::Xmake) {
+            term::note(std::format("`{}` comes from {}, which cx can't vendor; it is installed from there as usual",
+                                   pkg.name, pkg.kind == ResolvedPackage::Kind::Conan ? "Conan" : "xrepo"));
+            continue;
+        }
         if (pkg.is_external() ||
             (kind != Dependency::Kind::Registry && kind != Dependency::Kind::Git)) {
             continue; // path dependencies are already local

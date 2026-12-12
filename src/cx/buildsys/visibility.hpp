@@ -12,6 +12,10 @@
 #include <string_view>
 #include <vector>
 
+namespace cx {
+struct ResolvedPackage;
+} // namespace cx
+
 namespace cx::visibility {
 
 /// One `#include` in a public header.
@@ -38,5 +42,23 @@ struct DependencyHeaders {
 /// of its include directories, or its first component (or, for a top-level header, its
 /// stem) is the dependency's name, identifier or an alias, ignoring case.
 [[nodiscard]] bool belongs_to(std::string_view include, const DependencyHeaders& dep);
+
+/**
+ * @brief What cx knows about a resolved dependency's headers: its include directories, or for
+ *        system and vcpkg packages only the names their headers use.
+ *
+ * @param dep The resolved dependency
+ * @return Its headers, as `belongs_to` reads them
+ */
+DependencyHeaders headers_of(const ResolvedPackage& dep);
+
+/**
+ * @brief Whether one of a dependency's include directories holds a file, so that "none of its
+ *        headers is included" can be decided (roadmap 67).
+ *
+ * @param headers The dependency's headers
+ * @return Whether there is a header to look for
+ */
+[[nodiscard]] bool has_known_headers(const DependencyHeaders& headers);
 
 } // namespace cx::visibility

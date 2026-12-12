@@ -2,6 +2,7 @@
 
 #include "cx/buildsys/build_output.hpp"
 #include "cx/formats/json.hpp"
+#include "cx/formats/toml.hpp"
 
 using namespace cx;
 
@@ -71,4 +72,13 @@ TEST_CASE("build output: chatter") {
     CHECK(is_chatter("Scanning dependencies of target cx_app"));
     CHECK(is_chatter("ninja: no work to do."));
     CHECK(!is_chatter("FAILED: CMakeFiles/x.o"));
+}
+
+TEST_CASE("json: from_toml converts nested tables and arrays") {
+    const auto doc = toml::parse(R"(
+b = 1
+a = { z = "s", y = [true, 2.5, { k = [] }] }
+)");
+    REQUIRE_OK(doc);
+    CHECK_EQ(json::from_toml(*doc).dump(), std::string{R"({"a":{"y":[true,2.5,{"k":[]}],"z":"s"},"b":1})"});
 }

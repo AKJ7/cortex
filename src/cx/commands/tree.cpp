@@ -146,6 +146,12 @@ std::string describe(const ResolvedPackage& pkg) {
     if (pkg.kind == ResolvedPackage::Kind::Vcpkg) {
         return bold(pkg.name) + " " + dim(std::format("(vcpkg: {})", pkg.declaration.vcpkg.port));
     }
+    if (pkg.kind == ResolvedPackage::Kind::Conan) {
+        return bold(pkg.name) + " " + dim(std::format("(conan: {})", pkg.declaration.conan.reference.to_string()));
+    }
+    if (pkg.kind == ResolvedPackage::Kind::Xmake) {
+        return bold(pkg.name) + " " + dim(std::format("(xmake: {})", pkg.declaration.xmake.to_string()));
+    }
     std::string out = bold(pkg.name);
     if (pkg.version) {
         out += std::format(" v{}", *pkg.version);
@@ -403,6 +409,8 @@ std::string format_declaration(const Dependency& dep) {
     case Dependency::Kind::Path: fields.push_back("path = " + toml_string(dep.path.path.generic_string())); break;
     case Dependency::Kind::System: fields.emplace_back("system = true"); break;
     case Dependency::Kind::Vcpkg: fields.emplace_back("vcpkg = true"); break;
+    case Dependency::Kind::Conan: fields.push_back("conan = " + toml_string(dep.conan.reference.to_string())); break;
+    case Dependency::Kind::Xmake: fields.push_back("xmake = " + toml_string(dep.xmake.to_string())); break;
     }
     if (!dep.features.empty()) {
         std::vector<std::string> list;

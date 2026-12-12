@@ -59,7 +59,13 @@ bool needs_autoreconf(const ResolvedPackage& pkg);
 /// and SCons. Returns the `-D` arguments for the configure step, none when there are no
 /// such packages. `host_build`: for the host tree of a cross build (roadmap 25), whose
 /// vcpkg triplet is VCPKG_DEFAULT_HOST_TRIPLET's.
+///
+/// Roadmap 70: also installs Conan and xmake packages, for `profile` (the install
+/// directories) and `build_type` (Conan's build_type, xrepo's mode); `locked` fails instead
+/// of changing `cx-conan.lock` or `cx-xmake.lock`.
 Result<std::vector<std::string>> prepare(const Resolution& resolution, const Toolchain& toolchain,
-                                         const std::filesystem::path& target_dir, bool host_build = false);
+                                         const std::filesystem::path& target_dir, bool host_build = false,
+                                         std::string_view profile = "debug", std::string_view build_type = "Debug",
+                                         bool locked = false);
 
 } // namespace cx::foreign

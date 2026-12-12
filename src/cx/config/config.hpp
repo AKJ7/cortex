@@ -138,6 +138,12 @@ struct Config {
     [[nodiscard]] std::optional<std::string> artifact_signing_key() const;
     /// `source.vendor` (or `$CX_VENDOR`): build from vendored sources only.
     [[nodiscard]] std::optional<std::filesystem::path> vendor_dir() const;
+    /** `conan.profile` (roadmap 70): the Conan profile cx starts from instead of a detected one. */
+    [[nodiscard]] std::optional<std::string> conan_profile() const;
+    /** `conan.remotes`: the only Conan remotes cx lets Conan use; empty: Conan's own list. */
+    [[nodiscard]] std::vector<std::string> conan_remotes() const;
+    /** `conan.home = "user"`: Conan's own home instead of `<cache>/conan`. */
+    [[nodiscard]] bool conan_user_home() const;
     /// `audit.database` (or `$CX_AUDIT_DB`): the advisory database for `cx audit`.
     [[nodiscard]] std::optional<std::string> audit_database() const;
     /// The keys that must have signed a registry's index (empty: unsigned is fine).

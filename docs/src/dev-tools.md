@@ -81,6 +81,98 @@ nothing. `--all-targets` also checks tests, examples and benches.
   Makefiles, not Visual Studio). Headers that a plain CMake dependency
   generates while building aren't created.
 
+## Unused dependencies
+
+```console
+$ cx check --unused-deps
+warning: dependency `spdlog` seems unused by `mylib`: none of its headers is included in its files
+  help: remove it with `cx remove spdlog`, or keep it with
+        `[package.metadata.cx] used-dependencies = ["spdlog"]`
+```
+
+`--unused-deps` (on `cx check`, `cx build` and `cx test`) reports the
+dependencies none of the package's files include: `include/`, `src/`,
+`tests/`, `examples/`, `benches/`, `fuzz/` and generated sources. A dependency
+is used when any of its headers is included. The scan is textual, so an
+include behind `#if CX_FEATURE_...` counts: it errs toward "used".
+
+- **Never reported:** dependencies whose headers cx can't see, such as system,
+  vcpkg, Conan and xmake packages, and libraries without headers (used only
+  for linking). Build-dependencies are never linked, so they aren't checked.
+- **Keeping one anyway:** list it in `[package.metadata.cx]
+  used-dependencies`. A name there that isn't a dependency is an error.
+- **Workspaces:** per member, with `-p` and `--workspace` as usual.
+
+## Feature combinations
+
+```console
+$ cx check --each-feature                  # every feature on its own, plus none and all
+$ cx check --feature-powerset --depth 2    # every combination of up to 2 features
+error: 1 of 6 feature sets failed; to reproduce:
+    cx check --no-default-features --features json
+```
+
+CI usually builds the default features and perhaps `--all-features`; a
+combination in between that doesn't compile is found by a user. With
+`--each-feature` or `--feature-powerset` (on `cx check`, `cx build` and `cx
+test`), cx builds each set and reports the failing ones as the flags that
+reproduce them; it builds every set, even after one failed.
+
+- **The sets** come from `[features]` (except `default`) and optional
+  dependencies. A feature that only enables other features is folded away,
+  and two sets that turn on the same features (following what each enables)
+  are built once. `--depth` limits the powerset; without it, every
+  combination is built.
+- **Build trees:** features change the generated CMake, so each set builds in
+  its own `target/cx-features/<profile>-<hash>/`. `cx.lock` is the same for
+  all of them: features never change resolution.
+- **Skipping sets:** `[package.metadata.cx] skip-feature-sets = [["json"],
+  ["json", "xml"]]` (each set as its features; `[]` is "none").
+- **Workspaces:** per member, with `-p` and `--workspace`; the flags then
+  include `-p <member>`.
+
+## cx expand and cx asm
+
+```console
+$ cx expand src/parser.cpp                       # the preprocessed file, on stdout
+$ cx asm src/parser.cpp parse_number --release   # one function's assembly, demangled
+```
+
+Both take the build's command for the file from `compile_commands.json` (as
+`cx check` does, after preparing generated files), so the flags and defines,
+`CX_FEATURE_*` included, are exactly the build's. The file can belong to the
+package or to a dependency, built with that dependency's flags.
+
+- **`cx expand`** prints the file after the preprocessor (`-E -P`, MSVC
+  `/EP`); `--line-markers` keeps the `# <line> "<file>"` lines.
+- **`cx asm`** compiles to assembly (`-S`, MSVC `/FA`, link-time optimization
+  off) into `target/<profile>/asm/` and prints it without the assembler's
+  bookkeeping (`.cfi_*`, `.loc`, debug sections). With `FILTER`, only the
+  functions whose demangled name or symbol contains it; names are demangled
+  everywhere (MSVC writes its own). `--intel`/`--att` pick the syntax on x86,
+  `--source` interleaves the source lines (as `# file:line: text`).
+
+## cx debug
+
+```console
+$ cx debug                          # the binary cx run runs, under the debugger
+$ cx debug --test unit -- parser    # a test program, with its arguments
+```
+
+`cx debug` takes `cx run`'s target options (`--bin`, `--example`) and
+`--test <NAME>`, builds, and starts the debugger with the program, its
+arguments, and the directory `cx run` (or, for tests, `cx test`) uses.
+
+- **Which debugger:** LLDB for Clang (and on macOS), the Visual Studio
+  debugger (`devenv /debugexe`) for MSVC, GDB otherwise; if the chosen one of
+  GDB and LLDB isn't installed, the other. `--debugger gdb|lldb|vs` picks one,
+  and `--debugger <PATH>` runs that program, driven like LLDB if its name
+  contains `lldb`, like GDB otherwise. Debuggers are found (`tools.gdb`,
+  `tools.lldb`, `tools.devenv`), never downloaded.
+- **Cross builds:** with a QEMU user-mode runner (`[target.<triple>] runner`),
+  the program starts waiting for a debugger on `--gdb-port` (default 1234) and
+  cx says how to attach; other runners are refused.
+
 ## cx watch
 
 `cx watch` runs a cx command again whenever the package's files change:

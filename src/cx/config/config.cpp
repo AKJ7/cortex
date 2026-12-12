@@ -111,6 +111,8 @@ constexpr std::string_view kKnownKeys =
     "`term.color`, `source.vendor`, `audit.database`, `tools.cmake`, `tools.ninja`, `tools.clang-format`, "
     "`tools.clang-tidy`, `tools.doxygen`, `tools.python`, `tools.scons`, `tools.vcpkg`, `tools.make`, "
     "`tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config`, "
+    "`tools.gdb`, `tools.lldb`, `tools.devenv`, `tools.conan`, `tools.xmake`, `conan.profile`, `conan.remotes`, "
+    "`conan.home`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
     "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
 
@@ -136,9 +138,10 @@ std::vector<std::string> alias_words(const toml::Value& value) {
 }
 
 /// The external tools of provision.hpp, as `tools.<name>` keys.
-constexpr std::array<std::string_view, 14> kToolNames{
-    "cmake", "ninja", "clang-format", "clang-tidy",    "doxygen",  "python", "scons",
-    "vcpkg", "make",  "autoreconf",   "llvm-profdata", "llvm-cov", "gcov",   "pkg-config"};
+constexpr std::array<std::string_view, 19> kToolNames{
+    "cmake", "ninja",      "clang-format", "clang-tidy", "doxygen", "python", "scons",
+    "vcpkg", "make",       "autoreconf",   "llvm-profdata", "llvm-cov", "gcov", "pkg-config",
+    "gdb",   "lldb",       "devenv",       "conan",      "xmake"};
 
 /// "clang-format" -> "CX_CLANG_FORMAT".
 std::string tool_variable(std::string_view name) { return "CX_" + env_suffix(name); }
@@ -254,6 +257,28 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
         }
         return {};
     }
+    if (key == "conan.profile") {
+        if (!value.is_string() || value.as_string().empty()) {
+            return fail("`conan.profile` must be the name or path of a Conan profile");
+        }
+        return {};
+    }
+    if (key == "conan.home") {
+        if (!value.is_string() || (value.as_string() != "isolated" && value.as_string() != "user")) {
+            return fail("`conan.home` must be \"isolated\" (`<cache>/conan`, the default) or \"user\" (Conan's own "
+                        "home, shared with your other projects)");
+        }
+        return {};
+    }
+    if (key == "conan.remotes") {
+        const bool list = value.is_array() && std::ranges::all_of(value.as_array(), [](const toml::Value& v) {
+            return v.is_string() && !v.as_string().empty();
+        });
+        if (!list) {
+            return fail("`conan.remotes` must be a list of Conan remote names");
+        }
+        return {};
+    }
     if (key == "source.vendor" || key == "audit.database") {
         if (!value.is_string() || value.as_string().empty()) {
             return fail("`{}` must be a {}", key, key == "source.vendor" ? "directory" : "git URL or directory");
@@ -306,6 +331,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                 {"term", Kind::Table},
                                 {"source", Kind::Table},
                                 {"audit", Kind::Table},
+                                {"conan", Kind::Table},
                                 {"toolchain", Kind::Table},
                                 {"target", Kind::Table},
                                 {"tools", Kind::Table},
@@ -470,6 +496,23 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
+            // Roadmap 70: where Conan's settings start, and which remotes it may use.
+            if (const auto* conan = top.table("conan")) {
+                auto view = TableView::validate(
+                    *conan, "conan",
+                    {{"profile", Kind::String}, {"remotes", Kind::StringArray}, {"home", Kind::String}}, "config",
+                    layer.origin);
+                if (!view) {
+                    return forward_error(view);
+                }
+                for (std::string_view key : {"profile", "remotes", "home"}) {
+                    if (const auto* value = view->get(key)) {
+                        if (auto r = add(std::format("conan.{}", key), *value); !r) {
+                            return r;
+                        }
+                    }
+                }
+            }
             if (const auto* audit = top.table("audit")) {
                 auto view = TableView::validate(*audit, "audit", {{"database", Kind::String}}, "config", layer.origin);
                 if (!view) {
@@ -498,6 +541,11 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                                  {"llvm-cov", Kind::String},
                                                  {"gcov", Kind::String},
                                                  {"pkg-config", Kind::String},
+                                                 {"gdb", Kind::String},
+                                                 {"lldb", Kind::String},
+                                                 {"devenv", Kind::String},
+                                                 {"conan", Kind::String},
+                                                 {"xmake", Kind::String},
                                                  {"mirror", Kind::String}},
                                                 "config", layer.origin);
                 if (!view) {
@@ -781,6 +829,26 @@ std::optional<std::filesystem::path> Config::vendor_dir() const {
     return entry != nullptr ? std::optional{path{entry->value.as_string()}} : std::nullopt;
 }
 
+std::optional<std::string> Config::conan_profile() const {
+    const auto* entry = find("conan.profile");
+    return entry != nullptr ? std::optional{entry->value.as_string()} : std::nullopt;
+}
+
+std::vector<std::string> Config::conan_remotes() const {
+    std::vector<std::string> out;
+    if (const auto* entry = find("conan.remotes"); entry != nullptr && entry->value.is_array()) {
+        for (const auto& item : entry->value.as_array()) {
+            out.push_back(item.as_string());
+        }
+    }
+    return out;
+}
+
+bool Config::conan_user_home() const {
+    const auto* entry = find("conan.home");
+    return entry != nullptr && entry->value.as_string() == "user";
+}
+
 std::optional<std::string> Config::audit_database() const {
     if (auto value = env("CX_AUDIT_DB")) {
         return value;
@@ -965,7 +1033,8 @@ Result<void> check_key(std::string_view key) {
         key == "source.vendor" || key == "audit.database" || key == "build.compiler-cache" ||
         key == "build.artifact-cache" || key == "cache.auto-gc" || key == "build.artifact-store" ||
         key == "build.artifact-store-write" || key == "build.artifact-keys" || key == "build.artifact-signing-key" ||
-        key == "build.compile-commands" || is_tools_key(key) || key.starts_with("token.")) {
+        key == "build.compile-commands" || is_tools_key(key) || key.starts_with("token.") || key == "conan.profile" ||
+        key == "conan.remotes" || key == "conan.home") {
         return {};
     }
     return fail("unknown configuration key `{}`; the known keys are {}", key, kKnownKeys);
@@ -1002,7 +1071,7 @@ Result<toml::Value> parse_setting(std::string_view key, std::string_view text) {
             }
             return toml::Value{text == "true"};
         }
-        if (key == "build.artifact-keys") {
+        if (key == "build.artifact-keys" || key == "conan.remotes") {
             // A TOML list as it would be written in the file, or comma-separated keys (base64
             // has no commas): `cx config set build.artifact-keys ed25519:a,ed25519:b`.
             const auto first = text.find_first_not_of(" \t");

@@ -53,10 +53,18 @@ enum class Tool {
     Gcov,
     /** pkg-config or pkgconf (roadmap 46): found only, never downloaded. */
     PkgConfig,
+    /** Debuggers for `cx debug` (roadmap 66): found only, never downloaded. */
+    Gdb,
+    Lldb,
+    Devenv,
+    /** Conan 2 and xmake (its `xrepo`) for `conan`/`xmake` dependencies (roadmap 70): pinned downloads. */
+    Conan,
+    Xmake,
 };
-inline constexpr std::array kTools{
-    Tool::CMake, Tool::Ninja, Tool::ClangFormat, Tool::ClangTidy,    Tool::Doxygen, Tool::Python, Tool::SCons,
-    Tool::Vcpkg, Tool::Make,  Tool::Autoreconf,  Tool::LlvmProfdata, Tool::LlvmCov, Tool::Gcov,   Tool::PkgConfig};
+inline constexpr std::array kTools{Tool::CMake,     Tool::Ninja, Tool::ClangFormat,  Tool::ClangTidy, Tool::Doxygen,
+                                   Tool::Python,    Tool::SCons, Tool::Vcpkg,        Tool::Make,      Tool::Autoreconf,
+                                   Tool::LlvmProfdata, Tool::LlvmCov, Tool::Gcov,    Tool::PkgConfig, Tool::Gdb,
+                                   Tool::Lldb,      Tool::Devenv, Tool::Conan,       Tool::Xmake};
 /// What `cx tools install` without a name downloads: the tools of `cx build`, `fmt`,
 /// `lint` and `doc`. Python and SCons are only downloaded for SCons dependencies, or
 /// when named.
@@ -64,7 +72,8 @@ inline constexpr std::array kDefaultInstall{Tool::CMake, Tool::Ninja, Tool::Clan
                                             Tool::Doxygen};
 
 /// "cmake", "ninja", "clang-format", "clang-tidy", "doxygen", "python", "scons", "vcpkg",
-/// "make", "autoreconf", "llvm-profdata", "llvm-cov", "gcov", "pkg-config": the program, the `tools.<name>` key and the
+/// "make", "autoreconf", "llvm-profdata", "llvm-cov", "gcov", "pkg-config", "gdb", "lldb", "devenv",
+/// "conan", "xmake": the program, the `tools.<name>` key and the
 /// argument of `cx tools install`.
 std::string_view name(Tool tool);
 std::optional<Tool> from_name(std::string_view name);

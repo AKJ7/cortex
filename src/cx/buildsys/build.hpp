@@ -46,6 +46,8 @@ struct BuildOptions {
     std::optional<timings::Options> timings = std::nullopt;
     /** Roadmap 52: `SOURCE_DATE_EPOCH` for a reproducible profile; nullopt: the environment's, git's, or 0. */
     std::optional<std::string> source_date_epoch = std::nullopt;
+    /** Roadmap 67: build here instead of `target/<profile>/` (a feature combination's `target/cx-features/...`). */
+    std::optional<std::filesystem::path> output_dir = std::nullopt;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.

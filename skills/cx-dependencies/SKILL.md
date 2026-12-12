@@ -38,6 +38,8 @@ Which source to choose:
 | next to your project / a local fork | `--path` |
 | installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile); `--pkg-config <module>` when it ships only a `.pc` file (GTK, libdrm, most freedesktop libraries) |
 | a vcpkg port | `--vcpkg` (cx runs `vcpkg install`; never in the lockfile) |
+| a Conan package (ConanCenter, a company remote) | `--conan openssl/3.3.2` (`--remote acme`; pinned in `cx-conan.lock`, never in cx.lock) |
+| an xmake-repo package | `--xmake "glfw 3.4"` (linked as `glfw::glfw`; pinned in `cx-xmake.lock`) |
 
 A git or path dependency with a `cx.toml` is a cx package; one with only a
 `CMakeLists.txt` is added with `add_subdirectory`. Without either, cx builds a
@@ -61,6 +63,16 @@ $ cx add fmt --vcpkg --features color               # needs vcpkg: set VCPKG_ROO
   Python too if there is none (`tools.python`, `tools.scons`).
 - vcpkg's triplet follows the target (`x64-linux`, `arm64-osx`,
   `x64-windows-static-md`); `VCPKG_DEFAULT_TRIPLET` overrides it.
+- Conan and xmake: `options = ["no_deprecated=True"]` are the recipe's options
+  (Conan `<name>/*:KEY=VALUE`) or xrepo configs; features add more with
+  `"dep/KEY=VALUE"`. Conan's settings come from cx (os/arch, build_type,
+  cppstd, a managed Clang) on top of a detected profile (`conan.profile` to
+  choose one); Conan's home is `<cache>/conan` unless `CONAN_HOME` or
+  `conan.home = "user"`. Commit `cx-conan.lock` and `cx-xmake.lock`;
+  `cx update` re-pins. Warm builds run neither tool.
+- Unused dependencies: `cx check --unused-deps` lists declared dependencies
+  none of the files include; keep one with
+  `[package.metadata.cx] used-dependencies = ["name"]`.
 
 ## Linking the right target
 

@@ -120,6 +120,8 @@ std::string_view origin_of(const Dependency& dep) {
     case Dependency::Kind::Path: return "path";
     case Dependency::Kind::System: return "system";
     case Dependency::Kind::Vcpkg: return "vcpkg";
+    case Dependency::Kind::Conan: return "conan";
+    case Dependency::Kind::Xmake: return "xmake";
     }
     return "path";
 }
@@ -380,6 +382,20 @@ std::string purl(const ResolvedPackage& package, const LockedPackage* locked) {
         return make_purl("generic", dep.system.package.empty() ? package.name : dep.system.package, std::nullopt);
     case Dependency::Kind::Vcpkg:
         return make_purl("generic", dep.vcpkg.port.empty() ? package.name : dep.vcpkg.port, std::nullopt);
+    case Dependency::Kind::Conan: {
+        // Roadmap 70: the purl spec's conan type, with user and channel as qualifiers.
+        const auto& ref = dep.conan.reference;
+        const bool exact = !ref.version.starts_with('[');
+        std::map<std::string, std::string> qualifiers;
+        if (ref.user) {
+            qualifiers.emplace("user", *ref.user);
+        }
+        if (ref.channel) {
+            qualifiers.emplace("channel", *ref.channel);
+        }
+        return make_purl("conan", ref.name, exact ? std::optional{ref.version} : std::nullopt, std::move(qualifiers));
+    }
+    case Dependency::Kind::Xmake: return make_purl("generic", dep.xmake.name, std::nullopt);
     }
     return make_purl("generic", package.name, version);
 }

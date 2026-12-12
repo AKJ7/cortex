@@ -9,6 +9,41 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **Conan and xmake dependencies.** `{ conan = "openssl/3.3.2" }` installs a
+  package from ConanCenter or one of your Conan remotes (`remote`), found with
+  `find_package()`; `{ xmake = "glfw 3.4" }` installs one from xmake-repo with
+  `xrepo`, linked as `glfw::glfw`. `options` are the recipe's options or the
+  package's configs; Conan's settings come from cx's platform, profile,
+  standard and managed compiler. Versions are pinned in `cx-conan.lock` and
+  `cx-xmake.lock`, never in `cx.lock`; stamps keep warm builds from running
+  either tool, offline too. `cx add --conan`/`--xmake`, `conan.profile`,
+  `conan.remotes` and `conan.home` settings, and pinned Conan 2 and xmake
+  releases (`tools.conan`, `tools.xmake`).
+  ([Dependencies](docs/src/dependencies.md#conan))
+- **cx dependencies in plain CMake projects: `cx cmake-provider`.** A CMake
+  project adds a cx.toml with `build = "cmake"`; `find_package()` of its
+  dependencies is then answered by cx through a CMake dependency provider,
+  with the same targets as a cx build, while other names fall through to
+  CMake. `cx init --cmake-preset` writes a `cx` preset for
+  `CMakePresets.json`, so IDEs work unchanged; editing cx.toml re-runs cx on
+  the next configure.
+  ([Importing an existing project](docs/src/importing.md#keeping-your-cmakeliststxt))
+- **`[package.metadata]` and `[workspace.metadata]`.** Tables for other tools,
+  never warned about; `cx metadata` reports them and `cx package` keeps them.
+  `[package.metadata.cx]` holds cx's own opt-outs.
+  ([Aliases and external commands](docs/src/extending.md#settings-for-tools-packagemetadata))
+- **Unused dependencies and feature combinations.** `--unused-deps` (on `cx
+  check`, `cx build` and `cx test`) warns about dependencies none of the
+  package's files include; `--each-feature` and `--feature-powerset [--depth
+  N]` build every feature set in `target/cx-features/` and report the failing
+  ones as the flags that reproduce them.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#unused-dependencies))
+- **`cx expand`, `cx asm` and `cx debug`.** The preprocessed file and the
+  assembly (one function's, demangled, optionally with source lines) with the
+  build's exact flags, and the program `cx run` or a test program under GDB,
+  LLDB or the Visual Studio debugger.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#cx-expand-and-cx-asm))
+
 - **Test cases: `[test] framework`.** With `framework = "gtest"`, `"catch2"`,
   `"doctest"` or `"cx"` (a two-option protocol for home-grown harnesses:
   `--cx-list`, then a case's name), each case of a test program becomes a

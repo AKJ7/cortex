@@ -59,6 +59,12 @@ std::string no_unused_cli_flag() {
 }
 
 Result<void> check_buildable(const Manifest &manifest) {
+    if (manifest.cmake_build) {
+        return fail("`{}` sets `build = \"cmake\"`: its own CMakeLists.txt builds it, and cx only provides the "
+                    "dependencies. Configure it with `cmake --preset cx` (written by `cx init --cmake-preset`), or "
+                    "`cmake -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=$(cx cmake-provider) ...`",
+                    manifest.name);
+    }
     return scan_layout(manifest).and_then([&](const PackageLayout &layout) -> Result<void> {
         if (!layout.has_library() && layout.of(Target::Kind::Bin).empty()) {
             return fail("nothing to build: add `src/main.{}` for a binary or `include/` and `src/` for a library",
@@ -559,7 +565,10 @@ Result<std::vector<std::string>> build_host_tools(const Resolution &resolution, 
     term::status("Compiling", "build-dependencies for the host ({})", output_dir.string());
     return generate_host_cmake(resolution)
         .and_then([&](const std::string &text) { return fs::write_if_changed(source_dir / "CMakeLists.txt", text); })
-        .and_then([&](bool) { return foreign::prepare(resolution, *host, manifest.target_dir(), true); })
+        .and_then([&](bool) {
+            return foreign::prepare(resolution, *host, manifest.target_dir(), true, profile.name,
+                                    profile.cmake_build_type());
+        })
         .and_then([&](const std::vector<std::string> &foreign_args) {
             return configure(source_dir, build_dir, output_dir, profile, *host, "", foreign_args);
         })
@@ -620,7 +629,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
         return forward_error(resolved_toolchain);
     }
     const Toolchain toolchain = std::move(*resolved_toolchain);
-    const auto output_dir = toolchain.output_dir(manifest.target_dir(), profile.name);
+    const auto output_dir = options.output_dir.value_or(toolchain.output_dir(manifest.target_dir(), profile.name));
     const auto build_dir = output_dir / "build";
     const unsigned jobs = options.jobs.value_or(std::max(1U, std::thread::hardware_concurrency()));
     const bool workspace = manifest.is_workspace_resolution();
@@ -717,7 +726,9 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         return Result<void>{std::unexpected(host_args.error())};
                     }
                     // vcpkg ports, make and SCons for dependencies with other build systems.
-                    auto foreign_args = foreign::prepare(resolution, toolchain, manifest.target_dir());
+                    auto foreign_args =
+                        foreign::prepare(resolution, toolchain, manifest.target_dir(), false, profile.name,
+                                         profile.cmake_build_type(), options.resolve.locked);
                     if (!foreign_args) {
                         return Result<void>{std::unexpected(foreign_args.error())};
                     }

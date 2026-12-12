@@ -9,6 +9,8 @@ fmt    = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" } # git
 mylib  = { path = "../mylib" }                                    # local path
 zlib   = { system = "ZLIB", version = "1.2" }                     # installed (find_package)
 curl   = { vcpkg = true, package = "CURL" }                      # a vcpkg port
+ssl    = { conan = "openssl/3.3.2", package = "OpenSSL" }         # a Conan package
+glfw   = { xmake = "glfw 3.4" }                                   # an xmake (xrepo) package
 
 [dev-dependencies]        # only for tests
 doctest = "^2.4"
@@ -133,6 +135,97 @@ the first line.
   don't take part in version resolution and are never in `cx.lock`. A
   library published to a registry can declare vcpkg dependencies; they are
   installed for whoever builds it.
+
+## Conan
+
+```toml
+openssl = { conan = "openssl/3.3.2", options = ["no_deprecated=True"], package = "OpenSSL" }
+boost   = { conan = "boost/[>=1.83 <1.87]", components = ["filesystem"], package = "Boost" }
+inhouse = { conan = "inhouse/2.1.0@acme/stable", remote = "acme" }
+zlib    = { conan = true, version = "1.3.1" }   # the Conan package `zlib`
+```
+
+A Conan dependency is a package from [ConanCenter](https://conan.io/center)
+or one of your Conan remotes, which Conan 2 installs; cx then finds it with
+`find_package()` (`package`, `components` and `targets` mean the same as for
+vcpkg). `conan` is a reference, `name/version[@user/channel]`, with Conan's
+version ranges written as Conan writes them, or `true` for the dependency's
+name at any version (or at `version`). `cx add openssl --conan openssl/3.3.2`
+writes the first line.
+
+- **Options** are the recipe's: `KEY=VALUE` becomes `-o <name>/*:KEY=VALUE`,
+  and an option with its own pattern (`*:fPIC=True`) is passed as written.
+  Features set more with `"openssl/KEY=VALUE"`. Every package is static
+  (`*:shared=False`), as every dependency is.
+- **Installing:** before configuring, cx writes one `conanfile.txt` for the
+  build into `target/conan/<profile>/` (generator `CMakeDeps`, never
+  `CMakeToolchain`, which would fight `[toolchain]`) and runs `conan install
+  --build=missing`. The settings start from a profile Conan detects for the
+  compilers cx builds with (or `conan.profile`), plus what cx knows: `os` and
+  `arch` from the platform (`--target`), `build_type` from the profile's
+  CMake build type, `compiler.cppstd` from `package.standard`, and
+  `compiler`/`compiler.version` for a [managed Clang](toolchains.md).
+- **Remotes:** `remote` names one of your Conan remotes; `conan.remotes` in
+  the [configuration](configuration.md) limits them for the whole build.
+  Conan applies remotes to the whole install, so cx passes `-r` only when
+  every package can come from the named ones. Credentials stay in Conan
+  (`conan remote login`); cx never reads them.
+- **Conan's home:** `CONAN_HOME` if you set it, else `<cache>/conan` (cache
+  kind `conan`), so your own Conan setup is never changed; `conan.home =
+  "user"` shares Conan's own home with your other projects.
+- **Versions** are pinned in `cx-conan.lock` next to `cx.lock` (Conan's own
+  lockfile, with recipe revisions): commit it. Builds install from it;
+  `cx update` forgets the pins; `--locked` fails when the packages aren't in
+  it.
+- **Conan itself:** `tools.conan` (default `auto`: `conan` in PATH, else the
+  pinned Conan 2 release cx downloads; see
+  [External tools](external-tools.md)).
+
+## xmake
+
+```toml
+glfw   = { xmake = "glfw 3.4", options = ["wayland=true"] }
+raylib = { xmake = true, version = "5.x" }    # the xrepo package `raylib`
+```
+
+An xmake dependency is a package from [xmake-repo](https://xrepo.xmake.io),
+which `xrepo` installs. xrepo writes no CMake package files, so cx reads
+`xrepo fetch --json` and defines an imported target `<name>::<name>` with its
+include directories, link directories, libraries and defines. `xmake` is an
+xrepo spec, `"name version"`, or `true` for the dependency's name (and
+`version`, if given). `cx add glfw --xmake "glfw 3.4"` writes the first line.
+
+- **Options** are the package's configs (`--configs=wayland=true`); features
+  set more with `"glfw/KEY=VALUE"`.
+- **Installing:** `xrepo install` with `-p`/`-a` from the platform, `-m
+  debug` for the CMake build type `Debug` (else `release`), `-k static`, and
+  `--toolchain=clang` for a managed Clang. The targets go to
+  `target/xmake/<profile>/cx-xrepo.cmake`.
+- **Versions:** xrepo has no lockfile, so cx keeps `cx-xmake.lock` (each
+  package's spec, configs and the version xrepo resolved) and installs those
+  exact versions afterwards. Commit it; `cx update` forgets the pins;
+  `--locked` fails when it would change.
+- **xmake itself:** `tools.xmake` (default `auto`: `xmake` in PATH, else the
+  pinned release; cx runs xrepo as `xmake lua private.xrepo`).
+
+What Conan and xmake packages have in common:
+
+- **Outside the solver,** like vcpkg packages: Conan and xrepo resolve their
+  own graphs, they never enter `cx.lock`, and `cx tree` shows them as leaves.
+  When several packages declare one, the declarations must be the same
+  reference or spec; their options are combined. Registry packages may
+  declare them; they're read from the package's `cx.toml`.
+- **Stamps:** a build runs Conan or xrepo again only when the tool, the
+  settings, the packages, their options or the lockfile changed. A warm build
+  makes no requests and works `--offline`; a cold `--offline` build fails,
+  naming the packages to install.
+- **Limits:** `cx vendor` can't vendor them (it says which it skipped), the
+  artifact cache never stores anything that depends on them, and `cx install
+  --lib` uses `find_dependency()` for Conan packages but can't export a
+  library that links an xmake one. `cx sbom` lists them as
+  `pkg:conan/<name>@<version>` and `pkg:generic/<name>`. In
+  [`cx cmake-provider`](importing.md#keeping-your-cmakeliststxt) builds they
+  are installed as `Release`.
 
 ## cx packages and plain CMake projects
 

@@ -10,6 +10,7 @@
 #include "cx/project/manifest.hpp"
 #include "cx/resolve/lockfile.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/term.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -625,4 +626,81 @@ TEST_CASE("manifest: [[bench]] harness (roadmap 57)") {
     CHECK_ERR(load(unknown, "[package]\nname = \"p\"\n[[bench]]\nname = \"parse\"\nharness = \"criterion\"\n"));
     TempDir bin;
     CHECK_ERR(load(bin, "[package]\nname = \"p\"\n[[bin]]\nname = \"tool\"\nharness = \"catch2\"\n"));
+}
+
+TEST_CASE("manifest: package and workspace metadata are never warned about") {
+    TempDir dir;
+    const auto before = term::warning_count();
+    const auto m = load(dir, R"(
+[package]
+name = "meta"
+
+[package.metadata.cx-bloat]
+ignore = ["third_party/*"]
+deep = { nested = { anything = [1, 2.5, true, { x = "y" }] } }
+
+[package.metadata.docs]
+logo = "docs/logo.png"
+
+[workspace]
+members = []
+
+[workspace.metadata.release]
+tag-prefix = "v"
+)");
+    REQUIRE_OK(m);
+    CHECK_EQ(term::warning_count(), before);
+    REQUIRE(m->metadata.has_value());
+    CHECK(m->metadata->contains("cx-bloat"));
+    CHECK(m->metadata->contains("docs"));
+    REQUIRE(m->workspace.has_value());
+    REQUIRE(m->workspace->metadata.has_value());
+    CHECK(m->workspace->metadata->contains("release"));
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"package.metadata"});
+}
+
+TEST_CASE("manifest: metadata.cx is checked") {
+    TempDir dir;
+    const auto m = load(dir, R"(
+[package]
+name = "meta"
+
+[dependencies]
+spdlog = "1"
+fmt = { version = "11", optional = true }
+
+[features]
+json = []
+
+[package.metadata.cx]
+used-dependencies = ["spdlog"]
+skip-feature-sets = [["json", "fmt"], []]
+)");
+    REQUIRE_OK(m);
+    CHECK_EQ(m->metadata_cx.used_dependencies, std::vector<std::string>{"spdlog"});
+    REQUIRE(m->metadata_cx.skip_feature_sets.size() == 2);
+    CHECK_EQ(m->metadata_cx.skip_feature_sets[0], (std::vector<std::string>{"fmt", "json"}));
+    CHECK(m->metadata_cx.skip_feature_sets[1].empty());
+
+    CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nused-dependencies = [\"nope\"]\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nskip-feature-sets = [[\"nope\"]]\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nskip-feature-sets = [\"json\"]\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata]\ncx = 1\n"));
+    // Unknown keys under metadata.cx are cx's own, so they warn.
+    const auto before = term::warning_count();
+    CHECK_OK(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nnot-a-key = 1\n"));
+    CHECK_EQ(term::warning_count(), before + 1);
+}
+
+TEST_CASE("manifest: build = \"cmake\"") {
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[dependencies]\nfmt = \"11\"\n");
+    REQUIRE_OK(m);
+    CHECK(m->cmake_build);
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"package.build"});
+    CHECK(!load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cx\"\n")->cmake_build);
+    CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"make\"\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[lib]\nkind = \"shared\"\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[[bin]]\nname = \"x\"\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[build]\ndefines = [\"X\"]\n"));
 }

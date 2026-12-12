@@ -196,10 +196,12 @@ Result<std::string> Provider::source_id(const Dependency& dep) {
             return "path+" + p.generic_string();
         });
     case Dependency::Kind::System:
-    case Dependency::Kind::Vcpkg: break;
+    case Dependency::Kind::Vcpkg:
+    case Dependency::Kind::Conan:
+    case Dependency::Kind::Xmake: break;
     }
-    return fail("internal error: {} dependency `{}` given to the solver",
-                dep.kind == Dependency::Kind::Vcpkg ? "vcpkg" : "system", dep.name);
+    return fail("internal error: the external dependency `{}` ({}) given to the solver", dep.name,
+                external_source_id(dep));
 }
 
 Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
@@ -905,14 +907,21 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         const bool first_edge = edges[parent].insert(dep.name).second;
         if (dep.is_external()) {
             // "system+ZLIB" or "vcpkg+zlib": two declarations of a name must agree on it.
-            const auto describe = [](const Dependency& d) {
-                return d.kind == Dependency::Kind::Vcpkg ? "vcpkg+" + d.vcpkg.port : "system+" + d.system.package;
-            };
+            const auto describe = [](const Dependency& d) { return external_source_id(d); };
             auto [it, inserted] = systems.try_emplace(dep.name, dep, parent);
             if (!inserted && describe(it->second.first) != describe(dep)) {
                 return fail("conflicting sources for dependency `{}`:\n  {} (required by `{}`)\n  "
                             "{} (required by `{}`)",
                             dep.name, describe(it->second.first), it->second.second, describe(dep), parent);
+            }
+            if (!inserted && (dep.kind == Dependency::Kind::Conan || dep.kind == Dependency::Kind::Xmake)) {
+                // Roadmap 70: one install for everyone, with every option anyone asks for.
+                auto& options = it->second.first.options;
+                for (const auto& o : dep.options) {
+                    if (!std::ranges::contains(options, o)) {
+                        options.push_back(o);
+                    }
+                }
             }
             if (!inserted && dep.kind == Dependency::Kind::Vcpkg) {
                 // One vcpkg install for everyone: the port gets every feature anyone asks for.
@@ -926,8 +935,8 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
                 it->second.first.default_features = it->second.first.default_features || dep.default_features;
             }
             if (selected.contains(dep.name)) {
-                return fail("`{}` is declared as a {} dependency by `{}` but resolved from another source", dep.name,
-                            dep.kind == Dependency::Kind::Vcpkg ? "vcpkg" : "system", parent);
+                return fail("`{}` is declared as `{}` by `{}` but resolved from another source", dep.name,
+                            external_source_id(dep), parent);
             }
             return {};
         }
@@ -1288,6 +1297,19 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         }
         resolved.emplace(name, std::move(rp));
     }
+    for (auto& [name, decl] : systems) {
+        ResolvedPackage rp;
+        rp.name = name;
+        switch (decl.first.kind) {
+        case Dependency::Kind::Vcpkg: rp.kind = ResolvedPackage::Kind::Vcpkg; break;
+        case Dependency::Kind::Conan: rp.kind = ResolvedPackage::Kind::Conan; break;
+        case Dependency::Kind::Xmake: rp.kind = ResolvedPackage::Kind::Xmake; break;
+        default: rp.kind = ResolvedPackage::Kind::System; break;
+        }
+        rp.declaration = decl.first;
+        rp.license = rp.declaration.license;
+        resolved.emplace(name, std::move(rp));
+    }
     // Edges last: activating registry packages' system dependencies may have added some.
     for (auto& [name, rp] : resolved) {
         rp.dependencies.assign(edges[name].begin(), edges[name].end());
@@ -1302,6 +1324,12 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
                         "CMake options; enable one of its features with `{}/<feature>`",
                         setting.second, name, key, setting.first, name, name);
         }
+        // Conan and xmake packages take options (roadmap 70); system and vcpkg packages none.
+        if (rp.kind == ResolvedPackage::Kind::System || rp.kind == ResolvedPackage::Kind::Vcpkg) {
+            return fail("the feature `{}` sets `{}/{}={}`, but `{}` is a system or vcpkg package, which has no "
+                        "CMake options",
+                        setting.second, name, key, setting.first, name);
+        }
         for (const auto& [k, v] : options->second) {
             rp.feature_options.push_back(std::format("{}={}", k, v.first));
         }
@@ -1313,15 +1341,6 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
                         "CMake options",
                         setting.second, name, key, setting.first, name);
         }
-    }
-    for (auto& [name, decl] : systems) {
-        ResolvedPackage rp;
-        rp.name = name;
-        rp.kind = decl.first.kind == Dependency::Kind::Vcpkg ? ResolvedPackage::Kind::Vcpkg
-                                                              : ResolvedPackage::Kind::System;
-        rp.declaration = decl.first;
-        rp.license = rp.declaration.license;
-        resolved.emplace(name, std::move(rp));
     }
 
     // Roadmap 45: a patch for a name nothing depends on is most likely a typo.

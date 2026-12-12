@@ -227,6 +227,9 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto path = t.string("path");
     const auto* system = t.get("system");
     const auto* vcpkg = t.get("vcpkg");
+    const auto* conan = t.get("conan");
+    const auto* xmake = t.get("xmake");
+    const auto remote = t.string("remote");
     const auto build_system = t.string("build-system");
     const auto tag = t.string("tag");
     const auto branch = t.string("branch");
@@ -236,12 +239,20 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto registry = t.string("registry");
     const auto pkg_config = t.string("pkg-config");
 
-    const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0);
+    const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0) +
+                        (conan != nullptr ? 1 : 0) + (xmake != nullptr ? 1 : 0);
     if (sources > 1) {
-        return fail("dependency `{}` may specify only one of `git`, `path`, `system` or `vcpkg`", name);
+        return fail("dependency `{}` may specify only one of `git`, `path`, `system`, `vcpkg`, `conan` or `xmake`",
+                    name);
     }
+    if (remote && conan == nullptr) {
+        return fail("dependency `{}` sets `remote`, which is only valid with `conan` (a Conan remote)", name);
+    }
+    // `package` and `components` are for find_package(): system, vcpkg and Conan packages.
+    const bool finds_package = system != nullptr || vcpkg != nullptr || conan != nullptr;
     if (sources == 0 && !version) {
-        return fail("dependency `{0}` needs a source: `version` (registry), `git`, `path`, `system` or `vcpkg`, "
+        return fail("dependency `{0}` needs a source: `version` (registry), `git`, `path`, `system`, `vcpkg`, "
+                    "`conan` or `xmake`, "
                     "e.g.\n"
                     "    {0} = \"1.0\"\n"
                     "    {0} = {{ git = \"https://...\", tag = \"...\" }}",
@@ -253,8 +264,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
         return fail("dependency `{}` may only specify one of `tag`, `branch` or `rev`", name);
     }
-    if (system == nullptr && vcpkg == nullptr && package) {
-        return fail("dependency `{}` sets `package`, which is only valid with `system` or `vcpkg`", name);
+    if (!finds_package && package) {
+        return fail("dependency `{}` sets `package`, which is only valid with `system`, `vcpkg` or `conan`", name);
     }
     if (pkg_config) {
         if (system == nullptr) {
@@ -290,8 +301,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             }
         }
     }
-    if (vcpkg == nullptr && !t.strings("components").empty() && system == nullptr) {
-        return fail("dependency `{}` sets `components`, which is only valid with `system` or `vcpkg`", name);
+    if (!finds_package && !t.strings("components").empty()) {
+        return fail("dependency `{}` sets `components`, which is only valid with `system`, `vcpkg` or `conan`", name);
     }
     std::optional<BuildSystem> chosen_build;
     if (build_system) {
@@ -356,6 +367,56 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             dep.path.path = std::move(p);
             return finish(std::move(dep));
         });
+    }
+    if (conan != nullptr) {
+        // Roadmap 70: `true` (any version, or `version`) or a reference whose version is written in it.
+        dep.kind = Dependency::Kind::Conan;
+        std::string text;
+        if (conan->is_string() && !conan->as_string().empty()) {
+            if (version) {
+                return fail("dependency `{}`: the version goes in the Conan reference (`conan = \"{}/<version>\"`), "
+                            "not in `version`",
+                            name, conan->as_string().substr(0, conan->as_string().find('/')));
+            }
+            text = conan->as_string();
+        } else if (conan->is_bool() && conan->as_bool()) {
+            text = std::format("{}/{}", name, version ? *version : "[*]");
+        } else {
+            return fail("`{}.conan` must be `true` or a Conan reference like \"openssl/3.3.2\"", t.context());
+        }
+        auto reference = parse_conan_reference(text);
+        if (!reference) {
+            return fail("`{}.conan`: {}", t.context(), reference.error().message());
+        }
+        dep.conan = {.reference = std::move(*reference), .remote = remote};
+        dep.system.package = package.value_or(name);
+        dep.system.components = t.strings("components");
+        return finish(std::move(dep));
+    }
+    if (xmake != nullptr) {
+        dep.kind = Dependency::Kind::Xmake;
+        std::string text;
+        if (xmake->is_string() && !xmake->as_string().empty()) {
+            text = xmake->as_string();
+        } else if (xmake->is_bool() && xmake->as_bool()) {
+            text = name;
+        } else {
+            return fail("`{}.xmake` must be `true` or an xrepo package like \"glfw 3.4\"", t.context());
+        }
+        auto spec = parse_xrepo_spec(text);
+        if (!spec) {
+            return fail("`{}.xmake`: {}", t.context(), spec.error().message());
+        }
+        if (version) {
+            if (spec->version) {
+                return fail("dependency `{}` gives its version twice: in `xmake = \"{}\"` and in `version`", name,
+                            text);
+            }
+            spec->version = version;
+        }
+        dep.xmake = std::move(*spec);
+        dep.system.package = name; // its imported target is `<name>::<name>`
+        return finish(std::move(dep));
     }
     if (vcpkg != nullptr) {
         dep.kind = Dependency::Kind::Vcpkg;
@@ -475,6 +536,9 @@ Result<Dependency> parse_dependency(const std::string& name, const toml::Value& 
                                    {"path", Kind::String},
                                    {"system", Kind::Any},
                                    {"vcpkg", Kind::Any},
+                                   {"conan", Kind::Any},
+                                   {"xmake", Kind::Any},
+                                   {"remote", Kind::String},
                                    {"build-system", Kind::String},
                                    {"libs", Kind::StringArray},
                                    {"include-dirs", Kind::StringArray},
@@ -605,8 +669,13 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"cx-version", Kind::String},
                                    {"include", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
+                                   {"metadata", Kind::Table},
+                                   {"build", Kind::String},
                                })
         .and_then([&](const TableView& package) -> Result<void> {
+            if (const auto* metadata = package.table("metadata")) {
+                manifest.metadata = *metadata;
+            }
             const auto name = package.string("name");
             if (!name) {
                 return fail("missing `package.name`");
@@ -622,6 +691,14 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             manifest.description = package.string("description");
             manifest.license = package.string("license");
+            if (const auto build = package.string("build")) {
+                if (*build != "cx" && *build != "cmake") {
+                    return fail("`package.build` must be \"cx\" (the default: cx builds the package) or \"cmake\" "
+                                "(its own CMakeLists.txt does, with cx providing the dependencies), not \"{}\"",
+                                *build);
+                }
+                manifest.cmake_build = *build == "cmake";
+            }
             if (const auto cx_version = package.string("cx-version")) {
                 auto parsed = parse_cx_version(*cx_version);
                 if (!parsed) {
@@ -1102,6 +1179,11 @@ Result<void> parse_features(const toml::Table* table, Manifest& manifest) {
         if (!dep.features.empty() && dep.kind == Dependency::Kind::System) {
             return fail("dependency `{}` is a system package and has no features", dep.name);
         }
+        if (!dep.features.empty() && (dep.kind == Dependency::Kind::Conan || dep.kind == Dependency::Kind::Xmake)) {
+            return fail("dependency `{}` is a{} package, which has options instead of features; pass them with "
+                        "`options = [\"KEY=VALUE\"]`",
+                        dep.name, dep.kind == Dependency::Kind::Conan ? " Conan" : "n xmake");
+        }
         if (!dep.features.empty() && dep.kind != Dependency::Kind::Vcpkg && dep.build_system != BuildSystem::Auto &&
             dep.build_system != BuildSystem::CMake) {
             return fail("dependency `{}` is built with {} and has no features; pass options with `options`", dep.name,
@@ -1141,7 +1223,14 @@ Result<void> parse_features(const toml::Table* table, Manifest& manifest) {
                 const auto dep_name = std::string_view{text}.substr(0, weak ? slash - 1 : slash);
                 const auto what = std::string_view{text}.substr(slash + 1);
                 const auto* dep = find_dep(dep_name);
-                if (dep == nullptr || dep->is_external()) {
+                // Conan and xmake packages take options (`dep/KEY=VALUE`), never features.
+                const bool takes_options = dep != nullptr && (dep->kind == Dependency::Kind::Conan ||
+                                                              dep->kind == Dependency::Kind::Xmake);
+                if (takes_options && what.find('=') == std::string_view::npos) {
+                    return fail("feature `{}` enables `{}`, but `{}` has options, not features; write `{}/KEY=VALUE`",
+                                feature, text, dep_name, dep_name);
+                }
+                if (dep == nullptr || (dep->is_external() && !takes_options)) {
                     return fail("feature `{}` enables `{}`, but `{}` is not a dependency with features{}", feature,
                                 text, dep_name,
                                 dep != nullptr && dep->kind == Dependency::Kind::Vcpkg
@@ -1312,6 +1401,7 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                                    {"members", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
                                    {"dependencies", Kind::Table},
+                                   {"metadata", Kind::Table},
                                })
         .and_then([&](const TableView& ws) {
             return parse_dependencies(ws.table("dependencies"), root, "workspace.dependencies")
@@ -1323,9 +1413,13 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                                         dep.name);
                         }
                     }
-                    return WorkspaceSpec{.members = ws.strings("members"),
-                                         .exclude = ws.strings("exclude"),
-                                         .dependencies = std::move(deps)};
+                    WorkspaceSpec spec{.members = ws.strings("members"),
+                                       .exclude = ws.strings("exclude"),
+                                       .dependencies = std::move(deps)};
+                    if (const auto* metadata = ws.table("metadata")) {
+                        spec.metadata = *metadata;
+                    }
+                    return spec;
                 });
         });
 }
@@ -1450,6 +1544,93 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     return {};
 }
 
+/// Roadmap 68: with `build = "cmake"`, cx generates none of the package's targets, so the
+/// sections that describe them would be silently ignored.
+Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
+    if (!manifest.cmake_build) {
+        return {};
+    }
+    if (manifest.workspace) {
+        return fail("`package.build = \"cmake\"` can't be used in a workspace's root; give the CMake project a "
+                    "cx.toml of its own");
+    }
+    for (std::string_view key : {"lib", "bin", "example", "bench", "fuzz", "generate", "build", "build-dependencies"}) {
+        if (top.get(key) != nullptr) {
+            return fail("`package.build = \"cmake\"`: the package's own CMakeLists.txt builds it, so cx would ignore "
+                        "`[{}]`; remove it",
+                        key);
+        }
+    }
+    return {};
+}
+
+/// `[package.metadata.cx]` (roadmap 69): the only part of `metadata` cx reads. Its keys
+/// are checked like any other section's; names must be the package's dependencies and
+/// features, so a stale opt-out is noticed.
+Result<void> parse_metadata_cx(Manifest& manifest) {
+    if (!manifest.metadata) {
+        return {};
+    }
+    const auto* cx = toml::find(*manifest.metadata, "cx");
+    if (cx == nullptr) {
+        return {};
+    }
+    if (!cx->is_table()) {
+        return fail("`package.metadata.cx` must be a table, found {}", cx->type_name());
+    }
+    return TableView::validate(cx->as_table(), "package.metadata.cx",
+                               {{"used-dependencies", Kind::StringArray}, {"skip-feature-sets", Kind::Any}})
+        .and_then([&](const TableView& t) -> Result<void> {
+            for (const auto& name : t.strings("used-dependencies")) {
+                const auto declared = [&](const std::vector<Dependency>& deps) {
+                    return std::ranges::contains(deps, name, &Dependency::name);
+                };
+                if (!declared(manifest.dependencies) && !declared(manifest.dev_dependencies)) {
+                    return fail("`package.metadata.cx.used-dependencies` lists `{}`, which is not a dependency of "
+                                "`{}`; remove it from the list",
+                                name, manifest.name);
+                }
+                manifest.metadata_cx.used_dependencies.push_back(name);
+            }
+            const auto* sets = t.get("skip-feature-sets");
+            if (sets == nullptr) {
+                return {};
+            }
+            constexpr std::string_view kShape =
+                "`package.metadata.cx.skip-feature-sets` must be an array of feature lists, e.g. "
+                "`[[\"json\", \"xml\"]]`";
+            if (!sets->is_array()) {
+                return fail("{}", kShape);
+            }
+            for (const auto& set : sets->as_array()) {
+                if (!set.is_array()) {
+                    return fail("{}", kShape);
+                }
+                std::vector<std::string> features;
+                for (const auto& item : set.as_array()) {
+                    if (!item.is_string()) {
+                        return fail("{}", kShape);
+                    }
+                    const auto& feature = item.as_string();
+                    const bool known = manifest.features.contains(feature) ||
+                                       std::ranges::any_of(manifest.dependencies, [&](const Dependency& d) {
+                                           return d.optional && d.name == feature;
+                                       });
+                    if (!known) {
+                        return fail("`package.metadata.cx.skip-feature-sets` names the feature `{}`, which `{}` "
+                                    "doesn't have",
+                                    feature, manifest.name);
+                    }
+                    features.push_back(feature);
+                }
+                std::ranges::sort(features);
+                features.erase(std::ranges::unique(features).begin(), features.end());
+                manifest.metadata_cx.skip_feature_sets.push_back(std::move(features));
+            }
+            return {};
+        });
+}
+
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
                                  "bin", "example", "bench", "fuzz", "generate"}) {
@@ -1561,6 +1742,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                     return {};
                 })
                 .and_then([&] { return parse_features(top.table("features"), manifest); })
+                .and_then([&] { return parse_metadata_cx(manifest); })
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
@@ -1590,6 +1772,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                     return check_required_features(manifest);
                 })
                 .and_then([&] { return check_dev_overlap(manifest); })
+                .and_then([&] { return check_cmake_build(top, manifest); })
                 .and_then([&]() -> Result<void> {
                     for (const auto& g : manifest.generators) {
                         for (const auto& arg : g.command) {
@@ -1630,6 +1813,105 @@ Result<Manifest> parse_manifest(std::string_view text, const std::filesystem::pa
     return toml::parse(text, kManifestName).and_then([&](const toml::Table& doc) {
         return parse_document(doc, std::move(manifest));
     });
+}
+
+std::string external_source_id(const Dependency& dep) {
+    switch (dep.kind) {
+    case Dependency::Kind::System: return "system+" + dep.system.package;
+    case Dependency::Kind::Vcpkg: return "vcpkg+" + dep.vcpkg.port;
+    case Dependency::Kind::Conan: return "conan+" + dep.conan.reference.to_string();
+    case Dependency::Kind::Xmake: return "xmake+" + dep.xmake.to_string();
+    case Dependency::Kind::Registry:
+    case Dependency::Kind::Git:
+    case Dependency::Kind::Path: return "";
+    }
+    return "";
+}
+
+std::string ConanReference::to_string() const {
+    auto out = name + "/" + version;
+    if (user) {
+        out += "@" + *user + "/" + channel.value_or("_");
+    }
+    return out;
+}
+
+Result<ConanReference> parse_conan_reference(std::string_view text) {
+    const auto valid_name = [](std::string_view part) {
+        return !part.empty() && part.size() <= 101 && std::ranges::all_of(part, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                   c == '-' || c == '.' || c == '+';
+        });
+    };
+    const auto slash = text.find('/');
+    if (slash == std::string_view::npos) {
+        return fail("`{}` is not a Conan reference; write `name/version`, e.g. \"openssl/3.3.2\"", text);
+    }
+    ConanReference out;
+    out.name = std::string{text.substr(0, slash)};
+    if (!valid_name(out.name)) {
+        return fail("`{}` in `{}` is not a Conan package name", out.name, text);
+    }
+    auto rest = text.substr(slash + 1);
+    // A range's brackets may hold spaces (`[>=1.83 <1.87]`); `@` starts user/channel after them.
+    std::size_t at = std::string_view::npos;
+    int depth = 0;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        if (rest[i] == '[') {
+            ++depth;
+        } else if (rest[i] == ']') {
+            --depth;
+        } else if (rest[i] == '@' && depth == 0) {
+            at = i;
+            break;
+        }
+    }
+    out.version = std::string{rest.substr(0, at)};
+    const bool range = out.version.starts_with('[') && out.version.ends_with(']') && out.version.size() > 2;
+    if (out.version.empty() || depth != 0 || (!range && !valid_name(out.version))) {
+        return fail("`{}` in `{}` is not a Conan version or range (such as \"3.3.2\" or \"[>=1.83 <1.87]\")",
+                    out.version, text);
+    }
+    if (at != std::string_view::npos) {
+        const auto user_channel = rest.substr(at + 1);
+        const auto second = user_channel.find('/');
+        const auto user = user_channel.substr(0, second);
+        const auto channel = second == std::string_view::npos ? std::string_view{} : user_channel.substr(second + 1);
+        if (!valid_name(user) || (second != std::string_view::npos && !valid_name(channel))) {
+            return fail("`{}` in `{}` is not a Conan `@user/channel`", user_channel, text);
+        }
+        out.user = std::string{user};
+        if (second != std::string_view::npos) {
+            out.channel = std::string{channel};
+        }
+    }
+    return out;
+}
+
+std::string XrepoSpec::to_string() const {
+    return version ? name + " " + *version : name;
+}
+
+Result<XrepoSpec> parse_xrepo_spec(std::string_view text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : std::string{text} + " ") {
+        if (c == ' ' || c == '\t') {
+            if (!word.empty()) {
+                words.push_back(std::exchange(word, {}));
+            }
+        } else {
+            word += c;
+        }
+    }
+    if (words.empty() || words.size() > 2) {
+        return fail("`{}` is not an xrepo package; write `\"name\"` or `\"name version\"`, e.g. \"glfw 3.4\"", text);
+    }
+    XrepoSpec out{.name = words[0]};
+    if (words.size() == 2) {
+        out.version = words[1];
+    }
+    return out;
 }
 
 Result<Version> parse_cx_version(std::string_view text) {
@@ -1731,6 +2013,19 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"profile.<name>.reproducible",
               {1, 3, 0, {}, {}},
               std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},
+        Entry{"package.metadata", {1, 3, 0, {}, {}}, m.metadata.has_value()},
+        Entry{"package.build", {1, 3, 0, {}, {}}, m.cmake_build},
+        Entry{"dependencies.<name>.conan",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; }) ||
+                  std::ranges::any_of(m.dev_dependencies,
+                                      [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; })},
+        Entry{"dependencies.<name>.xmake",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; }) ||
+                  std::ranges::any_of(m.dev_dependencies,
+                                      [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; })},
+        Entry{"workspace.metadata", {1, 3, 0, {}, {}}, m.workspace && m.workspace->metadata.has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {

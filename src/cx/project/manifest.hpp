@@ -71,6 +71,51 @@ struct VcpkgSource {
     std::string port; // the vcpkg port, defaults to the dependency name
 };
 
+/** @brief A Conan reference (roadmap 70): `name/version[@user/channel]`, the version maybe a range. */
+struct ConanReference {
+    std::string name;
+    /** The version or a range such as `[>=1.83 <1.87]`; `[*]` for any. */
+    std::string version;
+    std::optional<std::string> user = std::nullopt;
+    std::optional<std::string> channel = std::nullopt;
+
+    /** @brief The reference as Conan writes it. */
+    [[nodiscard]] std::string to_string() const;
+};
+
+/**
+ * @brief Parses a Conan reference: `name/version`, `name/[range]` or `name/version@user/channel`.
+ *
+ * @param text The reference as written
+ * @return The reference, or an error saying what's wrong with it
+ */
+Result<ConanReference> parse_conan_reference(std::string_view text);
+
+/** @brief A package installed by Conan (`{ conan = "openssl/3.3.2" }`), found with find_package() (roadmap 70). */
+struct ConanSource {
+    ConanReference reference;
+    /** `remote`: one of the user's Conan remotes; nullopt: Conan's order. */
+    std::optional<std::string> remote = std::nullopt;
+};
+
+/** @brief An xrepo package spec (roadmap 70): `"name version"`, or the name alone for any version. */
+struct XrepoSpec {
+    std::string name;
+    /** The version or a range such as `5.x`; nullopt: the newest. */
+    std::optional<std::string> version = std::nullopt;
+
+    /** @brief The spec as xrepo takes it: `name version` or `name`. */
+    [[nodiscard]] std::string to_string() const;
+};
+
+/**
+ * @brief Parses an xrepo package spec: `"name"` or `"name version"`.
+ *
+ * @param text The spec as written
+ * @return The spec, or an error for an empty one or one with more than two words
+ */
+Result<XrepoSpec> parse_xrepo_spec(std::string_view text);
+
 /// How a git or path dependency without a cx.toml is built (`build-system`).
 /// `Auto` looks for CMakeLists.txt, then configure (or configure.ac), then SConstruct.
 enum class BuildSystem { Auto, CMake, Configure, SCons };
@@ -79,12 +124,16 @@ std::string_view to_string(BuildSystem build_system);
 
 struct Dependency {
     std::string name;
-    enum class Kind { Registry, Git, Path, System, Vcpkg } kind = Kind::Path;
+    enum class Kind { Registry, Git, Path, System, Vcpkg, Conan, Xmake } kind = Kind::Path;
     RegistrySource registry;
     GitSource git;
     PathSource path;
-    SystemSource system; // System, and the find_package() part of Vcpkg
+    SystemSource system; // System, and the find_package() part of Vcpkg and Conan
     VcpkgSource vcpkg;
+    /** Roadmap 70: `conan = "<reference>"`. */
+    ConanSource conan = {};
+    /** Roadmap 70: `xmake = "<spec>"`, linked as an imported `<name>::<name>` made from `xrepo fetch`. */
+    XrepoSpec xmake = {};
     BuildSystem build_system = BuildSystem::Auto; // git/path sources without a cx.toml
     /// Libraries a `configure` or SCons project builds, as `[<dir>/]<name>`: with
     /// configure relative to its install prefix's `lib/`, with SCons to its source
@@ -119,10 +168,21 @@ struct Dependency {
     /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom` (roadmap 37). */
     std::optional<std::string> license;
 
-    /// System and vcpkg packages are found by find_package(): they never enter the
-    /// solver or cx.lock.
-    [[nodiscard]] bool is_external() const { return kind == Kind::System || kind == Kind::Vcpkg; }
+    /// System, vcpkg, Conan and xmake packages are found outside cx's solver: they never
+    /// enter it or cx.lock.
+    [[nodiscard]] bool is_external() const {
+        return kind == Kind::System || kind == Kind::Vcpkg || kind == Kind::Conan || kind == Kind::Xmake;
+    }
 };
+
+/**
+ * @brief How an external dependency (system, vcpkg, Conan, xmake) is identified, for messages and
+ *        conflicts: `system+ZLIB`, `vcpkg+zlib`, `conan+openssl/3.3.2`, `xmake+glfw 3.4`.
+ *
+ * @param dep The declaration
+ * @return The id ("" for the other kinds)
+ */
+std::string external_source_id(const Dependency& dep);
 
 /// `[workspace]` in a workspace's root cx.toml (roadmap 06).
 struct WorkspaceSpec {
@@ -130,6 +190,18 @@ struct WorkspaceSpec {
     std::vector<std::string> exclude;
     /// [workspace.dependencies]: what `{ workspace = true }` in a member refers to.
     std::vector<Dependency> dependencies;
+    /** `[workspace.metadata]` (roadmap 69): tables for other tools, never interpreted by cx. */
+    std::optional<toml::Table> metadata = std::nullopt;
+};
+
+/**
+ * @brief `[package.metadata.cx]` (roadmap 69): cx's own opt-outs from optional checks.
+ */
+struct MetadataCx {
+    /** Dependencies `cx check --unused-deps` treats as used, though no header of theirs is included (roadmap 67). */
+    std::vector<std::string> used_dependencies = {};
+    /** Feature sets `--each-feature`/`--feature-powerset` skip, each sorted (roadmap 67). */
+    std::vector<std::vector<std::string>> skip_feature_sets = {};
 };
 
 struct BuildSettings {
@@ -332,6 +404,11 @@ struct Manifest {
     int standard = 23; // C++ standard, or C standard when language == C
     /** `package.cx-version` (roadmap 34): the oldest cx that can build the package. */
     std::optional<Version> cx_version;
+    /**
+     * `package.build = "cmake"` (roadmap 68): the package's own CMakeLists.txt builds it, and
+     * cx only provides its dependencies (`cx cmake-provider`).
+     */
+    bool cmake_build = false;
 
     std::vector<Dependency> dependencies;
     std::vector<Dependency> dev_dependencies; // only used for tests
@@ -361,6 +438,10 @@ struct Manifest {
     TestSpec test;                                  // [test]
     /** `[policy]` (roadmap 53): only the root's (the workspace root's) counts. */
     std::optional<PolicySpec> policy = std::nullopt;
+    /** `[package.metadata]` (roadmap 69): tables for other tools, never interpreted (apart from `cx`). */
+    std::optional<toml::Table> metadata = std::nullopt;
+    /** `[package.metadata.cx]`, parsed. */
+    MetadataCx metadata_cx = {};
 
     /// Whether building the package runs its own code: generators or a build.cmake.
     [[nodiscard]] bool has_build_scripts() const;

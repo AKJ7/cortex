@@ -88,6 +88,15 @@ void clear_progress();
 void clear_screen();
 
 void warn(std::string_view message);
+
+/**
+ * @brief How many warnings `warn` has printed in this process.
+ *
+ * Lets tests check that something produced no warning.
+ *
+ * @return The count so far
+ */
+std::size_t warning_count();
 /// Prints `note: <message>` (suppressed by --quiet).
 void note(std::string_view message);
 /// Prints `error: <message>`; lines of the message starting with "note:" get a highlighted label.

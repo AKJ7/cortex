@@ -7,18 +7,22 @@ add_executable(cx_unit_tests
     unit/test_cfg.cpp
     unit/test_check.cpp
     unit/test_cmake_gen.cpp
+    unit/test_cmake_provider.cpp
     unit/test_compile_commands.cpp
     unit/test_completions.cpp
     unit/test_credential.cpp
     unit/test_discover.cpp
     unit/test_audit.cpp
     unit/test_bench.cpp
+    unit/test_conan_xmake.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
     unit/test_diff.cpp
     unit/test_doc.cpp
     unit/test_external.cpp
     unit/test_foreign.cpp
+    unit/test_hygiene.cpp
+    unit/test_inspect.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
     unit/test_lockfile.cpp

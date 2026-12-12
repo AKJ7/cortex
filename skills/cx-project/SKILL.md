@@ -74,6 +74,10 @@ link it. A test is a program; exit code 0 means pass.
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
 | editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |
 | IDE project | `cx generate` prints the generated CMakeLists.txt |
+| debug | `cx debug` (`--test unit -- parser`, `--bin tool`; `--debugger gdb\|lldb\|vs\|<path>`) |
+| what did the preprocessor / compiler make of it? | `cx expand src/x.cpp` (`--features ...` changes `CX_FEATURE_*`), `cx asm src/x.cpp func --release` (`--intel`, `--source`) |
+| every feature combination compiles? | `cx check --each-feature`, `cx check --feature-powerset --depth 2` (failures print the reproducing flags) |
+| settings for other tools | `[package.metadata.<tool>]` (never warned about; in `cx metadata`) |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
 | shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |

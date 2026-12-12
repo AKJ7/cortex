@@ -1,6 +1,7 @@
 # cx.toml {#reference-manifest}
 
-The manifest of a package. cx warns about keys it doesn't know.
+The manifest of a package. cx warns about keys it doesn't know, except under
+`[package.metadata]` and `[workspace.metadata]`.
 
 ```toml
 [package]
@@ -16,6 +17,14 @@ import-std = false        # optional: `import std;` (C++23, see C++20 modules)
 cx-version = "1.2"        # optional: the oldest cx that can build this package (see below)
 include = ["data/**"]     # optional: extra files for `cx package`
 exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
+build = "cx"              # optional: "cmake" when the package's own CMakeLists.txt builds it (see below)
+
+[package.metadata.cx-bloat]  # optional: settings for other tools, never checked by cx (see below)
+ignore = ["third_party/*"]
+
+[package.metadata.cx]     # optional: cx's opt-outs from optional checks
+used-dependencies = ["spdlog"]      # `--unused-deps` treats these as used
+skip-feature-sets = [["json"], []]  # `--each-feature`/`--feature-powerset` skip these sets
 
 [dependencies]
 # name = <dependency>, see below
@@ -148,6 +157,26 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | everything not listed | 1.0 |
 | `toolchain.compiler`, `test.timeout` | 1.1 |
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
+| `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
+
+## Metadata for other tools
+
+`[package.metadata.<tool>]` and `[workspace.metadata.<tool>]` are tables cx
+never interprets and never warns about, at any depth. `cx metadata` reports
+them (as `metadata` per package and `workspace_metadata`), and `cx package`
+keeps them in the archive's `cx.toml`; index entries leave them out.
+`[package.metadata.cx]` is cx's own and its keys are checked:
+`used-dependencies` (names of dependencies) and `skip-feature-sets` (lists of
+the package's features). See
+[Settings for tools](../extending.md#settings-for-tools-packagemetadata).
+
+## `build = "cmake"`
+
+The package's own `CMakeLists.txt` builds it, and cx only provides its
+dependencies (`cx cmake-provider`, `cx init --cmake-preset`). `[lib]`,
+`[[bin]]`, `[[example]]`, `[[bench]]`, `[[fuzz]]`, `[[generate]]`, `[build]`
+and `[build-dependencies]` are errors, as are `[workspace]` and `cx publish`.
+See [Keeping your CMakeLists.txt](../importing.md#keeping-your-cmakeliststxt).
 
 ## Authors
 
@@ -188,12 +217,15 @@ authors = [
 | `include-dirs` | configure, SCons | include directories (default: `include`) |
 | `system` | system | `true`, or the `find_package` name |
 | `vcpkg` | vcpkg | `true`, or the vcpkg port name (default: the dependency name) |
-| `package` | system, vcpkg | `find_package` name when `system = true`, or of a vcpkg port (default: the dependency name) |
-| `version` | system, vcpkg | minimum version passed to `find_package`; with `pkg-config`, a requirement like `"1.6"` or `">=4.10"` |
-| `components` | system, vcpkg | `find_package` components |
+| `conan` | Conan | a Conan reference, `name/version[@user/channel]` (ranges as Conan writes them), or `true` for the dependency's name at any version (see [Conan](../dependencies.md#conan)) |
+| `remote` | Conan | the Conan remote to install from |
+| `xmake` | xmake | an xrepo spec, `"name version"`, or `true` for the dependency's name (see [xmake](../dependencies.md#xmake)) |
+| `package` | system, vcpkg, Conan | `find_package` name when `system = true`, or of a vcpkg port or Conan package (default: the dependency name) |
+| `version` | system, vcpkg, Conan, xmake | minimum version passed to `find_package`; with `pkg-config`, a requirement like `"1.6"` or `">=4.10"`; with `conan = true` or `xmake = true`, the version to install |
+| `components` | system, vcpkg, Conan | `find_package` components |
 | `pkg-config` | system | the pkg-config module to find instead of a `find_package` package (with `system = true`; see [pkg-config](../dependencies.md#pkg-config)) |
 | `targets` | all | CMake targets to link (default: guessed; configure and SCons projects are `<name>::<name>`) |
-| `options` | plain CMake, configure, SCons | plain CMake: `["KEY=VALUE"]` cache variables set before the project is added; configure and SCons: arguments passed on as they are |
+| `options` | plain CMake, configure, SCons, Conan, xmake | plain CMake: `["KEY=VALUE"]` cache variables set before the project is added; configure and SCons: arguments passed on as they are; Conan: the recipe's options (`KEY=VALUE` is `<name>/*:KEY=VALUE`); xmake: the package's configs |
 | `optional` | all but dev | only included when a feature enables it |
 | `features` | registry, git, path, vcpkg | features of the dependency to enable (of a vcpkg port: the port's features) |
 | `default-features` | registry, git, path, vcpkg | `false` to not enable the dependency's `default` feature (vcpkg: the port's default features) |

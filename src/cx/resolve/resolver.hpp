@@ -28,10 +28,14 @@ struct ResolvedPackage {
         Vcpkg,     // installed by vcpkg, then found with find_package()
         Configure, // built with its `configure` script and make (an ExternalProject)
         SCons,     // built with SCons (an ExternalProject)
+        Conan,     // installed by Conan, then found with find_package() (roadmap 70)
+        Xmake,     // installed by xrepo, linked as an imported target made from `xrepo fetch` (roadmap 70)
     };
 
     /// Found with find_package(): no sources of its own, never in the solver or cx.lock.
-    [[nodiscard]] bool is_external() const { return kind == Kind::System || kind == Kind::Vcpkg; }
+    [[nodiscard]] bool is_external() const {
+        return kind == Kind::System || kind == Kind::Vcpkg || kind == Kind::Conan || kind == Kind::Xmake;
+    }
     /// Built by its own build system outside CMake (configure or SCons).
     [[nodiscard]] bool is_foreign_build() const { return kind == Kind::Configure || kind == Kind::SCons; }
 

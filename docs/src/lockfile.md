@@ -30,6 +30,12 @@ dependencies = []
 patches = ["sha256:…"]    # the [patch.zlib] files, in the order they apply
 ```
 
+System and vcpkg packages are never in `cx.lock`, and neither are
+[Conan and xmake](dependencies.md#conan) packages: their versions are pinned
+in `cx-conan.lock` (Conan's own lockfile) and `cx-xmake.lock` next to it.
+Commit both with `cx.lock`; `cx update` forgets their pins, and `--locked`
+fails when they would change.
+
 ## How cx uses it
 
 - **Locked versions come first:** when resolving, cx tries each package's
