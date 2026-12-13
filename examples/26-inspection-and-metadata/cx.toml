@@ -1,0 +1,36 @@
+# Looking inside a build, and settings for other tools:
+#   - [package.metadata.*] holds other tools' settings; cx never warns about them, `cx metadata`
+#     reports them, and `cx package` keeps them. [package.metadata.cx] is cx's own.
+#   - The library needs an output format: the feature `text`, or the optional dependency jsonw,
+#     which is also a feature of its own name (src/logfmt.cpp says so with #error). The empty
+#     feature set is skipped by `skip-feature-sets`, so the feature checks pass.
+#
+#   cx check --unused-deps               # no warning: jsonw is included (behind its feature)
+#   cx check --each-feature              # builds none (skipped), text, jsonw and all features
+#   cx check --feature-powerset          # every combination
+#   cx metadata                          # JSON; this package's "metadata" has the tables below
+#   cx expand src/logfmt.cpp             # the preprocessed file, with the build's defines
+#   cx asm src/logfmt.cpp logfmt::escape --release --source  # one function's assembly, with source lines
+#   cx build --timings                   # an HTML report in target/cx-timings/
+#   cx debug -- warn disk almost full    # the program under GDB or LLDB
+#   cx run -- warn disk almost full      # [warn] disk almost full
+#   cx run --features jsonw -- warn disk almost full   # {"level": "warn", ...}
+[package]
+name = "logfmt"
+version = "0.4.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+jsonw = { path = "third_party/jsonw", optional = true }
+
+[features]
+default = ["text"]
+text = []
+
+[package.metadata.release]
+tag-prefix = "logfmt-v"
+changelog = "CHANGELOG.md"
+
+[package.metadata.cx]
+skip-feature-sets = [[]]   # no output format at all: not a configuration anyone builds

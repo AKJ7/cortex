@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for pkg-config dependencies and `.pc` files (roadmap 46).
+ * @brief Tests for pkg-config dependencies and `.pc` files.
  */
 #include "test.hpp"
 

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for coverage (roadmap 35): reading llvm-cov's lcov and gcov's JSON, and the reports.
+ * @brief Tests for coverage: reading llvm-cov's lcov and gcov's JSON, and the reports.
  */
 #include "test.hpp"
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx search` (roadmap 31). Static index files are keyed by name, so a registry is
+// `cx search`. Static index files are keyed by name, so a registry is
 // searched through a list of its packages: `<index>/search.toml`, which `cx publish`,
 // `cx yank`, `cx-registry` and `cx index search` keep up to date, or `cx-registry`'s
 // `GET <api>/v1/search?q=...&limit=...`, which answers in the same format:

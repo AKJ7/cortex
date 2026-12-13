@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "cx/buildsys/timings.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/project/layout.hpp"
 #include "cx/project/manifest.hpp"
@@ -37,10 +38,16 @@ struct BuildOptions {
     std::optional<std::string> package = std::nullopt;
     /// `cx check`: configure, then build only generated files and module interfaces.
     bool check_only = false;
-    /** `--coverage --include-deps` (roadmap 35): instrument every package, not only the root. */
+    /** `--coverage --include-deps`: instrument every package, not only the root. */
     bool coverage_dependencies = false;
-    /** `cx fuzz` (roadmap 36): also build the fuzz targets. */
+    /** `cx fuzz`: also build the fuzz targets. */
     bool build_fuzz = false;
+    /** `cx build --timings`: measure the build and write `target/cx-timings/`. */
+    std::optional<timings::Options> timings = std::nullopt;
+    /** `SOURCE_DATE_EPOCH` for a reproducible profile; nullopt: the environment's, git's, or 0. */
+    std::optional<std::string> source_date_epoch = std::nullopt;
+    /** Build here instead of `target/<profile>/` (a feature combination's `target/cx-features/...`). */
+    std::optional<std::filesystem::path> output_dir = std::nullopt;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.
@@ -58,6 +65,8 @@ struct BuildResult {
     std::filesystem::path output_dir; // target/<profile>
     /// The root package, or the workspace members that were built (all, or the `-p` one).
     std::vector<BuiltPackage> packages;
+    /** The binaries and libraries built for `packages` (those that exist), sorted. */
+    std::vector<std::filesystem::path> outputs = {};
 };
 
 /// Resolves dependencies, generates the CMake project, configures it if needed and builds it.

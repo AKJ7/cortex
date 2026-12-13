@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx package`, `cx publish`, `cx yank` and `cx owner` (roadmaps 02 and 42).
+ * @brief `cx package`, `cx publish`, `cx yank` and `cx owner`.
  *
  * A static registry (a directory, or a checkout of one) is published to by
  * appending the version's `[[version]]` block to the package's index file and
@@ -81,7 +81,7 @@ Result<std::string> set_yanked(std::string_view index_text, const Version& versi
 Result<void> yank(const Index& index, const std::string& name, const Version& version, bool yanked);
 
 /**
- * @brief The owners of a package on a `cx-registry` server (roadmap 42).
+ * @brief The owners of a package on a `cx-registry` server.
  *
  * @param index The registry; it needs an `api`
  * @param name The package

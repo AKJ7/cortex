@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Unified diffs: reading them and applying them to a directory (roadmap 45).
+ * @brief Unified diffs: reading them and applying them to a directory.
  *
  * Reads what `git diff` and `diff -u` write: several files, new and deleted files,
  * renames and `\ No newline at end of file`. A hunk applies only where its context

@@ -29,7 +29,14 @@ $ cx init                    # in an existing directory; never overwrites files
 $ cx init --from CMakeLists.txt --from vcpkg.json   # draft cx.toml from an existing build (--dry-run to look first)
 $ cx new app --vcs none      # skip `git init`
 $ cx new app --author-from none   # don't copy git's user.name/user.email into `authors`
+$ cx new svc --template ../templates/service -D port=9000   # from a template (dir, git URL with ?dir=, or [templates] name)
 ```
+
+A template is a directory with `cx-template.toml` (`[template] description`,
+`exclude` globs; `[placeholders.<name>] prompt`/`default`) and the files,
+including `cx.toml`. `{{name}}`, `{{id}}`, `{{authors}}`, `{{year}}` and the
+template's placeholders are replaced in contents and file names; templates
+never run code.
 
 ## The layout (cx finds files; cx.toml doesn't list them)
 
@@ -56,7 +63,10 @@ link it. A test is a program; exit code 0 means pass.
 | build | `cx build` (`-r` release, `--profile asan`, `-j 8`) |
 | run | `cx run -- args` (`--bin tool`, `--example demo`) |
 | test | `cx test` (`cx test parser`: names containing it; `--test NAME`, `--list`, `--no-fail-fast`, `--timeout SECS`, `--junit FILE`; args after `--` go to ctest) |
+| test cases | `[test] framework = "gtest"` (or `catch2`, `doctest`, `cx`): each case is a test `<program>/<case>`, so `cx test <case>` and the summary work per case; `[test.programs.<name>] framework` per program |
 | benchmarks | `cx bench` (release profile) |
+| bench baselines | `cx bench --save-baseline main`, later `cx bench --baseline main [--threshold 3%]` (Google Benchmark, nanobench, Catch2; `[[bench]] harness` when it can't be guessed) |
+| why is the build slow? | `cx build --timings` → `target/cx-timings/cx-timing.html` (`--timings=trace` with Clang: costly headers and templates) |
 | on every save | `cx watch` (check), `cx watch test parser`, `cx watch run -- args` (restarts), `cx watch -x 'cx fmt' -x 'cx test'` |
 | a one-file program | `cx run hello.cpp` with `// /// cx` ... `// ///` comment lines holding `[dependencies]`; `cx add fmt --script hello.cpp`; `#!/usr/bin/env -S cx run --script` |
 | coverage | `cx test --coverage` (summary; `--report html\|lcov\|cobertura`, `--output`; GCC+gcov or Clang+llvm-cov) |
@@ -64,9 +74,14 @@ link it. A test is a program; exit code 0 means pass.
 | format / lint / docs | `cx fmt`, `cx fmt --check`, `cx lint`, `cx doc --open` (with dependencies; `--no-deps`, `--document-private-items`) |
 | editors (clangd) | after a build, `compile_commands.json` at the root links to the last build's; `build.compile-commands = "none"` or `"<dir>"` in `.cx/config.toml` moves it |
 | IDE project | `cx generate` prints the generated CMakeLists.txt |
+| debug | `cx debug` (`--test unit -- parser`, `--bin tool`; `--debugger gdb\|lldb\|vs\|<path>`) |
+| what did the preprocessor / compiler make of it? | `cx expand src/x.cpp` (`--features ...` changes `CX_FEATURE_*`), `cx asm src/x.cpp func --release` (`--intel`, `--source`) |
+| every feature combination compiles? | `cx check --each-feature`, `cx check --feature-powerset --depth 2` (failures print the reproducing flags) |
+| settings for other tools | `[package.metadata.<tool>]` (never warned about; in `cx metadata`) |
 | install a binary | `cx install` (into `~/.local/bin`), `cx uninstall <name>` |
 | clean | `cx clean` (`--release`, `--profile x`) |
 | shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |
+| Tab completion | `cx completions bash > ~/.local/share/bash-completion/completions/cx` (also `zsh`, `fish`, `powershell`) |
 
 Output lands in `target/<profile>/` (`debug`, `release`, `coverage`, `fuzz`,
 or a custom one).
@@ -127,7 +142,10 @@ For every key, read `references/manifest.md`.
   inherits = "debug"
   sanitizers = ["address", "undefined"]
   ```
-  `cx test --profile asan`. Sanitizers and LTO apply to every package.
+  `cx test --profile asan`. Sanitizers and LTO apply to every package, and so
+  does `reproducible = true` (maps paths to `.`/`/cx`, fixes the date with
+  `SOURCE_DATE_EPOCH`, writes `target/<profile>/cx-outputs.sha256`; check it
+  with `cx verify --rebuild --release`).
 - Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
   "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
   unity build fails when two files define `static` helpers with one name.
@@ -141,6 +159,11 @@ For every key, read `references/manifest.md`.
   runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"
   ```
   `cx build --target aarch64-linux-gnu`. `CC`/`CXX` override `[toolchain]`.
+  `cmake-defines = { KEY = "value" }` adds `-D` values. For WebAssembly,
+  Android and iOS, `cx target list` and `cx target add <triple>` (e.g.
+  `wasm32-unknown-emscripten`, `wasm32-wasip1`, `aarch64-linux-android --api
+  26`, `aarch64-apple-ios-sim`) write `[target.*]` to `.cx/config.toml` from
+  the installed SDK (`EMSDK`, `WASI_SDK_PATH`, `ANDROID_NDK_HOME`, Xcode).
 - **A compiler cx downloads:** `[toolchain] compiler = "clang@22"` (not with
   `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
   the official LLVM release into its cache on first build. `cx toolchain

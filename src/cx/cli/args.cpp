@@ -1,10 +1,133 @@
+/**
+ * @file args.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The argument parser, its subcommands, and the help text.
+ */
 #include "cx/cli/args.hpp"
 
 #include "cx/support/term.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <format>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace cx::args {
+
+namespace {
+
+/** The option of `options` that `arg` (`--name`, `--name=value`, `-x` or `-xVALUE`) names, if any. */
+std::optional<std::size_t> find_option(const std::vector<Option>& options, std::string_view arg) {
+    std::vector<Option>::const_iterator it;
+    if (arg.starts_with("--")) {
+        auto name = arg.substr(2);
+        it = std::ranges::find(options, name.substr(0, name.find('=')), &Option::long_name);
+    } else {
+        it = std::ranges::find(options, arg.size() >= 2 ? arg[1] : '\0', &Option::short_name);
+    }
+    if (it == options.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(it - options.begin());
+}
+
+/** Whether the option word `arg` takes the next argument as its value (`--jobs 4`, not `--jobs=4`). */
+bool takes_next(const Option& option, std::string_view arg, std::span<const std::string> argv, std::size_t i) {
+    if (option.value_name.empty() || arg.contains('=') || (!arg.starts_with("--") && arg.size() > 2)) {
+        return false;
+    }
+    // As parse() does: an optional value is only taken when the next word isn't an option.
+    return !option.optional_value || (i + 1 < argv.size() && !argv[i + 1].starts_with('-'));
+}
+
+/**
+ * The index in `argv` of the word that names a subcommand of `command`: the first one that is
+ * neither an option nor an option's value. Options are looked up in `command` and then in its
+ * subcommands, since a subcommand's option may come before the subcommand's name.
+ */
+std::optional<std::size_t> subcommand_position(const Command& command, std::span<const std::string> argv) {
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& arg = argv[i];
+        if (arg == "--") {
+            return std::nullopt;
+        }
+        if (!arg.starts_with('-') || arg == "-") {
+            return i;
+        }
+        std::optional<Option> option;
+        if (const auto own = find_option(command.options, arg)) {
+            option = command.options[*own];
+        } else {
+            for (const auto& sub : command.subcommands) {
+                if (const auto found = find_option(sub.options, arg)) {
+                    option = sub.options[*found];
+                    break;
+                }
+            }
+        }
+        if (option && takes_next(*option, arg, argv, i)) {
+            ++i;
+        }
+    }
+    return std::nullopt;
+}
+
+/** "`a`, `b` or `c`": the subcommands' names, for messages. */
+std::string subcommand_list(const Command& command) {
+    std::string out;
+    for (std::size_t i = 0; i < command.subcommands.size(); ++i) {
+        if (i > 0) {
+            out += i + 1 == command.subcommands.size() ? " or " : ", ";
+        }
+        out += std::format("`{}`", command.subcommands[i].name);
+    }
+    return out;
+}
+
+/**
+ * The command `cx <parent> <sub>` parses as: the subcommand, named `<parent> <sub>` (so usage
+ * and errors show the whole command), with the parent's options after its own.
+ */
+Command with_parent(const Command& parent, const Command& sub) {
+    Command out = sub;
+    out.name = parent.name + " " + sub.name;
+    for (const auto& option : parent.options) {
+        if (!std::ranges::contains(out.options, option.long_name, &Option::long_name)) {
+            out.options.push_back(option);
+        }
+    }
+    return out;
+}
+
+/** The subcommand `argv` names, at its position in `argv`; nullopt when there is none or it's unknown. */
+std::optional<std::pair<std::size_t, Command>> find_subcommand(const Command& command,
+                                                               std::span<const std::string> argv) {
+    const auto at = subcommand_position(command, argv);
+    if (!at) {
+        return std::nullopt;
+    }
+    const auto it = std::ranges::find(command.subcommands, argv[*at], &Command::name);
+    if (it == command.subcommands.end()) {
+        return std::nullopt;
+    }
+    return std::pair{*at, with_parent(command, *it)};
+}
+
+/** The arguments without the subcommand's name at `at`. */
+std::vector<std::string> without(std::span<const std::string> argv, std::size_t at) {
+    std::vector<std::string> out{argv.begin(), argv.begin() + static_cast<std::ptrdiff_t>(at)};
+    out.insert(out.end(), argv.begin() + static_cast<std::ptrdiff_t>(at) + 1, argv.end());
+    return out;
+}
+
+} // namespace
 
 bool Matches::flag(std::string_view name) const {
     return values_.contains(name);
@@ -30,10 +153,34 @@ std::optional<std::string> Matches::positional(std::size_t index) const {
     return std::nullopt;
 }
 
+std::optional<std::string> Matches::subcommand() const {
+    if (subcommands_.empty()) {
+        return std::nullopt;
+    }
+    return subcommands_.front();
+}
+
 Result<Matches> parse(const Command &command, std::span<const std::string> argv) {
+    const auto full_name = command.program + " " + command.name;
+    if (!command.subcommands.empty()) {
+        const auto at = subcommand_position(command, argv);
+        if (!at) {
+            return fail("`{}` needs a subcommand: {}; see `{} --help`", full_name, subcommand_list(command), full_name);
+        }
+        const auto found = find_subcommand(command, argv);
+        if (!found) {
+            return fail("unknown subcommand `{}` for `{}` (expected {}); see `{} --help`", argv[*at], full_name,
+                        subcommand_list(command), full_name);
+        }
+        const auto rest = without(argv, found->first);
+        return parse(found->second, rest).transform([&](Matches m) {
+            m.subcommands_.insert(m.subcommands_.begin(), argv[found->first]);
+            return m;
+        });
+    }
     Matches m;
     const auto unexpected_argument = [&](const std::string &arg) {
-        return fail("unexpected argument `{}` for `cx {}`; see `cx {} --help`", arg, command.name, command.name);
+        return fail("unexpected argument `{}` for `{}`; see `{} --help`", arg, full_name, full_name);
     };
     const auto store = [&](const Option &opt, std::string value) -> Result<void> {
         auto &slot = m.values_[opt.long_name];
@@ -48,7 +195,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
         const std::string &arg = argv[i];
         if (arg == "--") {
             if (!command.trailing_help) {
-                return fail("`cx {}` does not accept arguments after `--`", command.name);
+                return fail("`{}` does not accept arguments after `--`", full_name);
             }
             m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end());
             break;
@@ -86,7 +233,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
                     m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
                     break;
                 }
-                return fail("unexpected argument `{}` for `cx {}`", arg, command.name);
+                return fail("unexpected argument `{}` for `{}`", arg, full_name);
             }
             m.positionals_.push_back(arg);
             continue;
@@ -111,13 +258,18 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
 
     for (std::size_t i = 0; i < command.positionals.size(); ++i) {
         if (command.positionals[i].required && i >= m.positionals_.size()) {
-            return fail("missing required argument <{}> for `cx {}`", command.positionals[i].name, command.name);
+            return fail("missing required argument <{}> for `{}`", command.positionals[i].name, full_name);
         }
     }
     return m;
 }
 
-std::string help(const Command &command) {
+std::string help(const Command &command, std::span<const std::string> argv) {
+    if (!command.subcommands.empty()) {
+        if (const auto found = find_subcommand(command, argv)) {
+            return help(found->second, without(argv, found->first));
+        }
+    }
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
     constexpr std::size_t kColumn = 26;
@@ -130,8 +282,11 @@ std::string help(const Command &command) {
         return std::format("  {}{}{}\n", spec, std::string(pad, ' '), text);
     };
 
-    std::string out = command.summary + "\n\n" + header("Usage:") + " " + literal("cx " + command.name) + " " +
-                      placeholder("[OPTIONS]");
+    std::string out = command.summary + "\n\n" + header("Usage:") + " " +
+                      literal(command.program + " " + command.name) + " " + placeholder("[OPTIONS]");
+    if (!command.subcommands.empty()) {
+        out += " " + placeholder("<COMMAND>");
+    }
     for (const auto &p : command.positionals) {
         out += " " + placeholder(p.required ? std::format("<{}>", p.name) : std::format("[{}]", p.name));
     }
@@ -139,6 +294,13 @@ std::string help(const Command &command) {
         out += " " + placeholder("[-- <ARGS>...]");
     }
     out += "\n";
+
+    if (!command.subcommands.empty()) {
+        out += "\n" + header("Commands:") + "\n";
+        for (const auto &sub : command.subcommands) {
+            out += row(literal(sub.name), sub.name.size(), sub.summary);
+        }
+    }
 
     if (!command.positionals.empty() || command.trailing_help) {
         out += "\n" + header("Arguments:") + "\n";
@@ -170,6 +332,11 @@ std::string help(const Command &command) {
         option_row(o.short_name, o.long_name, o.value_name, o.optional_value, o.help);
     }
     option_row('h', "help", "", false, "Print help");
+
+    if (!command.subcommands.empty()) {
+        out += std::format("\nSee `{}` for a command's arguments and options.\n",
+                           literal(std::format("{} {} <COMMAND> --help", command.program, command.name)));
+    }
     return out;
 }
 

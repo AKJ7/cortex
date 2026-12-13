@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx sbom` (roadmap 37): a software bill of materials from a `Resolution`.
+ * @brief `cx sbom`: a software bill of materials from a `Resolution`.
  *
  * The SBOM lists what a build of the package uses: the `Resolution` after the feature
  * pass (so only the platform's dependencies), with the checksums and commits from

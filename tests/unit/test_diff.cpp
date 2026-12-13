@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for reading and applying unified diffs (roadmap 45).
+ * @brief Tests for reading and applying unified diffs.
  */
 #include "test.hpp"
 

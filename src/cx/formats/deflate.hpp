@@ -1,6 +1,6 @@
 #pragma once
 
-// A deterministic deflate encoder (RFC 1951) for `cx package` archives (roadmap 22).
+// A deterministic deflate encoder (RFC 1951) for `cx package` archives.
 // zip.hpp has the decoder.
 //
 // cx owns the encoder instead of using zlib so the bytes of an archive (and so its

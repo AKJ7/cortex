@@ -8,6 +8,7 @@
 #include "cx/project/manifest.hpp"
 
 #include "cx/buildsys/compilers.hpp"
+#include "cx/formats/spdx.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cstddef>
 #include <functional>
@@ -225,6 +227,9 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto path = t.string("path");
     const auto* system = t.get("system");
     const auto* vcpkg = t.get("vcpkg");
+    const auto* conan = t.get("conan");
+    const auto* xmake = t.get("xmake");
+    const auto remote = t.string("remote");
     const auto build_system = t.string("build-system");
     const auto tag = t.string("tag");
     const auto branch = t.string("branch");
@@ -234,12 +239,20 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const auto registry = t.string("registry");
     const auto pkg_config = t.string("pkg-config");
 
-    const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0);
+    const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0) +
+                        (conan != nullptr ? 1 : 0) + (xmake != nullptr ? 1 : 0);
     if (sources > 1) {
-        return fail("dependency `{}` may specify only one of `git`, `path`, `system` or `vcpkg`", name);
+        return fail("dependency `{}` may specify only one of `git`, `path`, `system`, `vcpkg`, `conan` or `xmake`",
+                    name);
     }
+    if (remote && conan == nullptr) {
+        return fail("dependency `{}` sets `remote`, which is only valid with `conan` (a Conan remote)", name);
+    }
+    // `package` and `components` are for find_package(): system, vcpkg and Conan packages.
+    const bool finds_package = system != nullptr || vcpkg != nullptr || conan != nullptr;
     if (sources == 0 && !version) {
-        return fail("dependency `{0}` needs a source: `version` (registry), `git`, `path`, `system` or `vcpkg`, "
+        return fail("dependency `{0}` needs a source: `version` (registry), `git`, `path`, `system`, `vcpkg`, "
+                    "`conan` or `xmake`, "
                     "e.g.\n"
                     "    {0} = \"1.0\"\n"
                     "    {0} = {{ git = \"https://...\", tag = \"...\" }}",
@@ -251,8 +264,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
         return fail("dependency `{}` may only specify one of `tag`, `branch` or `rev`", name);
     }
-    if (system == nullptr && vcpkg == nullptr && package) {
-        return fail("dependency `{}` sets `package`, which is only valid with `system` or `vcpkg`", name);
+    if (!finds_package && package) {
+        return fail("dependency `{}` sets `package`, which is only valid with `system`, `vcpkg` or `conan`", name);
     }
     if (pkg_config) {
         if (system == nullptr) {
@@ -288,8 +301,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             }
         }
     }
-    if (vcpkg == nullptr && !t.strings("components").empty() && system == nullptr) {
-        return fail("dependency `{}` sets `components`, which is only valid with `system` or `vcpkg`", name);
+    if (!finds_package && !t.strings("components").empty()) {
+        return fail("dependency `{}` sets `components`, which is only valid with `system`, `vcpkg` or `conan`", name);
     }
     std::optional<BuildSystem> chosen_build;
     if (build_system) {
@@ -354,6 +367,56 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             dep.path.path = std::move(p);
             return finish(std::move(dep));
         });
+    }
+    if (conan != nullptr) {
+        // `true` (any version, or `version`) or a reference whose version is written in it.
+        dep.kind = Dependency::Kind::Conan;
+        std::string text;
+        if (conan->is_string() && !conan->as_string().empty()) {
+            if (version) {
+                return fail("dependency `{}`: the version goes in the Conan reference (`conan = \"{}/<version>\"`), "
+                            "not in `version`",
+                            name, conan->as_string().substr(0, conan->as_string().find('/')));
+            }
+            text = conan->as_string();
+        } else if (conan->is_bool() && conan->as_bool()) {
+            text = std::format("{}/{}", name, version ? *version : "[*]");
+        } else {
+            return fail("`{}.conan` must be `true` or a Conan reference like \"openssl/3.3.2\"", t.context());
+        }
+        auto reference = parse_conan_reference(text);
+        if (!reference) {
+            return fail("`{}.conan`: {}", t.context(), reference.error().message());
+        }
+        dep.conan = {.reference = std::move(*reference), .remote = remote};
+        dep.system.package = package.value_or(name);
+        dep.system.components = t.strings("components");
+        return finish(std::move(dep));
+    }
+    if (xmake != nullptr) {
+        dep.kind = Dependency::Kind::Xmake;
+        std::string text;
+        if (xmake->is_string() && !xmake->as_string().empty()) {
+            text = xmake->as_string();
+        } else if (xmake->is_bool() && xmake->as_bool()) {
+            text = name;
+        } else {
+            return fail("`{}.xmake` must be `true` or an xrepo package like \"glfw 3.4\"", t.context());
+        }
+        auto spec = parse_xrepo_spec(text);
+        if (!spec) {
+            return fail("`{}.xmake`: {}", t.context(), spec.error().message());
+        }
+        if (version) {
+            if (spec->version) {
+                return fail("dependency `{}` gives its version twice: in `xmake = \"{}\"` and in `version`", name,
+                            text);
+            }
+            spec->version = version;
+        }
+        dep.xmake = std::move(*spec);
+        dep.system.package = name; // its imported target is `<name>::<name>`
+        return finish(std::move(dep));
     }
     if (vcpkg != nullptr) {
         dep.kind = Dependency::Kind::Vcpkg;
@@ -473,6 +536,9 @@ Result<Dependency> parse_dependency(const std::string& name, const toml::Value& 
                                    {"path", Kind::String},
                                    {"system", Kind::Any},
                                    {"vcpkg", Kind::Any},
+                                   {"conan", Kind::Any},
+                                   {"xmake", Kind::Any},
+                                   {"remote", Kind::String},
                                    {"build-system", Kind::String},
                                    {"libs", Kind::StringArray},
                                    {"include-dirs", Kind::StringArray},
@@ -509,7 +575,7 @@ Result<std::vector<Dependency>> parse_dependencies(const toml::Table* table, con
 }
 
 /// `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
-/// (roadmap 18): added to the package's lists with `platform` set, so the solver sees
+///: added to the package's lists with `platform` set, so the solver sees
 /// them on every platform and cx.lock doesn't depend on the platform.
 Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifest, const WorkspaceLookup& workspace) {
     const auto* targets = top.table("target");
@@ -603,8 +669,13 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"cx-version", Kind::String},
                                    {"include", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
+                                   {"metadata", Kind::Table},
+                                   {"build", Kind::String},
                                })
         .and_then([&](const TableView& package) -> Result<void> {
+            if (const auto* metadata = package.table("metadata")) {
+                manifest.metadata = *metadata;
+            }
             const auto name = package.string("name");
             if (!name) {
                 return fail("missing `package.name`");
@@ -620,6 +691,14 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             manifest.description = package.string("description");
             manifest.license = package.string("license");
+            if (const auto build = package.string("build")) {
+                if (*build != "cx" && *build != "cmake") {
+                    return fail("`package.build` must be \"cx\" (the default: cx builds the package) or \"cmake\" "
+                                "(its own CMakeLists.txt does, with cx providing the dependencies), not \"{}\"",
+                                *build);
+                }
+                manifest.cmake_build = *build == "cmake";
+            }
             if (const auto cx_version = package.string("cx-version")) {
                 auto parsed = parse_cx_version(*cx_version);
                 if (!parsed) {
@@ -738,6 +817,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"sanitizers", Kind::StringArray},
                                             {"unity", Kind::Bool},
                                             {"unity-batch-size", Kind::Integer},
+                                            {"reproducible", Kind::Bool},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
@@ -761,6 +841,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         spec.debug = view->boolean("debug");
         spec.lto = view->boolean("lto");
         spec.unity = view->boolean("unity");
+        spec.reproducible = view->boolean("reproducible");
         if (const auto batch = view->integer("unity-batch-size")) {
             if (*batch < 1 || *batch > 1000) {
                 return fail("`{}.unity-batch-size` must be between 1 and 1000, not {}", where, *batch);
@@ -834,8 +915,48 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
     }
-    return TableView::validate(*table, "test", {{"timeout", Kind::Integer}})
+    return TableView::validate(*table, "test",
+                               {{"timeout", Kind::Integer}, {"framework", Kind::String}, {"programs", Kind::Table}})
         .and_then([&](const TableView& t) -> Result<void> {
+            if (const auto framework = t.string("framework")) {
+                if (manifest.is_virtual) {
+                    return fail("`test.framework` applies to a package's own tests, and a virtual workspace has "
+                                "none; set it in each member's cx.toml");
+                }
+                if (auto checked = check_test_framework(*framework, "test.framework"); !checked) {
+                    return forward_error(checked);
+                }
+                manifest.test.framework = *framework;
+            }
+            // `[test.programs.<name>]`: one test program's own framework (`[[test]]` would clash with `[test]`).
+            if (const auto* programs = t.table("programs")) {
+                if (manifest.is_virtual) {
+                    return fail("`[test.programs]` applies to a package's own tests, and a virtual workspace has "
+                                "none; set it in the member's cx.toml");
+                }
+                for (const auto& [name, value] : *programs) {
+                    if (!value.is_table()) {
+                        return fail("`test.programs.{0}` must be a table: write `[test.programs.{0}]` with "
+                                    "`framework = \"...\"`",
+                                    name);
+                    }
+                    auto program =
+                        TableView::validate(value.as_table(), "test.programs." + name, {{"framework", Kind::String}});
+                    if (!program) {
+                        return forward_error(program);
+                    }
+                    const auto framework = program->string("framework");
+                    if (!framework) {
+                        return fail("`[test.programs.{}]` needs a `framework`", name);
+                    }
+                    if (auto checked = check_test_framework(*framework, "test.programs." + name + ".framework");
+                        !checked) {
+                        return forward_error(checked);
+                    }
+                    manifest.tests.push_back(
+                        {.name = name, .path = std::nullopt, .required_features = {}, .harness = *framework});
+                }
+            }
             if (const auto timeout = t.integer("timeout")) {
                 if (*timeout <= 0) {
                     return fail("`test.timeout` must be a positive number of seconds, not {}; leave it out for no "
@@ -844,6 +965,100 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
                 }
                 manifest.test.timeout = *timeout;
             }
+            return {};
+        });
+}
+
+/// `[policy]`, with its `[[policy.exception]]` array.
+Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "policy",
+                               {{"licenses", Kind::StringArray},
+                                {"unlicensed", Kind::String},
+                                {"sources", Kind::StringArray},
+                                {"deny", Kind::StringArray},
+                                {"dev", Kind::Bool},
+                                {"exception", Kind::Any}})
+        .and_then([&](const TableView& p) -> Result<void> {
+            PolicySpec policy;
+            if (p.get("licenses") != nullptr) {
+                policy.licenses = p.strings("licenses");
+                for (const auto& license : *policy.licenses) {
+                    auto parsed = spdx::parse(license);
+                    if (!parsed) {
+                        return fail("`policy.licenses`: {}", parsed.error().message());
+                    }
+                    if ((*parsed)->kind != spdx::Expression::Kind::License) {
+                        return fail("`policy.licenses`: `{}` is an expression; list each allowed license on its own",
+                                    license);
+                    }
+                }
+            }
+            const auto unlicensed = p.string("unlicensed").value_or("warn");
+            if (unlicensed == "deny") {
+                policy.unlicensed = PolicySpec::Unlicensed::Deny;
+            } else if (unlicensed == "warn") {
+                policy.unlicensed = PolicySpec::Unlicensed::Warn;
+            } else if (unlicensed == "allow") {
+                policy.unlicensed = PolicySpec::Unlicensed::Allow;
+            } else {
+                return fail("unknown `policy.unlicensed` \"{}\" (expected \"deny\", \"warn\" or \"allow\")",
+                            unlicensed);
+            }
+            if (p.get("sources") != nullptr) {
+                policy.sources = p.strings("sources");
+            }
+            policy.deny = p.strings("deny");
+            for (const auto& entry : policy.deny) {
+                const auto at = entry.find('@');
+                const auto name = entry.substr(0, at);
+                if (!is_valid_package_name(name)) {
+                    return fail("`policy.deny`: `{}` is not a package name (write `name` or `name@<requirement>`)",
+                                entry);
+                }
+                if (at != std::string::npos) {
+                    if (auto req = VersionSet::parse_requirement(entry.substr(at + 1)); !req) {
+                        return fail("`policy.deny`: `{}`: {}", entry, req.error().message());
+                    }
+                }
+            }
+            policy.dev = p.boolean("dev").value_or(true);
+            if (const auto* exceptions = p.get("exception")) {
+                if (!exceptions->is_array()) {
+                    return fail("`policy.exception` must be an array of tables: write `[[policy.exception]]`");
+                }
+                std::size_t i = 0;
+                for (const auto& item : exceptions->as_array()) {
+                    const auto where = std::format("policy.exception[{}]", i++);
+                    if (!item.is_table()) {
+                        return fail("`{}` must be a table: write `[[policy.exception]]`", where);
+                    }
+                    auto e = TableView::validate(item.as_table(), where,
+                                                 {{"package", Kind::String},
+                                                  {"license", Kind::String},
+                                                  {"source", Kind::String},
+                                                  {"reason", Kind::String}});
+                    if (!e) {
+                        return forward_error(e);
+                    }
+                    PolicyException exception{.package = e->string("package").value_or(""),
+                                              .license = e->string("license"),
+                                              .source = e->string("source"),
+                                              .reason = e->string("reason").value_or("")};
+                    if (exception.package.empty() || exception.reason.empty()) {
+                        return fail("`{}` needs `package` and `reason` (why the exception is fine)", where);
+                    }
+                    if (exception.license) {
+                        if (auto parsed = spdx::parse(*exception.license); !parsed) {
+                            return fail("`{}.license`: {}", where, parsed.error().message());
+                        }
+                    }
+                    policy.exceptions.push_back(std::move(exception));
+                }
+            }
+            manifest.policy = std::move(policy);
             return {};
         });
 }
@@ -868,7 +1083,19 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
         });
 }
 
-/// `[[bin]]`, `[[example]]` or `[[bench]]`.
+/// `[[bench]] harness`; the same values as `bench::parse_harness`.
+Result<void> check_bench_harness(std::string_view harness) {
+    for (std::string_view known : {"google-benchmark", "nanobench", "catch2", "none"}) {
+        if (harness == known) {
+            return {};
+        }
+    }
+    return fail("unknown `harness = \"{}\"` in `[[bench]]` (expected \"google-benchmark\", \"nanobench\", "
+                "\"catch2\" or \"none\")",
+                harness);
+}
+
+/// `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]`.
 Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::string_view section) {
     std::vector<TargetSpec> out;
     if (value == nullptr) {
@@ -886,9 +1113,19 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
                                             {"name", Kind::String},
                                             {"path", Kind::String},
                                             {"required-features", Kind::StringArray},
+                                            {"harness", Kind::String},
                                         });
         if (!view) {
             return forward_error(view);
+        }
+        const auto harness = view->string("harness");
+        if (harness) {
+            if (section != "bench") {
+                return fail("`harness` is only for `[[bench]]`, not `[[{}]]`", section);
+            }
+            if (auto checked = check_bench_harness(*harness); !checked) {
+                return forward_error(checked);
+            }
         }
         const auto name = view->string("name");
         if (!name) {
@@ -905,6 +1142,7 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
             .name = *name,
             .path = view->string("path"),
             .required_features = view->strings("required-features"),
+            .harness = harness,
         });
     }
     return out;
@@ -940,6 +1178,11 @@ Result<void> parse_features(const toml::Table* table, Manifest& manifest) {
     for (const auto& dep : manifest.dependencies) {
         if (!dep.features.empty() && dep.kind == Dependency::Kind::System) {
             return fail("dependency `{}` is a system package and has no features", dep.name);
+        }
+        if (!dep.features.empty() && (dep.kind == Dependency::Kind::Conan || dep.kind == Dependency::Kind::Xmake)) {
+            return fail("dependency `{}` is a{} package, which has options instead of features; pass them with "
+                        "`options = [\"KEY=VALUE\"]`",
+                        dep.name, dep.kind == Dependency::Kind::Conan ? " Conan" : "n xmake");
         }
         if (!dep.features.empty() && dep.kind != Dependency::Kind::Vcpkg && dep.build_system != BuildSystem::Auto &&
             dep.build_system != BuildSystem::CMake) {
@@ -980,7 +1223,14 @@ Result<void> parse_features(const toml::Table* table, Manifest& manifest) {
                 const auto dep_name = std::string_view{text}.substr(0, weak ? slash - 1 : slash);
                 const auto what = std::string_view{text}.substr(slash + 1);
                 const auto* dep = find_dep(dep_name);
-                if (dep == nullptr || dep->is_external()) {
+                // Conan and xmake packages take options (`dep/KEY=VALUE`), never features.
+                const bool takes_options = dep != nullptr && (dep->kind == Dependency::Kind::Conan ||
+                                                              dep->kind == Dependency::Kind::Xmake);
+                if (takes_options && what.find('=') == std::string_view::npos) {
+                    return fail("feature `{}` enables `{}`, but `{}` has options, not features; write `{}/KEY=VALUE`",
+                                feature, text, dep_name, dep_name);
+                }
+                if (dep == nullptr || (dep->is_external() && !takes_options)) {
                     return fail("feature `{}` enables `{}`, but `{}` is not a dependency with features{}", feature,
                                 text, dep_name,
                                 dep != nullptr && dep->kind == Dependency::Kind::Vcpkg
@@ -1151,6 +1401,7 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                                    {"members", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
                                    {"dependencies", Kind::Table},
+                                   {"metadata", Kind::Table},
                                })
         .and_then([&](const TableView& ws) {
             return parse_dependencies(ws.table("dependencies"), root, "workspace.dependencies")
@@ -1162,9 +1413,13 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                                         dep.name);
                         }
                     }
-                    return WorkspaceSpec{.members = ws.strings("members"),
-                                         .exclude = ws.strings("exclude"),
-                                         .dependencies = std::move(deps)};
+                    WorkspaceSpec spec{.members = ws.strings("members"),
+                                       .exclude = ws.strings("exclude"),
+                                       .dependencies = std::move(deps)};
+                    if (const auto* metadata = ws.table("metadata")) {
+                        spec.metadata = *metadata;
+                    }
+                    return spec;
                 });
         });
 }
@@ -1198,7 +1453,7 @@ WorkspaceLookup workspace_lookup(const Manifest& manifest) {
     };
 }
 
-/// `[patch.<name>]` (roadmap 45).
+/// `[patch.<name>]`.
 Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1289,6 +1544,93 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     return {};
 }
 
+/// With `build = "cmake"`, cx generates none of the package's targets, so the
+/// sections that describe them would be silently ignored.
+Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
+    if (!manifest.cmake_build) {
+        return {};
+    }
+    if (manifest.workspace) {
+        return fail("`package.build = \"cmake\"` can't be used in a workspace's root; give the CMake project a "
+                    "cx.toml of its own");
+    }
+    for (std::string_view key : {"lib", "bin", "example", "bench", "fuzz", "generate", "build", "build-dependencies"}) {
+        if (top.get(key) != nullptr) {
+            return fail("`package.build = \"cmake\"`: the package's own CMakeLists.txt builds it, so cx would ignore "
+                        "`[{}]`; remove it",
+                        key);
+        }
+    }
+    return {};
+}
+
+/// `[package.metadata.cx]`: the only part of `metadata` cx reads. Its keys
+/// are checked like any other section's; names must be the package's dependencies and
+/// features, so a stale opt-out is noticed.
+Result<void> parse_metadata_cx(Manifest& manifest) {
+    if (!manifest.metadata) {
+        return {};
+    }
+    const auto* cx = toml::find(*manifest.metadata, "cx");
+    if (cx == nullptr) {
+        return {};
+    }
+    if (!cx->is_table()) {
+        return fail("`package.metadata.cx` must be a table, found {}", cx->type_name());
+    }
+    return TableView::validate(cx->as_table(), "package.metadata.cx",
+                               {{"used-dependencies", Kind::StringArray}, {"skip-feature-sets", Kind::Any}})
+        .and_then([&](const TableView& t) -> Result<void> {
+            for (const auto& name : t.strings("used-dependencies")) {
+                const auto declared = [&](const std::vector<Dependency>& deps) {
+                    return std::ranges::contains(deps, name, &Dependency::name);
+                };
+                if (!declared(manifest.dependencies) && !declared(manifest.dev_dependencies)) {
+                    return fail("`package.metadata.cx.used-dependencies` lists `{}`, which is not a dependency of "
+                                "`{}`; remove it from the list",
+                                name, manifest.name);
+                }
+                manifest.metadata_cx.used_dependencies.push_back(name);
+            }
+            const auto* sets = t.get("skip-feature-sets");
+            if (sets == nullptr) {
+                return {};
+            }
+            constexpr std::string_view kShape =
+                "`package.metadata.cx.skip-feature-sets` must be an array of feature lists, e.g. "
+                "`[[\"json\", \"xml\"]]`";
+            if (!sets->is_array()) {
+                return fail("{}", kShape);
+            }
+            for (const auto& set : sets->as_array()) {
+                if (!set.is_array()) {
+                    return fail("{}", kShape);
+                }
+                std::vector<std::string> features;
+                for (const auto& item : set.as_array()) {
+                    if (!item.is_string()) {
+                        return fail("{}", kShape);
+                    }
+                    const auto& feature = item.as_string();
+                    const bool known = manifest.features.contains(feature) ||
+                                       std::ranges::any_of(manifest.dependencies, [&](const Dependency& d) {
+                                           return d.optional && d.name == feature;
+                                       });
+                    if (!known) {
+                        return fail("`package.metadata.cx.skip-feature-sets` names the feature `{}`, which `{}` "
+                                    "doesn't have",
+                                    feature, manifest.name);
+                    }
+                    features.push_back(feature);
+                }
+                std::ranges::sort(features);
+                features.erase(std::ranges::unique(features).begin(), features.end());
+                manifest.metadata_cx.skip_feature_sets.push_back(std::move(features));
+            }
+            return {};
+        });
+}
+
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
                                  "bin", "example", "bench", "fuzz", "generate"}) {
@@ -1303,10 +1645,11 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
         .and_then([&] { return parse_patches(top.table("patch"), manifest); })
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
         .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
-        .and_then([&] { return parse_test(top.table("test"), manifest); });
+        .and_then([&] { return parse_test(top.table("test"), manifest); })
+        .and_then([&] { return parse_policy(top.table("policy"), manifest); });
 }
 
-/// Roadmap 34: a manifest for a newer cx stops before anything else is read, so its
+/// A manifest for a newer cx stops before anything else is read, so its
 /// unknown keys are never reported (they'd only be noise).
 Result<void> check_document_cx_version(const toml::Table& doc) {
     const auto* package = toml::find(doc, "package");
@@ -1351,6 +1694,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"resolver", Kind::Table},
                                    {"test", Kind::Table},
                                    {"patch", Kind::Table},
+                                   {"policy", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1385,7 +1729,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] { return parse_build(top.table("build"), manifest.build); })
                 .and_then([&]() -> Result<void> {
-                    // Roadmap 39: `<header>` as written; anything else is a file of the package.
+                    // `<header>` as written; anything else is a file of the package.
                     for (const auto& header : manifest.build.precompiled_headers) {
                         const bool angle = header.size() > 2 && header.starts_with('<') && header.ends_with('>');
                         if (!angle && (std::filesystem::path{header}.is_absolute() ||
@@ -1398,10 +1742,12 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                     return {};
                 })
                 .and_then([&] { return parse_features(top.table("features"), manifest); })
+                .and_then([&] { return parse_metadata_cx(manifest); })
                 .and_then([&] { return parse_profiles(top.table("profile"), manifest); })
                 .and_then([&] { return parse_toolchain_sections(top, manifest); })
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
+                .and_then([&] { return parse_policy(top.table("policy"), manifest); })
                 .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
@@ -1426,6 +1772,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                     return check_required_features(manifest);
                 })
                 .and_then([&] { return check_dev_overlap(manifest); })
+                .and_then([&] { return check_cmake_build(top, manifest); })
                 .and_then([&]() -> Result<void> {
                     for (const auto& g : manifest.generators) {
                         for (const auto& arg : g.command) {
@@ -1468,6 +1815,130 @@ Result<Manifest> parse_manifest(std::string_view text, const std::filesystem::pa
     });
 }
 
+std::string external_source_id(const Dependency& dep) {
+    switch (dep.kind) {
+    case Dependency::Kind::System: return "system+" + dep.system.package;
+    case Dependency::Kind::Vcpkg: return "vcpkg+" + dep.vcpkg.port;
+    case Dependency::Kind::Conan: return "conan+" + dep.conan.reference.to_string();
+    case Dependency::Kind::Xmake: return "xmake+" + dep.xmake.to_string();
+    case Dependency::Kind::Registry:
+    case Dependency::Kind::Git:
+    case Dependency::Kind::Path: return "";
+    }
+    return "";
+}
+
+std::optional<Version> exact_external_version(const Dependency& dep) {
+    std::string text;
+    if (dep.kind == Dependency::Kind::Conan) {
+        text = dep.conan.reference.version;
+    } else if (dep.kind == Dependency::Kind::Xmake && dep.xmake.version) {
+        text = *dep.xmake.version;
+    } else {
+        return std::nullopt;
+    }
+    // Only plain numbers: a range or a wildcard ("[...]", "5.x", "*") is no exact version.
+    const auto core = std::string_view{text}.substr(0, text.find_first_of("-+"));
+    const auto dots = std::ranges::count(core, '.');
+    if (core.empty() || dots > 2 ||
+        !std::ranges::all_of(core, [](char c) { return c == '.' || std::isdigit(static_cast<unsigned char>(c)); })) {
+        return std::nullopt;
+    }
+    std::string padded{core};
+    for (auto i = dots; i < 2; ++i) {
+        padded += ".0";
+    }
+    padded += text.substr(core.size());
+    auto version = Version::parse(padded);
+    return version ? std::optional{std::move(*version)} : std::nullopt;
+}
+
+std::string ConanReference::to_string() const {
+    auto out = name + "/" + version;
+    if (user) {
+        out += "@" + *user + "/" + channel.value_or("_");
+    }
+    return out;
+}
+
+Result<ConanReference> parse_conan_reference(std::string_view text) {
+    const auto valid_name = [](std::string_view part) {
+        return !part.empty() && part.size() <= 101 && std::ranges::all_of(part, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                   c == '-' || c == '.' || c == '+';
+        });
+    };
+    const auto slash = text.find('/');
+    if (slash == std::string_view::npos) {
+        return fail("`{}` is not a Conan reference; write `name/version`, e.g. \"openssl/3.3.2\"", text);
+    }
+    ConanReference out;
+    out.name = std::string{text.substr(0, slash)};
+    if (!valid_name(out.name)) {
+        return fail("`{}` in `{}` is not a Conan package name", out.name, text);
+    }
+    auto rest = text.substr(slash + 1);
+    // A range's brackets may hold spaces (`[>=1.83 <1.87]`); `@` starts user/channel after them.
+    std::size_t at = std::string_view::npos;
+    int depth = 0;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        if (rest[i] == '[') {
+            ++depth;
+        } else if (rest[i] == ']') {
+            --depth;
+        } else if (rest[i] == '@' && depth == 0) {
+            at = i;
+            break;
+        }
+    }
+    out.version = std::string{rest.substr(0, at)};
+    const bool range = out.version.starts_with('[') && out.version.ends_with(']') && out.version.size() > 2;
+    if (out.version.empty() || depth != 0 || (!range && !valid_name(out.version))) {
+        return fail("`{}` in `{}` is not a Conan version or range (such as \"3.3.2\" or \"[>=1.83 <1.87]\")",
+                    out.version, text);
+    }
+    if (at != std::string_view::npos) {
+        const auto user_channel = rest.substr(at + 1);
+        const auto second = user_channel.find('/');
+        const auto user = user_channel.substr(0, second);
+        const auto channel = second == std::string_view::npos ? std::string_view{} : user_channel.substr(second + 1);
+        if (!valid_name(user) || (second != std::string_view::npos && !valid_name(channel))) {
+            return fail("`{}` in `{}` is not a Conan `@user/channel`", user_channel, text);
+        }
+        out.user = std::string{user};
+        if (second != std::string_view::npos) {
+            out.channel = std::string{channel};
+        }
+    }
+    return out;
+}
+
+std::string XrepoSpec::to_string() const {
+    return version ? name + " " + *version : name;
+}
+
+Result<XrepoSpec> parse_xrepo_spec(std::string_view text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : std::string{text} + " ") {
+        if (c == ' ' || c == '\t') {
+            if (!word.empty()) {
+                words.push_back(std::exchange(word, {}));
+            }
+        } else {
+            word += c;
+        }
+    }
+    if (words.empty() || words.size() > 2) {
+        return fail("`{}` is not an xrepo package; write `\"name\"` or `\"name version\"`, e.g. \"glfw 3.4\"", text);
+    }
+    XrepoSpec out{.name = words[0]};
+    if (words.size() == 2) {
+        out.version = words[1];
+    }
+    return out;
+}
+
 Result<Version> parse_cx_version(std::string_view text) {
     std::array<std::uint64_t, 3> parts{};
     std::size_t count = 0;
@@ -1502,6 +1973,16 @@ Version running_cx_version() {
 
 std::string cx_version_text(const Version& version) {
     return version.patch == 0 ? std::format("{}.{}", version.major, version.minor) : version.release().to_string();
+}
+
+Result<void> check_test_framework(std::string_view framework, std::string_view where) {
+    for (std::string_view known : {"gtest", "catch2", "doctest", "cx", "none"}) {
+        if (framework == known) {
+            return {};
+        }
+    }
+    return fail("unknown `{} = \"{}\"` (expected \"gtest\", \"catch2\", \"doctest\", \"cx\" or \"none\")", where,
+                framework);
 }
 
 Result<void> check_cx_version(std::string_view package, const Version& required, const Version& running) {
@@ -1546,6 +2027,30 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
               {1, 2, 0, {}, {}},
               std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.license.has_value(); }) ||
                   std::ranges::any_of(m.dev_dependencies, [](const Dependency& d) { return d.license.has_value(); })},
+        Entry{"[policy]", {1, 3, 0, {}, {}}, m.policy.has_value()},
+        Entry{"target.<triple>.cmake-defines",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.platforms, [](const auto& p) { return p.second.cmake_defines.has_value(); })},
+        Entry{"test.framework", {1, 3, 0, {}, {}}, m.test.framework.has_value() || !m.tests.empty()},
+        Entry{"bench.harness",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.benches, [](const TargetSpec& t) { return t.harness.has_value(); })},
+        Entry{"profile.<name>.reproducible",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},
+        Entry{"package.metadata", {1, 3, 0, {}, {}}, m.metadata.has_value()},
+        Entry{"package.build", {1, 3, 0, {}, {}}, m.cmake_build},
+        Entry{"dependencies.<name>.conan",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; }) ||
+                  std::ranges::any_of(m.dev_dependencies,
+                                      [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; })},
+        Entry{"dependencies.<name>.xmake",
+              {1, 3, 0, {}, {}},
+              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; }) ||
+                  std::ranges::any_of(m.dev_dependencies,
+                                      [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; })},
+        Entry{"workspace.metadata", {1, 3, 0, {}, {}}, m.workspace && m.workspace->metadata.has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -1645,6 +2150,7 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"runner", Kind::Any},
                                                         {"cc", Kind::String},
                                                         {"cxx", Kind::String},
+                                                        {"cmake-defines", Kind::Table},
                                                         {"dependencies", Kind::Table},
                                                         {"dev-dependencies", Kind::Table}},
                                                        what, where)
@@ -1653,7 +2159,8 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"sysroot", Kind::String},
                                                         {"runner", Kind::Any},
                                                         {"cc", Kind::String},
-                                                        {"cxx", Kind::String}},
+                                                        {"cxx", Kind::String},
+                                                        {"cmake-defines", Kind::Table}},
                                                        what, where);
     return std::move(validated).and_then([&](const TableView& t) -> Result<PlatformSpec> {
             const auto absolute = [&](const std::optional<std::string>& p) -> std::optional<std::filesystem::path> {
@@ -1689,6 +2196,28 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                     return fail("`{}.runner` must be a command, e.g. \"qemu-aarch64 -L /opt/sysroot\"", context);
                 }
                 out.runner = std::move(argv);
+            }
+            // `cmake-defines = { ANDROID_ABI = "arm64-v8a" }`: strings, numbers or booleans.
+            if (const auto* defines = t.table("cmake-defines")) {
+                std::map<std::string, std::string> values;
+                for (const auto& [key, value] : *defines) {
+                    const bool valid_key = !key.empty() && std::ranges::all_of(key, [](char c) {
+                        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+                    });
+                    if (!valid_key) {
+                        return fail("`{}.cmake-defines`: `{}` is not a CMake variable name", context, key);
+                    }
+                    if (value.is_string()) {
+                        values.emplace(key, value.as_string());
+                    } else if (value.is_integer()) {
+                        values.emplace(key, std::to_string(value.as_integer()));
+                    } else if (value.is_bool()) {
+                        values.emplace(key, value.as_bool() ? "ON" : "OFF");
+                    } else {
+                        return fail("`{}.cmake-defines.{}` must be a string, a number or a boolean", context, key);
+                    }
+                }
+                out.cmake_defines = std::move(values);
             }
             return out;
         });

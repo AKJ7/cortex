@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for `cx semver-check` (roadmap 38): reading AST dumps, comparing APIs, judging bumps.
+ * @brief Tests for `cx semver-check`: reading AST dumps, comparing APIs, judging bumps.
  *
  * The fixtures are written like Clang's `-ast-dump=json`: pretty-printed, with a
  * location's `file` left out when it is the same as the previous one, and with

@@ -120,7 +120,7 @@ TEST_CASE("profile: invalid profiles") {
     CHECK_OK(load(dir, "[profile.a]\ninherits = \"debug\"\nturbo = true\n"));
 }
 
-TEST_CASE("profile: the coverage and fuzz profiles (roadmaps 35 and 36)") {
+TEST_CASE("profile: the coverage and fuzz profiles") {
     TempDir dir;
     const auto m = load(dir, "[profile.cov-fast]\ninherits = \"coverage\"\nopt-level = \"1\"\n"
                              "[profile.fuzz]\nsanitizers = [\"address\"]\n");
@@ -153,7 +153,7 @@ TEST_CASE("profile: the coverage and fuzz profiles (roadmaps 35 and 36)") {
     CHECK(!is_builtin_profile("bench"));
 }
 
-TEST_CASE("profile: unity builds (roadmap 39)") {
+TEST_CASE("profile: unity builds") {
     TempDir dir;
     const auto m = load(dir, "[build]\nunity = true\nprecompiled-headers = [\"<vector>\"]\n"
                              "[profile.ci]\ninherits = \"release\"\nunity-batch-size = 16\n"
@@ -178,4 +178,19 @@ TEST_CASE("profile: unity builds (roadmap 39)") {
     CHECK_ERR(load(wrong_type, "[build]\nunity = \"yes\"\n"));
     TempDir missing;
     CHECK_ERR(load(missing, "[build]\nprecompiled-headers = [\"src/nope.hpp\"]\n"));
+}
+
+TEST_CASE("profile: reproducible is inherited") {
+    TempDir dir;
+    auto m = load(dir, "[profile.release]\nreproducible = true\n[profile.dist]\ninherits = \"release\"\n");
+    REQUIRE_OK(m);
+    auto dist = resolve_profile(*m, "dist");
+    REQUIRE_OK(dist);
+    CHECK(dist->reproducible);
+    CHECK(dist->describe().contains("reproducible"));
+    auto debug = resolve_profile(*m, "debug");
+    REQUIRE_OK(debug);
+    CHECK(!debug->reproducible);
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"profile.<name>.reproducible"});
+    CHECK_ERR(load(dir, "[profile.release]\nreproducible = \"yes\"\n"));
 }

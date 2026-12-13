@@ -335,7 +335,7 @@ endif()
     CHECK_OK(parse_manifest(text, dir.path));
 }
 
-TEST_CASE("importer: pkg_check_modules becomes a pkg-config dependency (roadmap 46)") {
+TEST_CASE("importer: pkg_check_modules becomes a pkg-config dependency") {
     TempDir dir;
     const auto draft = import_cmake(dir, R"(
 project(app C)

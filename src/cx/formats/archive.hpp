@@ -7,13 +7,13 @@
  */
 #pragma once
 
-// Reproducible .tar.gz writing for `cx package` (roadmap 02): entries are sorted,
+// Reproducible .tar.gz writing for `cx package`: entries are sorted,
 // every timestamp is 0, owners are 0/0, and there are no extended attributes, so
 // the same files always give the same bytes and the same checksum.
 //
 // And .tar.gz reading, so cx needs no system `tar`: registry packages, artifact-store
 // entries, uploads to `cx-registry`, cx releases and the tools cx downloads. And
-// .tar.xz reading for managed compilers (roadmap 30), streamed, since those archives
+// .tar.xz reading for managed compilers, streamed, since those archives
 // are several gigabytes.
 
 #include "cx/formats/xz.hpp"

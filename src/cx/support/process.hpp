@@ -55,7 +55,7 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options 
 Result<Output> run_checked(const std::vector<std::string>& argv, const Options& options = {});
 
 /**
- * @brief A program running in the background with everything it starts (`cx watch`, roadmap 41).
+ * @brief A program running in the background with everything it starts (`cx watch`).
  *
  * On POSIX systems it runs in a process group of its own, on Windows in a job object, so
  * that stopping it also stops the programs it started (a `cx run`'s program). Its

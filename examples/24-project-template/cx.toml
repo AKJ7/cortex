@@ -1,0 +1,10 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+authors = {{authors}}
+license = "{{license}}"
+language = "c++"
+standard = 23
+
+[test]
+framework = "cx"

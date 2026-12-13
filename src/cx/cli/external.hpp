@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief External subcommands (`cx-<name>` programs) and `[alias]` (roadmap 48).
+ * @brief External subcommands (`cx-<name>` programs) and `[alias]`.
  *
  * The command line looks a name up in this order: built-in commands, aliases, then a
  * `cx-<name>` program in PATH, `cx install`'s `bin` directory or `<CX_HOME>/bin`. The

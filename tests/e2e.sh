@@ -43,7 +43,7 @@ export XDG_CONFIG_HOME="$WORK/config"
 export NO_COLOR=1
 # Never download CMake, Ninja, the LLVM tools, Doxygen, Python or SCons (no internet): use what is installed.
 export CX_CMAKE=system CX_NINJA=system CX_CLANG_FORMAT=system CX_CLANG_TIDY=system CX_DOXYGEN=system CX_PYTHON=system \
-    CX_SCONS=system CX_PKG_CONFIG=system
+    CX_SCONS=system CX_PKG_CONFIG=system CX_CONAN=system CX_XMAKE=system
 # Make sure git commits work regardless of the user's configuration.
 export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
@@ -51,7 +51,8 @@ export GIT_CONFIG_GLOBAL=/dev/null
 
 step() { printf '\n=== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-expect_eq() { local got="${1//$'\r'/}"; [[ "$got" == "$2" ]] || fail "expected '$2', got '$got'"; }
+# Both sides without CRs: on Windows, cx's own output (also when it's the expected value) has CRLF line ends.
+expect_eq() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == "$want" ]] || fail "expected '$want', got '$got'"; }
 expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
 # no_tar CMD...: runs CMD with a `tar` that fails first in PATH. cx unpacks archives itself; this
 # script still uses the real `tar` to make them.
@@ -61,6 +62,32 @@ chmod +x "$WORK/no-tar/tar"
 no_tar() { PATH="$WORK/no-tar:$PATH" "$@"; }
 
 cd "$WORK"
+
+step "help: commands with subcommands"
+out="$("$CX" cache --help)"
+expect_contains "$out" "Usage: cx cache [OPTIONS] <COMMAND>"
+expect_contains "$out" "Commands:"
+expect_contains "$out" "  gc "
+# Every subcommand has its own help, also through `cx help`, with only its options.
+for sub in "cache info" "cache gc" "cache clean" "fuzz list" "fuzz run" "fuzz reproduce" "fuzz minimize" \
+    "index keygen" "index sign" "index search" "index pubkey" "owner list" "owner add" "owner remove" \
+    "config list" "config get" "config set" "config unset" "tools list" "tools install" "toolchain list" \
+    "toolchain install" "toolchain remove" "self update" "self version"; do
+    # shellcheck disable=SC2086 # split "cache gc" into its words
+    out="$("$CX" $sub --help)" || fail "cx $sub --help failed"
+    expect_contains "$out" "Usage: cx $sub [OPTIONS]"
+    # shellcheck disable=SC2086
+    expect_eq "$("$CX" help $sub)" "$out"
+done
+expect_contains "$("$CX" cache gc --help)" "--max-age <AGE>"
+[[ "$("$CX" cache info --help)" != *"--max-age"* ]] || fail "cx cache info --help lists gc's options"
+expect_contains "$("$CX" fuzz run --help)" "Arguments passed to libFuzzer"
+if out="$("$CX" cache 2>&1)"; then fail "cx cache without a subcommand succeeded"; fi
+expect_contains "$out" "\`cx cache\` needs a subcommand: \`info\`, \`gc\` or \`clean\`"
+if out="$("$CX" config frob 2>&1)"; then fail "cx config frob succeeded"; fi
+expect_contains "$out" "unknown subcommand \`frob\` for \`cx config\`"
+if out="$("$CX" cache info --max-age 1d 2>&1)"; then fail "cx cache info took gc's option"; fi
+expect_contains "$out" "see \`cx cache info --help\`"
 
 step "binary package: new, build, run"
 "$CX" -q new app --vcs none
@@ -486,7 +513,7 @@ else
     echo "(skipped cx fmt: clang-format is not installed)"
 fi
 if command -v clang-tidy >/dev/null; then
-    "$CX" -q lint >/dev/null 2>&1 || fail "cx lint failed on a new package"
+    out="$("$CX" -q lint 2>&1)" || fail "cx lint failed on a new package: $out"
     printf 'void tooled_null() {\n    int* p = 0;\n    (void)p;\n}\n' > src/lintme.cpp
     if out="$("$CX" lint 2>&1)"; then fail "cx lint missed a seeded issue"; fi
     expect_contains "$out" "src/lintme.cpp:2:14: warning: use nullptr [modernize-use-nullptr]"
@@ -1228,6 +1255,66 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         expect_eq "$(PATH="$PWD/21-aliases-and-commands/tools:$PATH" run_in 21-aliases-and-commands "$CX" lines)" \
             "greeter 0.3.0: 1 source file, 7 lines"
     fi
+    # 22: a test program's cases through the `cx` protocol, and a bench baseline (no --threshold:
+    # timings vary on CI machines).
+    expect_eq "$(run_in 22-test-cases-and-baselines "$CX" -q test --list | grep '^checksums/' | tr '\n' ' ')" \
+        "checksums/adler32/empty checksums/adler32/wikipedia checksums/fnv1a/empty checksums/fnv1a/abc "
+    expect_contains "$(cd 22-test-cases-and-baselines && "$CX" test adler32 2>&1)" "Finished 2 passed"
+    run_in 22-test-cases-and-baselines "$CX" -q bench --save-baseline main >/dev/null ||
+        fail "22-test-cases-and-baselines: cx bench --save-baseline failed"
+    [[ -f 22-test-cases-and-baselines/target/bench/main/checksums.json ]] || fail "22: no saved baseline"
+    out="$(cd 22-test-cases-and-baselines && "$CX" -q bench --baseline main 2>/dev/null)" ||
+        fail "22-test-cases-and-baselines: cx bench --baseline failed"
+    expect_contains "$out" "adler32 64 KiB"
+    # 23: the policy passes thanks to its exception and fails without it; the release build reproduces.
+    run_in 23-policy-and-reproducible "$CX" -q lock || fail "23-policy-and-reproducible: cx lock failed"
+    expect_contains "$(cd 23-policy-and-reproducible && "$CX" audit --policy-only 2>&1)" \
+        "Checked 2 packages against [policy]"
+    run_in 23-policy-and-reproducible "$CX" -q test >/dev/null || fail "23-policy-and-reproducible: cx test failed"
+    expect_eq "$(run_in 23-policy-and-reproducible "$CX" -q run --release -- 2)" $'n  n^2\n1  1\n2  4'
+    expect_contains "$(cd 23-policy-and-reproducible && "$CX" verify --rebuild --release 2>&1)" \
+        "Verified 1 outputs are the same when built at another path"
+    sed '/^\[\[policy.exception\]\]/,$d' 23-policy-and-reproducible/cx.toml > "$WORK/policy-cx.toml"
+    cp "$WORK/policy-cx.toml" 23-policy-and-reproducible/cx.toml
+    if out="$(cd 23-policy-and-reproducible && "$CX" audit --policy-only 2>&1)"; then
+        fail "23-policy-and-reproducible: the GPL dev-dependency passed without its exception"
+    fi
+    expect_contains "$out" "slowdiff v0.2.0 (dev-dependency): is licensed \`GPL-3.0-or-later\`"
+    # 24: a package from the template, with a placeholder given, one defaulted and names replaced.
+    "$CX" -q new greeter24 --template 24-project-template --define greeting=Howdy --vcs none </dev/null ||
+        fail "24-project-template: cx new --template failed"
+    [[ -f greeter24/include/greeter24/greeter24.hpp && -f greeter24/tests/test_greeter24.cpp ]] ||
+        fail "24-project-template: file names weren't rendered: $(cd greeter24 && find . -type f)"
+    [[ ! -e greeter24/cx-template.toml ]] || fail "24-project-template: cx-template.toml was copied"
+    expect_contains "$(cat greeter24/cx.toml)" 'license = "MIT"'
+    expect_contains "$(cat greeter24/.github/workflows/ci.yml)" 'runs-on: ${{ matrix.os }}'
+    expect_eq "$(run_in greeter24 "$CX" -q run -- Ada)" "Howdy, Ada!"
+    expect_contains "$(cd greeter24 && "$CX" test 2>&1)" "Finished 2 passed"
+    rm -rf greeter24
+    # 25: a CMake project whose find_package(textutil) cx answers.
+    (
+        cd 25-cmake-provider
+        if out="$("$CX" build 2>&1)"; then fail "25-cmake-provider: cx build built it"; fi
+        expect_contains "$out" "cmake --preset cx"
+        PATH="$(dirname "$CX"):$PATH" cmake --preset cx >/dev/null 2>&1 || fail "25-cmake-provider: cmake --preset cx failed"
+        cmake --build build/cx >/dev/null 2>&1 || fail "25-cmake-provider: the CMake build failed"
+        program=build/cx/wordfreq
+        [[ -n "$WINDOWS" ]] && program="$(find build/cx -name wordfreq.exe | head -n 1)"
+        expect_eq "$(printf 'The cat. the CAT and a dog\n' | "$program" | tr -d '\r')" $'   2 cat\n   2 the\n   1 a'
+    )
+    # 26: feature sets (the empty one skipped), metadata, and the inspection commands.
+    expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run -- warn disk full)" "[warn] disk full"
+    expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run --features jsonw -- warn disk full)" \
+        '{"level": "warn", "message": "disk full"}'
+    expect_contains "$(cd 26-inspection-and-metadata && "$CX" check --unused-deps 2>&1)" "every dependency is used"
+    out="$(cd 26-inspection-and-metadata && "$CX" check --each-feature 2>&1)" ||
+        fail "26-inspection-and-metadata: cx check --each-feature failed: $out"
+    expect_contains "$out" "Finished 3 feature sets"
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" metadata)" '"tag-prefix":"logfmt-v"'
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" expand src/logfmt.cpp)" 'std::format("[{}] {}"'
+    expect_contains "$(run_in 26-inspection-and-metadata "$CX" asm src/logfmt.cpp logfmt::escape --release)" \
+        "logfmt::escape"
+    # 27 downloads Conan, xmake and their packages, so it isn't run here.
 )
 cd "$WORK"
 
@@ -1539,7 +1626,7 @@ step "publish: into a static index, then install from it"
     "$CX" -q publish
     [[ -f "$PUBINDEX/archives/pubmath-1.0.0.tar.gz" ]] || fail "the archive was not copied"
     expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" 'version = "1.0.0"'
-    # The cx-version `cx new` wrote goes into the index entry (roadmap 34).
+    # The cx-version `cx new` wrote goes into the index entry.
     grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
         fail "the index entry has no cx-version"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
@@ -2611,6 +2698,109 @@ sleep_one"
 )
 cd "$WORK"
 
+step "cx test: test cases with [test] framework (the cx protocol and a gtest stub)"
+(
+    "$CX" -q new cases --lib --vcs none
+    cd cases
+    rm tests/*
+    # A home-grown harness that speaks cx's protocol: --cx-list, then one case by name.
+    cat > tests/unit.cpp <<'EOF'
+#include <cstdio>
+#include <cstring>
+int main(int argc, char** argv) {
+    const char* names[] = {"math: adds", "math: fails [x]", "text; splits"};
+    if (argc > 1 && std::strcmp(argv[1], "--cx-list") == 0) {
+        for (const char* n : names) {
+            std::puts(n);
+        }
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "math: fails [x]") == 0) {
+        std::puts("case output");
+        return 1;
+    }
+    return argc > 1 ? 0 : 2;
+}
+EOF
+    # Mimics GoogleTest's --gtest_list_tests and --gtest_filter, so no download is needed.
+    cat > tests/gt.cpp <<'EOF'
+#include <cstdio>
+#include <cstring>
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--gtest_list_tests") == 0) {
+        std::puts("Parser.\n  Small\n  DISABLED_Big\nValues/P.\n  Works/0  # GetParam() = 1");
+        return 0;
+    }
+    return argc > 1 && std::strncmp(argv[1], "--gtest_filter=", 15) == 0 ? 0 : 3;
+}
+EOF
+    echo 'int main() { return 0; }' > tests/plain.cpp
+    printf '\n[test]\nframework = "cx"\n\n[test.programs.gt]\nframework = "gtest"\n\n[test.programs.plain]\nframework = "none"\n' >> cx.toml
+    expect_eq "$("$CX" test --list 2>/dev/null)" "gt/Parser.Small
+gt/Values/P.Works/0
+unit/math: adds
+unit/math: fails [x]
+unit/text; splits
+plain"
+    out="$("$CX" test adds 2>&1)" || fail "cx test adds failed: $out"
+    expect_contains "$out" "Finished 1 passed"
+    out="$("$CX" test --test gt 2>&1)" || fail "cx test --test gt failed: $out"
+    expect_contains "$out" "Finished 2 passed"
+    if out="$("$CX" test --no-fail-fast --test unit 2>&1)"; then fail "a failing case passed"; fi
+    expect_contains "$out" "case output"
+    expect_contains "$out" "Finished 2 passed, 1 failed (unit/math: fails [x])"
+    json="$("$CX" test --message-format json --no-fail-fast 2>/dev/null)" && fail "a failing case passed"
+    expect_contains "$json" '"name":"unit/math: fails [x]","outcome":"failed"'
+    expect_contains "$json" '"name":"unit/text; splits","outcome":"passed"'
+    # Plain ctest sees the same cases: they are listed when ctest runs.
+    expect_contains "$(ctest --test-dir target/debug/build -N)" "unit/text; splits"
+)
+cd "$WORK"
+
+step "cx bench: baselines, comparison, --threshold and bench-result messages"
+(
+    "$CX" -q new benched --lib --vcs none
+    cd benched
+    mkdir -p benches
+    # Writes a fixed Google Benchmark JSON file: no real framework, so it runs offline.
+    cat > benches/parse.cpp <<'EOF'
+#include <cstring>
+#include <fstream>
+#ifndef LARGE
+#define LARGE 84000
+#endif
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strncmp(argv[i], "--benchmark_out=", 16) == 0) {
+            std::ofstream(argv[i] + 16)
+                << "{\"benchmarks\": ["
+                   "{\"name\": \"parse/small\", \"run_type\": \"iteration\", \"real_time\": 1.21, \"time_unit\": \"us\"},"
+                   "{\"name\": \"parse/large\", \"run_type\": \"iteration\", \"real_time\": "
+                << LARGE << ", \"time_unit\": \"ns\"}]}";
+            return 0;
+        }
+    }
+    return 2;
+}
+EOF
+    printf '\n[[bench]]\nname = "parse"\nharness = "google-benchmark"\n' >> cx.toml
+    if out="$("$CX" bench --baseline main 2>&1)"; then fail "a missing baseline was accepted"; fi
+    expect_contains "$out" "cx bench --save-baseline main"
+    out="$("$CX" bench --save-baseline main 2>&1)" || fail "cx bench --save-baseline failed: $out"
+    expect_contains "$out" "Saved baseline \`main\`"
+    [[ -f target/bench/main/parse.json ]] || fail "the baseline was not stored in target/bench/main/"
+    sed -i.bak 's/#define LARGE 84000/#define LARGE 97300/' benches/parse.cpp
+    out="$("$CX" bench --baseline main 2>/dev/null)" || fail "cx bench --baseline failed"
+    expect_contains "$out" "parse/large  84.0 µs     97.3 µs       +15.8%   slower"
+    if out="$("$CX" bench --baseline main --threshold 3% 2>&1)"; then fail "--threshold 3% passed a 15.8% slowdown"; fi
+    expect_contains "$out" "1 benchmark got slower than the 3% threshold: parse/large (+15.8%)"
+    "$CX" -q bench --baseline main --threshold 20 >/dev/null 2>&1 || fail "--threshold 20 failed a 15.8% slowdown"
+    json="$("$CX" bench --baseline main --message-format json 2>/dev/null)" || fail "cx bench json failed"
+    expect_contains "$json" '"reason":"bench-result","format_version":1,"bench":"parse","name":"parse/large","nanoseconds":97300'
+    expect_contains "$json" '"verdict":"slower"'
+)
+cd "$WORK"
+
 step "cx test --coverage: GCC and Clang, summary and reports"
 (
     cd "$WORK"
@@ -3260,6 +3450,615 @@ EOF2
     # Typos get a suggestion.
     if out="$("$CX" buidl 2>&1)"; then fail "cx buidl succeeded"; fi
     expect_contains "$out" "did you mean \`build\`?"
+)
+cd "$WORK"
+
+step "completions: scripts for bash, zsh, fish and PowerShell, and cx __complete"
+(
+    mkdir -p "$WORK/completions"
+    cd "$WORK/completions"
+    for shell in bash zsh fish powershell; do
+        "$CX" completions "$shell" > "cx.$shell"
+        # Every built-in command is in every script.
+        for command in $("$CX" --help | sed -n '/^Commands:/,/^$/p' | awk 'NR > 1 && NF { print $1 }'); do
+            grep -q -- "$command" "cx.$shell" || fail "\`cx completions $shell\` has no \`$command\`"
+        done
+    done
+    if out="$("$CX" completions tcsh 2>&1)"; then fail "cx completions tcsh succeeded"; fi
+    expect_contains "$out" "use \`bash\`, \`zsh\`, \`fish\` or \`powershell\`"
+    bash -n cx.bash
+    if command -v zsh >/dev/null; then zsh -n cx.zsh; else echo "(zsh not installed)"; fi
+    if command -v fish >/dev/null; then fish -n cx.fish; else echo "(fish not installed)"; fi
+
+    # A project for the values that depend on it.
+    "$CX" -q new tabapp --vcs none
+    cd tabapp
+    mkdir -p src/bin examples
+    echo 'int main() { return 0; }' > src/bin/tool.cpp
+    echo 'int main() { return 0; }' > examples/demo.cpp
+    printf '\n[features]\nfast = []\n\n[profile.asan]\ninherits = "debug"\n' >> cx.toml
+    expect_eq "$("$CX" __complete bin | tr '\n' ' ')" "tabapp tool "
+    expect_eq "$("$CX" __complete feature)" "fast"
+    expect_contains "$("$CX" __complete profile | tr '\n' ' ')" "asan coverage debug"
+    expect_eq "$("$CX" __complete example)" "demo"
+    expect_eq "$("$CX" __complete no-such-kind)" ""
+    # Outside a project: nothing, and no error.
+    expect_eq "$(cd "$WORK" && "$CX" __complete bin 2>&1)" ""
+
+    # What Tab offers in bash, through the script itself (cx must be in PATH for it).
+    PATH="$(dirname "$CX"):$PATH"
+    source ../cx.bash
+    tab() {
+        COMP_WORDS=(cx "$@")
+        COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+        COMPREPLY=()
+        _cx
+        echo "${COMPREPLY[*]}"
+    }
+    expect_eq "$(tab bui)" "build"
+    expect_eq "$(tab build --tim)" "--timings"
+    expect_eq "$(tab build --timings "")" "html json trace"
+    expect_eq "$(tab build --color = al)" "always"
+    expect_eq "$(tab run --bin t)" "tabapp tool"
+    expect_eq "$(tab -v build -F "")" "fast"
+    expect_eq "$(tab cache "")" "info gc clean"
+    expect_eq "$(tab cache gc --kind too)" "tools toolchains"
+    expect_eq "$(tab help comp)" "completions"
+    expect_eq "$(tab completions "")" "bash zsh fish powershell"
+)
+cd "$WORK"
+
+step "timings: cx build --timings writes a report and timing-info messages"
+(
+    cd "$WORK"
+    "$CX" -q new timedlib --lib --vcs none
+    "$CX" -q new timed --vcs none
+    cd timed
+    "$CX" -q add timedlib --path ../timedlib
+    out="$("$CX" build --timings=json --message-format json 2>err.txt)"
+    expect_contains "$(cat err.txt)" "Timing report saved to"
+    [[ -f target/cx-timings/cx-timing.html ]] || fail "no target/cx-timings/cx-timing.html"
+    ls target/cx-timings/cx-timing-*Z.html >/dev/null || fail "no time-stamped report"
+    report="$(cat target/cx-timings/cx-timing.html)"
+    expect_contains "$report" "resolve and fetch"
+    expect_contains "$report" "configure"
+    [[ "$report" != *"<script"* ]] || fail "the report has a script"
+    if [[ -f target/debug/build/build.ninja ]]; then
+        # One message per package that compiled something, the root and its dependency.
+        expect_contains "$out" '"reason":"timing-info","format_version":1,"package":"timed"'
+        expect_contains "$out" '"package":"timedlib"'
+        expect_contains "$report" "<svg"
+        # A rebuild with nothing to do has phases, but no steps.
+        "$CX" -q build --timings
+        [[ "$(cat target/cx-timings/cx-timing.html)" != *"Slowest steps"* ]] || fail "an up-to-date build had steps"
+    else
+        expect_contains "$(cat err.txt)" "doesn't use Ninja"
+    fi
+    if out="$("$CX" build --timings=csv 2>&1)"; then fail "--timings=csv was accepted"; fi
+    expect_contains "$out" "expected \`html\`, \`json\` or \`trace\`"
+    # Without --timings, nothing is written.
+    rm -rf target/cx-timings
+    "$CX" -q build
+    [[ ! -d target/cx-timings ]] || fail "a build without --timings wrote a report"
+)
+cd "$WORK"
+
+step "cx lock: --check, a conflicted cx.lock, and the git merge driver"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A header-only package per version.
+    lockpkg() {
+        local dir="$WORK/src/$1-$2"
+        mkdir -p "$dir/include/$1"
+        printf '[package]\nname = "%s"\nversion = "%s"\n' "$1" "$2" > "$dir/cx.toml"
+        printf 'inline int %s_version() { return 1; }\n' "$1" > "$dir/include/$1/$1.hpp"
+        publish "$1" "$2" cx "$dir"
+    }
+    lockpkg lockalpha 1.0.0
+    lockpkg lockbeta 1.0.0
+    cd "$WORK"
+    "$CX" -q new locker --vcs git
+    cd locker
+    "$CX" -q add lockalpha@^1
+    "$CX" -q lock --check
+    git add -A && git commit -qm base && git branch -m main
+    # --check fails on an out-of-date cx.lock and leaves it alone.
+    cp cx.lock cx.lock.before
+    printf 'lockbeta = "^1"\n' >> cx.toml
+    if out="$("$CX" lock --check 2>&1)"; then fail "cx lock --check passed with a stale cx.lock"; fi
+    expect_contains "$out" "--locked"
+    cmp -s cx.lock cx.lock.before || fail "cx lock --check changed cx.lock"
+    git checkout -q -- cx.toml && rm cx.lock.before
+    # Branch a updates lockalpha to 1.1.0 and adds lockbeta; branch b updates lockalpha to 1.2.0.
+    git checkout -qb a
+    lockpkg lockalpha 1.1.0
+    "$CX" -q update lockalpha
+    "$CX" -q add lockbeta
+    git commit -qam a
+    git checkout -q main && git checkout -qb b
+    lockpkg lockalpha 1.2.0
+    "$CX" -q update lockalpha
+    git commit -qam b
+    git checkout -q a
+    # Without the driver, git leaves a conflict; commands name `cx lock`, which resolves it.
+    if git merge -q b >/dev/null 2>&1; then fail "the lockfiles merged without a conflict"; fi
+    grep -q '^<<<<<<<' cx.lock || fail "cx.lock has no conflict markers"
+    if out="$("$CX" build 2>&1)"; then fail "cx build accepted a conflicted cx.lock"; fi
+    expect_contains "$out" "has merge conflicts; run \`cx lock\` to resolve them"
+    if out="$("$CX" lock --check 2>&1)"; then fail "cx lock --check accepted a conflicted cx.lock"; fi
+    out="$("$CX" lock 2>&1)"
+    expect_contains "$out" "Merged lockalpha v1.2.0 from theirs (ours had v1.1.0)"
+    expect_contains "$(cat cx.lock)" 'version = "1.2.0"'
+    expect_contains "$(cat cx.lock)" 'name = "lockbeta"'
+    "$CX" -q lock --check
+    git merge --abort
+    # With the driver, git merges cx.lock itself.
+    git config merge.cx-lock.driver "\"$CX\" lock --merge %O %A %B"
+    echo "cx.lock merge=cx-lock" > .gitattributes
+    git merge -q b -m merged >/dev/null 2>&1 || fail "the merge driver left a conflict"
+    expect_contains "$(cat cx.lock)" 'version = "1.2.0"'
+    expect_contains "$(cat cx.lock)" 'name = "lockbeta"'
+    "$CX" -q lock --check
+    # The driver needs its three files.
+    if out="$("$CX" lock --merge 2>&1)"; then fail "cx lock --merge without files succeeded"; fi
+    expect_contains "$out" "merge.cx-lock.driver"
+)
+cd "$WORK"
+
+step "cx new --template: a git template with placeholders, --define, [templates] and --offline"
+(
+    cd "$WORK"
+    mkdir -p tplrepo/service/src
+    printf '[template]\ndescription = "Acme service"\nexclude = ["AUTHORS-OF-TEMPLATE.md"]\n\n[placeholders.port]\nprompt = "Port to listen on"\ndefault = "8080"\n' \
+        > tplrepo/service/cx-template.toml
+    printf '[package]\nname = "{{name}}"\nversion = "0.1.0"\nauthors = {{authors}}\n' > tplrepo/service/cx.toml
+    printf '#include <print>\nint main() { std::println("{{name}}/{{id}} listens on {{port}}"); }\n' \
+        > tplrepo/service/src/main.cpp
+    echo "only for template authors" > tplrepo/service/AUTHORS-OF-TEMPLATE.md
+    (cd tplrepo && git init -q && git add -A && git commit -qm template && git tag v1)
+    # A git template in a subdirectory, at a tag, with a placeholder from --define.
+    "$CX" -q new my-svc --template "${FILE_URL}$WORK/tplrepo?dir=service" --tag v1 --define port=9000 --vcs none \
+        </dev/null
+    expect_eq "$(cd my-svc && "$CX" -q run 2>/dev/null)" "my-svc/my_svc listens on 9000"
+    expect_contains "$(cat my-svc/cx.toml)" 'authors = [{ name = "cx", email = "cx@example.invalid" }]'
+    [[ ! -e my-svc/AUTHORS-OF-TEMPLATE.md ]] || fail "an excluded file was copied"
+    [[ ! -e my-svc/cx-template.toml ]] || fail "cx-template.toml was copied"
+    grep -qx '/target' my-svc/.gitignore || fail ".gitignore doesn't ignore /target"
+    # A named template from config.toml, the default value, and --offline from the cache (the ref fetched before).
+    export XDG_CONFIG_HOME="$WORK/template-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx"
+    printf '[templates]\nacme-service = "%s"\n' "${FILE_URL}$WORK/tplrepo?dir=service" > "$XDG_CONFIG_HOME/cx/config.toml"
+    "$CX" -q --offline new other-svc --template acme-service --tag v1 --vcs none </dev/null
+    expect_eq "$(cd other-svc && "$CX" -q run 2>/dev/null)" "other-svc/other_svc listens on 8080"
+    # Placeholders without a value fail without a terminal, and leave nothing behind.
+    printf '\n[placeholders.owner]\n' >> tplrepo/service/cx-template.toml
+    if out="$("$CX" new third --template tplrepo/service --vcs none </dev/null 2>&1)"; then
+        fail "a placeholder without a value was accepted"
+    fi
+    expect_contains "$out" "--define owner=<VALUE>"
+    [[ ! -e third ]] || fail "a failed template left a directory behind"
+    # A template whose cx.toml doesn't parse leaves nothing behind either.
+    printf 'not toml [' >> tplrepo/service/cx.toml
+    if "$CX" -q new fourth --template tplrepo/service --define owner=x --vcs none </dev/null 2>/dev/null; then
+        fail "an invalid cx.toml from a template was accepted"
+    fi
+    [[ ! -e fourth ]] || fail "an invalid template left a directory behind"
+    if out="$("$CX" new fifth --template no-such-template 2>&1)"; then fail "an unknown template was accepted"; fi
+    expect_contains "$out" "unknown template \`no-such-template\`"
+)
+cd "$WORK"
+
+step "policy: cx audit checks licenses, sources and denied packages against [policy]"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A header-only package with a license (or none).
+    licensed() {
+        local dir="$WORK/src/$1-1.0.0"
+        mkdir -p "$dir/include/$1"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\n' "$1" > "$dir/cx.toml"
+        if [[ -n "$2" ]]; then printf 'license = "%s"\n' "$2" >> "$dir/cx.toml"; fi
+        printf 'inline int %s_value() { return 1; }\n' "$1" > "$dir/include/$1/$1.hpp"
+        publish "$1" 1.0.0 cx "$dir"
+    }
+    licensed polmit MIT
+    licensed polgpl GPL-3.0-only
+    licensed polnone ""
+    cd "$WORK"
+    "$CX" -q new policed --vcs none
+    cd policed
+    "$CX" -q add polmit
+    "$CX" -q add polgpl
+    "$CX" -q add polnone --dev
+    cat >> cx.toml <<EOF
+
+[policy]
+licenses = ["MIT", "Apache-2.0"]
+unlicensed = "deny"
+sources = ["registry+${FILE_URL}$INDEX"]
+EOF
+    # Without an advisory database, only the policy is checked.
+    if out="$("$CX" audit 2>&1)"; then fail "cx audit passed with a GPL and an unlicensed dependency"; fi
+    expect_contains "$out" "only [policy] is checked"
+    expect_contains "$out" "denied: polgpl v1.0.0: is licensed \`GPL-3.0-only\`, and \`policy.licenses\` doesn't allow \`GPL-3.0-only\`"
+    expect_contains "$out" "denied: polnone v1.0.0 (dev-dependency): has no license"
+    expect_contains "$out" "└── polgpl v1.0.0"
+    expect_contains "$out" 'license = "GPL-3.0-only"'
+    expect_contains "$out" "cx.lock has 2 policy violations"
+    [[ "$out" != *"polmit"*"denied"* ]] || fail "the MIT package was denied"
+    # Exceptions, and dev = false, make it pass; an exception that allows nothing is reported.
+    cat >> cx.toml <<'EOF'
+dev = false
+
+[[policy.exception]]
+package = "polgpl"
+license = "GPL-3.0-only"
+reason = "only linked into an internal tool"
+
+[[policy.exception]]
+package = "polmit"
+license = "MIT"
+reason = "not needed"
+EOF
+    out="$("$CX" audit --policy-only 2>&1)" || fail "cx audit failed after the exceptions: $out"
+    expect_contains "$out" "the \`[[policy.exception]]\` for \`polmit\` allows nothing"
+    expect_contains "$out" "Checked 2 packages against [policy]"
+    # A denied package fails whatever its license, and a source outside the list too.
+    perl -0pi -e 's/dev = false/dev = false\ndeny = ["polmit@<2"]/' cx.toml
+    if out="$("$CX" audit --policy-only 2>&1)"; then fail "a denied package passed"; fi
+    expect_contains "$out" "denied: polmit v1.0.0: is denied by \`policy.deny\` entry \`polmit@<2\`"
+    perl -0pi -e 's/deny = \["polmit\@<2"\]\n//; s/sources = \[[^\n]*\]/sources = ["git+https:\/\/example.com\/*"]/' cx.toml
+    if out="$("$CX" audit --policy-only 2>&1)"; then fail "a registry outside policy.sources passed"; fi
+    expect_contains "$out" "which \`policy.sources\` doesn't allow"
+    # The policy never changes cx.lock.
+    cp cx.lock cx.lock.before
+    "$CX" audit --policy-only >/dev/null 2>&1 || true
+    cmp -s cx.lock cx.lock.before || fail "cx audit changed cx.lock"
+)
+cd "$WORK"
+
+step "reproducible builds: reproducible = true, cx-outputs.sha256 and cx verify --rebuild"
+(
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    # A compiled registry package whose code embeds its own path.
+    dir="$WORK/src/repro_where-1.0.0"
+    mkdir -p "$dir/include/repro_where" "$dir/src"
+    printf '[package]\nname = "repro_where"\nversion = "1.0.0"\n' > "$dir/cx.toml"
+    printf '#pragma once\nconst char* repro_where();\n' > "$dir/include/repro_where/repro_where.hpp"
+    printf '#include <repro_where/repro_where.hpp>\nconst char* repro_where() { return __FILE__; }\n' > "$dir/src/where.cpp"
+    publish repro_where 1.0.0 cx "$dir"
+    cd "$WORK"
+    "$CX" -q new reproapp --vcs none
+    cd reproapp
+    "$CX" -q add repro_where
+    printf '#include <repro_where/repro_where.hpp>\n#include <cstdio>\nint main() { std::printf("%%s %%s\\n", repro_where(), __FILE__); }\n' \
+        > src/main.cpp
+    printf '\n[profile.release]\nreproducible = true\n' >> cx.toml
+    out="$("$CX" verify --rebuild --release 2>&1)" || fail "cx verify --rebuild failed: $out"
+    expect_contains "$out" "[optimized + reproducible]"
+    expect_contains "$out" "Verified 1 outputs are the same when built at another path"
+    [[ ! -e "../.reproapp-cx-rebuild" ]] || fail "the rebuild's copy was left behind"
+    # The binary names neither the project's nor the cache's absolute path, and the hashes are listed.
+    out="$(./target/release/reproapp)"
+    # GCC keeps the "./" the project maps to; Clang drops it ("src/main.cpp").
+    [[ "$out" =~ ^/cx/registry/[^/]+/src/repro_where-1\.0\.0/src/where\.cpp\ (\./)?src/main\.cpp$ ]] ||
+        fail "unmapped paths: $out"
+    expect_contains "$(cat target/release/cx-outputs.sha256)" "  reproapp"
+    # The same with Clang, where it's installed.
+    if command -v clang++ >/dev/null && command -v clang >/dev/null; then
+        CC=clang CXX=clang++ "$CX" -q verify --rebuild --release >/dev/null 2>&1 || fail "Clang's builds differ"
+    fi
+    # A profile without it embeds the absolute paths, so the builds differ.
+    if out="$("$CX" verify --rebuild 2>&1)"; then fail "a debug build with __FILE__ was reproducible"; fi
+    expect_contains "$out" "profile \`debug\` doesn't set \`reproducible = true\`"
+    expect_contains "$out" "differs: reproapp"
+    expect_contains "$out" "1 of 1 outputs differ between the two builds"
+    # __DATE__ in the package gets -Wdate-time's warning (GCC and Clang).
+    printf '#include <cstdio>\nint main() { std::puts(__DATE__); }\n' > src/main.cpp
+    expect_contains "$("$CX" build --release 2>&1)" "Wdate-time"
+)
+cd "$WORK"
+
+step "target presets: cx target list/add, cmake-defines, and the Android runner through adb"
+if [[ -z "$WINDOWS" ]]; then
+(
+    cd "$WORK"
+    # A fake NDK whose toolchain file only reports what it was given, and a fake adb whose
+    # "device" is a directory.
+    mkdir -p fakendk/build/cmake fakeadb fakedevice
+    printf 'message(STATUS "fake NDK: ${ANDROID_ABI} ${ANDROID_PLATFORM}")\n' > fakendk/build/cmake/android.toolchain.cmake
+    cat > fakeadb/adb <<'EOF'
+#!/bin/sh
+case "$1" in
+    push) mkdir -p "$FAKE_DEVICE$(dirname "$3")" && cp "$2" "$FAKE_DEVICE$3" ;;
+    shell) shift; sh -c "$(printf '%s ' "$@" | sed "s#/data/local/tmp#$FAKE_DEVICE/data/local/tmp#g")" ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x fakeadb/adb
+    export FAKE_DEVICE="$WORK/fakedevice" ANDROID_NDK_HOME="$WORK/fakendk" PATH="$WORK/fakeadb:$PATH"
+    # cx also reads these, and GitHub's runners point them at a real NDK.
+    unset ANDROID_NDK_ROOT ANDROID_NDK
+    "$CX" -q new droid --vcs none
+    cd droid
+    out="$("$CX" target list)"
+    expect_contains "$out" "aarch64-linux-android"
+    expect_contains "$out" "SDK: $WORK/fakendk"
+    "$CX" -q target add aarch64-linux-android --api 26
+    expect_contains "$(cat .cx/config.toml)" 'cmake-defines = { ANDROID_ABI = "arm64-v8a", ANDROID_PLATFORM = "android-26" }'
+    expect_contains "$(cat .cx/config.toml)" '"__run-android"]'
+    if out="$("$CX" target add aarch64-linux-android 2>&1)"; then fail "a second cx target add replaced the first"; fi
+    expect_contains "$out" "is already configured"
+    # The values reach CMake, and the program runs "on the device", with its arguments and exit code.
+    out="$("$CX" -v build --target aarch64-linux-android 2>&1)"
+    expect_contains "$out" "-DANDROID_ABI=arm64-v8a"
+    expect_contains "$out" "fake NDK: arm64-v8a android-26"
+    printf '#include <cstdio>\nint main(int argc, char** argv) { std::printf("%%s\\n", argc > 1 ? argv[1] : "none"); return 3; }\n' \
+        > src/main.cpp
+    out="$("$CX" -q run --target aarch64-linux-android -- "two words" 2>/dev/null)" && fail "the exit code was lost"
+    expect_eq "$out" "two words"
+    [[ ! -e "$FAKE_DEVICE/data/local/tmp/cx/droid" ]] || fail "the runner left the program on the device"
+    # ctest runs the tests through it too.
+    mkdir -p tests
+    printf 'int main() { return 0; }\n' > tests/ok.cpp
+    "$CX" -q test --target aarch64-linux-android >/dev/null 2>&1 || fail "cx test --target didn't run through adb"
+    # Without the SDK, the error names the variable to set.
+    if out="$(env -u ANDROID_NDK_HOME "$CX" target add x86_64-linux-android 2>&1)"; then fail "no NDK was accepted"; fi
+    expect_contains "$out" "ANDROID_NDK_HOME"
+    if out="$("$CX" target add riscv64-unknown-elf 2>&1)"; then fail "an unknown preset was accepted"; fi
+    expect_contains "$out" "cx has no preset for \`riscv64-unknown-elf\`"
+)
+fi
+# With a real emsdk (CI installs one), a program and its tests run under Node.
+if command -v emcc >/dev/null && command -v node >/dev/null; then
+(
+    cd "$WORK"
+    "$CX" -q new --lib wasmlib --vcs none
+    cd wasmlib
+    "$CX" -q target add wasm32-unknown-emscripten
+    "$CX" -q test --target wasm32-unknown-emscripten >/dev/null 2>&1 || fail "the tests didn't pass under Node"
+    printf '#include <cstdio>\nint main() { std::puts("hello from wasm"); }\n' > src/main.cpp
+    expect_eq "$("$CX" -q run --target wasm32-unknown-emscripten 2>/dev/null)" "hello from wasm"
+)
+else
+    echo "skipped: Emscripten (no emcc or node)"
+fi
+cd "$WORK"
+
+step "package metadata: [package.metadata] and [workspace.metadata]"
+(
+    cd "$WORK"
+    "$CX" -q new metapkg --lib --vcs none
+    cd metapkg
+    edit 's/^\[package\]$/[package]\ndescription = "m"\nlicense = "MIT"/' cx.toml
+    printf '\n[package.metadata.cx-bloat]\nignore = ["third_party/*"]\nlimits = { size = 3 }\n' >> cx.toml
+    out="$("$CX" metadata 2>&1)"
+    [[ "$out" != *"unused manifest key"* ]] || fail "metadata keys were warned about: $out"
+    expect_contains "$out" '"metadata":{"cx-bloat":{"ignore":["third_party/*"],"limits":{"size":3}}}'
+    expect_contains "$out" '"workspace_metadata":null'
+    "$CX" -q package --no-verify
+    tar -xzf target/package/metapkg-0.1.0.tar.gz -O metapkg-0.1.0/cx.toml | grep -q 'package.metadata.cx-bloat' ||
+        fail "cx package dropped [package.metadata]"
+    # A workspace's own table.
+    mkdir -p "$WORK/metaws" && cd "$WORK/metaws"
+    printf '[workspace]\nmembers = ["one"]\n\n[workspace.metadata.release]\ntag-prefix = "v"\n' > cx.toml
+    "$CX" -q new one --lib --vcs none
+    expect_contains "$("$CX" metadata 2>/dev/null)" '"workspace_metadata":{"release":{"tag-prefix":"v"}}'
+)
+
+step "inspection: cx expand, cx asm and cx debug"
+(
+    cd "$WORK"
+    "$CX" -q new inspect --vcs none
+    cd inspect
+    printf '[features]\nfast = []\n' >> cx.toml
+    printf '#include <cstdio>\nint square_it(int v) { return v * v; }\n#ifdef CX_FEATURE_INSPECT_FAST\nint mode() { return 1; }\n#endif\nint main(int argc, char**) { std::printf("%%d\\n", square_it(argc)); }\n' > src/main.cpp
+    out="$("$CX" expand src/main.cpp --features fast 2>/dev/null)"
+    expect_contains "$out" "int mode() { return 1; }"
+    [[ "$out" != *"#ifdef"* ]] || fail "cx expand left a directive in"
+    out="$("$CX" asm src/main.cpp square_it 2>/dev/null)"
+    expect_contains "$out" "square_it"
+    [[ "$out" != *"main:"* ]] || fail "cx asm printed more than the function asked for"
+    if out="$("$CX" asm src/main.cpp no_such_function 2>&1)"; then fail "an unknown function was accepted"; fi
+    expect_contains "$out" "no function matches \`no_such_function\`"
+    # A stand-in debugger reports what it was started with, and from where.
+    printf '#!/bin/sh\necho "cwd=$(pwd)"\nfor a in "$@"; do echo "arg=$a"; done\n' > "$WORK/stub-gdb"
+    chmod +x "$WORK/stub-gdb"
+    out="$("$CX" debug --debugger "$WORK/stub-gdb" -- one two 2>/dev/null)"
+    expect_contains "$out" "arg=--args"
+    expect_contains "$out" "arg=$WORK/inspect/target/debug/inspect"
+    expect_contains "$out" $'arg=one\narg=two'
+    mkdir -p tests && printf 'int main() { return 0; }\n' > tests/unit.cpp
+    cd src
+    out="$("$CX" debug --test unit --debugger "$WORK/stub-gdb" -- parser 2>/dev/null)"
+    expect_contains "$out" "cwd=$WORK/inspect"
+    expect_contains "$out" "cx_test_unit"
+    expect_contains "$out" "arg=parser"
+)
+
+step "dependency hygiene: --unused-deps and feature combinations"
+(
+    cd "$WORK"
+    mkdir -p hyg/used/include/used hyg/unused/include/unused hyg/app/src
+    printf '[package]\nname = "used"\n' > hyg/used/cx.toml
+    printf 'inline int used_value() { return 0; }\n' > hyg/used/include/used/used.hpp
+    printf '[package]\nname = "unused"\n' > hyg/unused/cx.toml
+    printf 'inline int nope() { return 1; }\n' > hyg/unused/include/unused/unused.hpp
+    cd hyg/app
+    printf '[package]\nname = "app"\n\n[dependencies]\nused = { path = "../used" }\nunused = { path = "../unused" }\n\n[features]\njson = []\nxml = []\nboth = ["json", "xml"]\n' > cx.toml
+    printf '#include <used/used.hpp>\n#if defined(CX_FEATURE_APP_JSON) && !defined(CX_FEATURE_APP_XML)\n#error json needs xml\n#endif\nint main() { return used_value(); }\n' > src/main.cpp
+    out="$("$CX" check --unused-deps 2>&1)"
+    expect_contains "$out" "dependency \`unused\` seems unused by \`app\`"
+    [[ "$out" != *"\`used\` seems unused"* ]] || fail "a used dependency was reported"
+    printf '\n[package.metadata.cx]\nused-dependencies = ["unused"]\n' >> cx.toml
+    expect_contains "$("$CX" check --unused-deps 2>&1)" "every dependency is used"
+    # Default and all features build; json alone doesn't, and is reported with its flags.
+    "$CX" -q build >/dev/null 2>&1 || fail "the default build failed"
+    "$CX" -q build --all-features >/dev/null 2>&1 || fail "the all-features build failed"
+    if out="$("$CX" check --each-feature 2>&1)"; then fail "a broken feature set passed"; fi
+    expect_contains "$out" "1 of 4 feature sets failed"
+    expect_contains "$out" "cx check --no-default-features --features json"
+    [[ "$out" != *"--features both"* ]] || fail "a feature that only enables others wasn't folded"
+    [[ -d target/cx-features ]] || fail "feature sets weren't built in target/cx-features"
+    printf 'skip-feature-sets = [["json"]]\n' >> cx.toml
+    out="$("$CX" check --feature-powerset --depth 2 2>&1)" || fail "skip-feature-sets didn't skip: $out"
+    if out="$("$CX" check --each-feature --features json 2>&1)"; then fail "--features was accepted with --each-feature"; fi
+)
+
+step "plain CMake projects: cx cmake-provider and cx init --cmake-preset"
+(
+    cd "$WORK"
+    mkdir -p cmakeprov/lib/include/provlib cmakeprov/app/src
+    printf '[package]\nname = "provlib"\nversion = "2.1.0"\n' > cmakeprov/lib/cx.toml
+    printf 'inline int provlib_value() { return 42; }\n' > cmakeprov/lib/include/provlib/provlib.hpp
+    cd cmakeprov/app
+    cat > CMakeLists.txt <<'EOT'
+cmake_minimum_required(VERSION 3.25)
+project(bigapp CXX)
+find_package(provlib REQUIRED)
+find_package(Threads)
+message(STATUS "provlib ${provlib_FOUND} ${provlib_VERSION}; Threads ${Threads_FOUND}")
+add_executable(bigapp src/main.cpp)
+target_link_libraries(bigapp PRIVATE provlib::provlib)
+EOT
+    printf '#include <provlib/provlib.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", provlib_value()); }\n' > src/main.cpp
+    "$CX" -q init --cmake-preset
+    expect_contains "$(cat cx.toml)" 'build = "cmake"'
+    expect_contains "$(cat CMakePresets.json)" '"name": "cx"'
+    [[ -f cx-provider.cmake ]] || fail "no cx-provider.cmake"
+    edit 's/^\[dependencies\]$/[dependencies]\nprovlib = { path = "..\/lib" }/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "cx build built a build = \"cmake\" package"; fi
+    expect_contains "$out" "cmake --preset cx"
+    provider="$("$CX" cmake-provider 2>/dev/null)"
+    expect_eq "$provider" "$WORK/cmakeprov/app/target/cx/provider/provider.cmake"
+    out="$(cmake -S . -B build -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$provider" 2>&1)"
+    expect_contains "$out" "provlib TRUE 2.1.0; Threads TRUE"
+    cmake --build build >/dev/null 2>&1 || fail "the CMake project didn't build"
+    expect_eq "$(./build/bigapp)" "42"
+    # A changed cx.toml makes the next configure run cx again.
+    printf '\n[package.metadata.note]\nx = 1\n' >> cx.toml
+    expect_contains "$(cmake -S . -B build 2>&1)" "running \`cx cmake-provider\`"
+    # The preset works from a fresh checkout, with this cx first in PATH.
+    rm -rf target build
+    PATH="$(dirname "$CX"):$PATH" cmake --preset cx >/dev/null 2>&1 || fail "cmake --preset cx failed"
+    # A second --cmake-preset leaves the preset alone.
+    expect_contains "$("$CX" init --cmake-preset 2>&1)" "already has a \`cx\` preset"
+)
+
+step "Conan and xmake dependencies with stand-in tools"
+(
+    cd "$WORK"
+    mkdir -p stubtools
+    # A stand-in Conan 2: logs its command line, writes CMakeDeps-like package files and a lockfile.
+    cat > stubtools/conan <<'EOT'
+#!/bin/sh
+echo "conan $*" >> "$STUB_LOG"
+[ "$1" = "--version" ] && { echo "Conan version 2.35.0"; exit 0; }
+[ "$1" = "install" ] || exit 0
+dir=$2; out=""; lockout=""
+for a in "$@"; do case "$a" in --output-folder=*) out=${a#--output-folder=};; --lockfile-out=*) lockout=${a#--lockfile-out=};; esac; done
+mkdir -p "$out/include"
+sed -n '/\[requires\]/,/^$/p' "$dir/conanfile.txt" | grep / | while read -r ref; do
+  name=${ref%%/*}
+  printf 'inline int %s_value() { return 7; }\n' "$name" > "$out/include/$name.h"
+  printf 'add_library(%s::%s INTERFACE IMPORTED)\nset_target_properties(%s::%s PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "%s/include")\n' "$name" "$name" "$name" "$name" "$out" > "$out/$name-config.cmake"
+done
+# The lockfile lists every requirement, plus a zlib that openssl would bring along.
+if [ -n "$lockout" ]; then
+  refs=$(sed -n '/\[requires\]/,/^$/p' "$dir/conanfile.txt" | grep / | sed 's/.*/"&#0", /' | tr -d '\n')
+  printf '{"version": "0.5", "requires": [%s"zlib/1.3.1#0"]}\n' "$refs" > "$lockout"
+fi
+exit 0
+EOT
+    # A stand-in xmake, called as `xmake lua private.xrepo <command> ... <spec>`.
+    cat > stubtools/xmake <<'EOT'
+#!/bin/sh
+echo "xmake $*" >> "$STUB_LOG"
+[ "$1" = "--version" ] && { echo "xmake v3.1.3"; exit 0; }
+shift 2; cmd=$1; shift
+for a in "$@"; do last=$a; done
+name=${last%% *}; dir="$STUB_ROOT/$name"
+case "$cmd" in
+  install) mkdir -p "$dir/include"; printf 'inline int %s_x() { return 3; }\n' "$name" > "$dir/include/$name.h" ;;
+  fetch) printf '[{"version":"3.4","includedirs":["%s/include"],"syslinks":["m"],"defines":["XR_%s=1"]}]\n' "$dir" "$name" ;;
+esac
+EOT
+    chmod +x stubtools/conan stubtools/xmake
+    export CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" STUB_LOG="$WORK/stub.log" \
+        STUB_ROOT="$WORK/xrepo-packages"
+    "$CX" -q new foreignpkgs --vcs none
+    cd foreignpkgs
+    printf 'openssl = { conan = "openssl/3.3.2", options = ["no_deprecated=True"] }\nglfw = { xmake = "glfw", version = "3.4", options = ["wayland=true"] }\n' >> cx.toml
+    printf '#include <openssl.h>\n#include <glfw.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", openssl_value() + glfw_x() + XR_glfw); }\n' > src/main.cpp
+    expect_eq "$("$CX" -q run 2>/dev/null)" "11"
+    log="$(cat "$STUB_LOG")"
+    expect_contains "$log" "-s:h build_type=Debug -s:h compiler.cppstd=23"
+    expect_contains "$log" "lua private.xrepo install -y -p "
+    expect_contains "$log" "-m debug -k static --configs=wayland=true glfw 3.4"
+    expect_contains "$(cat target/conan/debug/conanfile.txt)" "openssl/*:no_deprecated=True"
+    expect_contains "$(cat cx-xmake.lock)" 'version = "3.4"'
+    [[ -f cx-conan.lock ]] || fail "no cx-conan.lock"
+    ! grep -q "openssl\|glfw" cx.lock || fail "cx.lock mentions Conan or xmake packages"
+    # Warm: neither tool runs, offline and locked work.
+    rm -f "$STUB_LOG"
+    "$CX" -q build --offline --locked >/dev/null 2>&1 || fail "a warm build needed the tools"
+    [[ ! -e "$STUB_LOG" ]] || fail "a warm build ran Conan or xrepo: $(cat "$STUB_LOG")"
+    # A changed option needs xrepo: not offline, not --locked.
+    edit 's/wayland=true/wayland=false/' cx.toml
+    if out="$("$CX" build --offline 2>&1)"; then fail "an offline build installed packages"; fi
+    expect_contains "$out" "\`glfw\` need to be installed"
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted a lockfile change"; fi
+    expect_contains "$out" "cx-xmake.lock"
+    "$CX" -q build >/dev/null 2>&1 || fail "the build after the change failed"
+    expect_contains "$(cat cx-xmake.lock)" 'wayland=false'
+    # cx update forgets the pins.
+    "$CX" -q update >/dev/null 2>&1
+    [[ ! -e cx-xmake.lock && ! -e cx-conan.lock ]] || fail "cx update kept the Conan or xmake pins"
+    # cx add writes the declarations.
+    "$CX" -q add zlib --conan zlib/1.3.1 >/dev/null 2>&1 || true
+    expect_contains "$(cat cx.toml)" 'zlib = { conan = "zlib/1.3.1" }'
+    expect_contains "$("$CX" tree 2>/dev/null)" "(conan: openssl/3.3.2)"
+)
+cd "$WORK"
+
+step "A library from Conan and from cx's registry: the warning and the root's override"
+(
+    cd "$WORK"
+    export CX_REGISTRY="${FILE_URL}$INDEX" CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" \
+        STUB_LOG="$WORK/stub.log" STUB_ROOT="$WORK/xrepo-packages"
+    # A registry zlib, and a registry package that needs zlib ^1.3.
+    mkdir -p src/zlib-1.3.0/include src/squish-1.0.0/include
+    printf '[package]\nname = "zlib"\nversion = "1.3.0"\n' > src/zlib-1.3.0/cx.toml
+    printf 'inline int zlib_value() { return 1; }\n' > src/zlib-1.3.0/include/zlib.h
+    printf '[package]\nname = "squish"\nversion = "1.0.0"\n[dependencies]\nzlib = "^1.3"\n' > src/squish-1.0.0/cx.toml
+    printf '#include <zlib.h>\ninline int squish() { return zlib_value() * 10; }\n' > src/squish-1.0.0/include/squish.h
+    publish zlib 1.3.0 cx "$WORK/src/zlib-1.3.0"
+    publish squish 1.0.0 cx "$WORK/src/squish-1.0.0" zlib=^1.3
+    "$CX" -q new twocopies --vcs none
+    cd twocopies
+    printf 'squish = "1"\nopenssl = { conan = "openssl/3.3.2" }\n' >> cx.toml
+    printf '#include <squish.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", squish()); }\n' > src/main.cpp
+    # Conan's openssl brings a zlib along: two copies, and the fix.
+    out="$("$CX" build 2>&1)" || fail "the build with two zlibs failed: $out"
+    expect_contains "$out" "\`zlib\` may be linked twice: \`zlib\` 1.3.0 from the registry, and \`zlib/1.3.1\` from Conan"
+    expect_contains "$out" "add \`zlib = { conan = \"zlib/1.3.1\" }\` to the root's cx.toml"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "10"
+    # A range can't override: the error says to use an exact version.
+    printf 'zlib = { conan = "zlib/[>=1.3 <2]" }\n' >> cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a Conan range replaced the registry's zlib"; fi
+    expect_contains "$out" "declare it in the root's cx.toml with an exact version"
+    # An exact version that squish's ^1.3 doesn't allow: the solver says why.
+    edit 's|zlib/\[>=1.3 <2\]|zlib/1.2.13|' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "zlib 1.2.13 satisfied ^1.3"; fi
+    expect_contains "$out" "comes from the root's \`conan+zlib/1.2.13\`, which overrides every other declaration"
+    # The override: everyone gets Conan's zlib, which stays out of cx.lock; no warning any more.
+    edit 's|zlib/1.2.13|zlib/1.3.1|' cx.toml
+    out="$("$CX" build 2>&1)" || fail "the build with Conan's zlib for everyone failed: $out"
+    [[ "$out" != *"linked twice"* ]] || fail "the override still warns: $out"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "70"
+    ! grep -q 'name = "zlib"' cx.lock || fail "cx.lock records the overridden zlib: $(cat cx.lock)"
+    grep -q 'name = "squish"' cx.lock || fail "cx.lock lost squish"
+    expect_contains "$("$CX" tree 2>/dev/null)" "zlib (conan: zlib/1.3.1)"
+    "$CX" -q build --locked --offline >/dev/null 2>&1 || fail "the locked, offline build with the override failed"
 )
 cd "$WORK"
 

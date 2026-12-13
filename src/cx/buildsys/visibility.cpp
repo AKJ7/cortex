@@ -1,5 +1,7 @@
 #include "cx/buildsys/visibility.hpp"
 
+#include "cx/buildsys/foreign.hpp"
+#include "cx/resolve/resolver.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
@@ -102,6 +104,50 @@ bool belongs_to(std::string_view include, const DependencyHeaders& dep) {
         names.push_back(lower(alias));
     }
     return std::ranges::contains(names, first);
+}
+
+DependencyHeaders headers_of(const ResolvedPackage& dep) {
+    DependencyHeaders headers{.name = dep.name, .include_dirs = {}, .aliases = {}};
+    if (dep.kind == ResolvedPackage::Kind::Native && dep.manifest) {
+        headers.include_dirs.push_back(dep.manifest->root / "include");
+        for (const auto& d : dep.manifest->build.include_dirs) {
+            headers.include_dirs.push_back(dep.manifest->root / d);
+        }
+    } else if (dep.kind == ResolvedPackage::Kind::CMake) {
+        headers.include_dirs.push_back(dep.source_dir / "include");
+    } else if (dep.kind == ResolvedPackage::Kind::SCons) {
+        for (const auto& d : foreign::include_dirs(dep)) {
+            headers.include_dirs.push_back(dep.source_dir / d);
+        }
+    } else if (dep.kind == ResolvedPackage::Kind::Configure) {
+        // Its headers are installed at build time; in the sources, they are usually
+        // at the top or in include/.
+        headers.include_dirs.push_back(dep.source_dir);
+        headers.include_dirs.push_back(dep.source_dir / "include");
+    } else if (dep.is_external()) {
+        headers.aliases.push_back(dep.declaration.system.package);
+    }
+    for (const auto& target : dep.declaration.targets) {
+        // "GTest::gtest" -> "GTest" and "gtest".
+        if (const auto colons = target.find("::"); colons != std::string::npos) {
+            headers.aliases.push_back(target.substr(0, colons));
+            headers.aliases.push_back(target.substr(colons + 2));
+        }
+    }
+    return headers;
+}
+
+bool has_known_headers(const DependencyHeaders& headers) {
+    for (const auto& dir : headers.include_dirs) {
+        std::error_code ec;
+        std::filesystem::recursive_directory_iterator it{dir, ec};
+        for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
+            if (it->is_regular_file(ec) && !ec) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 } // namespace cx::visibility

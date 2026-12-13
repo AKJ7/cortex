@@ -1,6 +1,6 @@
 #pragma once
 
-// Workspaces (roadmap 06): several packages with one cx.lock and one target/,
+// Workspaces: several packages with one cx.lock and one target/,
 // resolved together.
 //
 // A workspace is resolved through a synthetic root package, `workspace` v0.0.0,

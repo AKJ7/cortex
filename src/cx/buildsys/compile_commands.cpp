@@ -45,7 +45,7 @@ Stamp read_stamp(const path& file) {
 }
 
 void write_stamp(const path& file, const Stamp& stamp) {
-    std::string text = "# Written by cx: the compile_commands.json link it made (roadmap 27).\n";
+    std::string text = "# Written by cx: the compile_commands.json link it made.\n";
     for (const auto& [key, value] :
          {std::pair{"link", &stamp.link}, {"hash", &stamp.hash}, {"warned", &stamp.warned}}) {
         if (!value->empty()) {

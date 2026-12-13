@@ -1,0 +1,9 @@
+[package]
+name = "textutil"
+version = "1.1.0"
+license = "MIT"
+language = "c++"
+standard = 23
+
+[features]
+lowercase = []      # words() lowercases what it returns

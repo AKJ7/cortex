@@ -1,6 +1,6 @@
 #pragma once
 
-// A minimal TCP server socket layer for `cx-registry` (roadmap 20): listen, accept,
+// A minimal TCP server socket layer for `cx-registry`: listen, accept,
 // read and write, with timeouts. net_posix.cpp and net_win.cpp implement it.
 
 #include "cx/support/error.hpp"

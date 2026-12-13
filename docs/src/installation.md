@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/AKJ7/cortex/releas
   `%USERPROFILE%\.local\bin`, which the script adds to your `PATH`). Set
   `CX_INSTALL_DIR` to choose another directory. On Windows,
   `CX_NO_MODIFY_PATH=1` leaves `PATH` alone.
-- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.2.0`.
+- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.3.0`.
 - **What's checked:** the script checks the archive against the SHA-256 in the
   release's `cx-release.toml`.
 - **Platforms:** Linux (x86-64 and aarch64), macOS 13.3 or newer (Intel and
@@ -32,6 +32,30 @@ You can also download an archive from the
 [releases page](https://github.com/AKJ7/cortex/releases) and put its programs
 anywhere. Each release lists the archives' checksums in `SHA256SUMS`, and has
 GitHub build provenance (`gh attestation verify <file> --repo AKJ7/cortex`).
+
+## Shell completions
+
+`cx completions <shell>` prints a script that completes commands, options and
+their values on Tab, including the project's binaries, examples, tests,
+features, profiles, members and dependencies:
+
+```sh
+# bash (needs the bash-completion package)
+cx completions bash > ~/.local/share/bash-completion/completions/cx
+# zsh: a directory in $fpath, e.g. with `fpath+=(~/.zfunc)` before `compinit` in ~/.zshrc
+cx completions zsh > ~/.zfunc/_cx
+# fish
+cx completions fish > ~/.config/fish/completions/cx.fish
+# PowerShell
+cx completions powershell >> $PROFILE
+```
+
+Or load it each time the shell starts: `eval "$(cx completions bash)"` in
+`~/.bashrc`, `source <(cx completions zsh)` in `~/.zshrc` (after `compinit`).
+Release archives also carry the four scripts in `completions/`. Regenerate
+the script after updating cx, so new commands and options are in it. External
+`cx-<name>` commands and `[alias]` names are completed too, but not their
+arguments.
 
 ## Updating cx
 
@@ -138,7 +162,7 @@ cx test                 # the unit tests (tests/unit/, one test program)
 
 ```console
 $ cx --version
-cx 1.2.0
+cx 1.3.0
 ```
 
 To run cx's own test suite:

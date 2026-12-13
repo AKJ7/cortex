@@ -1,0 +1,6 @@
+[package]
+name = "slowdiff"
+version = "0.2.0"
+license = "GPL-3.0-or-later"
+language = "c++"
+standard = 23

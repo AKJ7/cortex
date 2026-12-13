@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief pkg-config dependencies and the `.pc` files of installed libraries (roadmap 46).
+ * @brief pkg-config dependencies and the `.pc` files of installed libraries.
  *
  * A `{ system = true, pkg-config = "<module>" }` dependency is found with CMake's
  * `pkg_check_modules(... IMPORTED_TARGET ...)` instead of `find_package`. Its `version`

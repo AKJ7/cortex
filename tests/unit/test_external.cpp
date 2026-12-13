@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for aliases, external subcommands and "did you mean" suggestions (roadmap 48).
+ * @brief Tests for aliases, external subcommands and "did you mean" suggestions.
  */
 #include "test.hpp"
 

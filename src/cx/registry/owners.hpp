@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Package owners, users and teams of `cx-registry`, and its audit log (roadmap 42).
+ * @brief Package owners, users and teams of `cx-registry`, and its audit log.
  *
  * The files live in `<ROOT>/.cx-registry/`, which is never served:
  *

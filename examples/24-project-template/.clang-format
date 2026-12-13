@@ -1,0 +1,8 @@
+# The examples are written like projects made with `cx new`: cx's default style for
+# new projects (tools::kDefaultStyle), not cortex's own (../.clang-format).
+---
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: Empty
+...

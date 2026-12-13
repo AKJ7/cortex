@@ -3,7 +3,8 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for parts of the generated CMake: precompiled headers and unity builds (roadmap 39).
+ * @brief Tests for parts of the generated CMake: precompiled headers, unity builds and
+ *        reproducible builds.
  */
 #include "test.hpp"
 
@@ -86,4 +87,46 @@ TEST_CASE("cmake_gen: unity builds follow the profile's CX_UNITY") {
     REQUIRE_OK(text);
     CHECK(text->contains("  if(CX_UNITY)\n    set_target_properties(\"${target}\" PROPERTIES UNITY_BUILD ON)"));
     CHECK(text->contains("UNITY_BUILD_BATCH_SIZE \"${CX_UNITY_BATCH_SIZE}\""));
+}
+
+TEST_CASE("cmake_gen: reproducible builds per compiler") {
+    TempDir dir;
+    const auto text = generated(dir, "");
+    REQUIRE_OK(text);
+    // Every package: path maps (GCC and Clang, MSVC), archives in D mode and content-derived build ids.
+    CHECK(text->contains("if(CX_REPRODUCIBLE)\n  set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)"));
+    CHECK(text->contains("add_compile_options(\"-ffile-prefix-map=${_cx_map}\")"));
+    CHECK(text->contains("add_compile_options(\"/pathmap:${_cx_map}\")"));
+    CHECK(text->contains("add_compile_options(/Brepro)"));
+    CHECK(text->contains("\"<FLAGS> -frandom-seed=<OBJECT>\""));
+    CHECK(text->contains("set(CMAKE_${_cx_lang}_ARCHIVE_CREATE \"<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>\")"));
+    CHECK(text->contains("add_link_options(LINKER:--build-id=sha1)"));
+    // The root's own targets warn about __DATE__ and __TIME__.
+    CHECK(text->contains("  if(CX_REPRODUCIBLE AND NOT MSVC)\n    target_compile_options(\"${target}\" PRIVATE "
+                         "-Wdate-time)"));
+}
+
+TEST_CASE("cmake_gen: test cases are listed when ctest runs") {
+    TempDir dir;
+    const auto text = generated(dir, "[test]\nframework = \"gtest\"\n");
+    REQUIRE_OK(text);
+    CHECK(text->contains("function(cx_test_cases target framework program workdir path_prepend)"));
+    CHECK(text->contains(std::format("cx_test_cases(cx_test_t gtest \"t\" \"{}\" \"\")", dir.path.generic_string())));
+    CHECK(!text->contains("add_test(NAME \"t\""));
+    // The discovery script and the cross-compiling fallback.
+    CHECK(text->contains("--gtest_list_tests"));
+    CHECK(text->contains("if(NOT CMAKE_CROSSCOMPILING_EMULATOR)"));
+    CHECK(text->contains("TEST_INCLUDE_FILES"));
+    // A shared library's DLL directory goes to the cases' PATH on Windows.
+    TempDir shared;
+    const auto dll = generated(shared, "[lib]\nkind = \"shared\"\n[test]\nframework = \"cx\"\n");
+    REQUIRE_OK(dll);
+    CHECK(dll->contains("cx_test_cases(cx_test_t cx \"t\""));
+    CHECK(dll->contains("\"$<$<BOOL:${WIN32}>:${CX_OUTPUT_DIR}>\")"));
+    // `none` (or nothing): one test per program, and no helpers.
+    TempDir plain;
+    const auto none = generated(plain, "[test.programs.t]\nframework = \"none\"\n");
+    REQUIRE_OK(none);
+    CHECK(none->contains("add_test(NAME \"t\" COMMAND cx_test_t"));
+    CHECK(!none->contains("cx_test_cases"));
 }

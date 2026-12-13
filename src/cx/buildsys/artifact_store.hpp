@@ -1,6 +1,6 @@
 #pragma once
 
-// The remote artifact store (roadmap 26): a shared place for the artifact cache's
+// The remote artifact store: a shared place for the artifact cache's
 // compiled dependencies (`<cache>/artifacts/<name>-<key>/`, see cmake_gen.cpp), so
 // CI runners and teammates don't compile the same dependency again.
 //

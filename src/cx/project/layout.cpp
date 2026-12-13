@@ -129,6 +129,7 @@ Result<void> apply_specs(PackageLayout& layout, const Manifest& m, Target::Kind 
                             to_string(kind), spec.name, conventional_dir(kind));
             }
             existing->required_features = spec.required_features;
+            existing->harness = spec.harness;
             continue;
         }
         const auto file = (m.root / *spec.path).lexically_normal();
@@ -153,6 +154,7 @@ Result<void> apply_specs(PackageLayout& layout, const Manifest& m, Target::Kind 
                             *spec.path);
             }
             existing->required_features = spec.required_features;
+            existing->harness = spec.harness;
             continue;
         }
         // Sources claimed by an explicit target are not library sources.
@@ -163,7 +165,28 @@ Result<void> apply_specs(PackageLayout& layout, const Manifest& m, Target::Kind 
         layout.targets.push_back({.kind = kind,
                                   .name = spec.name,
                                   .sources = std::move(sources),
-                                  .required_features = spec.required_features});
+                                  .required_features = spec.required_features,
+                                  .harness = spec.harness});
+    }
+    return {};
+}
+
+/// `[test] framework` for every test program, then `[test.programs.<name>]`.
+Result<void> apply_test_frameworks(PackageLayout& layout, const Manifest& m) {
+    for (auto& t : layout.targets) {
+        if (t.kind == Target::Kind::Test) {
+            t.harness = m.test.framework;
+        }
+    }
+    for (const auto& spec : m.tests) {
+        auto it = std::ranges::find_if(
+            layout.targets, [&](const Target& t) { return t.kind == Target::Kind::Test && t.name == spec.name; });
+        if (it == layout.targets.end()) {
+            return fail("`[test.programs.{0}]`: there is no test program `{0}` (`tests/{0}.cpp` or "
+                        "`tests/{0}/main.cpp`)",
+                        spec.name);
+        }
+        it->harness = spec.harness;
     }
     return {};
 }
@@ -250,7 +273,7 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
                      })
                      .and_then([&](std::vector<Target> found) { return add_targets(layout, std::move(found)); });
     }
-    // fuzz/ (roadmap 36) like benches/, except fuzz/corpus/, which holds inputs, not code.
+    // fuzz/ like benches/, except fuzz/corpus/, which holds inputs, not code.
     result = std::move(result)
                  .and_then([&] { return fs::list_files(root / "fuzz", true); })
                  .and_then([&](std::vector<path> files) {
@@ -294,7 +317,8 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
                  .and_then([&] { return apply_specs(layout, m, Target::Kind::Bin, m.bins); })
                  .and_then([&] { return apply_specs(layout, m, Target::Kind::Example, m.examples); })
                  .and_then([&] { return apply_specs(layout, m, Target::Kind::Bench, m.benches); })
-                 .and_then([&] { return apply_specs(layout, m, Target::Kind::Fuzz, m.fuzz_targets); });
+                 .and_then([&] { return apply_specs(layout, m, Target::Kind::Fuzz, m.fuzz_targets); })
+                 .and_then([&] { return apply_test_frameworks(layout, m); });
     if (!result) {
         return forward_error(result);
     }
@@ -331,15 +355,24 @@ std::string_view executable_suffix() {
 }
 
 path executable_path(const path& output_dir, const Target& target) {
-    const auto file = target.name + std::string{executable_suffix()};
+    auto dir = output_dir;
     switch (target.kind) {
-    case Target::Kind::Example: return output_dir / "examples" / file;
-    case Target::Kind::Bench: return output_dir / "benches" / file;
-    case Target::Kind::Fuzz: return output_dir / "fuzz" / file;
+    case Target::Kind::Example: dir /= "examples"; break;
+    case Target::Kind::Bench: dir /= "benches"; break;
+    case Target::Kind::Fuzz: dir /= "fuzz"; break;
     case Target::Kind::Bin:
     case Target::Kind::Test: break;
     }
-    return output_dir / file;
+    const auto file = dir / (target.name + std::string{executable_suffix()});
+    // WebAssembly targets name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI).
+    if (!fs::exists(file)) {
+        for (std::string_view suffix : {".js", ".wasm"}) {
+            if (auto other = dir / (target.name + std::string{suffix}); fs::exists(other)) {
+                return other;
+            }
+        }
+    }
+    return file;
 }
 
 bool features_enabled(const Target& target, const std::vector<std::string>& enabled) {

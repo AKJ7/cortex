@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for registry mirrors: configuration, identity, archive URLs and tokens (roadmap 47).
+ * @brief Tests for registry mirrors: configuration, identity, archive URLs and tokens.
  */
 #include "test.hpp"
 

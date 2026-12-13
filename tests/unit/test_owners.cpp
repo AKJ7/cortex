@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for package owners on `cx-registry` (roadmap 42).
+ * @brief Tests for package owners on `cx-registry`.
  */
 #include "test.hpp"
 

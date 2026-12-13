@@ -292,7 +292,7 @@ Result<Registry> Registry::open(Options options) {
 
 HttpResponse Registry::handle(const HttpRequest& request) {
     const auto parts = split_path(request.target);
-    // Roadmap 42: /api/v1/packages/<name>/owners
+    // /api/v1/packages/<name>/owners
     if (parts.size() == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "packages" && parts[4] == "owners") {
         if (!is_valid_package_name(parts[3])) {
             return text(400, std::format("invalid package name `{}`", parts[3]));
@@ -425,7 +425,7 @@ Result<owners::Owners> load_owners(const path& file) {
 
 std::optional<HttpResponse> Registry::check_owner(const Token& token, const std::string& package, bool exists) {
     if (!token.user) {
-        return std::nullopt; // a token without a user: its scopes and package globs decide (as before roadmap 42)
+        return std::nullopt; // a token without a user: its scopes and package globs decide (as before package owners)
     }
     auto users = load_users(data_dir() / "users.toml");
     auto table = load_owners(data_dir() / "owners.toml");
@@ -672,7 +672,7 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     if (!published) {
         return text(500, published.error().message());
     }
-    // Roadmap 42: the first publish by a user makes them the package's only owner.
+    // The first publish by a user makes them the package's only owner.
     if (token->user) {
         auto table = load_owners(data_dir() / "owners.toml");
         if (table && !table->contains(name)) {
@@ -1238,7 +1238,10 @@ Result<int> run(std::span<const std::string> args) {
         std::println("cx-registry {}", kVersion);
         return 0;
     }
-    const auto all = commands();
+    auto all = commands();
+    for (auto& c : all) {
+        c.program = "cx-registry";
+    }
     const auto command = std::ranges::find(all, args[0], &args::Command::name);
     if (command == all.end()) {
         return fail("unknown command `{}`; run `cx-registry --help`", args[0]);

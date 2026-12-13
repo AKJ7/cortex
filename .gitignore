@@ -76,6 +76,8 @@ docs/book/
 # Build output of the examples (each is its own cx project)
 /examples/**/target/
 /examples/**/cx.lock
+/examples/**/cx-conan.lock
+/examples/**/cx-xmake.lock
 
 # Dev tools
 docs/design/

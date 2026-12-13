@@ -7,16 +7,22 @@ add_executable(cx_unit_tests
     unit/test_cfg.cpp
     unit/test_check.cpp
     unit/test_cmake_gen.cpp
+    unit/test_cmake_provider.cpp
     unit/test_compile_commands.cpp
+    unit/test_completions.cpp
     unit/test_credential.cpp
     unit/test_discover.cpp
     unit/test_audit.cpp
+    unit/test_bench.cpp
+    unit/test_conan_xmake.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
     unit/test_diff.cpp
     unit/test_doc.cpp
     unit/test_external.cpp
     unit/test_foreign.cpp
+    unit/test_hygiene.cpp
+    unit/test_inspect.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
     unit/test_lockfile.cpp
@@ -25,6 +31,7 @@ add_executable(cx_unit_tests
     unit/test_mirror.cpp
     unit/test_number.cpp
     unit/test_pkg_config.cpp
+    unit/test_policy.cpp
     unit/test_process.cpp
     unit/test_output.cpp
     unit/test_owners.cpp
@@ -35,11 +42,15 @@ add_executable(cx_unit_tests
     unit/test_sbom.cpp
     unit/test_semver.cpp
     unit/test_semver_check.cpp
+    unit/test_reproducible.cpp
     unit/test_script.cpp
     unit/test_server.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
+    unit/test_timings.cpp
     unit/test_toml.cpp
+    unit/test_target_preset.cpp
+    unit/test_template.cpp
     unit/test_test_runner.cpp
     unit/test_toolchain.cpp
     unit/test_tools.cpp

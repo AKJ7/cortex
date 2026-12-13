@@ -8,10 +8,13 @@
 #include "cx/resolve/lockfile.hpp"
 
 #include "cx/formats/toml.hpp"
+#include "cx/resolve/semver.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
+#include <set>
 #include <tuple>
 
 namespace cx {
@@ -111,13 +114,184 @@ std::string string_array(const std::vector<std::string>& items) {
 
 } // namespace
 
+Result<Lockfile> parse_lockfile_text(std::string_view text) { return toml::parse(text).and_then(parse_lockfile); }
+
 Result<Lockfile> load_lockfile(const std::filesystem::path& path) {
     if (!fs::exists(path)) {
         return Lockfile{};
     }
-    return toml::parse_file(path)
-        .and_then(parse_lockfile)
-        .transform_error(context(std::format("`{}` is malformed", path.string())));
+    return fs::read_file(path).and_then([&](const std::string& text) -> Result<Lockfile> {
+        if (has_conflict_markers(text)) {
+            return fail("`{}` has merge conflicts; run `cx lock` to resolve them", path.string());
+        }
+        return parse_lockfile_text(text).transform_error(context(std::format("`{}` is malformed", path.string())));
+    });
+}
+
+namespace {
+
+bool starts_with_marker(std::string_view line, std::string_view marker) {
+    // Git writes the marker, then a space and a label, or nothing.
+    return line.starts_with(marker) && (line.size() == marker.size() || line[marker.size()] == ' ');
+}
+
+} // namespace
+
+bool has_conflict_markers(std::string_view text) {
+    for (auto part : text | std::views::split('\n')) {
+        if (starts_with_marker(std::string_view{part.begin(), part.end()}, "<<<<<<<")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Result<ConflictedLockfile> parse_conflicted_lockfile(std::string_view text) {
+    enum class State { Shared, Ours, Base, Theirs };
+    State state = State::Shared;
+    std::string ours;
+    std::string base;
+    std::string theirs;
+    bool has_base = false;
+    std::size_t number = 0;
+    for (auto part : text | std::views::split('\n')) {
+        ++number;
+        std::string line{part.begin(), part.end()};
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto unexpected = [&] { return fail("unexpected conflict marker on line {} of cx.lock", number); };
+        if (starts_with_marker(line, "<<<<<<<")) {
+            if (state != State::Shared) {
+                return unexpected();
+            }
+            state = State::Ours;
+            continue;
+        }
+        if (starts_with_marker(line, "|||||||")) {
+            if (state != State::Ours) {
+                return unexpected();
+            }
+            state = State::Base;
+            has_base = true;
+            continue;
+        }
+        if (line == "=======") {
+            if (state != State::Ours && state != State::Base) {
+                return unexpected();
+            }
+            state = State::Theirs;
+            continue;
+        }
+        if (starts_with_marker(line, ">>>>>>>")) {
+            if (state != State::Theirs) {
+                return unexpected();
+            }
+            state = State::Shared;
+            continue;
+        }
+        line += '\n';
+        switch (state) {
+        case State::Shared:
+            ours += line;
+            base += line;
+            theirs += line;
+            break;
+        case State::Ours: ours += line; break;
+        case State::Base: base += line; break;
+        case State::Theirs: theirs += line; break;
+        }
+    }
+    if (state != State::Shared) {
+        return fail("cx.lock ends inside a merge conflict");
+    }
+    const auto side = [](const std::string& side_text, std::string_view name) {
+        return parse_lockfile_text(side_text).transform_error(
+            context(std::format("the {} side of the conflict in cx.lock is not a valid lockfile", name)));
+    };
+    ConflictedLockfile out;
+    auto parsed_ours = side(ours, "first");
+    if (!parsed_ours) {
+        return forward_error(parsed_ours);
+    }
+    auto parsed_theirs = side(theirs, "second");
+    if (!parsed_theirs) {
+        return forward_error(parsed_theirs);
+    }
+    out.ours = std::move(*parsed_ours);
+    out.theirs = std::move(*parsed_theirs);
+    if (has_base) {
+        auto parsed_base = side(base, "base");
+        if (!parsed_base) {
+            return forward_error(parsed_base);
+        }
+        out.base = std::move(*parsed_base);
+    }
+    return out;
+}
+
+namespace {
+
+/// The same choice: version, source, commit and patches (dependency lists follow from them).
+bool same_choice(const LockedPackage& a, const LockedPackage& b) {
+    return a.version == b.version && a.source == b.source && a.commit == b.commit && a.patches == b.patches;
+}
+
+/// Whether `side` changed `name` since `base` (a package new on that side counts as a change).
+bool changed(const LockedPackage& entry, const std::optional<Lockfile>& base) {
+    if (!base) {
+        return false;
+    }
+    const auto* before = base->find(entry.name);
+    return before == nullptr || !same_choice(*before, entry);
+}
+
+/// Ours, unless theirs is the newer version (unparsable versions: ours).
+bool theirs_is_newer(const LockedPackage& ours, const LockedPackage& theirs) {
+    auto a = Version::parse(ours.version);
+    auto b = Version::parse(theirs.version);
+    return a && b && *a < *b;
+}
+
+} // namespace
+
+LockMerge merge_lockfiles(const Lockfile& ours, const Lockfile& theirs, const std::optional<Lockfile>& base) {
+    LockMerge out;
+    std::set<std::string> names;
+    for (const auto& p : ours.packages) {
+        names.insert(p.name);
+    }
+    for (const auto& p : theirs.packages) {
+        names.insert(p.name);
+    }
+    for (const auto& name : names) {
+        const auto* a = ours.find(name);
+        const auto* b = theirs.find(name);
+        if (b == nullptr || (a != nullptr && same_choice(*a, *b))) {
+            out.merged.packages.push_back(*a);
+            out.sides[name] = b == nullptr ? MergeSide::Ours : MergeSide::Both;
+            continue;
+        }
+        if (a == nullptr) {
+            out.merged.packages.push_back(*b);
+            out.sides[name] = MergeSide::Theirs;
+            continue;
+        }
+        const bool a_changed = changed(*a, base);
+        const bool b_changed = changed(*b, base);
+        bool take_theirs = false;
+        if (a_changed != b_changed) {
+            take_theirs = b_changed; // the side that did something wins over the one that didn't
+        } else if (a->version != b->version) {
+            take_theirs = theirs_is_newer(*a, *b);
+        } else if (a->source != b->source || a->commit != b->commit) {
+            out.conflicts.push_back(name); // same version, different commit or source: no order
+        }
+        out.merged.packages.push_back(take_theirs ? *b : *a);
+        out.alternatives.push_back(take_theirs ? *a : *b);
+        out.sides[name] = take_theirs ? MergeSide::Theirs : MergeSide::Ours;
+    }
+    return out;
 }
 
 std::string serialize_lockfile(const Lockfile& lockfile) {

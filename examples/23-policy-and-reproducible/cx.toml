@@ -1,0 +1,40 @@
+# Supply-chain checks before a release: a dependency policy and reproducible builds.
+#   - [policy] is checked by `cx audit`: only permissive licenses, nothing from outside the
+#     company registry (paths inside the project always pass), and never `leftpad`. The
+#     dev-dependency slowdiff is GPL-licensed, allowed by an exception with its reason.
+#   - [profile.release] reproducible = true: paths in the output become `.` (and cx's cache
+#     `/cx`), the date is SOURCE_DATE_EPOCH, archives and build ids are deterministic, and
+#     target/release/cx-outputs.sha256 lists the outputs' hashes.
+#
+#   cx lock                              # the policy is checked against cx.lock, so write it first
+#   cx audit --policy-only               # Checked 2 packages against [policy]
+#   cx run --release -- 3                # a small table of squares
+#   cat target/release/cx-outputs.sha256
+#   cx verify --rebuild --release        # builds a copy at another path: the outputs are the same
+#   # To see a violation, remove the [[policy.exception]] below and run `cx audit --policy-only`.
+[package]
+name = "report"
+version = "0.1.0"
+license = "Apache-2.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+tablefmt = { path = "third_party/tablefmt" }
+
+[dev-dependencies]
+slowdiff = { path = "third_party/slowdiff" }
+
+[profile.release]
+reproducible = true
+
+[policy]
+licenses = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSL-1.0", "Zlib"]
+unlicensed = "deny"
+sources = ["registry+https://registry.example.com/**"]
+deny = ["leftpad"]
+
+[[policy.exception]]
+package = "slowdiff"
+license = "GPL-3.0-or-later"
+reason = "only used by the tests, never shipped"

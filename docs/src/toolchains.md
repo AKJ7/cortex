@@ -104,6 +104,7 @@ cmake-toolchain-file = "cmake/aarch64.cmake"           # relative to cx.toml (or
 sysroot = "/opt/sysroots/aarch64"
 runner = "qemu-aarch64 -L /opt/sysroots/aarch64"         # a string or a list
 cxx = "aarch64-linux-gnu-g++"                            # optional: overrides [toolchain] for this target
+cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # optional: more -D values for CMake
 ```
 
 ```console
@@ -118,6 +119,7 @@ $ cx test  --target aarch64-linux-gnu     # ctest runs the tests through the run
 | `sysroot` | `CMAKE_SYSROOT` |
 | `runner` | the prefix of `cx run` and `cx bench`, and `CMAKE_CROSSCOMPILING_EMULATOR` for `cx test` |
 | `cc`, `cxx` | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` |
+| `cmake-defines` | `-D<KEY>=<VALUE>` for each entry (strings, numbers, or booleans as `ON`/`OFF`) |
 
 - **Output:** with `--target`, everything goes to `target/<triple>/<profile>/`
   instead of `target/<profile>/`, so native and cross builds don't overwrite
@@ -130,5 +132,50 @@ $ cx test  --target aarch64-linux-gnu     # ctest runs the tests through the run
   some platforms aren't supported yet.
 
 Managed compilers are for the host; cx doesn't download sysroots or
-cross toolchains. A `[target.*]` without `cc`/`cxx` still uses the managed
+cross toolchains (for WebAssembly, Android and iOS, see the presets below). A `[target.*]` without `cc`/`cxx` still uses the managed
 compiler, which suits Clang, a cross compiler by design, given a sysroot.
+
+## Target presets: WebAssembly, Android and iOS
+
+For the common platforms, cx writes the `[target.*]` section for you, from
+the SDK it finds on your machine:
+
+```console
+$ cx target list                                  # the presets, and whether their SDK was found
+$ cx target add wasm32-unknown-emscripten         # writes [target.wasm32-unknown-emscripten] to .cx/config.toml
+$ cx target add aarch64-linux-android --api 26
+$ cx build --target wasm32-wasip1
+$ cx test --target wasm32-unknown-emscripten      # runs the tests under Node.js
+```
+
+| Preset | SDK found through | Runner |
+| --- | --- | --- |
+| `wasm32-unknown-emscripten` | `EMSDK`, `em-config`, or `emcc` in PATH | `node` |
+| `wasm32-wasip1` | `WASI_SDK_PATH` | `wasmtime` |
+| `aarch64-linux-android`, `x86_64-linux-android` | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | cx's own, through `adb` |
+| `aarch64-apple-ios` | `xcrun` (Xcode) | none: devices need code signing |
+| `aarch64-apple-ios-sim` | `xcrun` (Xcode) | `xcrun simctl spawn booted` |
+
+- **A starting point, not a hidden mode:** `cx target add` writes the keys a
+  user would write by hand (`cmake-toolchain-file`, `runner`,
+  `cmake-defines`) into the project's `.cx/config.toml`, with a comment
+  naming the SDK. Edit them as you like; `cx target add` never replaces an
+  existing `[target.<triple>]`.
+- **Android:** the NDK's `android.toolchain.cmake`, with `ANDROID_ABI`
+  (`arm64-v8a` or `x86_64`) and `ANDROID_PLATFORM` (`--api`, default 24).
+  The runner is built into cx (`cx __run-android`): it pushes the program to
+  `/data/local/tmp/cx/` on the device or emulator `adb` sees, runs it with
+  its arguments, passes its exit code through, and removes it.
+- **iOS:** `CMAKE_SYSTEM_NAME=iOS`, the SDK (`iphoneos` or
+  `iphonesimulator`), `arm64`, and `CMAKE_OSX_DEPLOYMENT_TARGET` (`--api`,
+  default 15.0). The simulator needs a booted device
+  (`xcrun simctl boot <device>`).
+- **WebAssembly programs** are `<name>.js` (Emscripten, run by Node) or
+  `<name>.wasm` (WASI); `cx run` finds them.
+- **Without the SDK**, `cx target add` fails with the environment variable
+  to set. cx only finds SDKs and runners; it never downloads them.
+- **Dependencies:** nothing changes in resolution. `cx.lock` stays
+  platform-independent, `[target.'cfg(target_os = "android")'.dependencies]`
+  works as before, and vcpkg ports use the `arm64-android`, `x64-android`
+  and `wasm32-emscripten` triplets (set `VCPKG_DEFAULT_TRIPLET` for the
+  others).

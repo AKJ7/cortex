@@ -106,3 +106,4 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) say "$dir is not in PATH; add it, e.g. with: export PATH=\"$dir:\$PATH\"" ;;
 esac
+say "for Tab completion, see \`cx completions --help\` (e.g. cx completions bash > ~/.local/share/bash-completion/completions/cx)"

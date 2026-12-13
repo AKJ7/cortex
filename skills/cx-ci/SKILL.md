@@ -20,29 +20,46 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install cx
-        run: |
-          # a pinned release (checked against its SHA-256); or build cx from source with CMake
-          curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | CX_INSTALL_VERSION=1.1.0 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: AKJ7/cortex/setup-cx@v1   # installs cx, caches its downloads, annotates diagnostics
+        with:
+          version: 1.3.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
       - run: cx lint --locked
 ```
 
+`setup-cx` checks the release's SHA-256 (and with `release-keys`, its
+signature), puts cx on PATH, sets `CX_HOME`, caches `registry/`, `git/`,
+`tools/` and `patched/` keyed on every `cx.lock` (inputs `artifact-cache:
+true`, `toolchains: true` add those), trims the cache with `cx cache gc
+--max-age 30d` (`gc-max-age`), and turns cx's and the compilers' warnings
+into annotations. Outputs: `cx-version`, `cache-hit`, `cx-home`. Use
+`working-directory:` when cx.toml isn't at the repository root. Other CI
+systems: install with
+`curl -LsSf https://github.com/AKJ7/cortex/releases/latest/download/install.sh | sh`,
+cache `$CX_HOME` keyed on `cx.lock`, and run `cx cache gc --max-age 30d`
+before saving it (the book's CI chapter has GitLab and Azure versions).
+
 Why each flag matters:
 
 - **`--locked`** fails when `cx.lock` would change, so CI tests exactly what
   was committed (and catches a dependency moving to another source). Commit
-  `cx.lock`.
+  `cx.lock`. `cx lock --check` is the same check without building.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
 - **`cx test --no-fail-fast`** runs every test and names all failures in the
   final `Finished ...` line (the default stops at the first). `--timeout`
   (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,
   and `--junit FILE` writes a report CI systems can show
-  (`--message-format json` adds `test-finished` events).
+  (`--message-format json` adds `test-finished` events). With
+  `[test] framework` set, all of these count cases, not programs.
+- **Benchmark regressions:** `cx bench --save-baseline main` on the base
+  branch, then `cx bench --baseline main --threshold 5%` on the change fails
+  when a benchmark got more than 5% slower (changes within the framework's
+  reported noise never fail). Baselines live in `target/bench/`, so cache that
+  directory or run both on the same runner: timings from different machines
+  don't compare.
 - **`cx fmt --check`** lists unformatted files and exits non-zero; `cx lint`
   builds first and fails on any clang-tidy finding. Both use the project's
   `.clang-format` / `.clang-tidy` when present.
@@ -104,8 +121,14 @@ and `cx fuzz reproduce <name> <file>` replays one.
 - **Compiler cache:** `build.compiler-cache = "auto"` (the default) uses
   sccache or ccache when installed; install one on the runner and cache its
   directory (`~/.cache/ccache`, or sccache's remote backend).
-- **cx's own cache:** cache `~/.cache/cx` (or set `CX_HOME`) keyed on
-  `cx.lock`; a fully locked build with a warm cache makes no network requests.
+- **cx's own cache:** `setup-cx` does it; elsewhere cache `$CX_HOME` keyed on
+  `cx.lock`. A fully locked build with a warm cache makes no network requests
+  (`cx build --locked --offline` proves it).
+- **Find the slow part:** `cx build --timings` writes
+  `target/cx-timings/cx-timing.html` (phases, per-package compile time, job
+  usage, slowest steps; needs Ninja); upload it as an artifact.
+  `--timings=trace` (Clang) adds the most expensive headers and templates,
+  `--timings=json` a `timing-info` message per package.
 - **Artifact cache:** `CX_ARTIFACT_CACHE=1` stores compiled registry/git
   dependencies in `$CX_HOME/artifacts/` and reuses them when sources,
   features, compiler and flags match exactly. Cache that directory too.
@@ -117,6 +140,7 @@ and `cx fuzz reproduce <name> <file>` replays one.
 ```yaml
       - run: cx audit --db https://github.com/your-org/advisory-db --deny warnings
       - run: cx verify            # re-downloads locked archives and re-checks commits/tags
+      - run: cx verify --rebuild --release   # with `reproducible = true` in [profile.release]: same bytes from another path
       - run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cx sbom --output sbom.cdx.json   # CycloneDX; --format spdx
 ```
 
@@ -124,6 +148,23 @@ and `cx fuzz reproduce <name> <file>` replays one.
 `--include-dev` for dev/build dependencies, `--with-vulnerabilities` for
 `cx audit`'s findings); a dependency without a license gets a warning that
 says where to add one (`license = "..."` on a plain CMake dependency).
+
+License and source rules go in the root `cx.toml`; the same `cx audit` step
+fails on violations (`cx audit --policy-only` without an advisory database):
+
+```toml
+[policy]
+licenses = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSL-1.0", "Zlib"]
+unlicensed = "deny"                                   # or "warn" (default), "allow"
+sources = ["registry+https://index.example.com"]      # globs over cx.lock source ids
+deny = ["openssl@<3"]
+dev = false                                           # skip dev/build-dependencies
+
+[[policy.exception]]
+package = "readline"
+license = "GPL-3.0-or-later"
+reason = "only used by the dev REPL example"
+```
 
 For private registries: `CX_TOKEN_<NAME>` from CI secrets, never in config
 files. Signed indexes (`keys = [...]` in the registry config) make tampered
@@ -133,7 +174,8 @@ index files a hard error.
 
 `cx build --message-format json` prints one JSON object per line on stdout:
 `compiler-message` (file, line, column, level, message), `artifact`,
-`resolved`, `build-finished`. Turn diagnostics into annotations:
+`resolved`, `build-finished` (and `timing-info` with `--timings=json`).
+`setup-cx` already annotates diagnostics; without it:
 
 ```yaml
       - run: |

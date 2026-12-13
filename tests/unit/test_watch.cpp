@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for `cx watch` (roadmap 41): watched files, change detection, debouncing, commands.
+ * @brief Tests for `cx watch`: watched files, change detection, debouncing, commands.
  */
 #include "test.hpp"
 

@@ -44,6 +44,13 @@ run/test. The first line of the error usually says which:
   clang-tidy cx uses, and where they come from (`CXX`, `toolchain.cxx`, a
   managed `toolchain.compiler`, PATH).
 - **`--message-format json`** gives diagnostics as structured data.
+- **Slow builds:** `cx build --timings` writes
+  `target/cx-timings/cx-timing.html`: how long resolving, configuring and
+  compiling took, each package's compile time, how busy the jobs were (idle
+  cores mean everything waits on one dependency), and the slowest steps. With
+  Clang, `--timings=trace` names the headers and templates that cost most. A
+  configure on every build means the configure arguments keep changing
+  (`cx -v build` shows them).
 
 ## Step 3: resolution failures
 
@@ -54,6 +61,11 @@ with a `path`/`git` dependency in the root `cx.toml`; `cx update <name>` if the
 lock pins something that no longer fits. "no versions of X[feature]" means no
 version defines that feature. "is not in the registry" means a wrong name or
 registry (`cx config get registries.default`).
+
+"`cx.lock` has merge conflicts": resolve any conflict in `cx.toml`, then run
+`cx lock` (never pick one side of `cx.lock` by hand). To avoid it next time:
+`git config merge.cx-lock.driver "cx lock --merge %O %A %B"` and
+`cx.lock merge=cx-lock` in `.gitattributes`.
 
 ## Step 4: build failures that are really configuration
 

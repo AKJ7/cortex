@@ -85,3 +85,30 @@ which changes between versions:
   is);
 - `--message-format json` makes `build`, `check`, `run`, `test` and others
   write [one JSON object per line](output.md) to stdout.
+
+## Settings for tools: `[package.metadata]`
+
+Tools need a place for their settings. `[package.metadata]` and
+`[workspace.metadata]` are tables cx never interprets and never warns about,
+at any depth:
+
+```toml
+[package.metadata.cx-bloat]
+ignore = ["third_party/*"]
+
+[package.metadata.docs]
+logo = "docs/logo.png"
+
+[workspace.metadata.release]
+tag-prefix = "v"
+```
+
+- **Reading them:** `cx metadata` has each package's table as `metadata`, and
+  the workspace's as `workspace_metadata` (JSON; `null` when there is none).
+  `workspace = true` doesn't apply inside them: a tool decides itself whether
+  to read the workspace's table.
+- **Publishing:** `cx package` keeps them in the archived `cx.toml`; the index
+  entry leaves them out.
+- **`metadata.cx`** is cx's own, for opting out of optional checks, and its
+  keys are checked: `used-dependencies` and `skip-feature-sets` (see
+  [Unused dependencies](dev-tools.md#unused-dependencies)).

@@ -14,16 +14,20 @@ cx runs programs it doesn't contain:
 - **llvm-profdata** and **llvm-cov** (Clang), or **gcov** (GCC), read
   [coverage](testing.md#coverage) data.
 - **pkg-config** (or pkgconf) finds [pkg-config dependencies](dependencies.md#pkg-config).
+- **Conan** (2.x) and **xmake** (its `xrepo`) install [Conan](dependencies.md#conan)
+  and [xmake](dependencies.md#xmake) dependencies.
+- **GDB**, **LLDB** or the **Visual Studio debugger** (`devenv`) run under
+  [`cx debug`](dev-tools.md#cx-debug).
 
 The compiler itself is the project's choice: see
 [managed compilers](toolchains.md#managed-compilers) for letting cx download
 one. Each tool is taken from `PATH` when it's installed there. When it isn't, cx
-downloads a release it pins for CMake, Ninja, the LLVM tools, Doxygen, SCons
-and Python, checks its SHA-256 and unpacks it into its cache. So a machine needs
+downloads a release it pins for CMake, Ninja, the LLVM tools, Doxygen, SCons,
+Python, Conan and xmake (no Linux AArch64 release), checks its SHA-256 and unpacks it into its cache. So a machine needs
 only a compiler (and `git` for git dependencies) to use cx. cx never
-downloads make, autoreconf, vcpkg, pkg-config or the coverage tools; it only
-looks for them, and only when a dependency (or `cx test --coverage`) needs
-them.
+downloads make, autoreconf, vcpkg, pkg-config, the coverage tools or the
+debuggers; it only looks for them, and only when a dependency (or `cx test
+--coverage`, or `cx debug`) needs them.
 
 ```console
 $ cx tools list
@@ -42,6 +46,11 @@ llvm-profdata 18.1.3    /usr/bin/llvm-profdata  (from PATH)
 llvm-cov      18.1.3    /usr/bin/llvm-cov  (from PATH)
 gcov          13.3.0    /usr/bin/gcov  (from PATH)
 pkg-config    2.1.0     /usr/bin/pkg-config  (from PATH)
+gdb           15.0.50   /usr/bin/gdb  (from PATH)
+lldb          18.1.3    /usr/bin/lldb  (from PATH)
+devenv        -         `devenv` was not found in PATH; install Visual Studio and run cx from a developer prompt, or choose another with `--debugger`, or set `tools.devenv` to the program
+conan         2.35.0    not downloaded yet: cx downloads it when it's needed, or with `cx tools install conan`
+xmake         3.1.3     not downloaded yet: cx downloads it when it's needed, or with `cx tools install xmake`
 ```
 
 ## The pinned releases
@@ -91,6 +100,9 @@ environment variable, which wins over the files:
 | `tools.llvm-profdata` | `CX_LLVM_PROFDATA` |
 | `tools.llvm-cov` | `CX_LLVM_COV` |
 | `tools.gcov` | `CX_GCOV` |
+| `tools.pkg-config` | `CX_PKG_CONFIG` |
+| `tools.gdb`, `tools.lldb`, `tools.devenv` | `CX_GDB`, `CX_LLDB`, `CX_DEVENV` |
+| `tools.conan`, `tools.xmake` | `CX_CONAN`, `CX_XMAKE` |
 
 Its value is one of these:
 
@@ -102,9 +114,13 @@ Its value is one of these:
     uses the Visual Studio generator, which finds MSVC without a developer
     prompt. Ninja with MSVC only works from one.
   - **Python** in `PATH` (`python3`, then `python`) must be 3.7 or newer.
+  - **Conan** in `PATH` must be 2.0 or newer: cx skips a Conan 1 and uses
+    its own Conan 2 instead. With `"system"` or a program, a Conan 1 is an
+    error.
   - **vcpkg** is `$VCPKG_ROOT/vcpkg` before the one in `PATH`.
   - **make** is `gmake`, `make` or `mingw32-make`, the first in `PATH`.
-  - **make, autoreconf and vcpkg** have no pinned release: when they're
+  - **LLDB** is `lldb`, then a versioned `lldb-22` ... `lldb-19`.
+  - **make, autoreconf, vcpkg and the debuggers** have no pinned release: when they're
     missing, the error says how to install them. Neither do the coverage
     tools, which `cx test --coverage` first looks for next to the compiler,
     so that they match it.

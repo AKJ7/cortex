@@ -52,7 +52,7 @@ TEST_CASE("check: syntax-only commands") {
                                             "/s/a.cpp"}));
     const auto msvc = check::syntax_only({"C:/VC/bin/cl.exe", "/nologo", "/FoCMakeFiles/a.obj", "/c", "a.cpp"}, "x.d");
     CHECK_EQ(msvc, (std::vector<std::string>{"C:/VC/bin/cl.exe", "/Zs", "/nologo", "/c", "a.cpp"}));
-    // Precompiled headers (roadmap 39): the PCH file may not exist yet, the header does.
+    // Precompiled headers: the PCH file may not exist yet, the header does.
     const auto clang =
         check::syntax_only({"/usr/bin/clang++", "-Xclang", "-include-pch", "-Xclang", "/b/cmake_pch.hxx.pch", "-Xclang",
                             "-include", "-Xclang", "/b/cmake_pch.hxx", "-c", "/s/a.cpp"},

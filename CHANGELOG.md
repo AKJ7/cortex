@@ -7,6 +7,170 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- **Conan and xmake dependencies.** `{ conan = "openssl/3.3.2" }` installs a
+  package from ConanCenter or one of your Conan remotes (`remote`), found with
+  `find_package()`; `{ xmake = "glfw 3.4" }` installs one from xmake-repo with
+  `xrepo`, linked as `glfw::glfw`. `options` are the recipe's options or the
+  package's configs; Conan's settings come from cx's platform, profile,
+  standard and managed compiler. Versions are pinned in `cx-conan.lock` and
+  `cx-xmake.lock`, never in `cx.lock`; stamps keep warm builds from running
+  either tool, offline too. `cx add --conan`/`--xmake`, `conan.profile`,
+  `conan.remotes` and `conan.home` settings, and pinned Conan 2 and xmake
+  releases (`tools.conan`, `tools.xmake`; a Conan 1 in PATH is skipped).
+  ([Dependencies](docs/src/dependencies.md#conan))
+- **One copy of a library across Conan, xmake and cx's sources.** After
+  installing, cx compares the packages in `cx-conan.lock` (transitive ones
+  included) and `cx-xmake.lock` with the rest of the build and warns about a
+  library that comes from two sources, such as a registry `zlib` next to the
+  one Conan installs for `openssl`. The fix it suggests: a Conan or xmake
+  dependency with an exact version in the root's cx.toml (`zlib = { conan =
+  "zlib/1.3.1" }`) now replaces every other package's declaration of that
+  name, like a `git` or `path` override; their ranges must still contain the
+  version, and it stays out of `cx.lock`.
+  ([Dependencies](docs/src/dependencies.md#conan))
+- **cx dependencies in plain CMake projects: `cx cmake-provider`.** A CMake
+  project adds a cx.toml with `build = "cmake"`; `find_package()` of its
+  dependencies is then answered by cx through a CMake dependency provider,
+  with the same targets as a cx build, while other names fall through to
+  CMake. `cx init --cmake-preset` writes a `cx` preset for
+  `CMakePresets.json`, so IDEs work unchanged; editing cx.toml re-runs cx on
+  the next configure.
+  ([Importing an existing project](docs/src/importing.md#keeping-your-cmakeliststxt))
+- **`[package.metadata]` and `[workspace.metadata]`.** Tables for other tools,
+  never warned about; `cx metadata` reports them and `cx package` keeps them.
+  `[package.metadata.cx]` holds cx's own opt-outs.
+  ([Aliases and external commands](docs/src/extending.md#settings-for-tools-packagemetadata))
+- **Unused dependencies and feature combinations.** `--unused-deps` (on `cx
+  check`, `cx build` and `cx test`) warns about dependencies none of the
+  package's files include; `--each-feature` and `--feature-powerset [--depth
+  N]` build every feature set in `target/cx-features/` and report the failing
+  ones as the flags that reproduce them.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#unused-dependencies))
+- **`cx expand`, `cx asm` and `cx debug`.** The preprocessed file and the
+  assembly (one function's, demangled, optionally with source lines) with the
+  build's exact flags, and the program `cx run` or a test program under GDB,
+  LLDB or the Visual Studio debugger.
+  ([Formatting, linting and documentation](docs/src/dev-tools.md#cx-expand-and-cx-asm))
+
+- **Test cases: `[test] framework`.** With `framework = "gtest"`, `"catch2"`,
+  `"doctest"` or `"cx"` (a two-option protocol for home-grown harnesses:
+  `--cx-list`, then a case's name), each case of a test program becomes a
+  ctest test named `<program>/<case>`. `cx test <filter>`, `--exact`,
+  `--list`, `--timeout`, fail-fast, the summary and the `test-started`/
+  `test-finished` messages then work per case, and `--test <program>` runs a
+  program's cases. Cases are listed when ctest runs, never during the build;
+  `[test.programs.<name>]` sets one program's framework. cx's own unit tests
+  use the `cx` protocol. ([Test cases](docs/src/testing.md#test-cases))
+- **Benchmark baselines: `cx bench --save-baseline` / `--baseline`.** For
+  benches written with Google Benchmark, nanobench or Catch2 (guessed from the
+  dependencies, or `[[bench]] harness`), cx reads the framework's own results,
+  stores them in `target/bench/<baseline>/`, and prints a comparison table.
+  `--threshold 3%` fails on a larger slowdown; a change within the reported
+  spread counts as noise and never fails. `--message-format json` adds
+  `bench-result` messages.
+  ([Benchmark baselines](docs/src/testing.md#benchmark-baselines))
+
+- **Shell completions: `cx completions <shell>`.** Prints a Tab-completion
+  script for bash, zsh, fish or PowerShell, generated from the command table,
+  so every command, subcommand, option and fixed value (`--color`,
+  `--message-format`, `cx cache gc --kind`...) is in it. Project values
+  (binaries, examples, tests, features, profiles, members, dependencies,
+  `cx.lock`'s packages, aliases and `cx-*` commands) come from a hidden
+  `cx __complete`, which only reads cx.toml and cx.lock. Release archives
+  carry the scripts in `completions/`.
+  ([Installation](docs/src/installation.md#shell-completions))
+- **`cx build --timings`.** Writes a self-contained HTML report to
+  `target/cx-timings/`: cx's phases, each package's compile time, a timeline,
+  how many jobs were busy, and the slowest steps, from Ninja's log.
+  `--timings=json` adds a `timing-info` message per package with
+  `--message-format json`; `--timings=trace` compiles the package with
+  Clang's `-ftime-trace` and lists the headers and templates that cost the
+  most. ([Build output](docs/src/output.md#build-timings))
+- **A GitHub Action: `AKJ7/cortex/setup-cx`.** Installs cx (checked against
+  `cx-release.toml`, `SHA256SUMS` and optionally release keys), caches its
+  downloads keyed on every `cx.lock` and trims the cache with `cx cache gc`,
+  and annotates cx's and the compilers' diagnostics. A new book chapter covers
+  it and the same setup for GitLab and Azure.
+  ([Continuous integration](docs/src/ci.md))
+
+- **`cx lock`, and lockfile merge conflicts.** `cx lock` resolves and writes
+  `cx.lock` without building; `cx lock --check` fails if it's out of date. A
+  `cx.lock` with conflict markers now stops every command with a pointer to
+  `cx lock`, which reads both sides (and the base, with `diff3` markers),
+  prefers every version either side pinned (the newer one first, so a merge
+  never downgrades) and solves again. `cx lock --merge %O %A %B` is a git
+  merge driver that merges lockfiles entry by entry.
+  ([The lockfile](docs/src/lockfile.md#merge-conflicts))
+
+- **Project templates: `cx new --template`.** Starts a package from a
+  directory, a git repository (`?dir=` for a subdirectory, `--tag`/`--branch`/
+  `--rev`, cached for `--offline`) or a name from the new `[templates]`
+  configuration table. A template's `cx-template.toml` declares placeholders
+  (with prompts and defaults; `--define KEY=VALUE` sets them) and files to
+  exclude; `{{name}}`, `{{id}}`, `{{authors}}` and `{{year}}` are built in.
+  Templates never run code.
+  ([Getting started](docs/src/getting-started.md#project-templates))
+
+- **Dependency policy: `[policy]` in cx.toml.** `cx audit` now also checks
+  the dependencies against the root's allowed SPDX `licenses` (with `OR`,
+  `AND`, `WITH` and `+` understood), packages without a license
+  (`unlicensed = "deny" | "warn" | "allow"`), allowed `sources` (globs over
+  cx.lock source ids) and `deny`ed packages (`openssl@<3`). Each violation
+  shows its path from the root and the `[[policy.exception]]` to add if it's
+  intended; dev- and build-dependencies are labeled (`dev = false` skips
+  them). `cx audit --policy-only` skips the advisories, and without an
+  advisory database only the policy is checked.
+  ([Security](docs/src/security.md#dependency-policy))
+
+- **Reproducible builds: `reproducible = true` in a profile.** Maps the
+  project to `.` and cx's cache to `/cx` in compiled output, builds with
+  `SOURCE_DATE_EPOCH` (the environment's, the last commit's, or 0), warns
+  about `__DATE__`/`__TIME__` in the package, makes archives and build ids
+  deterministic (MSVC: `/Brepro`, `/pathmap`), and writes
+  `target/<profile>/cx-outputs.sha256`. `cx verify --rebuild` builds a copy
+  at another path and lists every output that differs.
+  ([Profiles](docs/src/profiles.md#reproducible-builds))
+
+- **Target presets: `cx target list` and `cx target add`.** Write
+  `[target.<triple>]` to `.cx/config.toml` for `wasm32-unknown-emscripten`
+  (run with Node), `wasm32-wasip1` (wasmtime), `aarch64-linux-android` and
+  `x86_64-linux-android` (`--api`; a built-in runner pushes programs with
+  `adb` and passes their exit code through), and `aarch64-apple-ios[-sim]`,
+  from the SDK found through `EMSDK`, `WASI_SDK_PATH`, `ANDROID_NDK_HOME` or
+  `xcrun`. `[target.*]` gets `cmake-defines` for more `-D` values, and
+  `cx run` finds `.js`/`.wasm` programs.
+  ([Toolchains](docs/src/toolchains.md#target-presets-webassembly-android-and-ios))
+
+- **Examples `22-test-cases-and-baselines` to `27-conan-xmake`:** test cases
+  through the `cx` protocol and a bench baseline; a dependency policy with an
+  exception and a reproducible release build; a `cx new --template`
+  template; a CMake project fed by `cx cmake-provider`; `[package.metadata]`,
+  feature-set checks, `cx expand` and `cx asm`; and Conan and xmake packages
+  (needs the network). ([examples/README.md](examples/README.md))
+
+### Changed
+
+- **Subcommands have their own help.** `cx cache`, `config`, `fuzz`,
+  `index`, `owner`, `self`, `tools` and `toolchain` list their subcommands
+  in `--help`, and `cx cache gc --help` (or `cx help cache gc`) shows that
+  subcommand's arguments and only the options it takes. An option given to
+  the wrong subcommand (`cx cache info --max-age 1d`) or a missing argument
+  (`cx config get`) is now an error from the parser. See
+  [Commands](docs/src/reference/commands.md).
+
+### Fixed
+
+- `cx-registry <command> --help` and its argument errors named the program
+  `cx` instead of `cx-registry`.
+- `cx tools install`'s help, its unknown-tool error and its shell
+  completions now list `conan` and `xmake`, which it already installed.
+- Examples 06 and 16 follow cx's default style again, so `cx fmt --check`
+  passes in them.
+
 ## [1.2.0] - 2026-12-06
 
 ### Added
@@ -583,7 +747,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AKJ7/cortex/releases/tag/v1.0.0

@@ -8,7 +8,7 @@
 #pragma once
 
 // The external programs cx runs: CMake (and its ctest), Ninja, clang-format,
-// clang-tidy and Doxygen, plus the build systems of foreign dependencies (roadmap 43): Python and
+// clang-tidy and Doxygen, plus the build systems of foreign dependencies: Python and
 // SCons, vcpkg, make and autoreconf. CMake, Ninja, the LLVM tools, Doxygen, Python and
 // SCons are found in PATH or downloaded (Doxygen only for Linux x86-64, macOS and Windows x64): cx pins one release of each (URL and SHA-256 per
 // platform) and unpacks it into `<cache>/tools/`, so a machine needs no CMake, LLVM or
@@ -47,16 +47,24 @@ enum class Tool {
     Vcpkg,
     Make,
     Autoreconf,
-    /** Coverage tools (roadmap 35): found next to the compiler or in PATH, never downloaded. */
+    /** Coverage tools: found next to the compiler or in PATH, never downloaded. */
     LlvmProfdata,
     LlvmCov,
     Gcov,
-    /** pkg-config or pkgconf (roadmap 46): found only, never downloaded. */
+    /** pkg-config or pkgconf: found only, never downloaded. */
     PkgConfig,
+    /** Debuggers for `cx debug`: found only, never downloaded. */
+    Gdb,
+    Lldb,
+    Devenv,
+    /** Conan 2 and xmake (its `xrepo`) for `conan`/`xmake` dependencies: pinned downloads. */
+    Conan,
+    Xmake,
 };
-inline constexpr std::array kTools{
-    Tool::CMake, Tool::Ninja, Tool::ClangFormat, Tool::ClangTidy,    Tool::Doxygen, Tool::Python, Tool::SCons,
-    Tool::Vcpkg, Tool::Make,  Tool::Autoreconf,  Tool::LlvmProfdata, Tool::LlvmCov, Tool::Gcov,   Tool::PkgConfig};
+inline constexpr std::array kTools{Tool::CMake,     Tool::Ninja, Tool::ClangFormat,  Tool::ClangTidy, Tool::Doxygen,
+                                   Tool::Python,    Tool::SCons, Tool::Vcpkg,        Tool::Make,      Tool::Autoreconf,
+                                   Tool::LlvmProfdata, Tool::LlvmCov, Tool::Gcov,    Tool::PkgConfig, Tool::Gdb,
+                                   Tool::Lldb,      Tool::Devenv, Tool::Conan,       Tool::Xmake};
 /// What `cx tools install` without a name downloads: the tools of `cx build`, `fmt`,
 /// `lint` and `doc`. Python and SCons are only downloaded for SCons dependencies, or
 /// when named.
@@ -64,7 +72,8 @@ inline constexpr std::array kDefaultInstall{Tool::CMake, Tool::Ninja, Tool::Clan
                                             Tool::Doxygen};
 
 /// "cmake", "ninja", "clang-format", "clang-tidy", "doxygen", "python", "scons", "vcpkg",
-/// "make", "autoreconf", "llvm-profdata", "llvm-cov", "gcov", "pkg-config": the program, the `tools.<name>` key and the
+/// "make", "autoreconf", "llvm-profdata", "llvm-cov", "gcov", "pkg-config", "gdb", "lldb", "devenv",
+/// "conan", "xmake": the program, the `tools.<name>` key and the
 /// argument of `cx tools install`.
 std::string_view name(Tool tool);
 std::optional<Tool> from_name(std::string_view name);
@@ -75,6 +84,8 @@ std::string_view pinned_version(Tool tool);
 inline constexpr std::string_view kMinCMake = "3.25";
 /// SCons 4 needs at least this Python.
 inline constexpr std::string_view kMinPython = "3.7";
+/** cx runs Conan 2's commands (`conan profile detect --name`, lockfiles, `CONAN_HOME`); Conan 1 has none of them. */
+inline constexpr std::string_view kMinConan = "2.0";
 
 /// "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64",
 /// "windows-aarch64", or nullopt for platforms cx has no downloads for.
@@ -113,7 +124,7 @@ Result<std::optional<Located>> locate(Tool tool);
  * @brief Makes "auto" use `program` for `tool` instead of looking in PATH, for this run.
  *
  * `cx fmt` and `cx lint` pass the clang-format and clang-tidy of the project's managed
- * compiler (roadmap 30), so formatting and linting match the compiler.
+ * compiler, so formatting and linting match the compiler.
  *
  * @param tool The tool
  * @param program The program to use while `tools.<name>` is "auto"

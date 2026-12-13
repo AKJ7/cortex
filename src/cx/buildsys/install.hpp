@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx install` and `cx uninstall` (roadmap 09): installs a package's binaries (and,
+// `cx install` and `cx uninstall`: installs a package's binaries (and,
 // with `--lib`, its library, headers and CMake package config) into a prefix, and
 // records every installed file in `<root>/.cx-installed.toml`.
 

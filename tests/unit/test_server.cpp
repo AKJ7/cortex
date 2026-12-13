@@ -169,7 +169,7 @@ TEST_CASE("server: serving, publishing and yanking") {
     CHECK(fs::read_file(root / "3" / "p" / "pkg")->find("yanked = true") == std::string::npos);
     CHECK_EQ(reg.handle(put("/api/v1/packages/pkg/9.0.0/yank", yanker)).status, 404);
 
-    // Search (roadmap 31): the API and the static search.toml agree.
+    // Search: the API and the static search.toml agree.
     const auto search = [&](std::string query) {
         return reg.handle(
             {.method = "GET", .target = "/api/v1/search", .query = std::move(query), .headers = {}, .body = {}});

@@ -56,21 +56,31 @@ add_library(cx_core STATIC
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp
     src/cx/buildsys/compile_commands.cpp
+    src/cx/buildsys/conan_xmake.cpp
     src/cx/buildsys/compilers.cpp
     src/cx/buildsys/cmake_gen.cpp
+    src/cx/buildsys/cmake_provider.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
+    src/cx/buildsys/reproducible.cpp
+    src/cx/buildsys/target_preset.cpp
+    src/cx/buildsys/timings.cpp
     src/cx/buildsys/toolchain.cpp
     src/cx/buildsys/visibility.cpp
     src/cx/cli/args.cpp
     src/cx/cli/cli.cpp
+    src/cx/cli/completions.cpp
     src/cx/cli/external.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
+    src/cx/commands/bench.cpp
     src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
+    src/cx/commands/hygiene.cpp
+    src/cx/commands/inspect.cpp
+    src/cx/commands/policy.cpp
     src/cx/commands/doc.cpp
     src/cx/commands/sbom.cpp
     src/cx/commands/semver_check.cpp
@@ -92,6 +102,7 @@ add_library(cx_core STATIC
     src/cx/formats/json.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
+    src/cx/formats/spdx.cpp
     src/cx/formats/toml.cpp
     src/cx/formats/toml_schema.cpp
     src/cx/formats/xz.cpp
@@ -103,6 +114,7 @@ add_library(cx_core STATIC
     src/cx/project/manifest_edit.cpp
     src/cx/project/profile.cpp
     src/cx/project/scaffold.cpp
+    src/cx/project/template.cpp
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/index.cpp
@@ -151,7 +163,7 @@ if(WIN32)
     target_sources(cx PRIVATE src/cx.manifest)
 endif()
 
-# The registry server (roadmap 20), next to cx so the tests find it.
+# The registry server, next to cx so the tests find it.
 add_executable(cx-registry src/bin/cx-registry.cpp)
 target_link_libraries(cx-registry PRIVATE cx_core)
 if(WIN32)

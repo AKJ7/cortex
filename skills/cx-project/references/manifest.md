@@ -112,6 +112,19 @@ required-features = ["cli"]
 A `[[bin]]` without `path` adds settings to a binary found in `src/bin/`.
 Duplicate names are an error.
 
+```toml
+[[bench]]
+name = "parse"
+harness = "google-benchmark"   # or "nanobench", "catch2", "none"; default: guessed from dependencies
+
+[test]
+timeout = 120              # seconds per test (a program, or a case)
+framework = "gtest"        # "gtest", "catch2", "doctest", "cx" or "none" (default): each case is a test
+
+[test.programs.smoke]      # one program's own framework (not [[test]]: it would clash with [test])
+framework = "none"
+```
+
 ## profiles
 
 ```toml
@@ -144,6 +157,7 @@ cmake-toolchain-file = "cmake/aarch64.cmake"
 sysroot = "/opt/sysroots/aarch64"
 runner = "qemu-aarch64 -L /opt/sysroots/aarch64"   # used by cx run, cx test, cx bench
 cxx = "aarch64-linux-gnu-g++"
+cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # more -D values (strings, numbers, booleans)
 ```
 
 `CC`/`CXX` in the environment win. `--target <triple>` builds into

@@ -7,6 +7,7 @@
  */
 #include "cx/support/term.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <print>
@@ -193,7 +194,16 @@ void clear_progress() {
     }
 }
 
+namespace {
+std::atomic<std::size_t> g_warnings{0};
+} // namespace
+
+std::size_t warning_count() {
+    return g_warnings.load();
+}
+
 void warn(std::string_view message) {
+    ++g_warnings;
     std::println(stderr, "{}: {}", paint("warning", Style::Warning, Stream::Err), message);
 }
 

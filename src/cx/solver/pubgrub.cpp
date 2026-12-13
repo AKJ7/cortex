@@ -1,3 +1,10 @@
+/**
+ * @file pubgrub.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The PubGrub version solver: unit propagation, decisions and conflict resolution.
+ */
 #include "cx/solver/pubgrub.hpp"
 
 #include "cx/solver/incompatibility.hpp"
@@ -412,8 +419,11 @@ private:
         }
 
         Version version = provider_.prefer_lowest() ? allowed.back() : allowed.front();
-        if (auto preferred = provider_.preferred(package); preferred && std::ranges::contains(allowed, *preferred)) {
-            version = *preferred;
+        const auto preferred = provider_.preferred(package);
+        if (auto it =
+                std::ranges::find_if(preferred, [&](const Version& v) { return std::ranges::contains(allowed, v); });
+            it != preferred.end()) {
+            version = *it;
         } else {
             std::vector<Version> order = allowed;
             if (provider_.prefer_lowest()) {

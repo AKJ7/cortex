@@ -1,6 +1,6 @@
 #pragma once
 
-// Platform conditions for `[target.'cfg(...)'.dependencies]` (roadmap 18).
+// Platform conditions for `[target.'cfg(...)'.dependencies]`.
 //
 //   cfg(windows)                      cfg(unix)
 //   cfg(target_os = "linux")          cfg(target_arch = "aarch64")

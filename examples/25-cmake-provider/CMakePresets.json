@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "cx",
+      "displayName": "cx dependencies",
+      "description": "find_package() of the dependencies in cx.toml is answered by cx",
+      "binaryDir": "${sourceDir}/build/cx",
+      "cacheVariables": {
+        "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "${sourceDir}/cx-provider.cmake"
+      }
+    }
+  ]
+}

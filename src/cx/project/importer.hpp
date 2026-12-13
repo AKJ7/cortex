@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx init --from` (roadmap 28): drafting a cx.toml from an existing project.
+ * @brief `cx init --from`: drafting a cx.toml from an existing project.
  *
  * Reads an existing CMakeLists.txt or vcpkg.json and drafts a cx.toml from it. Nothing
  * is evaluated or run: CMake is tokenized and read command by command, with only simple
@@ -35,7 +35,7 @@ struct DependencyDraft {
     std::optional<std::string> rev;
     std::optional<std::string> branch;
     std::optional<std::string> version; ///< System: the version find_package (or pkg-config) asks for.
-    /** System: the pkg-config module, from `pkg_check_modules(... IMPORTED_TARGET ...)` (roadmap 46). */
+    /** System: the pkg-config module, from `pkg_check_modules(... IMPORTED_TARGET ...)`. */
     std::optional<std::string> pkg_config;
     std::vector<std::string> components;
     std::vector<std::string> features; ///< Vcpkg: the port's features.

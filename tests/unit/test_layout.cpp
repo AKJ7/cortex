@@ -187,7 +187,7 @@ TEST_CASE("layout: module interface units") {
     CHECK(modules->library_sources.empty());
 }
 
-TEST_CASE("layout: fuzz targets, without the corpus (roadmap 36)") {
+TEST_CASE("layout: fuzz targets, without the corpus") {
     TempDir dir;
     for (const auto* f : {"src/lib.cpp", "fuzz/parse.cpp", "fuzz/big/main.cpp", "fuzz/big/helper.cpp",
                           "fuzz/corpus/parse/seed.cpp", "fuzz/corpus/big/main.cpp"}) {
@@ -208,4 +208,25 @@ TEST_CASE("layout: fuzz targets, without the corpus (roadmap 36)") {
     touch(dup, "fuzz/a.cpp");
     CHECK_ERR(scan(dup, "[[fuzz]]\nname = \"a\"\n[[fuzz]]\nname = \"a\"\n"));
     CHECK_ERR(scan(dup, "[[fuzz]]\nname = \"missing\"\n"));
+}
+
+TEST_CASE("layout: test frameworks and bench harnesses") {
+    TempDir dir;
+    for (const auto* f : {"tests/unit.cpp", "tests/smoke.cpp", "benches/parse.cpp"}) {
+        touch(dir, f);
+    }
+    const auto layout = scan(dir, "[test]\nframework = \"catch2\"\n[test.programs.smoke]\nframework = \"none\"\n"
+                                  "[[bench]]\nname = \"parse\"\nharness = \"google-benchmark\"\n");
+    REQUIRE_OK(layout);
+    const auto* unit = layout->find(Target::Kind::Test, "unit");
+    const auto* smoke = layout->find(Target::Kind::Test, "smoke");
+    const auto* parse = layout->find(Target::Kind::Bench, "parse");
+    REQUIRE(unit != nullptr && smoke != nullptr && parse != nullptr);
+    CHECK_EQ(unit->harness, std::optional<std::string>{"catch2"});
+    CHECK_EQ(smoke->harness, std::optional<std::string>{"none"});
+    CHECK_EQ(parse->harness, std::optional<std::string>{"google-benchmark"});
+    // A program that doesn't exist is a mistake worth reporting.
+    TempDir other;
+    touch(other, "tests/unit.cpp");
+    CHECK_ERR(scan(other, "[test.programs.nope]\nframework = \"cx\"\n"));
 }

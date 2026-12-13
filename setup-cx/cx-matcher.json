@@ -1,0 +1,41 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "cx-compiler",
+      "pattern": [
+        {
+          "regexp": "^(?:\\x1b\\[[0-9;]*m)*((?:[A-Za-z]:)?[^\\s:(][^:(]*?):(\\d+):(\\d+): (?:\\x1b\\[[0-9;]*m)*(?:fatal )?(error|warning): (?:\\x1b\\[[0-9;]*m)*(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      ]
+    },
+    {
+      "owner": "cx-msvc",
+      "pattern": [
+        {
+          "regexp": "^\\s*(?:\\d+>)?([^\\s(][^(]*)\\((\\d+)(?:,(\\d+))?\\)\\s*: (?:fatal )?(error|warning) ([A-Z]+\\d+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      ]
+    },
+    {
+      "owner": "cx",
+      "pattern": [
+        {
+          "regexp": "^(?:\\x1b\\[[0-9;]*m)*(error|warning)(?:\\x1b\\[[0-9;]*m)*: (.*)$",
+          "severity": 1,
+          "message": 2
+        }
+      ]
+    }
+  ]
+}

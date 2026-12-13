@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for single-file programs (roadmap 40): the embedded manifest and its edits.
+ * @brief Tests for single-file programs: the embedded manifest and its edits.
  */
 #include "test.hpp"
 

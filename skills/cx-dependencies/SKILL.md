@@ -38,6 +38,8 @@ Which source to choose:
 | next to your project / a local fork | `--path` |
 | installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile); `--pkg-config <module>` when it ships only a `.pc` file (GTK, libdrm, most freedesktop libraries) |
 | a vcpkg port | `--vcpkg` (cx runs `vcpkg install`; never in the lockfile) |
+| a Conan package (ConanCenter, a company remote) | `--conan openssl/3.3.2` (`--remote acme`; pinned in `cx-conan.lock`, never in cx.lock) |
+| an xmake-repo package | `--xmake "glfw 3.4"` (linked as `glfw::glfw`; pinned in `cx-xmake.lock`) |
 
 A git or path dependency with a `cx.toml` is a cx package; one with only a
 `CMakeLists.txt` is added with `add_subdirectory`. Without either, cx builds a
@@ -61,6 +63,23 @@ $ cx add fmt --vcpkg --features color               # needs vcpkg: set VCPKG_ROO
   Python too if there is none (`tools.python`, `tools.scons`).
 - vcpkg's triplet follows the target (`x64-linux`, `arm64-osx`,
   `x64-windows-static-md`); `VCPKG_DEFAULT_TRIPLET` overrides it.
+- Conan and xmake: `options = ["no_deprecated=True"]` are the recipe's options
+  (Conan `<name>/*:KEY=VALUE`) or xrepo configs; features add more with
+  `"dep/KEY=VALUE"`. Conan's settings come from cx (os/arch, build_type,
+  cppstd, a managed Clang) on top of a detected profile (`conan.profile` to
+  choose one); Conan's home is `<cache>/conan` unless `CONAN_HOME` or
+  `conan.home = "user"`. Commit `cx-conan.lock` and `cx-xmake.lock`;
+  `cx update` re-pins. Warm builds run neither tool.
+- "`zlib` may be linked twice: ... from the registry, and `zlib/1.3.1` from
+  Conan": Conan or xrepo installs a library that cx also builds. Fix it with
+  the line the warning suggests: a Conan or xmake dependency with an *exact*
+  version in the root cx.toml (`zlib = { conan = "zlib/1.3.1" }`) replaces
+  every other package's declaration of that name (their ranges must still
+  contain the version). Ranges and platform-specific declarations don't
+  override.
+- Unused dependencies: `cx check --unused-deps` lists declared dependencies
+  none of the files include; keep one with
+  `[package.metadata.cx] used-dependencies = ["name"]`.
 
 ## Linking the right target
 
@@ -121,7 +140,8 @@ preference:
 2. Pick a different version of the other package (`cx add newapi@^0.9`).
 3. Override with a local or git copy: a `path` or `git` dependency in the
    *root* cx.toml overrides that package everywhere in the graph (registry
-   ranges must still contain its version).
+   ranges must still contain its version). A Conan or xmake dependency with
+   an exact version overrides the same way.
 
 "there are no versions of X" plus "is not in the registry" means the name is
 wrong or the registry isn't configured; "no versions of X[feat]" means no
@@ -193,7 +213,10 @@ dependency).
 
 ## Security checks
 
-`cx audit --db <git url or dir>` checks `cx.lock` against advisories;
+`cx audit --db <git url or dir>` checks `cx.lock` against advisories, and
+the root's `[policy]` (allowed `licenses`, `unlicensed`, `sources` globs,
+`deny = ["name@<req>"]`, `[[policy.exception]]` with `package`, `license` or
+`source`, and `reason`; see the cx-ci skill); `--policy-only` skips advisories;
 `cx verify` re-downloads locked packages and re-checks checksums and commits.
 Signed registries: `[registries.default] index = "..."` plus
 `keys = ["ed25519:..."]`.

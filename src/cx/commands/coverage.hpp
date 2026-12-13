@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Code coverage for `cx test --coverage` and `cx run --coverage` (roadmap 35).
+ * @brief Code coverage for `cx test --coverage` and `cx run --coverage`.
  *
  * The `coverage` profile instruments the root's (members') targets: Clang's source-based
  * coverage (`-fprofile-instr-generate -fcoverage-mapping`) or GCC's `--coverage`. The

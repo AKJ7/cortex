@@ -5,12 +5,13 @@
  *
  * @brief A small JSON writer and reader.
  *
- * Minimal JSON: the writer for `--message-format json` and `cx metadata` (roadmap 14),
- * and a reader for files cx imports (`cx init --from vcpkg.json`, roadmap 28). Objects
+ * Minimal JSON: the writer for `--message-format json` and `cx metadata`,
+ * and a reader for files cx imports (`cx init --from vcpkg.json`). Objects
  * keep their insertion order, so output is deterministic.
  */
 #pragma once
 
+#include "cx/formats/toml.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -65,6 +66,8 @@ public:
     [[nodiscard]] std::optional<bool> as_bool() const;
     /** @brief The value as an integer: an integer, or a number without a fraction; else nullopt. */
     [[nodiscard]] std::optional<std::int64_t> as_integer() const;
+    /** @brief The value as a floating-point number: any number; else nullopt. */
+    [[nodiscard]] std::optional<double> as_number() const;
     /// For objects: the last member named `key` (as JSON parsers usually do), or nullptr.
     [[nodiscard]] const Value* find(std::string_view key) const;
 
@@ -80,5 +83,23 @@ std::string quote(std::string_view text);
 
 /// An array of strings.
 Value strings(const std::vector<std::string>& items);
+
+/**
+ * @brief The JSON form of a TOML value: tables become objects (keys sorted), arrays arrays.
+ *
+ * cx's TOML subset has no dates, so every value has a JSON form.
+ *
+ * @param value The TOML value
+ * @return The JSON value
+ */
+Value from_toml(const toml::Value& value);
+
+/**
+ * @brief The JSON object for a TOML table, as `from_toml` makes it.
+ *
+ * @param table The TOML table
+ * @return The JSON object
+ */
+Value from_toml(const toml::Table& table);
 
 } // namespace cx::json
