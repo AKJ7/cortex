@@ -590,6 +590,36 @@ Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifes
         if (auto checked = cfg::check_key(key); !checked) {
             return checked;
         }
+        if (const auto* build = toml::find(value.as_table(), "build")) {
+            const auto where = std::format("target.{}.build", toml::format_key(key));
+            if (!build->is_table()) {
+                return fail("`{}` must be a table", where);
+            }
+            auto parsed = TableView::validate(build->as_table(), where,
+                                              {{"freestanding", Kind::Bool},
+                                               {"linker-script", Kind::String},
+                                               {"binary-formats", Kind::StringArray}})
+                              .and_then([&](const TableView& t) -> Result<TargetBuildSpec> {
+                                  TargetBuildSpec spec{.key = key,
+                                                       .freestanding = t.boolean("freestanding"),
+                                                       .linker_script = t.string("linker-script")};
+                                  if (t.get("binary-formats") != nullptr) {
+                                      spec.binary_formats = t.strings("binary-formats");
+                                      for (const auto& f : *spec.binary_formats) {
+                                          if (f != "elf" && f != "bin" && f != "hex") {
+                                              return fail("`{}.binary-formats` has `{}`; the formats are \"elf\", "
+                                                          "\"bin\" and \"hex\"",
+                                                          where, f);
+                                          }
+                                      }
+                                  }
+                                  return spec;
+                              });
+            if (!parsed) {
+                return forward_error(parsed);
+            }
+            manifest.target_builds.push_back(std::move(*parsed));
+        }
         for (const auto& [section, list] : std::array{Section{"dependencies", &manifest.dependencies},
                                                       Section{"dev-dependencies", &manifest.dev_dependencies}}) {
             const auto* table = toml::find(value.as_table(), section);
@@ -666,6 +696,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"standard", Kind::Any},
                                    {"default-run", Kind::String},
                                    {"import-std", Kind::Bool},
+                                   {"freestanding", Kind::Bool},
                                    {"cx-version", Kind::String},
                                    {"include", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
@@ -715,6 +746,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             manifest.default_run = package.string("default-run");
             manifest.import_std = package.boolean("import-std").value_or(false);
+            manifest.freestanding = package.boolean("freestanding").value_or(false);
             manifest.include = package.strings("include");
             manifest.exclude = package.strings("exclude");
 
@@ -750,7 +782,17 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"warnings", Kind::Bool},
                                    {"precompiled-headers", Kind::StringArray},
                                    {"unity", Kind::Bool},
+                                   {"backend", Kind::String},
                                })
+        .and_then([&](const TableView& b) -> Result<TableView> {
+            if (const auto backend = b.string("backend")) {
+                if (*backend != "cmake" && *backend != "ninja" && *backend != "auto") {
+                    return fail("`build.backend` is `{}`; it must be \"cmake\", \"ninja\" or \"auto\"", *backend);
+                }
+                build.backend = *backend;
+            }
+            return b;
+        })
         .transform([&](const TableView& b) {
             build.precompiled_headers = b.strings("precompiled-headers");
             build.unity = b.boolean("unity").value_or(false);
@@ -1373,8 +1415,9 @@ Result<void> parse_toolchain_sections(const TableView& top, Manifest& manifest) 
             }
             if (cfg::is_cfg(key)) {
                 // A condition only selects dependencies; toolchains belong to a triple.
-                auto view = TableView::validate(table, std::format("target.{}", toml::format_key(key)),
-                                                {{"dependencies", Kind::Table}, {"dev-dependencies", Kind::Table}});
+                auto view = TableView::validate(
+                    table, std::format("target.{}", toml::format_key(key)),
+                    {{"dependencies", Kind::Table}, {"dev-dependencies", Kind::Table}, {"build", Kind::Table}});
                 if (!view) {
                     return forward_error(view);
                 }
@@ -1384,9 +1427,9 @@ Result<void> parse_toolchain_sections(const TableView& top, Manifest& manifest) 
             if (!parsed) {
                 return forward_error(parsed);
             }
-            // A triple with only dependencies doesn't make `--target <triple>` buildable.
+            // A triple with only dependencies (or firmware settings) doesn't make `--target <triple>` buildable.
             if (std::ranges::any_of(table, [](const auto& kv) {
-                    return kv.first != "dependencies" && kv.first != "dev-dependencies";
+                    return kv.first != "dependencies" && kv.first != "dev-dependencies" && kv.first != "build";
                 })) {
                 manifest.platforms.emplace(key, std::move(*parsed));
             }
@@ -2042,15 +2085,23 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"package.build", {1, 3, 0, {}, {}}, m.cmake_build},
         Entry{"dependencies.<name>.conan",
               {1, 3, 0, {}, {}},
-              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; }) ||
+              std::ranges::any_of(m.dependencies,
+                                  [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; }) ||
                   std::ranges::any_of(m.dev_dependencies,
                                       [](const Dependency& d) { return d.kind == Dependency::Kind::Conan; })},
         Entry{"dependencies.<name>.xmake",
               {1, 3, 0, {}, {}},
-              std::ranges::any_of(m.dependencies, [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; }) ||
+              std::ranges::any_of(m.dependencies,
+                                  [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; }) ||
                   std::ranges::any_of(m.dev_dependencies,
                                       [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; })},
         Entry{"workspace.metadata", {1, 3, 0, {}, {}}, m.workspace && m.workspace->metadata.has_value()},
+        Entry{"build.backend", {1, 4, 0, {}, {}}, m.build.backend.has_value()},
+        Entry{"package.freestanding", {1, 4, 0, {}, {}}, m.freestanding},
+        Entry{"target.<platform>.build", {1, 4, 0, {}, {}}, !m.target_builds.empty()},
+        Entry{"target.<triple>.static",
+              {1, 4, 0, {}, {}},
+              std::ranges::any_of(m.platforms, [](const auto& p) { return p.second.static_link.has_value(); })},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -2151,8 +2202,10 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"cc", Kind::String},
                                                         {"cxx", Kind::String},
                                                         {"cmake-defines", Kind::Table},
+                                                        {"static", Kind::Bool},
                                                         {"dependencies", Kind::Table},
-                                                        {"dev-dependencies", Kind::Table}},
+                                                        {"dev-dependencies", Kind::Table},
+                                                        {"build", Kind::Table}},
                                                        what, where)
                                  : TableView::validate(table, context,
                                                        {{"cmake-toolchain-file", Kind::String},
@@ -2160,7 +2213,8 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                                                         {"runner", Kind::Any},
                                                         {"cc", Kind::String},
                                                         {"cxx", Kind::String},
-                                                        {"cmake-defines", Kind::Table}},
+                                                        {"cmake-defines", Kind::Table},
+                                                        {"static", Kind::Bool}},
                                                        what, where);
     return std::move(validated).and_then([&](const TableView& t) -> Result<PlatformSpec> {
             const auto absolute = [&](const std::optional<std::string>& p) -> std::optional<std::filesystem::path> {
@@ -2174,7 +2228,8 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                              .sysroot = absolute(t.string("sysroot")),
                              .runner = std::nullopt,
                              .cc = t.string("cc"),
-                             .cxx = t.string("cxx")};
+                             .cxx = t.string("cxx"),
+                             .static_link = t.boolean("static")};
             // `runner` is a command line, as one string ("qemu-aarch64 -L /x") or as a list.
             if (const auto* runner = t.get("runner")) {
                 std::vector<std::string> argv;

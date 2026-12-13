@@ -57,13 +57,14 @@ directory (default: `.`) and never overwrites files.
 | `--lib` / `--bin` | create a library / a binary (the default) |
 | `--c` | create a C package instead of C++ |
 | `--std <N>` | language standard (default: C++23 / C17) |
+| `--modules` | C++ modules and `import std;` instead of headers: a module interface in `src/`, `import-std = true` (C++23 or newer). Warns when the compiler found can't `import std`. See [C++20 modules](../modules.md#import-std) |
 | `--name <NAME>` | package name (default: the directory name) |
 | `--vcs <VCS>` | `git` (default) or `none` |
 | `--author-from <SOURCE>` | where `package.authors` comes from: `auto` (default: git's author, if git knows one), `git` (an error if it doesn't) or `none` |
 | `--from <FILE>` | `init` only: draft cx.toml from an existing `CMakeLists.txt` or `vcpkg.json`; repeat it to read both. See [Importing an existing project](../importing.md) |
 | `--dry-run` | with `--from`: print the cx.toml instead of writing it |
 | `--cmake-preset` | `init` only, in a CMake project: keep its `CMakeLists.txt` and get cx.toml's dependencies from cx. Writes a cx.toml with `build = "cmake"` (if there is none), `cx-provider.cmake` and a `cx` preset in `CMakePresets.json`. See [Keeping your CMakeLists.txt](../importing.md#keeping-your-cmakeliststxt) |
-| `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory) or a name from `[templates]`. See [Project templates](../getting-started.md#project-templates) |
+| `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory), a name from `[templates]` or one of cx's (`embedded-cortex-m`, see [Bare-metal targets](../embedded.md)). See [Project templates](../getting-started.md#project-templates) |
 | `--define <KEY=VALUE>`, `-D` | with `--template`: a placeholder's value (repeatable) |
 | `--tag`, `--branch`, `--rev` | with a git `--template`: the ref to use |
 
@@ -536,7 +537,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched` or `conan` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched`, `conan` or `std-modules` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -881,7 +882,8 @@ coverage tools and the debuggers.
 
 ```
 cx toolchain list
-cx toolchain install [COMPILER]
+cx toolchain install [COMPILER] [--target <TRIPLE>]
+cx toolchain install --sysroot <TRIPLE>
 cx toolchain remove <COMPILER>
 ```
 
@@ -893,7 +895,10 @@ the releases `toolchain.compiler` names.
 - **`install`** downloads, checks and unpacks the newest pinned release
   matching `COMPILER` (`clang@22`, `clang@22.1.8`, `clang`), or the
   project's `toolchain.compiler`, into `<cache>/toolchains/`, unless it's
-  there already. Use it before working offline or with `--locked`.
+  there already. Use it before working offline or with `--locked`. With
+  `--target <TRIPLE>`, the [cross compiler](../toolchains.md#managed-cross-toolchains)
+  for that target (GCC); with `--sysroot <TRIPLE>`, the target's sysroot
+  (for Clang) instead of a compiler.
 - **`remove`** deletes every installed release matching `COMPILER`.
 
 ## cx target
@@ -903,15 +908,16 @@ cx target list
 cx target add <TRIPLE> [--api <LEVEL>]
 ```
 
-[Target presets](../toolchains.md#target-presets-webassembly-android-and-ios)
-for WebAssembly, Android and iOS.
+[Target presets](../toolchains.md#target-presets-webassembly-android-ios-and-bare-metal)
+for WebAssembly, Android, iOS and [bare-metal targets](../embedded.md).
 
 - **`list`** prints each preset, whether its SDK was found (and where), and
   its runner, on stdout. It never downloads anything.
-- **`add`** writes the preset's `[target.<TRIPLE>]` (`cmake-toolchain-file`,
-  `runner`, `cmake-defines`) to the project's `.cx/config.toml`. It fails if
-  the SDK isn't found (naming the variable to set) or the target is already
-  configured.
+- **`add`** writes the preset's `[target.<TRIPLE>]` (`cmake-toolchain-file`
+  or `cc`/`cxx`, `runner`, `cmake-defines`) to the project's
+  `.cx/config.toml`. It fails if the SDK or cross compiler isn't found
+  (naming the variable to set or the toolchain to install) or the target is
+  already configured.
 
 | Option | Meaning |
 | --- | --- |

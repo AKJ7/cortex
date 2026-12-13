@@ -2,7 +2,7 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14 and 16–26 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–31 build
 offline: their dependencies are path dependencies inside their own directory,
 come from the system, or (19) from a registry mirror kept in the example. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
@@ -41,12 +41,18 @@ cx run
 | [25-cmake-provider](25-cmake-provider) | A CMake project that keeps its `CMakeLists.txt`: `build = "cmake"`, `cmake --preset cx`, and `find_package()` answered by `cx cmake-provider` |
 | [26-inspection-and-metadata](26-inspection-and-metadata) | `[package.metadata]`, `--unused-deps`, `--each-feature`/`--feature-powerset` with `skip-feature-sets`, `cx expand`, `cx asm`, `cx build --timings` and `cx debug` |
 | [27-conan-xmake](27-conan-xmake) | zlib from Conan and xxhash from xmake-repo (`xrepo`), pinned in `cx-conan.lock` and `cx-xmake.lock`. Needs the network |
+| [28-import-std](28-import-std) | `import std;` in a module library and its program, with the standard library module built by cx (and, with Clang, shared through cx's cache). Needs Clang 18+/GCC 15+ and Ninja |
+| [29-ninja-backend](29-ninja-backend) | `build.backend = "auto"`: a library, a program, a test and a feature built by Ninja without CMake's configure step (`cx build -v` says which backend builds) |
+| [30-firmware](30-firmware) | A Cortex-M3 program with a board support package (path dependency) that ships `memory.x` and the start-up code: `freestanding`, `linker-script = "{pkg:...}"`, `binary-formats`, `cx target add thumbv7m-none-eabi` and QEMU |
+| [31-static-musl](31-static-musl) | A C program linked statically against musl for `--target x86_64-linux-musl` (static by default; `static = false`), with `musl-gcc` |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
 - **Tested:** `tests/e2e.sh` builds and runs every example that works
   offline (14 only where Autotools is installed; 17's coverage and fuzzing
   only where gcov or Clang's libFuzzer is; 20 only where pkg-config finds zlib;
-  21's external command not on Windows), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
+  21's external command not on Windows; 28 where the compiler can build the
+  `std` module; 29 with the Ninja backend where Ninja is installed; 30 for the
+  host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

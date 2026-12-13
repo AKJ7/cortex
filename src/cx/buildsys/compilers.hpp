@@ -12,11 +12,18 @@
 // LLVM release archives, `.tar.xz`, checked against their SHA-256 before unpacking) into
 // `<cache>/toolchains/<family>-<version>-<platform>/`. "system" (the default) leaves the
 // choice to CC/CXX, `toolchain.cc`/`cxx` and CMake; "msvc" finds Visual Studio with
-// `vswhere` and is never downloaded. GCC is a known family without pinned releases yet.
+// `vswhere` and is never downloaded.
 //
-// Debug builds of cx read the pinned table from `CX_TEST_COMPILERS` (a TOML file) instead,
-// for the end-to-end test; release builds ignore it.
+// GCC publishes no binaries, so its releases are archives the cx project builds itself:
+// native compilers, cross compilers for a target triple (`<family>-<version>-<target>-<platform>/`,
+// programs named `bin/<target>-gcc`) and musl sysroots for Clang (`sysroot-<target>-<version>-any/`).
+// Besides the pinned SHA-256, each of them must carry a signature by one of kToolchainKeys,
+// checked before unpacking. No such release is pinned yet, so `gcc@N` says so.
+//
+// Debug builds of cx read the pinned table (and the keys) from `CX_TEST_COMPILERS` (a TOML
+// file) instead, for the end-to-end test; release builds ignore it.
 
+#include "cx/formats/signing.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstdint>
@@ -85,18 +92,76 @@ bool matches(std::string_view prefix, std::string_view version);
 bool older(std::string_view a, std::string_view b);
 
 /**
+ * @brief The public keys that sign the toolchains the cx project builds (GCC, sysroots).
+ *
+ * Comma-separated `ed25519:<base64>` keys; empty until the project publishes such releases.
+ */
+inline constexpr std::string_view kToolchainKeys = "";
+
+/**
  * @brief A release cx can download.
  */
 struct Release {
     Family family = Family::Clang;
     std::string version;
-    /** A `provision::host_platform()` name. */
+    /** A `provision::host_platform()` name ("any" for a sysroot). */
     std::string platform;
     std::string url;
     std::string sha256;
     /** The oldest glibc its Linux binaries run with ("" where that doesn't apply). */
     std::string min_glibc;
+    /** The triple a cross compiler or sysroot is for ("" for a native compiler). */
+    std::string target = {};
+    /** A sysroot (a target's C library and headers), not a compiler. */
+    bool sysroot = false;
+    /** The `.sig` text of toolchain_statement(), for releases cx builds itself. */
+    std::string signature = {};
 };
+
+/**
+ * @brief Whether a release must be signed: one the cx project builds (GCC, sysroots), not an upstream one.
+ *
+ * @param release The release
+ * @return True for GCC releases and sysroots
+ */
+bool needs_signature(const Release& release);
+
+/**
+ * @brief The text a toolchain release's signature signs: what it is, and its checksum.
+ *
+ * @param release The release
+ * @return `cx-toolchain` lines with the family (or `sysroot`), version, platform, target and SHA-256
+ */
+std::string toolchain_statement(const Release& release);
+
+/**
+ * @brief The keys toolchain signatures are checked against.
+ *
+ * @return kToolchainKeys, or in debug builds the `keys` of the `CX_TEST_COMPILERS` table when it is set
+ */
+Result<std::vector<signing::PublicKey>> toolchain_keys();
+
+/**
+ * @brief A Linux target triple cx has managed toolchains for.
+ */
+struct ManagedTarget {
+    std::string triple;
+    /** CMake's `CMAKE_SYSTEM_PROCESSOR`. */
+    std::string processor;
+    /** A musl target: programs link statically by default. */
+    bool musl = false;
+};
+
+/**
+ * @brief The managed target a triple names, if cx knows it.
+ *
+ * `x86_64-linux-musl`, `aarch64-linux-musl`, `x86_64-linux-gnu`, `aarch64-linux-gnu`,
+ * `armv7-linux-gnueabihf` and `riscv64-linux-gnu`.
+ *
+ * @param triple A target triple
+ * @return The target, or nullopt
+ */
+std::optional<ManagedTarget> managed_target(std::string_view triple);
 
 /**
  * @brief The pinned releases, for every platform.
@@ -112,6 +177,9 @@ struct Installed {
     Family family = Family::Clang;
     std::string version;
     std::filesystem::path dir;
+    /** The triple of a cross compiler or sysroot ("" for a native compiler). */
+    std::string target = {};
+    bool sysroot = false;
 };
 
 /**
@@ -143,10 +211,22 @@ struct Choice {
  * @param have The installed releases
  * @param releases The pinned releases (of every platform)
  * @param platform The platform to download for
+ * @param target The triple of a cross compiler, or "" for a native one
  * @return The choice, or an error naming what is available when nothing matches
  */
 Result<Choice> choose(const Spec& spec, const std::vector<Installed>& have, const std::vector<Release>& releases,
-                      std::string_view platform);
+                      std::string_view platform, std::string_view target = "");
+
+/**
+ * @brief Picks the newest installed sysroot for a target, else the newest pinned one.
+ *
+ * @param target The triple, e.g. `x86_64-linux-musl`
+ * @param have The installed releases
+ * @param releases The pinned releases
+ * @return The choice, or an error when cx has no sysroot for it
+ */
+Result<Choice> choose_sysroot(std::string_view target, const std::vector<Installed>& have,
+                              const std::vector<Release>& releases);
 
 /**
  * @brief How `resolve` may get a release that isn't installed.
@@ -166,9 +246,21 @@ enum class Fetch {
  * @param spec A managed spec
  * @param fetch Whether a missing release may be downloaded
  * @param origin Where the spec comes from, for messages (e.g. "`toolchain.compiler` in cx.toml")
+ * @param target The triple of a cross compiler, or "" for a native one
  * @return The release, nullopt with `Fetch::Ignore` when it isn't installed, or an error
  */
-Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::string_view origin);
+Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::string_view origin,
+                                         std::string_view target = "");
+
+/**
+ * @brief The installed sysroot for a target, downloading it if `fetch` allows.
+ *
+ * @param target The triple, e.g. `x86_64-linux-musl`
+ * @param fetch Whether a missing sysroot may be downloaded
+ * @param origin What needs it, for messages
+ * @return The sysroot, nullopt with `Fetch::Ignore` when it isn't installed, or an error
+ */
+Result<std::optional<Installed>> resolve_sysroot(std::string_view target, Fetch fetch, std::string_view origin);
 
 /**
  * @brief What `install` did: the release, and whether it was downloaded now.
@@ -189,6 +281,8 @@ Result<InstallResult> install(const Release& release);
 
 /**
  * @brief A program of an installed release, e.g. `bin/clang++`, with `.exe` on Windows.
+ *
+ * A cross compiler's programs carry its target: `bin/aarch64-linux-gnu-gcc`.
  *
  * @param release The installed release
  * @param program "clang", "clang++", "gcc", "g++", "clang-format", "clang-tidy"
@@ -223,7 +317,8 @@ Result<std::filesystem::path> find_visual_studio();
  * @brief Parses the debug-only override table (`CX_TEST_COMPILERS`).
  *
  * @param text TOML with `[[release]]` tables (`family`, `version`, `platform`, `url`, `sha256`,
- *        optional `min-glibc`; `platform` defaults to the host)
+ *        optional `min-glibc`, `target`, `signature`, and `kind = "sysroot"`; `platform` defaults
+ *        to the host, "any" for sysroots), and an optional top-level `keys` list
  * @return The releases, or an error for an invalid file
  */
 Result<std::vector<Release>> parse_table(std::string_view text);

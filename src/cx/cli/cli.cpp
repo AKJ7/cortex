@@ -11,13 +11,14 @@
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/check.hpp"
-#include "cx/buildsys/cmake_provider.hpp"
-#include "cx/buildsys/conan_xmake.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/cmake_provider.hpp"
 #include "cx/buildsys/compilers.hpp"
+#include "cx/buildsys/conan_xmake.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/reproducible.hpp"
+#include "cx/buildsys/std_module.hpp"
 #include "cx/buildsys/target_preset.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
@@ -27,10 +28,10 @@
 #include "cx/commands/audit.hpp"
 #include "cx/commands/bench.hpp"
 #include "cx/commands/coverage.hpp"
-#include "cx/commands/hygiene.hpp"
-#include "cx/commands/inspect.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/commands/doc.hpp"
+#include "cx/commands/hygiene.hpp"
+#include "cx/commands/inspect.hpp"
 #include "cx/commands/policy.hpp"
 #include "cx/commands/sbom.hpp"
 #include "cx/commands/self_update.hpp"
@@ -78,13 +79,14 @@
 #include <iostream>
 #include <iterator>
 #include <map>
-#include <utility>
 #include <optional>
 #include <print>
 #include <ranges>
 #include <set>
 #include <system_error>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace cx::cli {
 namespace {
@@ -186,6 +188,7 @@ std::vector<Option> scaffold_options() {
         {"bin", 0, "", "Create a binary package"},
         {"c", 0, "", "Create a C package instead of C++"},
         {"std", 0, "N", "Language standard (default: C++23 / C17)"},
+        {"modules", 0, "", "Use C++ modules and `import std;` instead of headers (C++23 or newer)"},
         {"name", 0, "NAME", "Package name (default: the directory name)"},
         choices({"vcs", 0, "VCS", "Initialize a version control repository: git (default) or none"}, {"git", "none"}),
         choices({"author-from", 0, "SOURCE",
@@ -382,6 +385,32 @@ Result<BuildOptions> build_options(const Matches& m) {
 
 // --- new / init -----------------------------------------------------------
 
+/// `cx new --modules`: says so when the C++ compiler a build would use here can't `import std`.
+void warn_without_import_std() {
+    const auto& configured = config::current().toolchain;
+    if (configured.compiler && *configured.compiler != "system") {
+        return; // a managed compiler: checked when building
+    }
+    std::optional<path> cxx;
+    if (const char* env = std::getenv("CXX"); env != nullptr && *env != '\0') {
+        cxx = process::find_program(env);
+    } else if (configured.cxx) {
+        cxx = process::find_program(*configured.cxx);
+    } else {
+        cxx = default_cxx_compiler();
+    }
+    if (!cxx) {
+        term::warn("no C++ compiler was found to build it with; `import std` needs Clang 18 or newer with libc++, "
+                   "Clang 19 or newer or GCC 15 or newer, or MSVC 19.35 or newer (e.g. `[toolchain] compiler = "
+                   "\"clang@22\"`)");
+        return;
+    }
+    auto checked = std_module::probe(*cxx).and_then(std_module::check_supported);
+    if (!checked) {
+        term::warn(checked.error().message());
+    }
+}
+
 Result<ScaffoldOptions> scaffold_settings(const Matches& m, const path& dir) {
     if (m.flag("lib") && m.flag("bin")) {
         return fail("`--lib` and `--bin` cannot be used together");
@@ -390,6 +419,7 @@ Result<ScaffoldOptions> scaffold_settings(const Matches& m, const path& dir) {
         ScaffoldOptions options;
         options.library = m.flag("lib");
         options.language = m.flag("c") ? Language::C : Language::Cxx;
+        options.modules = m.flag("modules");
         const auto normal = absolute.lexically_normal();
         const auto dir_name = normal.has_filename() ? normal.filename() : normal.parent_path().filename();
         options.name = m.value("name").value_or(dir_name.string());
@@ -448,6 +478,9 @@ Result<int> run_scaffold(const Matches& m, const path& dir, bool is_new) {
             .transform([&](const Manifest& manifest) {
                 term::status("Created", "{} `{}` package{}", options.library ? "library" : "binary (application)",
                              options.name, is_new ? "" : " in " + manifest.root.string());
+                if (options.modules) {
+                    warn_without_import_std();
+                }
                 return 0;
             });
     });
@@ -459,10 +492,17 @@ Result<path> template_dir(const Matches& m) {
     if (is_valid_package_name(text) && !fs::exists(text)) {
         if (auto named = config::current().template_source(text)) {
             text = named->first;
+        } else if (auto builtin = templates::builtin(text); !builtin || *builtin) {
+            // cx's own templates come after the configuration's, which may replace them.
+            return builtin.transform([](const std::optional<path>& dir) { return *dir; });
         } else if (text.find('/') == std::string::npos) {
-            return fail("unknown template `{}`: it's neither a directory nor a name in `[templates]` (add one with "
-                        "`cx config set templates.{} <directory or git URL>`)",
-                        text, text);
+            std::string names;
+            for (const auto name : templates::builtin_names()) {
+                names += std::format("{}`{}`", names.empty() ? "" : ", ", name);
+            }
+            return fail("unknown template `{}`: it's neither a directory, a name in `[templates]` (add one with "
+                        "`cx config set templates.{} <directory or git URL>`) nor one of cx's ({})",
+                        text, text, names);
         }
     }
     return templates::parse_source(text, m.value("tag"), m.value("branch"), m.value("rev")).and_then(templates::fetch);
@@ -5091,40 +5131,78 @@ Result<int> toolchain_list() {
     if (have->empty()) {
         std::println("  {}", term::paint("none", Style::Dim, kOut));
     }
+    // A cross compiler or sysroot says what it targets.
+    const auto kind = [](bool sysroot, compilers::Family family) {
+        return std::string{sysroot ? std::string_view{"sysroot"} : compilers::name(family)};
+    };
+    const auto target_of = [](const std::string& target) {
+        return target.empty() ? std::string{} : std::format(" ({})", target);
+    };
     for (const auto& h : *have) {
         const bool used = toolchain && toolchain->managed && toolchain->managed->dir == h.dir;
-        std::println("  {}{}{}{}", term::paint_padded(std::string{compilers::name(h.family)}, 7, Style::Literal, kOut),
-                     term::paint_padded(h.version, 10, Style::Bold, kOut), h.dir.string(),
+        std::println("  {}{}{}{}{}", term::paint_padded(kind(h.sysroot, h.family), 8, Style::Literal, kOut),
+                     term::paint_padded(h.version, 10, Style::Bold, kOut), h.dir.string(), target_of(h.target),
                      used ? term::paint("  (used by this project)", Style::Dim, kOut) : "");
     }
     std::println("{}", term::paint(std::format("Available for {}:", platform.empty() ? "this platform" : platform),
                                    Style::Header, kOut));
     std::vector<compilers::Release> offered;
     for (const auto& r : *releases) {
-        if (r.platform == platform) {
+        if (r.platform == platform || (r.sysroot && r.platform == "any")) {
             offered.push_back(r);
         }
     }
     std::ranges::sort(offered, [](const compilers::Release& a, const compilers::Release& b) {
-        return a.family != b.family ? a.family < b.family : compilers::older(b.version, a.version);
+        if (a.sysroot != b.sysroot || a.family != b.family || a.target != b.target) {
+            return std::tuple{a.sysroot, a.family, a.target} < std::tuple{b.sysroot, b.family, b.target};
+        }
+        return compilers::older(b.version, a.version);
     });
     for (const auto& r : offered) {
-        const bool is_installed = std::ranges::any_of(
-            *have, [&](const compilers::Installed& h) { return h.family == r.family && h.version == r.version; });
-        std::println("  {}{}{}", term::paint_padded(std::string{compilers::name(r.family)}, 7, Style::Literal, kOut),
+        const bool is_installed = std::ranges::any_of(*have, [&](const compilers::Installed& h) {
+            return h.family == r.family && h.version == r.version && h.target == r.target && h.sysroot == r.sysroot;
+        });
+        const auto command = r.sysroot ? std::format("`cx toolchain install --sysroot {}`", r.target)
+                                       : std::format("`cx toolchain install {}@{}{}`", compilers::name(r.family),
+                                                     r.version, r.target.empty() ? "" : " --target " + r.target);
+        std::println("  {}{}{}{}", term::paint_padded(kind(r.sysroot, r.family), 8, Style::Literal, kOut),
                      term::paint_padded(r.version, 10, Style::Bold, kOut),
-                     is_installed ? term::paint("installed", Style::Dim, kOut)
-                                  : std::format("`cx toolchain install {}@{}`", compilers::name(r.family), r.version));
+                     is_installed ? term::paint("installed", Style::Dim, kOut) : command, target_of(r.target));
     }
-    if (std::ranges::none_of(offered, [](const auto& r) { return r.family == compilers::Family::Gcc; })) {
+    if (std::ranges::none_of(offered, [](const auto& r) { return r.family == compilers::Family::Gcc && !r.sysroot; })) {
         std::println(
-            "  {}{}", term::paint_padded("gcc", 7, Style::Literal, kOut),
+            "  {}{}", term::paint_padded("gcc", 8, Style::Literal, kOut),
             term::paint("none yet: install GCC yourself and keep `toolchain.compiler = \"system\"`", Style::Dim, kOut));
     }
     return 0;
 }
 
-Result<int> toolchain_install(const std::optional<std::string>& given) {
+Result<int> toolchain_install(const std::optional<std::string>& given, const std::optional<std::string>& target,
+                              const std::optional<std::string>& sysroot) {
+    auto releases = compilers::pinned();
+    if (!releases) {
+        return forward_error(releases);
+    }
+    const auto installed = [](const compilers::InstallResult& result) {
+        if (!result.fresh) {
+            term::status("Fresh", "{} v{} (`{}`)",
+                         result.installed.sysroot ? std::string_view{"sysroot"}
+                                                  : compilers::name(result.installed.family),
+                         result.installed.version, result.installed.dir.string());
+        }
+        return 0;
+    };
+    if (sysroot) {
+        if (given || target) {
+            return fail("`--sysroot` installs a sysroot alone; install the compiler with a separate `cx toolchain "
+                        "install`");
+        }
+        auto choice = compilers::choose_sysroot(*sysroot, {}, *releases);
+        if (!choice) {
+            return forward_error(choice);
+        }
+        return compilers::install(*choice->download).transform(installed);
+    }
     auto spec = toolchain_spec(given, "install");
     if (!spec) {
         return forward_error(spec);
@@ -5132,22 +5210,12 @@ Result<int> toolchain_install(const std::optional<std::string>& given) {
     if (!spec->managed()) {
         return fail("cx never downloads `{}`; name a managed compiler such as `clang@22`", spec->text());
     }
-    auto releases = compilers::pinned();
-    if (!releases) {
-        return forward_error(releases);
-    }
     // The newest pinned release, even when an older matching one is installed.
-    auto choice = compilers::choose(*spec, {}, *releases, provision::host_platform().value_or(""));
+    auto choice = compilers::choose(*spec, {}, *releases, provision::host_platform().value_or(""), target.value_or(""));
     if (!choice) {
         return forward_error(choice);
     }
-    return compilers::install(*choice->download).transform([](const compilers::InstallResult& result) {
-        if (!result.fresh) {
-            term::status("Fresh", "{} v{} (`{}`)", compilers::name(result.installed.family), result.installed.version,
-                         result.installed.dir.string());
-        }
-        return 0;
-    });
+    return compilers::install(*choice->download).transform(installed);
 }
 
 Result<int> toolchain_remove(const std::optional<std::string>& given) {
@@ -5185,7 +5253,7 @@ Result<int> cmd_toolchain(const Matches& m) {
         return toolchain_list();
     }
     if (action == "install") {
-        return toolchain_install(m.positional(0));
+        return toolchain_install(m.positional(0), m.value("target"), m.value("sysroot"));
     }
     return toolchain_remove(m.positional(0));
 }
@@ -5313,9 +5381,11 @@ const std::vector<Entry>& commands() {
     const std::string kLibFuzzerArgs = "Arguments passed to libFuzzer";
     const Option kCacheKind = choices(
         {"kind", 0, "KIND",
-         "Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts or patched (repeatable)",
+         "Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan or "
+         "std-modules (repeatable)",
          true},
-        {"registry", "index", "git", "artifacts", "tools", "toolchains", "install", "scripts", "patched", "conan"});
+        {"registry", "index", "git", "artifacts", "tools", "toolchains", "install", "scripts", "patched", "conan",
+         "std-modules"});
     const Option kDryRun{"dry-run", 0, "", "Show what would be removed, and remove nothing"};
     const Positional kOwnerPackage{"NAME", "The package", true};
     const Positional kOwner{"OWNER", "A user, or `team:<name>`", true};
@@ -5390,8 +5460,9 @@ const std::vector<Entry>& commands() {
                           Complete::Example),
                completing({"test", 0, "NAME", "Test program to debug (run in its package's directory)"},
                           Complete::Test),
-               completing(choices({"debugger", 0, "NAME", "`gdb`, `lldb`, `vs`, or a debugger's path (default: "
-                                                          "follows the compiler)"},
+               completing(choices({"debugger", 0, "NAME",
+                                   "`gdb`, `lldb`, `vs`, or a debugger's path (default: "
+                                   "follows the compiler)"},
                                   {"gdb", "lldb", "vs"}),
                           Complete::File),
                {"gdb-port", 0, "PORT", "With a QEMU runner (`--target`): the port it waits on (default 1234)"}})),
@@ -5558,11 +5629,10 @@ const std::vector<Entry>& commands() {
               {"system", 0, "", "Use an installed package found with CMake's find_package()"},
               {"vcpkg", 0, "", "Install the vcpkg port NAME, then find it with find_package()"},
               {"conan", 0, "REFERENCE",
-               "Install with Conan (`openssl/3.3.2`; no REFERENCE: NAME at any version), then find_package() it",
-               false, true},
-              {"remote", 0, "REMOTE", "With --conan: the Conan remote to install from"},
-              {"xmake", 0, "SPEC", "Install with xrepo (`glfw 3.4`; no SPEC: NAME), linked as NAME::NAME", false,
+               "Install with Conan (`openssl/3.3.2`; no REFERENCE: NAME at any version), then find_package() it", false,
                true},
+              {"remote", 0, "REMOTE", "With --conan: the Conan remote to install from"},
+              {"xmake", 0, "SPEC", "Install with xrepo (`glfw 3.4`; no SPEC: NAME), linked as NAME::NAME", false, true},
               {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
               choices({"build-system", 0, "SYSTEM",
                        "How a git/path source without cx.toml builds: cmake, configure, scons"},
@@ -5919,7 +5989,8 @@ const std::vector<Entry>& commands() {
            {"install",
             "Download the newest pinned release matching COMPILER, unless it's installed",
             {{"COMPILER", "e.g. `clang@22` or `clang@22.1.8` (default: the project's `toolchain.compiler`)", false}},
-            {},
+            {{"target", 0, "TRIPLE", "A cross compiler for this target, e.g. `aarch64-linux-gnu` (GCC)"},
+             {"sysroot", 0, "TRIPLE", "The sysroot of a target instead, e.g. `x86_64-linux-musl` (for Clang)"}},
             std::nullopt},
            {"remove",
             "Remove every installed release matching COMPILER",
@@ -5928,7 +5999,7 @@ const std::vector<Entry>& commands() {
             std::nullopt}}},
          cmd_toolchain},
         {{"target",
-          "List the WebAssembly, Android and iOS target presets, or add one to .cx/config.toml",
+          "List the WebAssembly, Android, iOS and bare-metal target presets, or add one to .cx/config.toml",
           {},
           with_common({}),
           std::nullopt,
@@ -5938,10 +6009,14 @@ const std::vector<Entry>& commands() {
             {},
             std::nullopt},
            {"add",
-            "Write a preset's `[target.<TRIPLE>]` (toolchain file, runner, CMake values) to .cx/config.toml",
+            "Write a preset's `[target.<TRIPLE>]` (toolchain file or compilers, runner, CMake values) to "
+            ".cx/config.toml",
             {choices({"TRIPLE", "The preset, e.g. `wasm32-unknown-emscripten` or `aarch64-linux-android`", true},
                      {"wasm32-unknown-emscripten", "wasm32-wasip1", "aarch64-linux-android", "x86_64-linux-android",
-                      "aarch64-apple-ios", "aarch64-apple-ios-sim"})},
+                      "aarch64-apple-ios", "aarch64-apple-ios-sim", "thumbv6m-none-eabi", "thumbv7m-none-eabi",
+                      "thumbv7em-none-eabi", "thumbv7em-none-eabihf", "thumbv8m.main-none-eabi",
+                      "thumbv8m.main-none-eabihf", "riscv32imac-unknown-none-elf", "riscv64gc-unknown-none-elf",
+                      "xtensa-esp32-none-elf"})},
             {{"api", 0, "LEVEL", "Android: the API level (default: 24); iOS: the deployment target (default: 15.0)"}},
             std::nullopt}}},
          cmd_target},

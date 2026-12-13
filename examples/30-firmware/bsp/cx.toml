@@ -1,0 +1,9 @@
+# The board support package of the TI LM3S6965 (QEMU's lm3s6965evb board): the memory
+# layout in memory.x, the vector table and reset handler in src/startup.cpp, and a
+# small API. `freestanding = true` says it may be used by freestanding builds.
+[package]
+name = "lm3s6965-bsp"
+version = "0.1.0"
+language = "c++"
+standard = 23
+freestanding = true

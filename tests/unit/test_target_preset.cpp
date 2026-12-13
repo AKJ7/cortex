@@ -187,3 +187,54 @@ TEST_CASE("presets: shell quoting for adb") {
     CHECK_EQ(presets::shell_quote(""), std::string{"''"});
     CHECK_EQ(presets::shell_quote("$HOME;rm"), std::string{"'$HOME;rm'"});
 }
+
+/// A CMake value a preset sets, or "" (without std::map::at, which throws).
+std::string define(const presets::Settings& s, std::string_view key) {
+    const auto it = s.cmake_defines.find(std::string{key});
+    return it == s.cmake_defines.end() ? std::string{} : it->second;
+}
+
+TEST_CASE("presets: bare-metal targets with GNU cross compilers and QEMU") {
+    const auto arm = fake({}, {{"arm-none-eabi-gcc", "/opt/arm/bin/arm-none-eabi-gcc"},
+                               {"arm-none-eabi-g++", "/opt/arm/bin/arm-none-eabi-g++"},
+                               {"qemu-system-arm", "/usr/bin/qemu-system-arm"}});
+    const auto s = presets::settings("thumbv7m-none-eabi", {}, arm);
+    REQUIRE_OK(s);
+    CHECK_EQ(s->cc, std::optional<std::filesystem::path>{"/opt/arm/bin/arm-none-eabi-gcc"});
+    CHECK_EQ(define(*s, "CMAKE_SYSTEM_NAME"), std::string{"Generic"});
+    CHECK_EQ(define(*s, "CMAKE_TRY_COMPILE_TARGET_TYPE"), std::string{"STATIC_LIBRARY"});
+    CHECK_EQ(define(*s, "CMAKE_C_FLAGS_INIT"), std::string{"-mcpu=cortex-m3 -mthumb -mfloat-abi=soft"});
+    CHECK(define(*s, "CMAKE_EXE_LINKER_FLAGS_INIT").contains("--specs=rdimon.specs"));
+    CHECK(s->runner == (std::vector<std::string>{"qemu-system-arm", "-machine", "lm3s6965evb", "-nographic",
+                                                 "-semihosting-config", "enable=on,target=native", "-kernel"}));
+    const auto section = presets::config_section("thumbv7m-none-eabi", *s);
+    CHECK(section.contains("[target.thumbv7m-none-eabi]\n"));
+    CHECK(section.contains("cc = \"/opt/arm/bin/arm-none-eabi-gcc\"\n"));
+    CHECK(section.contains("cxx = \"/opt/arm/bin/arm-none-eabi-g++\"\n"));
+
+    // The hard-float Cortex-M4 and RISC-V get their own flags; RISC-V's QEMU boots without firmware.
+    const auto hf = presets::settings("thumbv7em-none-eabihf", {}, arm);
+    REQUIRE_OK(hf);
+    CHECK(define(*hf, "CMAKE_CXX_FLAGS_INIT").contains("-mfloat-abi=hard -mfpu=fpv4-sp-d16"));
+    const auto riscv = fake({}, {{"riscv64-unknown-elf-gcc", "/r/gcc"}, {"riscv64-unknown-elf-g++", "/r/g++"}});
+    const auto rv = presets::settings("riscv32imac-unknown-none-elf", {}, riscv);
+    REQUIRE_OK(rv);
+    CHECK_EQ(define(*rv, "CMAKE_C_FLAGS_INIT"), std::string{"-march=rv32imac -mabi=ilp32"});
+    CHECK(std::ranges::contains(rv->runner, std::string{"none"}));
+    CHECK(std::ranges::any_of(rv->notes, [](const std::string& n) { return n.contains("qemu-system-riscv32"); }));
+    // A dotted triple is quoted as a TOML key.
+    const auto v8 = presets::settings("thumbv8m.main-none-eabi", {}, arm);
+    REQUIRE_OK(v8);
+    CHECK(presets::config_section("thumbv8m.main-none-eabi", *v8).contains("[target.\"thumbv8m.main-none-eabi\"]"));
+
+    // No cross compiler: the message says which one to install.
+    const auto missing = presets::settings("thumbv6m-none-eabi", {}, fake({}));
+    REQUIRE(!missing);
+    CHECK(missing.error().message().contains("arm-none-eabi-gcc"));
+    // ESP32 has no QEMU runner: a note says to set a flashing tool.
+    const auto esp =
+        presets::settings("xtensa-esp32-none-elf", {},
+                          fake({}, {{"xtensa-esp32-elf-gcc", "/e/gcc"}, {"xtensa-esp32-elf-g++", "/e/g++"}}));
+    REQUIRE_OK(esp);
+    CHECK(esp->runner.empty());
+}

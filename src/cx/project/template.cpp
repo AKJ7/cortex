@@ -11,9 +11,12 @@
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/version.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <format>
 #include <set>
 #include <system_error>
 #include <utility>
@@ -258,6 +261,169 @@ Result<std::vector<File>> render(const Template& tmpl, const std::map<std::strin
     }
     std::ranges::sort(out, {}, &File::path);
     return out;
+}
+
+namespace {
+
+/// `embedded-cortex-m`: a freestanding Cortex-M3 program for QEMU's lm3s6965evb board, with its
+/// own vector table and start-up code; `cx run` under QEMU reports `main()`'s result through
+/// semihosting.
+constexpr std::string_view kCortexManifest = R"([package]
+name = "{{name}}"
+version = "0.1.0"
+authors = {{authors}}
+language = "c++"
+standard = 23
+# Built without the hosted C++ library: other freestanding packages may depend on it.
+freestanding = true
+
+# Firmware settings, for every target without an operating system. First add the target,
+# which finds arm-none-eabi-gcc and QEMU:
+#   cx target add thumbv7m-none-eabi
+#   cx run --target thumbv7m-none-eabi
+[target.'cfg(target_os = "none")'.build]
+freestanding = true
+linker-script = "memory.x"
+binary-formats = ["elf", "bin", "hex"]
+)";
+
+constexpr std::string_view kCortexLinkerScript =
+    R"(/* The memory of the TI LM3S6965 (QEMU's lm3s6965evb board): change it for your chip. */
+MEMORY
+{
+    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 256K
+    RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 64K
+}
+
+ENTRY(Reset_Handler)
+/* The vector table lives in the package's library: keep it even though nothing calls it. */
+EXTERN(cx_vector_table)
+
+SECTIONS
+{
+    .vector_table ORIGIN(FLASH) : { KEEP(*(.vector_table)) } > FLASH
+    .text : { *(.text .text.*) *(.rodata .rodata.*) . = ALIGN(4); } > FLASH
+    .init_array : {
+        __init_array_start = .;
+        KEEP(*(SORT(.init_array.*)))
+        KEEP(*(.init_array))
+        __init_array_end = .;
+    } > FLASH
+    .ARM.exidx : { *(.ARM.exidx*) } > FLASH
+    _sidata = LOADADDR(.data);
+    .data : { _sdata = .; *(.data .data.*) . = ALIGN(4); _edata = .; } > RAM AT > FLASH
+    .bss (NOLOAD) : { _sbss = .; *(.bss .bss.*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
+    _estack = ORIGIN(RAM) + LENGTH(RAM);
+}
+)";
+
+constexpr std::string_view kCortexStartup =
+    R"(// Start-up code for Cortex-M: the vector table, and the reset handler that prepares RAM,
+// runs static constructors and calls main(). Built for the host (`cx run` without
+// `--target`), the program starts as usual and this file is empty.
+#if defined(__ARM_ARCH) && !defined(__linux__)
+#include <cstdint>
+
+extern "C" {
+extern std::uint32_t _sidata[];
+extern std::uint32_t _sdata[];
+extern std::uint32_t _edata[];
+extern std::uint32_t _sbss[];
+extern std::uint32_t _ebss[];
+extern std::uint32_t _estack[];
+extern void (*__init_array_start[])();
+extern void (*__init_array_end[])();
+int main();
+void Reset_Handler();
+}
+
+namespace {
+
+/// Ends the program through semihosting (QEMU, debuggers): SYS_EXIT with
+/// ADP_Stopped_ApplicationExit, or ADP_Stopped_RunTimeErrorUnknown for a failure.
+[[noreturn]] void exit_program(int code) {
+    const std::uint32_t reason = code == 0 ? 0x20026U : 0x20023U;
+    asm volatile("mov r0, #0x18\n\tmov r1, %0\n\tbkpt 0xab" : : "r"(reason) : "r0", "r1", "memory");
+    while (true) {
+    }
+}
+
+void default_handler() {
+    while (true) {
+    }
+}
+
+} // namespace
+
+extern "C" void Reset_Handler() {
+    for (std::uint32_t *src = _sidata, *dst = _sdata; dst < _edata;) {
+        *dst++ = *src++;
+    }
+    for (std::uint32_t* word = _sbss; word < _ebss;) {
+        *word++ = 0;
+    }
+    for (auto* constructor = __init_array_start; constructor < __init_array_end; ++constructor) {
+        (*constructor)();
+    }
+    exit_program(main());
+}
+
+using Handler = void (*)();
+
+// The initial stack pointer, the reset handler, then the core's exceptions.
+extern "C" __attribute__((section(".vector_table"), used)) const Handler cx_vector_table[16] = {
+    reinterpret_cast<Handler>(_estack), Reset_Handler,   default_handler, default_handler,
+    default_handler,                    default_handler, default_handler, nullptr,
+    nullptr,                            nullptr,         nullptr,         default_handler,
+    default_handler,                    nullptr,         default_handler, default_handler,
+};
+#endif
+)";
+
+constexpr std::string_view kCortexMain = R"(namespace {
+
+// A real program would drive the board's peripherals here; this one only computes.
+volatile int counter = 0;
+
+} // namespace
+
+int main() {
+    for (int i = 0; i < 10; ++i) {
+        counter = counter + 1;
+    }
+    return counter == 10 ? 0 : 1;
+}
+)";
+
+constexpr std::string_view kCortexTemplate = R"([template]
+description = "A freestanding Cortex-M program with a linker script, start-up code and a QEMU runner"
+exclude = ["cx-template.toml"]
+)";
+
+} // namespace
+
+std::vector<std::string_view> builtin_names() { return {"embedded-cortex-m"}; }
+
+Result<std::optional<std::filesystem::path>> builtin(std::string_view name) {
+    if (name != "embedded-cortex-m") {
+        return std::optional<std::filesystem::path>{};
+    }
+    auto cache = fs::cache_dir();
+    if (!cache) {
+        return forward_error(cache);
+    }
+    const auto dir = *cache / "templates" / std::format("{}-{}", name, kVersion);
+    const std::array<std::pair<std::string_view, std::string_view>, 5> files{{{"cx-template.toml", kCortexTemplate},
+                                                                              {"cx.toml", kCortexManifest},
+                                                                              {"memory.x", kCortexLinkerScript},
+                                                                              {"src/startup.cpp", kCortexStartup},
+                                                                              {"src/main.cpp", kCortexMain}}};
+    for (const auto& [file, text] : files) {
+        if (auto written = fs::write_if_changed(dir / file, std::string{text}); !written) {
+            return forward_error(written);
+        }
+    }
+    return std::optional{dir};
 }
 
 } // namespace cx::templates

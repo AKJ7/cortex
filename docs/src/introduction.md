@@ -48,6 +48,7 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage modules
 - @subpage workspaces
 - @subpage toolchains
+- @subpage embedded
 - @subpage build-cache
 - @subpage lockfile
 - @subpage registries

@@ -1,0 +1,22 @@
+# The Ninja backend: for a graph of cx packages only, cx writes the Ninja build itself
+# (target/<profile>/cx-ninja/build.ninja) instead of generating CMake and configuring
+# it, so the first build starts compiling at once. "auto" falls back to CMake for what
+# the Ninja backend can't build, such as system or plain CMake dependencies; "ninja"
+# fails instead, naming why. Needs Ninja and GCC or Clang, on Linux or macOS.
+#
+#   echo "the cat and the hat and the bat" | cx run -- 2   # the: 3, and: 2
+#   cx run --features ignore-case -- 1 <<< "The the THE"    # the: 3
+#   cx test
+#   cx build -v                   # says which backend builds, and why
+#   CX_BUILD_BACKEND=cmake cx build   # the same build through CMake
+[package]
+name = "wordfreq"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[features]
+ignore-case = []
+
+[build]
+backend = "auto"

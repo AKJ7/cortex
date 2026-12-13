@@ -228,6 +228,8 @@ struct BuildSettings {
     std::vector<std::string> precompiled_headers = {};
     /** Unity builds by default (`[build] unity`); a profile's `unity` wins. */
     bool unity = false;
+    /** `build.backend`: "cmake", "ninja" or "auto" (nullopt: the configuration's, else "cmake"). */
+    std::optional<std::string> backend = std::nullopt;
 };
 
 /// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
@@ -272,9 +274,23 @@ struct PlatformSpec {
     std::optional<std::string> cxx;
     /** `cmake-defines`: `-D<KEY>=<VALUE>` for configuring, e.g. `ANDROID_ABI`. */
     std::optional<std::map<std::string, std::string>> cmake_defines = std::nullopt;
+    /** `static`: link executables statically (default: on for musl targets). */
+    std::optional<bool> static_link = std::nullopt;
 };
 
 /// `[resolver]` in the root manifest.
+/**
+ * @brief `[target.<cfg-or-triple>.build]`: firmware settings for the targets the key applies to.
+ */
+struct TargetBuildSpec {
+    /** The key as written: `cfg(target_os = "none")` or a triple. */
+    std::string key;
+    std::optional<bool> freestanding = std::nullopt;
+    /** As written: relative to the package root, or `{pkg:<name>}/<path>`. */
+    std::optional<std::string> linker_script = std::nullopt;
+    std::optional<std::vector<std::string>> binary_formats = std::nullopt;
+};
+
 struct ResolverSpec {
     /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
     enum class Policy { Fallback, Deny, Allow };
@@ -444,6 +460,10 @@ struct Manifest {
     std::map<std::string, ProfileSpec> profiles;
     ToolchainSpec toolchain;
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
+    /** `[target.<key>.build]`, in key order. */
+    std::vector<TargetBuildSpec> target_builds = {};
+    /** `package.freestanding`: the package builds without a hosted C or C++ library. */
+    bool freestanding = false;
     std::vector<GeneratorSpec> generators;          // [[generate]]
     ResolverSpec resolver;                          // [resolver]
     /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */

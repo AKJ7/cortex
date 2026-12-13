@@ -1,0 +1,25 @@
+# Firmware for a Cortex-M3 board without an operating system. The board support package
+# in bsp/ ships the linker script (named as `{pkg:lm3s6965-bsp}/memory.x`) and the
+# start-up code; `freestanding = true` builds everything without the hosted C++ library
+# and links without the C runtime's start files, and `binary-formats` adds raw images.
+# Built for the host (no `--target`), it is an ordinary program.
+#
+#   cx run                                    # blinked 6 times
+#   cx target add thumbv7m-none-eabi          # needs arm-none-eabi-gcc (and qemu-system-arm to run)
+#   cx build --target thumbv7m-none-eabi      # Size blinky: text ..., and blinky.bin, blinky.hex
+#   cx run --target thumbv7m-none-eabi        # under QEMU's lm3s6965evb board, exits with main()'s result
+#
+# `cx new <name> --template embedded-cortex-m` starts a project like this one.
+[package]
+name = "blinky"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+lm3s6965-bsp = { path = "bsp" }
+
+[target.'cfg(target_os = "none")'.build]
+freestanding = true
+linker-script = "{pkg:lm3s6965-bsp}/memory.x"
+binary-formats = ["elf", "bin", "hex"]

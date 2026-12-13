@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <ranges>
 #include <span>
@@ -126,8 +127,9 @@ const std::vector<std::string>& llvm_keep() {
             out.push_back(std::format("bin/{}", program));
             out.push_back(std::format("bin/{}.exe", program));
         }
+        // share/libc++: the sources of libc++'s `std` module, for `import std`.
         for (std::string_view other : {"lib/clang", "lib/*-*-*/**", "lib/libc++*", "lib/libunwind*", "lib/libLTO.dylib",
-                                       "include/c++", "include/*-*-*/c++/**"}) {
+                                       "include/c++", "include/*-*-*/c++/**", "share/libc++/**"}) {
             out.emplace_back(other);
         }
         return out;
@@ -187,9 +189,18 @@ bool valid_version(std::string_view version, std::size_t max_parts) {
     return count <= max_parts;
 }
 
-std::string dir_name(Family family, std::string_view version, std::string_view platform) {
-    return std::format("{}-{}-{}", name(family), version, platform);
+std::string dir_name(const Release& release) {
+    if (release.sysroot) {
+        return std::format("sysroot-{}-{}-{}", release.target, release.version, release.platform);
+    }
+    if (!release.target.empty()) {
+        return std::format("{}-{}-{}-{}", name(release.family), release.version, release.target, release.platform);
+    }
+    return std::format("{}-{}-{}", name(release.family), release.version, release.platform);
 }
+
+/// "Clang 22.1.8", "GCC 15.2.0 for aarch64-linux-gnu", "the x86_64-linux-musl sysroot 1.2.5".
+std::string describe(const Release& r);
 
 std::string spec_for(Family family, std::string_view version) { return std::format("{}@{}", name(family), version); }
 
@@ -267,7 +278,64 @@ private:
 };
 
 Installed installed_at(const Release& release, const path& dir) {
-    return Installed{.family = release.family, .version = release.version, .dir = dir};
+    return Installed{.family = release.family,
+                     .version = release.version,
+                     .dir = dir,
+                     .target = release.target,
+                     .sysroot = release.sysroot};
+}
+
+std::string describe(const Release& r) {
+    if (r.sysroot) {
+        return std::format("the {} sysroot {}", r.target, r.version);
+    }
+    return std::format("{} {}{}", display_name(r.family), r.version, r.target.empty() ? "" : " for " + r.target);
+}
+
+/// The keys of a comma-separated `ed25519:<base64>` list.
+Result<std::vector<signing::PublicKey>> parse_keys(std::string_view text, std::string_view what) {
+    std::vector<signing::PublicKey> keys;
+    for (auto part : text | std::views::split(',')) {
+        std::string_view key{part.begin(), part.end()};
+        while (!key.empty() && key.front() == ' ') {
+            key.remove_prefix(1);
+        }
+        while (!key.empty() && key.back() == ' ') {
+            key.remove_suffix(1);
+        }
+        if (key.empty()) {
+            continue;
+        }
+        auto parsed = signing::parse_public_key(key);
+        if (!parsed) {
+            return fail("invalid key in {}: {}", what, parsed.error().message());
+        }
+        keys.push_back(*parsed);
+    }
+    return keys;
+}
+
+/// Checks a project-built release's signature before anything of it is unpacked.
+Result<void> check_signature(const Release& release) {
+    if (!needs_signature(release)) {
+        return {};
+    }
+    if (release.signature.empty()) {
+        return fail("{} has no signature, and cx only installs signed releases of the toolchains it builds",
+                    describe(release));
+    }
+    return toolchain_keys().and_then([&](const std::vector<signing::PublicKey>& keys) -> Result<void> {
+        if (keys.empty()) {
+            return fail("{} can't be checked: this cx has no toolchain signing keys", describe(release));
+        }
+        // verify()'s own message is about registry indexes.
+        return signing::verify(toolchain_statement(release), release.signature, keys, describe(release))
+            .transform_error([&](const Error&) {
+                return Error{std::format("the signature of {} doesn't match cx's toolchain keys, so the archive may "
+                                         "have been tampered with; it was not installed",
+                                         describe(release))};
+            });
+    });
 }
 
 } // namespace
@@ -331,6 +399,44 @@ bool older(std::string_view a, std::string_view b) {
     return x < y;
 }
 
+bool needs_signature(const Release& release) { return release.sysroot || release.family == Family::Gcc; }
+
+std::string toolchain_statement(const Release& r) {
+    return std::format("cx-toolchain 1\nkind = {}\nversion = {}\nplatform = {}\ntarget = {}\nsha256 = {}\n",
+                       r.sysroot ? std::string_view{"sysroot"} : name(r.family), r.version, r.platform, r.target,
+                       r.sha256);
+}
+
+Result<std::vector<signing::PublicKey>> toolchain_keys() {
+#ifndef NDEBUG
+    if (const char* file = std::getenv("CX_TEST_COMPILERS"); file != nullptr && *file != '\0') {
+        return toml::parse_file(file).and_then([](const toml::Table& table) -> Result<std::vector<signing::PublicKey>> {
+            std::string list;
+            if (const auto* keys = toml::find(table, "keys"); keys != nullptr && keys->is_array()) {
+                for (const auto& key : keys->as_array()) {
+                    if (key.is_string()) {
+                        list += key.as_string() + ",";
+                    }
+                }
+            }
+            return parse_keys(list, "`CX_TEST_COMPILERS`");
+        });
+    }
+#endif
+    return parse_keys(kToolchainKeys, "the built-in toolchain keys");
+}
+
+std::optional<ManagedTarget> managed_target(std::string_view triple) {
+    static const std::array<ManagedTarget, 6> kTargets{{{"x86_64-linux-musl", "x86_64", true},
+                                                        {"aarch64-linux-musl", "aarch64", true},
+                                                        {"x86_64-linux-gnu", "x86_64", false},
+                                                        {"aarch64-linux-gnu", "aarch64", false},
+                                                        {"armv7-linux-gnueabihf", "armv7", false},
+                                                        {"riscv64-linux-gnu", "riscv64", false}}};
+    const auto it = std::ranges::find(kTargets, triple, &ManagedTarget::triple);
+    return it == kTargets.end() ? std::nullopt : std::optional{*it};
+}
+
 Result<std::vector<Release>> parse_table(std::string_view text) {
     auto table = toml::parse(text, "CX_TEST_COMPILERS");
     if (!table) {
@@ -352,22 +458,29 @@ Result<std::vector<Release>> parse_table(std::string_view text) {
             const auto* v = entry.find(key);
             return v != nullptr && v->is_string() ? v->as_string() : std::string{};
         };
-        Release r{.family = Family::Clang,
+        Release r{.family = Family::Gcc,
                   .version = string("version"),
                   .platform = string("platform"),
                   .url = string("url"),
                   .sha256 = string("sha256"),
-                  .min_glibc = string("min-glibc")};
-        const auto family = family_from(string("family"));
-        if (!family || *family == Family::Msvc) {
-            return fail("a release has an unknown `family` (`clang` or `gcc`)");
+                  .min_glibc = string("min-glibc"),
+                  .target = string("target"),
+                  .sysroot = string("kind") == "sysroot",
+                  .signature = string("signature")};
+        if (!r.sysroot) {
+            const auto family = family_from(string("family"));
+            if (!family || *family == Family::Msvc) {
+                return fail("a release has an unknown `family` (`clang` or `gcc`)");
+            }
+            r.family = *family;
+        } else if (r.target.empty()) {
+            return fail("a sysroot needs a `target`");
         }
-        r.family = *family;
         if (!valid_version(r.version, 4) || r.url.empty() || r.sha256.size() != 64) {
             return fail("a release needs `version`, `url` and a 64-digit `sha256`");
         }
         if (r.platform.empty()) {
-            r.platform = std::string{provision::host_platform().value_or("")};
+            r.platform = r.sysroot ? std::string{"any"} : std::string{provision::host_platform().value_or("")};
         }
         out.push_back(std::move(r));
     }
@@ -410,21 +523,36 @@ Result<std::vector<Installed>> installed() {
     for (std::filesystem::directory_iterator it{*dir, ec}; !ec && it != std::filesystem::directory_iterator{};
          it.increment(ec)) {
         const auto file = it->path().filename().string();
-        // "<family>-<version>-<platform>", with a marker written last.
-        const auto suffix = std::format("-{}", *platform);
-        if (file.starts_with('.') || !file.ends_with(suffix) || !fs::exists(it->path() / kMarker)) {
+        // "<family>-<version>[-<target>]-<platform>" or "sysroot-<target>-<version>-any", with a
+        // marker written last that says what it is.
+        if (file.starts_with('.') || !(file.ends_with(std::format("-{}", *platform)) || file.ends_with("-any")) ||
+            !fs::exists(it->path() / kMarker)) {
             continue;
         }
-        const auto dash = file.find('-');
-        const auto family = family_from(std::string_view{file}.substr(0, dash));
-        if (!family || dash == std::string::npos) {
+        auto marker = toml::parse_file(it->path() / kMarker);
+        if (!marker) {
             continue;
         }
-        auto version = file.substr(dash + 1, file.size() - suffix.size() - dash - 1);
-        if (!valid_version(version, 4)) {
+        const auto text = [&](std::string_view key) {
+            const auto* v = toml::find(*marker, key);
+            return v != nullptr && v->is_string() ? v->as_string() : std::string{};
+        };
+        const bool sysroot = text("kind") == "sysroot";
+        const auto family = family_from(text("family"));
+        auto version = text("version");
+        if (version.empty() && text("target").empty() && file.ends_with(std::format("-{}", *platform))) {
+            // A marker without a version: a native release's name has it, "<family>-<version>-<platform>".
+            const auto dash = file.find('-');
+            version = file.substr(dash + 1, file.size() - platform->size() - dash - 2);
+        }
+        if ((!family && !sysroot) || !valid_version(version, 4)) {
             continue;
         }
-        out.push_back({.family = *family, .version = std::move(version), .dir = it->path()});
+        out.push_back({.family = family.value_or(Family::Gcc),
+                       .version = std::move(version),
+                       .dir = it->path(),
+                       .target = text("target"),
+                       .sysroot = sysroot});
     }
     std::ranges::sort(out, [](const Installed& a, const Installed& b) {
         if (a.family != b.family) {
@@ -436,14 +564,14 @@ Result<std::vector<Installed>> installed() {
 }
 
 Result<Choice> choose(const Spec& spec, const std::vector<Installed>& have, const std::vector<Release>& releases,
-                      std::string_view platform) {
+                      std::string_view platform, std::string_view target) {
     if (!spec.managed()) {
         return fail("internal error: `{}` is not a managed compiler", spec.text());
     }
     const auto family = *spec.family;
     Choice choice;
     for (const auto& h : have) {
-        if (h.family == family && matches(spec.version, h.version) &&
+        if (h.family == family && !h.sysroot && h.target == target && matches(spec.version, h.version) &&
             (!choice.installed || older(choice.installed->version, h.version))) {
             choice.installed = h;
         }
@@ -451,15 +579,16 @@ Result<Choice> choose(const Spec& spec, const std::vector<Installed>& have, cons
     if (choice.installed) {
         return choice;
     }
-    std::vector<const Release*> offered;
+    std::vector<std::reference_wrapper<const Release>> offered;
     for (const auto& r : releases) {
-        if (r.family == family && r.platform == platform) {
-            offered.push_back(&r);
+        if (r.family == family && !r.sysroot && r.target == target && r.platform == platform) {
+            offered.emplace_back(r);
         }
     }
-    for (const auto* r : offered) {
-        if (matches(spec.version, r->version) && (!choice.download || older(choice.download->version, r->version))) {
-            choice.download = *r;
+    for (const auto& r : offered) {
+        if (matches(spec.version, r.get().version) &&
+            (!choice.download || older(choice.download->version, r.get().version))) {
+            choice.download = r.get();
         }
     }
     if (choice.download) {
@@ -467,53 +596,88 @@ Result<Choice> choose(const Spec& spec, const std::vector<Installed>& have, cons
     }
     const auto use_system = "set `toolchain.compiler = \"system\"` and install the compiler yourself (`CC`/`CXX` or "
                             "`toolchain.cc`/`cxx` pick it)";
+    const auto where = std::format("`{}`{}", platform.empty() ? "this platform" : platform,
+                                   target.empty() ? std::string{} : std::format(" targeting `{}`", target));
     if (offered.empty() && family == Family::Gcc) {
-        return fail("cx has no managed GCC releases for `{}` (GCC publishes no binaries, and cx builds none yet); {}",
-                    platform.empty() ? "this platform" : platform, use_system);
+        return fail("cx has no managed GCC releases for {} yet (GCC publishes no binaries, so the cx project builds "
+                    "and signs its own); {}",
+                    where,
+                    target.empty()
+                        ? use_system
+                        : std::format("{}, with a `[target.{}]` section for your cross compiler", use_system, target));
     }
     if (offered.empty()) {
-        return fail("cx has no {} releases for `{}`; {}", display_name(family),
-                    platform.empty() ? "this platform" : platform, use_system);
+        return fail("cx has no {} releases for {}; {}", display_name(family), where, use_system);
     }
-    std::ranges::sort(offered, [](const Release* a, const Release* b) { return older(b->version, a->version); });
+    std::ranges::sort(offered, [](const Release& a, const Release& b) { return older(b.version, a.version); });
     std::string list;
-    for (const auto* r : offered) {
-        list += std::format("{}{}", list.empty() ? "" : ", ", r->version);
+    for (const auto& r : offered) {
+        list += std::format("{}{}", list.empty() ? "" : ", ", r.get().version);
     }
-    return fail("no {} release matches `{}` on `{}`; cx can download {} {} (e.g. `toolchain.compiler = \"{}\"`)",
-                display_name(family), spec.text(), platform, display_name(family), list,
-                spec_for(family, offered.front()->version.substr(0, offered.front()->version.find('.'))));
+    const auto& newest = offered.front().get().version;
+    return fail("no {} release matches `{}` on {}; cx can download {} {} (e.g. `toolchain.compiler = \"{}\"`)",
+                display_name(family), spec.text(), where, display_name(family), list,
+                spec_for(family, newest.substr(0, newest.find('.'))));
+}
+
+Result<Choice> choose_sysroot(std::string_view target, const std::vector<Installed>& have,
+                              const std::vector<Release>& releases) {
+    Choice choice;
+    for (const auto& h : have) {
+        if (h.sysroot && h.target == target && (!choice.installed || older(choice.installed->version, h.version))) {
+            choice.installed = h;
+        }
+    }
+    if (choice.installed) {
+        return choice;
+    }
+    for (const auto& r : releases) {
+        if (r.sysroot && r.target == target && (!choice.download || older(choice.download->version, r.version))) {
+            choice.download = r;
+        }
+    }
+    if (choice.download) {
+        return choice;
+    }
+    return fail("cx has no sysroot for `{}` yet (the cx project builds and signs them); add a `[target.{}]` section "
+                "with `sysroot` and your own compilers",
+                target, target);
 }
 
 Result<InstallResult> install(const Release& release) {
     const auto platform = provision::host_platform();
-    if (!platform || release.platform != *platform) {
-        return fail("{} {} is built for `{}`, not for this platform", display_name(release.family), release.version,
-                    release.platform);
+    if (!(release.sysroot && release.platform == "any") && (!platform || release.platform != *platform)) {
+        return fail("{} is built for `{}`, not for this platform", describe(release), release.platform);
     }
     auto root = toolchains_dir();
     if (!root) {
         return forward_error(root);
     }
-    const auto dir = *root / dir_name(release.family, release.version, release.platform);
+    const auto dir = *root / dir_name(release);
     const auto installed_release = installed_at(release, dir);
     if (fs::exists(dir / kMarker)) {
         return InstallResult{.installed = installed_release, .fresh = false};
     }
-    const auto spec = spec_for(release.family, release.version);
+    const auto spec = release.sysroot ? std::format("--sysroot {}", release.target)
+                      : release.target.empty()
+                          ? spec_for(release.family, release.version)
+                          : std::format("{} --target {}", spec_for(release.family, release.version), release.target);
+    // "clang v22.1.8", "gcc v15.2.0 (aarch64-linux-gnu)", "sysroot v1.2.5 (x86_64-linux-musl)".
+    const auto label = std::format("{} v{}{}", release.sysroot ? std::string_view{"sysroot"} : name(release.family),
+                                   release.version, release.target.empty() ? "" : " (" + release.target + ")");
     const auto url = download_url(release);
     const bool remote = http::is_http_url(url);
     if (remote && http::offline()) {
-        return fail("{} {} is not installed and cx is offline; run `cx toolchain install {}` while online, or set "
+        return fail("{} is not installed and cx is offline; run `cx toolchain install {}` while online, or set "
                     "`toolchain.compiler = \"system\"`",
-                    display_name(release.family), release.version, spec);
+                    describe(release), spec);
     }
     // Official LLVM Linux builds need a recent glibc; say so before downloading gigabytes.
     if (!release.min_glibc.empty() && platform->starts_with("linux-")) {
         if (const auto glibc = process::glibc_version(); glibc && !provision::at_least(*glibc, release.min_glibc)) {
-            return fail("{} {} needs glibc {} or newer, but this system has glibc {}; pick an older release in "
+            return fail("{} needs glibc {} or newer, but this system has glibc {}; pick an older release in "
                         "`toolchain.compiler`, or set it to \"system\" and install the compiler yourself",
-                        display_name(release.family), release.version, release.min_glibc, *glibc);
+                        describe(release), release.min_glibc, *glibc);
         }
     }
     if (auto r = fs::create_directories(*root); !r) {
@@ -532,10 +696,10 @@ Result<InstallResult> install(const Release& release) {
     if (remote) {
         downloaded = *root / std::format(".{}.{}.download", dir.filename().string(), random_suffix());
         archive = *downloaded;
-        term::status("Downloading", "{} v{}", name(release.family), release.version);
+        term::status("Downloading", "{}", label);
         http::Downloaded result;
         {
-            ProgressLine line{"Downloading", std::format("{} v{}", name(release.family), release.version)};
+            ProgressLine line{"Downloading", label};
             auto fetched = http::download({.url = url}, archive,
                                           [&](std::uint64_t done, std::uint64_t total) { line.update(done, total); });
             if (!fetched) {
@@ -546,14 +710,13 @@ Result<InstallResult> install(const Release& release) {
         }
         if (!result.ok()) {
             cleanup_download();
-            return fail("could not download {} {} from `{}` (HTTP {})", display_name(release.family), release.version,
-                        url, result.status);
+            return fail("could not download {} from `{}` (HTTP {})", describe(release), url, result.status);
         }
         if (result.sha256 != release.sha256) {
             cleanup_download();
-            return fail("the download of {} {} from `{}` has checksum sha256:{}, but cx expects sha256:{}; it was not "
+            return fail("the download of {} from `{}` has checksum sha256:{}, but cx expects sha256:{}; it was not "
                         "installed",
-                        display_name(release.family), release.version, url, result.sha256, release.sha256);
+                        describe(release), url, result.sha256, release.sha256);
         }
     } else {
         archive = registry::file_url_path(url).value_or(path{url});
@@ -562,11 +725,16 @@ Result<InstallResult> install(const Release& release) {
             return forward_error(sum);
         }
         if (*sum != release.sha256) {
-            return fail("`{}` has checksum sha256:{}, but cx expects sha256:{} for {} {}; it was not installed",
-                        archive.string(), *sum, release.sha256, display_name(release.family), release.version);
+            return fail("`{}` has checksum sha256:{}, but cx expects sha256:{} for {}; it was not installed",
+                        archive.string(), *sum, release.sha256, describe(release));
         }
     }
 
+    // The toolchains cx builds itself are signed too: checked before anything is unpacked.
+    if (auto signed_ok = check_signature(release); !signed_ok) {
+        cleanup_download();
+        return forward_error(signed_ok);
+    }
     // Unpack next to the final directory, then rename: another cx may be installing the
     // same release, and an interrupted unpack must not look installed.
     const auto staging = *root / std::format(".{}.{}", dir.filename().string(), random_suffix());
@@ -574,7 +742,7 @@ Result<InstallResult> install(const Release& release) {
         (void)fs::remove_all(staging);
         cleanup_download();
     };
-    term::status("Unpacking", "{} v{}", name(release.family), release.version);
+    term::status("Unpacking", "{}", label);
     std::uintmax_t archive_size = 0;
     {
         std::error_code ec;
@@ -587,7 +755,7 @@ Result<InstallResult> install(const Release& release) {
                 if (!in) {
                     return fail("could not read `{}`", archive.string());
                 }
-                ProgressLine line{"Unpacking", std::format("{} v{}", name(release.family), release.version)};
+                ProgressLine line{"Unpacking", label};
                 std::string buffer(std::size_t{1} << 20, '\0');
                 std::uint64_t read = 0;
                 const xz::Source source = [&]() -> Result<std::string_view> {
@@ -600,13 +768,20 @@ Result<InstallResult> install(const Release& release) {
                     return std::string_view{buffer.data(), static_cast<std::size_t>(in.gcount())};
                 };
                 archive::ExtractOptions options{.strip_components = 1};
-                if (release.family == Family::Clang) {
+                if (release.family == Family::Clang && !release.sysroot) {
                     options.keep = llvm_keep();
                 }
                 return archive::extract_tar_xz(source, staging, options);
             })
             .and_then([&]() -> Result<void> {
                 const auto staged = installed_at(release, staging);
+                const auto marker = std::format("family = \"{}\"\nversion = \"{}\"\nurl = \"{}\"\nsha256 = \"{}\"\n"
+                                                "target = \"{}\"\nkind = \"{}\"\n",
+                                                name(release.family), release.version, release.url, release.sha256,
+                                                release.target, release.sysroot ? "sysroot" : "compiler");
+                if (release.sysroot) {
+                    return fs::write_file(staging / kMarker, marker);
+                }
                 for (const auto& compiler : {c_compiler(staged), cxx_compiler(staged)}) {
                     if (!fs::exists(compiler)) {
                         return fail("the archive has no `{}`",
@@ -622,12 +797,9 @@ Result<InstallResult> install(const Release& release) {
                         release.min_glibc.empty() ? std::string{}
                                                   : std::format(" (it needs glibc {} or newer)", release.min_glibc));
                 }
-                return fs::write_file(staging / kMarker,
-                                      std::format("family = \"{}\"\nversion = \"{}\"\nurl = \"{}\"\nsha256 = \"{}\"\n",
-                                                  name(release.family), release.version, release.url, release.sha256));
+                return fs::write_file(staging / kMarker, marker);
             })
-            .transform_error(context(
-                std::format("could not install {} {} from `{}`", display_name(release.family), release.version, url)));
+            .transform_error(context(std::format("could not install {} from `{}`", describe(release), url)));
     if (!unpacked) {
         cleanup();
         return forward_error(unpacked);
@@ -639,24 +811,18 @@ Result<InstallResult> install(const Release& release) {
     std::filesystem::rename(staging, dir, ec);
     cleanup();
     if (ec && !fs::exists(dir / kMarker)) {
-        return fail("could not move {} {} into `{}`: {}", display_name(release.family), release.version, dir.string(),
-                    ec.message());
+        return fail("could not move {} into `{}`: {}", describe(release), dir.string(), ec.message());
     }
     // (If the rename failed because another cx finished first, its copy is used.)
-    term::status("Installed", "{} v{} in `{}`", name(release.family), release.version, dir.string());
+    term::status("Installed", "{} in `{}`", label, dir.string());
     return InstallResult{.installed = installed_release, .fresh = true};
 }
 
-Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::string_view origin) {
-    auto have = installed();
-    if (!have) {
-        return forward_error(have);
-    }
-    auto releases = pinned();
-    if (!releases) {
-        return forward_error(releases);
-    }
-    auto choice = choose(spec, *have, *releases, provision::host_platform().value_or(""));
+namespace {
+
+/// What resolve() and resolve_sysroot() do with a choice: use, refuse or download it.
+Result<std::optional<Installed>> use_choice(Result<Choice> choice, Fetch fetch, std::string_view origin,
+                                            std::string_view wanted) {
     if (!choice && fetch == Fetch::Ignore) {
         // Only looking (`cx metadata`, `cx tools list`): nothing installed is not an error, even where cx has
         // nothing to download (e.g. Clang on macOS x86-64). `cx tools list` explains why itself.
@@ -672,28 +838,60 @@ Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::str
     if (fetch == Fetch::Ignore) {
         return std::optional<Installed>{};
     }
-    const auto exact = spec_for(choice->download->family, choice->download->version);
+    const auto& r = *choice->download;
+    const auto exact = r.sysroot          ? std::format("--sysroot {}", r.target)
+                       : r.target.empty() ? spec_for(r.family, r.version)
+                                          : std::format("{} --target {}", spec_for(r.family, r.version), r.target);
     if (fetch == Fetch::CachedOnly) {
-        return fail("{} {} (`{}`, {}) is not installed, and `--locked` never downloads a compiler; run `cx toolchain "
+        return fail("{} (`{}`, {}) is not installed, and `--locked` never downloads a compiler; run `cx toolchain "
                     "install {}` first",
-                    display_name(*spec.family), choice->download->version, spec.text(), origin, exact);
+                    describe(r), wanted, origin, exact);
     }
-    if (http::offline() && http::is_http_url(download_url(*choice->download))) {
-        return fail("{} {} (`{}`, {}) is not installed and cx is offline; run `cx toolchain install {}` while "
+    if (http::offline() && http::is_http_url(download_url(r))) {
+        return fail("{} (`{}`, {}) is not installed and cx is offline; run `cx toolchain install {}` while "
                     "online, or set `toolchain.compiler = \"system\"`",
-                    display_name(*spec.family), choice->download->version, spec.text(), origin, exact);
+                    describe(r), wanted, origin, exact);
     }
-    return install(*choice->download).transform([](InstallResult r) {
-        cache::touch(r.installed.dir);
-        return std::optional<Installed>{std::move(r.installed)};
+    return install(r).transform([](InstallResult result) {
+        cache::touch(result.installed.dir);
+        return std::optional<Installed>{std::move(result.installed)};
     });
 }
 
+} // namespace
+
+Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::string_view origin,
+                                         std::string_view target) {
+    auto have = installed();
+    if (!have) {
+        return forward_error(have);
+    }
+    auto releases = pinned();
+    if (!releases) {
+        return forward_error(releases);
+    }
+    return use_choice(choose(spec, *have, *releases, provision::host_platform().value_or(""), target), fetch, origin,
+                      spec.text());
+}
+
+Result<std::optional<Installed>> resolve_sysroot(std::string_view target, Fetch fetch, std::string_view origin) {
+    auto have = installed();
+    if (!have) {
+        return forward_error(have);
+    }
+    auto releases = pinned();
+    if (!releases) {
+        return forward_error(releases);
+    }
+    return use_choice(choose_sysroot(target, *have, *releases), fetch, origin, std::format("{} sysroot", target));
+}
+
 path program(const Installed& release, std::string_view name) {
+    const auto file = release.target.empty() ? std::string{name} : std::format("{}-{}", release.target, name);
 #ifdef _WIN32
-    return release.dir / "bin" / (std::string{name} + ".exe");
+    return release.dir / "bin" / (file + ".exe");
 #else
-    return release.dir / "bin" / std::string{name};
+    return release.dir / "bin" / file;
 #endif
 }
 

@@ -81,7 +81,10 @@ registry (`cx config get registries.default`).
 | `toolchain.min-version` | the compiler found is older; set `toolchain.cxx` or `CXX` |
 | sanitizer can't be used | install the runtime (e.g. `libasan`), or drop it from the profile |
 | `C++20 modules, which need the Ninja generator` | install Ninja (or let cx manage it: `cx tools install ninja`), then `cx clean` |
-| `import-std = true needs ...` | CMake's `import std` is experimental; see `CX_CMAKE_IMPORT_STD_GATE` in the book, or don't use `import std` |
+| `` `import std` needs Clang 18 or newer ...`` | use a compiler that ships the `std` module's sources: `[toolchain] compiler = "clang@22"`, GCC 15+, or `CXX` |
+| `can't use the Ninja backend: ...` | `build.backend = "ninja"` can't build that graph; set it to `"auto"` (CMake for those builds) or `"cmake"` |
+| `doesn't say it works without a hosted C or C++ library` | a freestanding build's dependency needs `freestanding = true` in its `[package]` |
+| `has no signature` / `doesn't match cx's toolchain keys` | a managed GCC or sysroot archive isn't signed by the cx project; never install it by hand |
 | generator tool `was not found` | install the tool named in `[[generate]]`, or fix its path |
 | vendored file `was modified` | don't patch `vendor/`; use a `path` override, or re-run `cx vendor` |
 | inside a workspace: `doesn't list it` | add the package to `workspace.members` (or `exclude`) |

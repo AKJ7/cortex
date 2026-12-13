@@ -7,9 +7,11 @@
  */
 #include "cx/buildsys/toolchain.hpp"
 
+#include "cx/project/cfg.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <format>
 
@@ -23,6 +25,61 @@ Result<std::filesystem::path> find_compiler(const std::string& name, std::string
     return fail("the compiler `{}` (`{}`) was not found in PATH; install it, or change `{}` in cx.toml or "
                 "`.cx/config.toml`",
                 name, key, key);
+}
+
+/// `--target <triple>` with cx's managed toolchains: a cross GCC release for the triple, or
+/// with Clang (musl targets only) the managed Clang and the triple's sysroot.
+Result<Toolchain> use_managed_cross(Toolchain out, const compilers::ManagedTarget& target, compilers::Fetch fetch,
+                                    const std::string& origin) {
+    const auto& triple = target.triple;
+    if (!out.compiler.managed()) {
+        return fail("`--target {0}` has no `[target.{0}]` section, so it needs cx's managed toolchains: set "
+                    "`[toolchain] compiler = \"gcc@15\"`{1}, or add `[target.{0}]` with your own `cc` and `cxx` to "
+                    "cx.toml or `.cx/config.toml`",
+                    triple, target.musl ? " (or \"clang@22\")" : "");
+    }
+    out.cmake_defines.try_emplace("CMAKE_SYSTEM_NAME", "Linux");
+    out.cmake_defines.try_emplace("CMAKE_SYSTEM_PROCESSOR", target.processor);
+    if (out.compiler.family == compilers::Family::Gcc) {
+        auto release = compilers::resolve(out.compiler, fetch, origin, triple);
+        if (!release) {
+            return forward_error(release);
+        }
+        if (*release) {
+            out.cc = out.cc.value_or(compilers::c_compiler(**release));
+            out.cxx = out.cxx.value_or(compilers::cxx_compiler(**release));
+            out.cc_key = out.cxx_key = "toolchain.compiler";
+            out.managed = std::move(*release);
+        }
+        return out;
+    }
+    if (!target.musl) {
+        return fail("Clang cross-compiles to `{0}` only with a sysroot, and cx manages sysroots for musl targets; set "
+                    "`[toolchain] compiler = \"gcc@15\"`, or add `[target.{0}]` with `sysroot`",
+                    triple);
+    }
+    auto release = compilers::resolve(out.compiler, fetch, origin);
+    if (!release) {
+        return forward_error(release);
+    }
+    auto sysroot = compilers::resolve_sysroot(triple, fetch, std::format("`--target {}`", triple));
+    if (!sysroot) {
+        return forward_error(sysroot);
+    }
+    if (*release) {
+        out.cc = out.cc.value_or(compilers::c_compiler(**release));
+        out.cxx = out.cxx.value_or(compilers::cxx_compiler(**release));
+        out.cc_key = out.cxx_key = "toolchain.compiler";
+        out.managed = std::move(*release);
+    }
+    if (*sysroot) {
+        out.sysroot = (*sysroot)->dir;
+    }
+    // Clang targets the triple itself; LLVM's lld links for it.
+    out.cmake_defines.try_emplace("CMAKE_C_COMPILER_TARGET", triple);
+    out.cmake_defines.try_emplace("CMAKE_CXX_COMPILER_TARGET", triple);
+    out.cmake_defines.try_emplace("CMAKE_EXE_LINKER_FLAGS_INIT", "-fuse-ld=lld");
+    return out;
 }
 
 } // namespace
@@ -51,11 +108,40 @@ std::vector<std::string> Toolchain::cmake_args() const {
     }
     out.push_back("-DCMAKE_CROSSCOMPILING_EMULATOR=" + emulator);
     out.push_back("-DCX_MIN_COMPILER_VERSION=" + min_version.value_or(""));
+    out.push_back(std::format("-DCX_STATIC={}", static_link ? "ON" : "OFF"));
     return out;
 }
 
 std::filesystem::path Toolchain::output_dir(const std::filesystem::path& target_dir, std::string_view profile) const {
     return triple ? target_dir / *triple / profile : target_dir / profile;
+}
+
+std::optional<std::filesystem::path> default_cxx_compiler() {
+#ifdef _WIN32
+    constexpr std::array<const char*, 4> kNames{"cl", "clang-cl", "g++", "clang++"};
+#else
+    constexpr std::array<const char*, 3> kNames{"c++", "g++", "clang++"};
+#endif
+    for (const auto* name : kNames) {
+        if (auto found = process::find_program(name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::filesystem::path> default_c_compiler() {
+#ifdef _WIN32
+    constexpr std::array<const char*, 4> kNames{"cl", "clang-cl", "gcc", "clang"};
+#else
+    constexpr std::array<const char*, 3> kNames{"cc", "gcc", "clang"};
+#endif
+    for (const auto* name : kNames) {
+        if (auto found = process::find_program(name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
 }
 
 Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& config,
@@ -82,10 +168,13 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
     }
     std::string cc_key = "toolchain.cc";
     std::string cxx_key = "toolchain.cxx";
+    // A Linux triple cx has toolchains for, without compilers of the user's own.
+    std::optional<compilers::ManagedTarget> cross;
     if (triple) {
         const auto in_manifest = root.platforms.find(*triple);
         const auto in_config = config.platforms.find(*triple);
-        if (in_manifest == root.platforms.end() && in_config == config.platforms.end()) {
+        cross = compilers::managed_target(*triple);
+        if (in_manifest == root.platforms.end() && in_config == config.platforms.end() && !cross) {
             std::string known;
             for (const auto& [t, _] : root.platforms) {
                 known += (known.empty() ? "" : ", ") + t;
@@ -106,7 +195,13 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
             merged.cc = c.cc ? c.cc : merged.cc;
             merged.cxx = c.cxx ? c.cxx : merged.cxx;
             merged.cmake_defines = c.cmake_defines ? c.cmake_defines : merged.cmake_defines;
+            merged.static_link = c.static_link ? c.static_link : merged.static_link;
         }
+        if (merged.cc || merged.cxx || merged.toolchain_file) {
+            cross.reset(); // the section's own compilers
+        }
+        // musl programs are linked statically unless the target says otherwise.
+        out.static_link = merged.static_link.value_or(cfg::from_triple(*triple).env == "musl");
         out.triple = triple;
         out.toolchain_file = merged.toolchain_file;
         out.sysroot = merged.sysroot;
@@ -161,6 +256,9 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
     // A compiler both CC and CXX (or `cc` and `cxx`) override is never needed.
     if (out.cc && out.cxx) {
         return out;
+    }
+    if (cross) {
+        return use_managed_cross(out, *cross, fetch, compiler_origin);
     }
     if (out.compiler.family == compilers::Family::Msvc) {
         // CMake's Visual Studio generator finds MSVC itself; cx only checks it is there.

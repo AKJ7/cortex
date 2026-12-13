@@ -13,7 +13,8 @@ description = "..."       # optional
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # optional, see below
 license = "MIT"           # optional (required by `cx publish`)
 default-run = "tool"      # optional: the binary `cx run` runs when there are several
-import-std = false        # optional: `import std;` (C++23, see C++20 modules)
+import-std = false        # optional: `import std;` (C++23; cx builds the module, see C++20 modules)
+freestanding = false      # optional: works without a hosted C/C++ library (see Bare-metal targets)
 cx-version = "1.2"        # optional: the oldest cx that can build this package (see below)
 include = ["data/**"]     # optional: extra files for `cx package`
 exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
@@ -48,6 +49,7 @@ include-dirs = ["third_party"]  # extra include directories, relative to the pac
 warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only
 precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
 unity = false                   # unity builds by default; a profile's `unity` wins
+backend = "cmake"               # "cmake" (default), "ninja" or "auto"; the configuration wins (see Toolchains)
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
@@ -70,6 +72,12 @@ cmake-toolchain-file = "cmake/aarch64.cmake"
 sysroot = "/opt/sysroots/aarch64"   # also `cc`/`cxx`; see Toolchains
 runner = "qemu-aarch64"
 cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # more -D values for CMake
+static = false                  # link programs statically (default: true for *-linux-musl)
+
+[target.'cfg(target_os = "none")'.build]   # firmware settings; see Bare-metal targets
+freestanding = true             # -ffreestanding, no exceptions/RTTI, no C runtime start files
+linker-script = "memory.x"      # or "{pkg:<dependency>}/memory.x"
+binary-formats = ["elf", "bin", "hex"]
 
 [target.'cfg(windows)'.dependencies]   # only on matching platforms; see Dependencies
 wil = "^1.0"

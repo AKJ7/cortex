@@ -51,6 +51,7 @@ stderr, so `cx build --message-format json | jq` works.
 | `test-listed` | `cx test --list`, per selected test | `name` |
 | `bench-result` | `cx bench`, per benchmark of a bench whose framework cx reads | `bench`, `name`, `nanoseconds` (per operation), `spread` (`null` without repetitions); with `--baseline` also `baseline`, `baseline_nanoseconds`, `change` (a fraction: `0.158` is 15.8% slower), `verdict` (`faster`, `slower`, `within-noise`, `unchanged`, `new`, `missing`) |
 | `coverage` | `cx test --coverage`, `cx run --coverage` | `lines`, `functions`, `branches`: each `covered` and `total`, for the package's own code |
+| `firmware-size` | after building a [firmware target](embedded.md), per program | `package`, `name`, `path`, `text`, `data`, `bss` (bytes) |
 | `timing-info` | `cx build --timings=json`, per package that ran build steps, before `build-finished` | `package`, `version` (if known), `units` (steps), `duration` (their sum), `start`, `end` (seconds since the build started) |
 
 - **Stability:** every message has `"format_version": 1`. Within a format

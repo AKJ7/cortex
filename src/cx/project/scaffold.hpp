@@ -25,6 +25,8 @@ struct ScaffoldOptions {
     bool init_git = true;
     /// Written to `package.authors` (`cx new --author-from`).
     std::optional<Author> author = std::nullopt;
+    /** `cx new --modules`: C++ modules and `import std;` instead of headers. */
+    bool modules = false;
 };
 
 /// Creates a new package in `dir` (which may exist but must not contain cx.toml).

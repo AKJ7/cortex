@@ -126,6 +126,12 @@ struct Config {
     /// `compile_commands.json`: "root" (default), "none", or a directory
     /// relative to the project root.
     [[nodiscard]] std::string compile_commands() const;
+    /**
+     * @brief `build.backend` (or `$CX_BUILD_BACKEND`), and where it comes from.
+     *
+     * @return The value ("cmake", "ninja" or "auto") and its origin, or nullopt when neither sets it
+     */
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> build_backend() const;
     /// `build.artifact-cache` (or `$CX_ARTIFACT_CACHE`): reuse built dependencies.
     [[nodiscard]] bool artifact_cache() const;
     /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store.

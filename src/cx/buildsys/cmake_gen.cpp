@@ -7,9 +7,9 @@
  */
 #include "cx/buildsys/cmake_gen.hpp"
 
+#include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/foreign.hpp"
 #include "cx/buildsys/pkg_config.hpp"
-#include "cx/buildsys/visibility.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
@@ -539,6 +539,32 @@ function(cx_profile_settings target)
   endif()
 endfunction()
 
+# Firmware settings of a member's program: the linker script, and with `image` the
+# `binary-formats` images objcopy writes next to it (`<program>.bin`, `<program>.hex`).
+function(cx_firmware_settings target image)
+  if(CX_LINKER_SCRIPT)
+    target_link_options("${target}" PRIVATE "-T${CX_LINKER_SCRIPT}")
+    set_property(TARGET "${target}" APPEND PROPERTY LINK_DEPENDS "${CX_LINKER_SCRIPT}")
+  endif()
+  if(NOT image OR NOT CX_BINARY_FORMATS)
+    return()
+  endif()
+  if(NOT CMAKE_OBJCOPY)
+    message(FATAL_ERROR "cx: `binary-formats` needs objcopy, which wasn't found next to the compiler.")
+  endif()
+  foreach(_cx_format IN LISTS CX_BINARY_FORMATS)
+    if(_cx_format STREQUAL "bin")
+      set(_cx_objcopy_format binary)
+    else()
+      set(_cx_objcopy_format ihex)
+    endif()
+    add_custom_command(TARGET "${target}" POST_BUILD
+      COMMAND "${CMAKE_OBJCOPY}" -O ${_cx_objcopy_format} "$<TARGET_FILE:${target}>"
+              "$<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_BASE_NAME:${target}>.${_cx_format}"
+      VERBATIM)
+  endforeach()
+endfunction()
+
 )cmake";
 
 /// Sanitizers and LTO apply to every package, including plain CMake ones, so they are
@@ -559,6 +585,22 @@ if(CX_MIN_COMPILER_VERSION)
                         "${CX_MIN_COMPILER_VERSION} or newer. Choose another one with `toolchain.cxx` "
                         "(or `toolchain.cc`), or with the CXX/CC environment variables.")
   endif()
+endif()
+
+# --- firmware: freestanding code for every package (`[target.<...>.build] freestanding`); the
+# programs' start-up code comes from the package or its board support package, not the C runtime.
+if(CX_FREESTANDING)
+  if(MSVC)
+    message(FATAL_ERROR "cx: `freestanding = true` needs GCC or Clang.")
+  endif()
+  add_compile_options(-ffreestanding "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>"
+                      "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+  add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-nostartfiles>")
+endif()
+
+# --- toolchain: static executables (`[target.<triple>] static`, the default for musl targets)
+if(CX_STATIC)
+  add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-static>")
 endif()
 
 # --- profile: sanitizers and LTO apply to every package
@@ -721,6 +763,38 @@ set(_cx_artifact_dirs "")
 
 )cmake";
 
+// `import std`: cx finds the standard library's module sources before configuring
+// (std_module.hpp), so CMake's experimental support is never needed. With Clang the
+// module comes prebuilt from `<cache>/std-modules/`; otherwise CMake builds it here from
+// the sources cx found, as an ordinary module library.
+constexpr std::string_view kStdModule = R"cmake(# --- import std: the standard library module cx prepared
+if(CX_STD_MODULE STREQUAL "cached")
+  add_library(cx_std INTERFACE IMPORTED GLOBAL)
+  foreach(_cx_bmi IN LISTS CX_STD_BMIS)
+    set_property(TARGET cx_std APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-fmodule-file=${_cx_bmi}")
+  endforeach()
+  set_property(TARGET cx_std PROPERTY INTERFACE_LINK_LIBRARIES ${CX_STD_OBJECTS})
+  set_property(TARGET cx_std PROPERTY INTERFACE_COMPILE_FEATURES "cxx_std_${CX_STD_STANDARD}")
+elseif(CX_STD_MODULE STREQUAL "sources")
+  add_library(cx_std STATIC EXCLUDE_FROM_ALL)
+  target_sources(cx_std PUBLIC FILE_SET cx_std_modules TYPE CXX_MODULES BASE_DIRS ${CX_STD_BASE_DIRS}
+                 FILES ${CX_STD_SOURCES})
+  if(CX_STD_INCLUDE_DIRS)
+    target_include_directories(cx_std SYSTEM PRIVATE ${CX_STD_INCLUDE_DIRS})
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(cx_std PRIVATE -Wno-reserved-module-identifier -Wno-include-angled-in-module-purview)
+  endif()
+  set_target_properties(cx_std PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_features(cx_std PUBLIC "cxx_std_${CX_STD_STANDARD}")
+  add_dependencies(cx_check_prepare cx_std)
+else()
+  message(FATAL_ERROR "cx: this project uses `import std`, whose module cx prepares before configuring; build "
+                      "it with cx (CX_STD_MODULE is not set).")
+endif()
+
+)cmake";
+
 class Generator {
 public:
     Generator(const Resolution& resolution, std::map<std::string, PackageLayout> layouts, bool host = false,
@@ -782,12 +856,13 @@ public:
                                 std::ranges::any_of(res_.packages, [](const ResolvedPackage& p) {
                                     return p.manifest && p.manifest->import_std;
                                 });
-        line("cmake_minimum_required(VERSION {})", import_std ? "3.30" : modules ? "3.28" : "3.25");
+        // cx prepares the standard library module itself, so `import std` needs only what modules need.
+        line("cmake_minimum_required(VERSION {})", modules || import_std ? "3.28" : "3.25");
         // Added to the user's project, whose `<project>_SOURCE_DIR` (a cache entry) must stay its own.
         line("project({} VERSION {} LANGUAGES{}{})", provider_ ? q("cx_dependencies") : q(res_.root.name),
              cmake_version(res_.root.version), use_c || (provider_ && !use_cxx) ? " C" : "", use_cxx ? " CXX" : "");
         line("");
-        if (modules) {
+        if (modules || import_std) {
             line("# C++20 modules need a generator that understands them.");
             line("if(NOT CMAKE_GENERATOR MATCHES \"Ninja|Visual Studio\")");
             line("  message(FATAL_ERROR \"cx: this project uses C++20 modules, which need the Ninja generator (or \"");
@@ -808,17 +883,6 @@ public:
             line("      \"newer, or MSVC 19.34 or newer (not AppleClang). Set CXX to one of them.\")");
             line("  endif()");
             line("endif()");
-        }
-        if (import_std) {
-            // CMAKE_CXX_COMPILER_IMPORT_STD lists the standards `import std` works with
-            // for this CMake and compiler (empty while CMake treats it as experimental).
-            line("if(NOT \"23\" IN_LIST CMAKE_CXX_COMPILER_IMPORT_STD)");
-            line("  message(FATAL_ERROR \"cx: `import-std = true` needs a CMake and compiler that support `import \"");
-            line("    \"std` (CMake ${{CMAKE_VERSION}} with ${{CMAKE_CXX_COMPILER_ID}} ${{CMAKE_CXX_COMPILER_VERSION}} \"");
-            line("    \"doesn't, or treats it as experimental). To use CMake's experimental support anyway, set \"");
-            line("    \"CX_CMAKE_IMPORT_STD_GATE to the CMAKE_EXPERIMENTAL_CXX_IMPORT_STD value of your CMake version.\")");
-            line("endif()");
-            line("set(CMAKE_CXX_MODULE_STD ON)");
         }
         line("set(CMAKE_EXPORT_COMPILE_COMMANDS ON)");
         line("set(CMAKE_CXX_EXTENSIONS OFF)");
@@ -870,6 +934,9 @@ public:
         }
         if (!host_ && uses_test_cases()) {
             out_ += kTestCaseHelpers;
+        }
+        if (import_std) {
+            out_ += kStdModule;
         }
 
         for (const auto& pkg : res_.packages) {
@@ -1029,7 +1096,7 @@ private:
         return {};
     }
 
-    /// scan_all() recorded a layout for the root and every native package.
+    /// build_model::scan_layouts() recorded a layout for the root and every native package.
     [[nodiscard]] const PackageLayout& layout_of(const std::string& name) const { return layouts_.find(name)->second; }
 
     template <typename... Args>
@@ -1239,9 +1306,6 @@ private:
                  }
                  return files;
              }()));
-        if (m.import_std) {
-            line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
-        }
         // Module units never take part in unity builds or precompiled headers.
         line("set_source_files_properties({} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)",
              join_quoted([&] {
@@ -1256,48 +1320,12 @@ private:
         line("add_dependencies({} {})", kCheckTarget, lib);
     }
 
-    /// The dependencies of a package's library that are part of its interface:
-    /// `public = true`, or, when `public` isn't stated, one whose headers the package's
-    /// public headers include. Members are told to say so in cx.toml.
+    /// The dependencies of a package's library that are part of its interface (build_model.hpp).
+    /// Members are told to say so in cx.toml.
     Result<std::set<std::string>> public_dependencies(const std::string& name, const Manifest& m,
                                                       const PackageLayout& layout,
                                                       const std::vector<std::string>& deps) {
-        std::set<std::string> out;
-        std::optional<std::vector<visibility::Include>> includes;
-        for (const auto& dep_name : deps) {
-            const auto declared = std::ranges::find(m.dependencies, dep_name, &Dependency::name);
-            if (declared != m.dependencies.end() && declared->is_public) {
-                if (*declared->is_public) {
-                    out.insert(dep_name);
-                }
-                continue;
-            }
-            const auto* dep = res_.find(dep_name);
-            if (dep == nullptr || !layout.has_include_dir) {
-                continue;
-            }
-            if (!includes) {
-                auto scanned = visibility::public_includes(m.root / "include");
-                if (!scanned) {
-                    return forward_error(scanned);
-                }
-                includes = std::move(*scanned);
-            }
-            const auto headers = visibility::headers_of(*dep);
-            const auto used = std::ranges::find_if(
-                *includes, [&](const visibility::Include& inc) { return visibility::belongs_to(inc.path, headers); });
-            if (used == includes->end()) {
-                continue;
-            }
-            out.insert(dep_name);
-            if (is_member(name)) {
-                term::warn(std::format("`include/{}` includes `<{}>` from `{}`, so `{}` is linked as a public "
-                                       "dependency; say so in `{}`: `{} = {{ ..., public = true }}`",
-                                       used->header, used->path, dep_name, dep_name, m.manifest_path().string(),
-                                       dep_name));
-            }
-        }
-        return out;
+        return build_model::public_dependencies(res_, m, layout, deps, is_member(name));
     }
 
     /// One library target of a package: STATIC (the default, and always for
@@ -1341,6 +1369,9 @@ private:
              is_member ? "" : " SYSTEM", id);
         if (layout.has_src_dir) {
             line("target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
+        }
+        if (m.import_std) {
+            line("target_link_libraries({} PUBLIC cx_std)", lib);
         }
         return public_dependencies(name, m, layout, deps)
             .and_then([&](const std::set<std::string>& public_deps) {
@@ -1393,6 +1424,9 @@ private:
                 line("target_include_directories({}{} INTERFACE {})", lib, is_member ? "" : " SYSTEM",
                      build_interface(m.root / "include"));
             }
+            if (m.import_std) {
+                line("target_link_libraries({} INTERFACE cx_std)", lib);
+            }
             return emit_links(lib, "INTERFACE", deps).transform([&] {
                 emit_settings(lib, "INTERFACE", "INTERFACE", m, is_member);
                 emit_features(name, lib, "INTERFACE", features);
@@ -1437,7 +1471,9 @@ private:
         const auto id = to_identifier(name);
         const auto header = std::format("{}/export.{}", name, m.language == Language::C ? "h" : "hpp");
         const auto dir = std::format("${{_cx_artifact_{}}}", id);
-        line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}\")", id, identity);
+        // A package that imports std also depends on the standard library module's identity.
+        line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}{}\")", id, identity,
+             m.import_std ? ";${CX_STD_IDENTITY}" : "");
         line("set(_cx_artifact_{} \"${{CX_ARTIFACT_CACHE}}/{}-${{_cx_key_{}}}\")", id, name, id);
         line("list(APPEND _cx_artifact_dirs \"{}\")", dir);
         line("if(_cx_use_artifacts AND EXISTS \"{}/cx-artifact.ok\")", dir);
@@ -1490,6 +1526,9 @@ private:
         line("add_library({}::{} ALIAS {})", name, name, lib);
         line("target_compile_definitions({} ${{_cx_scope}} {}_STATIC_DEFINE)", lib, upper(id));
         line("target_compile_features({} ${{_cx_scope}} {})", lib, compile_feature(m.language, m.standard));
+        if (m.import_std) {
+            line("target_link_libraries({} ${{_cx_scope}} cx_std)", lib);
+        }
         if (layout.has_include_dir) {
             line("target_include_directories({} SYSTEM ${{_cx_scope}} {})", lib, build_interface(m.root / "include"));
         }
@@ -1763,6 +1802,9 @@ private:
             }
         }
         line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+        if (m.import_std) {
+            line("target_link_libraries({} PRIVATE cx_std)", target);
+        }
         if (layout.has_src_dir) {
             line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
         }
@@ -1787,6 +1829,7 @@ private:
         return std::move(linked).transform([&] {
             emit_settings(target, "PRIVATE", "PRIVATE", m, true);
             line("cx_profile_settings({})", target);
+            line("cx_firmware_settings({} {})", target, t.kind == Target::Kind::Bin ? "TRUE" : "FALSE");
             if (!m.build.precompiled_headers.empty()) {
                 // The static library's PCH serves its programs too, so they get the library's
                 // -fPIC (not -fPIE, which Clang rejects). A shared library's flags differ.
@@ -1918,6 +1961,9 @@ private:
                  "\"$<1:${{CMAKE_BINARY_DIR}}/{}/{}>\")",
                  target, q(t->name), kToolsDir, name);
             line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+            if (m.import_std) {
+                line("target_link_libraries({} PRIVATE cx_std)", target);
+            }
             if (layout.has_src_dir) {
                 line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
             }
@@ -2146,26 +2192,6 @@ private:
     }
 };
 
-/// Scans the layout of the members and every native dependency.
-Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resolution, bool with_root = true) {
-    std::map<std::string, PackageLayout> layouts;
-    const auto add = [&](const std::string& name, const Manifest& manifest) -> Result<void> {
-        return scan_layout(manifest).transform([&](PackageLayout layout) {
-            add_generated_sources(layout, manifest, generated_dir(resolution.root.target_dir(), name));
-            layouts.emplace(name, std::move(layout));
-        });
-    };
-    // A workspace's synthetic root has no sources of its own.
-    auto result = resolution.root.is_workspace_resolution() || !with_root ? Result<void>{}
-                                                                          : add(resolution.root.name, resolution.root);
-    for (const auto& pkg : resolution.packages) {
-        if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
-            result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest); });
-        }
-    }
-    return std::move(result).transform([&] { return std::move(layouts); });
-}
-
 } // namespace
 
 std::string feature_macro(std::string_view package, std::string_view feature) {
@@ -2204,19 +2230,19 @@ std::string executable_target(std::string_view package, const Target& t, bool qu
 }
 
 Result<std::string> generate_cmake(const Resolution& resolution) {
-    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts)}.run();
     });
 }
 
 Result<std::string> generate_host_cmake(const Resolution& resolution) {
-    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts), true}.run();
     });
 }
 
 Result<std::string> generate_provider_cmake(const Resolution& resolution) {
-    return scan_all(resolution, false).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution, false).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts), false, true}.run();
     });
 }

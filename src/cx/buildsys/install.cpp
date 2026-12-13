@@ -1,5 +1,7 @@
 #include "cx/buildsys/install.hpp"
 
+#include "cx/buildsys/ninja_gen.hpp"
+
 #include "cx/buildsys/provision.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/support/fs.hpp"
@@ -90,8 +92,47 @@ Result<void> write_records(const path& root, std::vector<Record> records) {
     return fs::write_file(root / kRecordFile, text);
 }
 
+namespace {
+
+/// The Ninja backend's install list (ninja_gen.hpp): `<component>\t<file>\t<destination>` lines.
+/// Copies each file of the components into `<root>/<destination>/`, keeping its permissions.
+Result<std::vector<std::string>> copy_listed(const path& list, const path& root,
+                                             const std::vector<std::string>& components) {
+    auto text = fs::read_file(list);
+    if (!text) {
+        return forward_error(text);
+    }
+    std::set<std::string> files;
+    for (auto part : *text | std::views::split('\n')) {
+        const std::string_view line{part.begin(), part.end()};
+        const auto tab = line.find('\t');
+        const auto second = line.find('\t', tab + 1);
+        if (tab == std::string_view::npos || second == std::string_view::npos ||
+            !std::ranges::contains(components, line.substr(0, tab))) {
+            continue;
+        }
+        const path from{std::string{line.substr(tab + 1, second - tab - 1)}};
+        const auto dir = root / std::string{line.substr(second + 1)};
+        if (auto made = fs::create_directories(dir); !made) {
+            return forward_error(made);
+        }
+        std::error_code ec;
+        std::filesystem::copy_file(from, dir / from.filename(), std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            return fail("could not install `{}` into `{}`: {}", from.string(), dir.string(), ec.message());
+        }
+        files.insert((dir / from.filename()).lexically_relative(root).generic_string());
+    }
+    return std::vector<std::string>{files.begin(), files.end()};
+}
+
+} // namespace
+
 Result<std::vector<std::string>> run(const path& build_dir, const path& root,
                                      const std::vector<std::string>& components, std::string_view config) {
+    if (const auto list = build_dir / ninja_gen::kInstallList; fs::exists(list)) {
+        return copy_listed(list, root, components);
+    }
     std::set<std::string> files;
     for (const auto& component : components) {
         const auto manifest = build_dir / std::format("install_manifest_{}.txt", component);

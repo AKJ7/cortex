@@ -1,0 +1,18 @@
+# `import std;` with no experimental CMake setting: cx finds the compiler's standard
+# library module sources and builds the module itself. With Clang it is built once
+# per compiler, standard and flags in cx's cache and shared by every project; with
+# GCC, CMake builds it in the build directory. Needs Clang 18+ with libc++, Clang 19+
+# or GCC 15+ with libstdc++ 15+, or MSVC 19.35+, and Ninja.
+#
+#   cx run -- 3 4 5          # perimeter 12, area 6
+#   cx test
+#   CXX=clang++ cx run -v    # "Compiling std module" only the first time
+#   cx cache info            # the `std-modules` entries
+#
+# `cx new <name> --modules` starts a project like this one.
+[package]
+name = "triangles"
+version = "0.1.0"
+language = "c++"
+standard = 23
+import-std = true

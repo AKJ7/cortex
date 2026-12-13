@@ -114,7 +114,7 @@ constexpr std::string_view kKnownKeys =
     "`tools.gdb`, `tools.lldb`, `tools.devenv`, `tools.conan`, `tools.xmake`, `conan.profile`, `conan.remotes`, "
     "`conan.home`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
-    "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
+    "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`, `build.backend`";
 
 /// The words of an alias: a string split on whitespace, or a list of strings as they are.
 /// Empty when the value is neither (a list item that isn't a string becomes "").
@@ -225,6 +225,13 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
         if (!value.is_string() || value.as_string().empty()) {
             return fail("`build.compile-commands` must be \"root\", \"none\" or a directory relative to the project "
                         "root");
+        }
+        return {};
+    }
+    if (key == "build.backend") {
+        if (!value.is_string() ||
+            (value.as_string() != "cmake" && value.as_string() != "ninja" && value.as_string() != "auto")) {
+            return fail("`build.backend` must be \"cmake\", \"ninja\" or \"auto\"");
         }
         return {};
     }
@@ -460,6 +467,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     take(merged.cc, parsed->cc);
                     take(merged.cxx, parsed->cxx);
                     take(merged.cmake_defines, parsed->cmake_defines);
+                    take(merged.static_link, parsed->static_link);
                 }
             }
             if (const auto* registry = top.table("registry")) {
@@ -576,7 +584,8 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                     {"artifact-store-write", Kind::Bool},
                                     {"artifact-keys", Kind::StringArray},
                                     {"artifact-signing-key", Kind::String},
-                                    {"compile-commands", Kind::String}});
+                                    {"compile-commands", Kind::String},
+                                    {"backend", Kind::String}});
                 })
                 .and_then([&] { return section(top, "term", {{"color", Kind::String}}); })
                 .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); });
@@ -772,6 +781,17 @@ std::string Config::compiler_cache() const {
     }
     const auto* entry = find("build.compiler-cache");
     return entry != nullptr ? entry->value.as_string() : std::string{"auto"};
+}
+
+std::optional<std::pair<std::string, std::string>> Config::build_backend() const {
+    if (auto value = env("CX_BUILD_BACKEND")) {
+        return std::pair{*value, std::string{"`CX_BUILD_BACKEND`"}};
+    }
+    const auto* entry = find("build.backend");
+    if (entry == nullptr) {
+        return std::nullopt;
+    }
+    return std::pair{entry->value.as_string(), std::format("`build.backend` in {}", entry->origin)};
 }
 
 std::string Config::compile_commands() const {

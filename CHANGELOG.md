@@ -7,6 +7,47 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`import std` without CMake's experimental gate.** cx finds the standard
+  library's module sources itself (libc++'s and libstdc++'s
+  `*.modules.json`, MSVC's `std.ixx`), so `import-std = true` works with any
+  CMake that builds modules. Clang's `std` module is built once per
+  compiler, standard and BMI-relevant flags into `<cache>/std-modules/` and
+  shared by every project (cache kind `std-modules`); GCC and MSVC build it
+  in the build tree. Unsupported compilers get an error naming the ones that
+  work. `cx new --modules` starts a project with a module and `import std;`.
+  ([C++20 modules](docs/src/modules.md#import-std))
+- **A Ninja backend.** `build.backend = "ninja"` (or `"auto"`, or
+  `CX_BUILD_BACKEND`) builds a graph of cx packages by writing `build.ninja`
+  directly, without CMake's configure step: the same targets, outputs,
+  features, profiles, compile commands, `cx test`, `cx check` and
+  `cx install`, with C++20 modules found from the sources and `import std`
+  from the cached module. `"ninja"` names what it can't build; `"auto"`
+  falls back to CMake. ([Build backends](docs/src/toolchains.md#build-backends))
+- **Managed GCC, cross compilers and musl targets.** GCC releases, cross
+  compilers (`cx toolchain install gcc@15 --target aarch64-linux-gnu`) and
+  musl sysroots for Clang are supported as managed toolchains, checked
+  against their SHA-256 and an Ed25519 signature before unpacking. `cx build
+  --target x86_64-linux-musl` uses them without a `[target.*]` section, and
+  musl programs link statically (`[target.<triple>] static`). No GCC release
+  is pinned yet. ([Managed cross toolchains](docs/src/toolchains.md#managed-cross-toolchains))
+- **Bare-metal targets.** `[target.'cfg(target_os = "none")'.build]` with
+  `freestanding`, `linker-script` (also `{pkg:<dependency>}/memory.x`) and
+  `binary-formats` (`bin`, `hex` images); `package.freestanding` for
+  dependencies a freestanding build may use; text/data/bss sizes after the
+  build and a `firmware-size` JSON message; `cx target add` presets for
+  Cortex-M, RISC-V and ESP32 with QEMU runners; and the
+  `embedded-cortex-m` template for `cx new`. ([Bare-metal targets](docs/src/embedded.md))
+
+- **Examples** 28–31: `import std`, the Ninja backend, firmware with a board
+  support package, and a static musl program. ([examples](examples/README.md))
+
+### Removed
+
+- **`CX_CMAKE_IMPORT_STD_GATE`**: `import std` no longer uses CMake's
+  experimental support.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

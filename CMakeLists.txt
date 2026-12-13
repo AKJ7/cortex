@@ -52,6 +52,7 @@ include(cmake/Dependencies.cmake)
 add_library(cx_core STATIC
     src/cx/buildsys/artifact_store.cpp
     src/cx/buildsys/build.cpp
+    src/cx/buildsys/build_model.cpp
     src/cx/buildsys/build_output.cpp
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp
@@ -60,11 +61,14 @@ add_library(cx_core STATIC
     src/cx/buildsys/compilers.cpp
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/cmake_provider.cpp
+    src/cx/buildsys/firmware.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
+    src/cx/buildsys/ninja_gen.cpp
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
     src/cx/buildsys/reproducible.cpp
+    src/cx/buildsys/std_module.cpp
     src/cx/buildsys/target_preset.cpp
     src/cx/buildsys/timings.cpp
     src/cx/buildsys/toolchain.cpp

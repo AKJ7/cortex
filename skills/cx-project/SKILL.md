@@ -169,7 +169,14 @@ For every key, read `references/manifest.md`.
   the official LLVM release into its cache on first build. `cx toolchain
   list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
   Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
-  downloads (use `"system"`, the default).
+  pinned downloads yet (use `"system"`, the default). With a managed
+  compiler, `--target x86_64-linux-musl` (static programs), `aarch64-linux-gnu`
+  and the other managed targets need no `[target.*]` section
+  (`cx toolchain install gcc@15 --target <triple>`).
+- **Bare metal and the Ninja backend:** `cx target add thumbv7m-none-eabi`
+  (Cortex-M, RISC-V, ESP32 presets) and `[target.'cfg(target_os = "none")'.build]`;
+  `[build] backend = "auto"` skips CMake's configure for cx-only graphs. See
+  `references/manifest.md`.
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.

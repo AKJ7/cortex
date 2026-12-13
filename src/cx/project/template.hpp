@@ -74,6 +74,21 @@ Result<Template> parse(std::string_view text, const std::filesystem::path& dir);
 Result<Template> load(const std::filesystem::path& dir);
 
 /**
+ * @brief The names of the templates built into cx (`cx new --template <name>`).
+ *
+ * @return The names, sorted: `embedded-cortex-m`
+ */
+std::vector<std::string_view> builtin_names();
+
+/**
+ * @brief A template built into cx, written to `<cache>/templates/<name>-<cx version>/` so it loads like any other.
+ *
+ * @param name A built-in template's name
+ * @return Its directory, nullopt if cx has no template of that name, or an error writing it
+ */
+Result<std::optional<std::filesystem::path>> builtin(std::string_view name);
+
+/**
  * @brief Tells what `text` names: a git URL (with an optional `?dir=` part) or a directory.
  *
  * A text with `://`, or one ending in `.git`, is a git URL; anything else is a directory
