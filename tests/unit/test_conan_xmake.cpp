@@ -193,3 +193,105 @@ TEST_CASE("conan_xmake: cx-xmake.lock") {
     CHECK_ERR(conan_xmake::parse_xmake_lock("[[package]]\nname = \"x\"\n"));
     CHECK(conan_xmake::parse_xmake_lock("")->empty());
 }
+
+TEST_CASE("conan_xmake: exact versions of Conan and xmake declarations") {
+    const auto version_of = [](std::string_view decl) -> std::string {
+        auto m = parse(std::format("x = {}\n", decl));
+        if (!m) {
+            return "error: " + m.error().message();
+        }
+        const auto v = exact_external_version(m->dependencies.front());
+        return v ? v->to_string() : "none";
+    };
+    CHECK_EQ(version_of(R"({ conan = "zlib/1.3.1" })"), std::string{"1.3.1"});
+    CHECK_EQ(version_of(R"({ conan = "inhouse/2.1.0@acme/stable" })"), std::string{"2.1.0"});
+    CHECK_EQ(version_of(R"({ conan = true, version = "1.3.1" })"), std::string{"1.3.1"});
+    CHECK_EQ(version_of(R"({ xmake = "glfw 3.4" })"), std::string{"3.4.0"});
+    CHECK_EQ(version_of(R"({ xmake = "glfw", version = "3" })"), std::string{"3.0.0"});
+    CHECK_EQ(version_of(R"({ conan = "x/1.2.3-rc.1" })"), std::string{"1.2.3-rc.1"});
+    CHECK_EQ(version_of(R"({ conan = "boost/[>=1.83 <1.87]" })"), std::string{"none"});
+    CHECK_EQ(version_of(R"({ xmake = "glfw 3.x" })"), std::string{"none"});
+    CHECK_EQ(version_of(R"({ xmake = "glfw" })"), std::string{"none"});
+    CHECK_EQ(version_of(R"({ conan = "x/1.2.3.4" })"), std::string{"none"});
+    CHECK_EQ(version_of(R"({ conan = "x/cci.20230101" })"), std::string{"none"});
+    CHECK_EQ(version_of(R"("1.3.1")"), std::string{"none"});
+}
+
+TEST_CASE("conan_xmake: what cx-conan.lock installs") {
+    const auto packages = conan_xmake::conan_lock_packages(R"({
+    "version": "0.5",
+    "requires": ["zlib/1.3.1#f52e03ae3d251dec704634230cd806a2%1708593606.497",
+                 "openssl/3.3.2#9a8d4a1b2c%1720000000.0", "inhouse/2.1.0@acme/stable"],
+    "build_requires": ["cmake/3.30.0#abc"],
+    "python_requires": []
+})");
+    REQUIRE_OK(packages);
+    using conan_xmake::Installed;
+    using conan_xmake::Tool;
+    CHECK_EQ(*packages, (std::vector<Installed>{{.tool = Tool::Conan, .name = "inhouse", .version = "2.1.0"},
+                                                {.tool = Tool::Conan, .name = "openssl", .version = "3.3.2"},
+                                                {.tool = Tool::Conan, .name = "zlib", .version = "1.3.1"}}));
+    CHECK(conan_xmake::conan_lock_packages(R"({"version": "0.5"})")->empty());
+    CHECK_ERR(conan_xmake::conan_lock_packages("[]"));
+    CHECK_ERR(conan_xmake::conan_lock_packages(R"({"requires": "zlib/1.3.1"})"));
+    CHECK_ERR(conan_xmake::conan_lock_packages(R"({"requires": ["zlib"]})"));
+    CHECK_ERR(conan_xmake::conan_lock_packages("not json"));
+}
+
+TEST_CASE("conan_xmake: libraries that come from two sources") {
+    using conan_xmake::Installed;
+    using conan_xmake::Tool;
+    const auto package = [](std::string name, ResolvedPackage::Kind kind, Dependency::Kind source) {
+        ResolvedPackage pkg;
+        pkg.name = std::move(name);
+        pkg.kind = kind;
+        pkg.declaration.name = pkg.name;
+        pkg.declaration.kind = source;
+        return pkg;
+    };
+    Resolution res;
+    auto registry_zlib = package("zlib", ResolvedPackage::Kind::Native, Dependency::Kind::Registry);
+    registry_zlib.version = *Version::parse("1.3.0");
+    res.packages.push_back(registry_zlib);
+    auto openssl = package("openssl", ResolvedPackage::Kind::Conan, Dependency::Kind::Conan);
+    openssl.declaration.conan.reference = *parse_conan_reference("openssl/3.3.2");
+    res.packages.push_back(openssl);
+    auto png = package("png", ResolvedPackage::Kind::System, Dependency::Kind::System);
+    png.declaration.system.package = "PNG";
+    res.packages.push_back(png);
+    auto xxh = package("xxh", ResolvedPackage::Kind::Xmake, Dependency::Kind::Xmake);
+    xxh.declaration.xmake = {.name = "xxhash", .version = "0.8.3"};
+    res.packages.push_back(xxh);
+    res.packages.push_back(package("lz4-c", ResolvedPackage::Kind::CMake, Dependency::Kind::Path));
+
+    // Nothing in common: no warning; Conan's own openssl is the Conan package itself.
+    CHECK(conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "openssl", .version = "3.3.2"}}).empty());
+    const auto warnings = conan_xmake::overlaps(res, {
+                                                         {.tool = Tool::Conan, .name = "zlib", .version = "1.3.1"},
+                                                         {.tool = Tool::Conan, .name = "libpng", .version = "1.6"},
+                                                         {.tool = Tool::Conan, .name = "png", .version = "1.6.44"},
+                                                         {.tool = Tool::Conan, .name = "xxhash", .version = "0.8.2"},
+                                                         {.tool = Tool::Xmake, .name = "xxhash", .version = "0.8.3"},
+                                                         {.tool = Tool::Xmake, .name = "lz4_C", .version = "1.10.0"},
+                                                     });
+    REQUIRE(warnings.size() == 4);
+    // Sorted by text: lz4-c, png, xxh, zlib.
+    CHECK(warnings[0].starts_with("`lz4-c` may be linked twice: `lz4-c` from the path"));
+    CHECK(warnings[0].find("`lz4_C 1.10.0` from xmake (in `cx-xmake.lock`)") != std::string::npos);
+    CHECK(warnings[0].find("add `lz4-c = { xmake = \"lz4_C 1.10.0\" }` to the root's cx.toml") != std::string::npos);
+    CHECK(warnings[1].find("the system package `PNG`, and `png/1.6.44` from Conan") != std::string::npos);
+    CHECK(warnings[1].ends_with("keep only one of them"));
+    CHECK(warnings[2].find("`xxhash 0.8.3` from xmake, and `xxhash/0.8.2` from Conan") != std::string::npos);
+    CHECK(warnings[3].starts_with("`zlib` may be linked twice: `zlib` 1.3.0 from the registry, and `zlib/1.3.1` "
+                                  "from Conan (in `cx-conan.lock`)"));
+    CHECK(warnings[3].ends_with("add `zlib = { conan = \"zlib/1.3.1\" }` to the root's cx.toml"));
+
+    // A version the override can't take, and a workspace (whose synthetic root can't override): no such advice.
+    const auto odd = conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "zlib", .version = "cci.2024"}});
+    REQUIRE(odd.size() == 1);
+    CHECK(odd[0].ends_with("keep only one of them"));
+    res.root.workspace_members = {"a"};
+    const auto in_workspace = conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "zlib", .version = "1.3.1"}});
+    REQUIRE(in_workspace.size() == 1);
+    CHECK(in_workspace[0].ends_with("keep only one of them"));
+}

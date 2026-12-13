@@ -1828,6 +1828,31 @@ std::string external_source_id(const Dependency& dep) {
     return "";
 }
 
+std::optional<Version> exact_external_version(const Dependency& dep) {
+    std::string text;
+    if (dep.kind == Dependency::Kind::Conan) {
+        text = dep.conan.reference.version;
+    } else if (dep.kind == Dependency::Kind::Xmake && dep.xmake.version) {
+        text = *dep.xmake.version;
+    } else {
+        return std::nullopt;
+    }
+    // Only plain numbers: a range or a wildcard ("[...]", "5.x", "*") is no exact version.
+    const auto core = std::string_view{text}.substr(0, text.find_first_of("-+"));
+    const auto dots = std::ranges::count(core, '.');
+    if (core.empty() || dots > 2 ||
+        !std::ranges::all_of(core, [](char c) { return c == '.' || std::isdigit(static_cast<unsigned char>(c)); })) {
+        return std::nullopt;
+    }
+    std::string padded{core};
+    for (auto i = dots; i < 2; ++i) {
+        padded += ".0";
+    }
+    padded += text.substr(core.size());
+    auto version = Version::parse(padded);
+    return version ? std::optional{std::move(*version)} : std::nullopt;
+}
+
 std::string ConanReference::to_string() const {
     auto out = name + "/" + version;
     if (user) {

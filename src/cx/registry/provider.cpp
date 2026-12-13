@@ -115,6 +115,24 @@ std::vector<std::string> Provider::Meta::items(std::string_view feature) const {
 Provider::Provider(const Manifest& root, Lockfile lock, ResolveOptions options)
     : root_(root), lock_(std::move(lock)), options_(std::move(options)) {
     packages_.emplace_back().name = root.name;
+    // Roadmap 70: the root's Conan and xmake packages with an exact version stand in for every other
+    // declaration of their names. Platform-specific ones don't: other packages would lose the dependency
+    // on the platforms the root's condition leaves out.
+    for (const auto* list : {&root.dependencies, &root.dev_dependencies}) {
+        for (const auto& dep : *list) {
+            if (dep.platform || (dep.kind != Dependency::Kind::Conan && dep.kind != Dependency::Kind::Xmake)) {
+                continue;
+            }
+            if (auto version = exact_external_version(dep)) {
+                external_overrides_.try_emplace(dep.name, dep, std::move(*version));
+            }
+        }
+    }
+}
+
+bool Provider::is_external_override(const std::string& name) const {
+    return std::ranges::any_of(packages_,
+                               [&](const Package& p) { return !p.base && p.external_override && p.name == name; });
 }
 
 PackageId Provider::intern(const std::string& name) {
@@ -219,6 +237,23 @@ Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
         replaced->git = patch_spec->second.source->git;
         replaced->path = patch_spec->second.source->path;
         replaced->provided_version = patch_spec->second.source->provided_version;
+    }
+    // Roadmap 70: the root's Conan or xmake package with an exact version: one candidate, no dependencies.
+    // Requirements keep their ranges (require()), so the version must still fit them.
+    if (const auto override_it = external_overrides_.find(declared.name);
+        override_it != external_overrides_.end() && !patched_source && by != kRoot) {
+        const PackageId id = intern(declared.name);
+        Package& pkg = packages_[id];
+        if (!pkg.declaration) {
+            pkg.declaration = override_it->second.first;
+            pkg.source = external_source_id(override_it->second.first);
+            pkg.declared_by = kRoot;
+            pkg.root_override = true;
+            pkg.external_override = true;
+            pkg.located = true;
+            pkg.single_version = override_it->second.second;
+        }
+        return id;
     }
     const Dependency& dep = replaced ? *replaced : declared;
     return source_id(dep).and_then([&](std::string source) -> Result<PackageId> {
@@ -793,6 +828,10 @@ std::optional<std::string> Provider::note(PackageId package) const {
     }
     if (const auto base = packages_[package].base) {
         const Package& b = packages_[*base];
+        if (b.external_override) {
+            return std::format("`{}` comes from the root's `{}`, which has no cx features", b.name,
+                               external_source_id(*b.declaration));
+        }
         if (b.located && !b.manifest) {
             return std::format("`{}` is a plain CMake project, so it has no features", b.name);
         }
@@ -804,6 +843,11 @@ std::optional<std::string> Provider::note(PackageId package) const {
         return std::nullopt;
     }
     const auto& dep = *pkg.declaration;
+    if (pkg.external_override) {
+        return std::format("`{}` comes from the root's `{}`, which overrides every other declaration of `{}`, so its "
+                           "only candidate is version {}",
+                           pkg.name, external_source_id(dep), pkg.name, pkg.single_version);
+    }
     if (dep.kind == Dependency::Kind::Registry) {
         if (pkg.missing_from_registry) {
             if (pkg.index->vendored()) {
@@ -904,6 +948,12 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         if (!for_this_platform(dep)) {
             return {};
         }
+        // Roadmap 70: a declaration the root's Conan or xmake package stands in for becomes that package.
+        if (!dep.is_external() && is_external_override(dep.name)) {
+            Dependency replaced = *packages_[intern(dep.name)].declaration;
+            replaced.platform = dep.platform;
+            return activate_dep(parent, replaced);
+        }
         const bool first_edge = edges[parent].insert(dep.name).second;
         if (dep.is_external()) {
             // "system+ZLIB" or "vcpkg+zlib": two declarations of a name must agree on it.
@@ -934,7 +984,17 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
                 std::ranges::sort(features);
                 it->second.first.default_features = it->second.first.default_features || dep.default_features;
             }
-            if (selected.contains(dep.name)) {
+            if (selected.contains(dep.name) && !is_external_override(dep.name)) {
+                if (dep.kind == Dependency::Kind::Conan || dep.kind == Dependency::Kind::Xmake) {
+                    const auto example = dep.kind == Dependency::Kind::Conan
+                                             ? std::format("conan = \"{}/<version>\"", dep.conan.reference.name)
+                                             : std::format("xmake = \"{} <version>\"", dep.xmake.name);
+                    return fail("`{0}` is declared as `{1}` by `{2}`, but other packages take `{0}` from cx's "
+                                "sources; to use the {3} package for all of them, declare it in the root's cx.toml "
+                                "with an exact version and no platform condition: `{0} = {{ {4} }}`",
+                                dep.name, external_source_id(dep), parent,
+                                dep.kind == Dependency::Kind::Conan ? "Conan" : "xmake", example);
+                }
                 return fail("`{}` is declared as `{}` by `{}` but resolved from another source", dep.name,
                             external_source_id(dep), parent);
             }
@@ -963,6 +1023,11 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
 
     // A build-dependency's package (and its default features) is built for its binaries.
     const auto activate_build_dep = [&](const std::string& parent, const Dependency& dep) -> Result<void> {
+        if (is_external_override(dep.name)) {
+            return fail("`{0}` runs binaries of `{1}` (a build-dependency), but the root's `{2}` replaces `{1}`, and "
+                        "Conan and xmake packages have no binaries cx can build; remove one of the two declarations",
+                        parent, dep.name, external_source_id(*packages_[intern(dep.name)].declaration));
+        }
         build_edges[parent].insert(dep.name);
         auto activated = activate_package(dep.name);
         for (const auto& feature : dep.features) {
@@ -1138,6 +1203,9 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
     Lockfile lockfile;
     for (const auto& [name, entry] : selected) {
         const auto& [id, version] = entry;
+        if (packages_[id].external_override) {
+            continue; // in `systems`, and never in cx.lock
+        }
         auto m = meta(id, version);
         if (!m) {
             return forward_error(m);
@@ -1175,7 +1243,8 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         lock_entry.patches = patch_hashes;
         for (const auto* list : {&m->dependencies, &m->build_dependencies}) {
             for (const auto& dep : *list) {
-                if (selected.contains(dep.name) && !std::ranges::contains(lock_entry.dependencies, dep.name)) {
+                if (selected.contains(dep.name) && !is_external_override(dep.name) &&
+                    !std::ranges::contains(lock_entry.dependencies, dep.name)) {
                     lock_entry.dependencies.push_back(dep.name);
                 }
             }

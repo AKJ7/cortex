@@ -218,6 +218,38 @@ What Conan and xmake packages have in common:
   When several packages declare one, the declarations must be the same
   reference or spec; their options are combined. Registry packages may
   declare them; they're read from the package's `cx.toml`.
+- **The same library twice:** because Conan and xrepo resolve on their own,
+  a library can reach the build both from them and from another source, for
+  example a registry `zlib` and the `zlib` Conan installs for `openssl`.
+  After installing, cx compares the packages in `cx-conan.lock` (all of
+  Conan's, transitive ones included) and `cx-xmake.lock` (the declared
+  packages; xrepo doesn't name its dependencies) with the rest of the build,
+  and warns about every name in both, ignoring case and `-`/`_`:
+
+  ```text
+  warning: `zlib` may be linked twice: `zlib` 1.3.0 from the registry, and `zlib/1.3.1` from Conan (in `cx-conan.lock`); [...] add `zlib = { conan = "zlib/1.3.1" }` to the root's cx.toml
+  ```
+
+  The check is only a warning, never a failed build: Conan's lockfile may
+  also list packages that only other platforms or profiles install.
+- **Overriding cx's packages:** a Conan or xmake dependency with an exact
+  version in **your own** `cx.toml` replaces every other package's
+  declaration of that name, like a [`git` or `path`
+  override](#overriding-a-registry-package):
+
+  ```toml
+  zlib = { conan = "zlib/1.3.1" }   # every package that needs zlib now uses Conan's
+  ```
+
+  Other packages' requirements must still contain the version (`^1.3` here),
+  otherwise resolution fails and says which declaration decided it. The
+  package stays out of `cx.lock`, and the packages that needed it link the
+  Conan or xmake package instead. The version must be exact: `1.3.1`, or
+  `3.4` (read as `3.4.0`). Ranges (`[>=1.3 <2]`, `5.x`), versions semver
+  can't express (`cci.20230101`) and declarations under
+  `[target.<platform>.dependencies]` don't override, and declaring one of
+  those next to a cx package of the same name is an error. Workspaces have no
+  such override: their root lists only members.
 - **Stamps:** a build runs Conan or xrepo again only when the tool, the
   settings, the packages, their options or the lockfile changed. A warm build
   makes no requests and works `--offline`; a cold `--offline` build fails,
@@ -449,8 +481,9 @@ fmt = { path = "../fmt" }    # every package that needs fmt now uses ../fmt
 ```
 
 The override's version must still satisfy what other packages require,
-otherwise resolution fails with an explanation. Apart from root overrides,
-every declaration of a name must use the same source.
+otherwise resolution fails with an explanation. A [Conan or xmake
+dependency](#conan) with an exact version overrides in the same way. Apart
+from root overrides, every declaration of a name must use the same source.
 
 ## Patching a dependency
 

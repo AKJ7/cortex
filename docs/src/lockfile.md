@@ -34,7 +34,9 @@ System and vcpkg packages are never in `cx.lock`, and neither are
 [Conan and xmake](dependencies.md#conan) packages: their versions are pinned
 in `cx-conan.lock` (Conan's own lockfile) and `cx-xmake.lock` next to it.
 Commit both with `cx.lock`; `cx update` forgets their pins, and `--locked`
-fails when they would change.
+fails when they would change. A Conan or xmake package that
+[overrides](dependencies.md#conan) a registry package is no entry either, and
+the packages that depend on it don't list it in their `dependencies`.
 
 ## How cx uses it
 

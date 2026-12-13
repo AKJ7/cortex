@@ -18,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cx::registry {
@@ -28,6 +29,10 @@ namespace cx::registry {
 /// Every dependency name has exactly one source in a resolution. A git or path
 /// dependency declared by the root manifest overrides every other declaration of
 /// that name; otherwise all declarations must agree (see the design doc §4.2).
+/// So does a root Conan or xmake dependency with an exact version (roadmap 70): the
+/// solver sees it as a package with that one version and no dependencies, so other
+/// packages' ranges must still contain it, and materialize() turns it back into the
+/// external package, which never enters cx.lock.
 ///
 /// Features are modeled as extra solver packages: "fmt[color]" has the same versions
 /// as fmt, and fmt[color] v depends on fmt =v plus whatever `color` enables (§10).
@@ -75,6 +80,8 @@ private:
         std::string source;                    // lockfile source id
         solver::PackageId declared_by = solver::kRoot;
         bool root_override = false;            // git/path declared by the root manifest
+        /** The root's Conan or xmake declaration stands in for this name (roadmap 70). */
+        bool external_override = false;
         bool allow_prerelease = false;         // the root asked for a pre-release of it
         Index* index = nullptr;                // registry packages
         bool missing_from_registry = false;    // the index has no entry for it
@@ -98,6 +105,8 @@ private:
     ResolveOptions options_;
     std::vector<Package> packages_;        // index = PackageId; [0] is the root
     std::map<std::string, Index> indexes_; // by URL
+    /** The root's Conan and xmake dependencies with an exact version, by name (roadmap 70). */
+    std::map<std::string, std::pair<Dependency, Version>> external_overrides_;
 
     solver::PackageId intern(const std::string& name);
     solver::PackageId feature_package(solver::PackageId base, const std::string& feature);
@@ -120,6 +129,8 @@ private:
     void prefetch(const std::vector<solver::PackageId>& packages);
     void lookahead(const std::vector<solver::PackageId>& ids, const std::vector<const Dependency*>& deps);
 
+    /** Whether `name` was selected as a stand-in for the root's Conan or xmake declaration. */
+    [[nodiscard]] bool is_external_override(const std::string& name) const;
     [[nodiscard]] const LockedPackage* locked(const Package& pkg) const;
     /** Whether `version` of `pkg` is pinned by cx.lock or, after a merge, by the other side (roadmap 55). */
     [[nodiscard]] bool pinned(const Package& pkg, const Version& version) const;

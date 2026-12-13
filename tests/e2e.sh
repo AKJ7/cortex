@@ -3957,7 +3957,11 @@ sed -n '/\[requires\]/,/^$/p' "$dir/conanfile.txt" | grep / | while read -r ref;
   printf 'inline int %s_value() { return 7; }\n' "$name" > "$out/include/$name.h"
   printf 'add_library(%s::%s INTERFACE IMPORTED)\nset_target_properties(%s::%s PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "%s/include")\n' "$name" "$name" "$name" "$name" "$out" > "$out/$name-config.cmake"
 done
-[ -n "$lockout" ] && echo '{"version": "0.5"}' > "$lockout"
+# The lockfile lists every requirement, plus a zlib that openssl would bring along.
+if [ -n "$lockout" ]; then
+  refs=$(sed -n '/\[requires\]/,/^$/p' "$dir/conanfile.txt" | grep / | sed 's/.*/"&#0", /' | tr -d '\n')
+  printf '{"version": "0.5", "requires": [%s"zlib/1.3.1#0"]}\n' "$refs" > "$lockout"
+fi
 exit 0
 EOT
     # A stand-in xmake, called as `xmake lua private.xrepo <command> ... <spec>`.
@@ -4008,6 +4012,48 @@ EOT
     "$CX" -q add zlib --conan zlib/1.3.1 >/dev/null 2>&1 || true
     expect_contains "$(cat cx.toml)" 'zlib = { conan = "zlib/1.3.1" }'
     expect_contains "$("$CX" tree 2>/dev/null)" "(conan: openssl/3.3.2)"
+)
+cd "$WORK"
+
+step "A library from Conan and from cx's registry: the warning and the root's override (roadmap 70)"
+(
+    cd "$WORK"
+    export CX_REGISTRY="${FILE_URL}$INDEX" CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" \
+        STUB_LOG="$WORK/stub.log" STUB_ROOT="$WORK/xrepo-packages"
+    # A registry zlib, and a registry package that needs zlib ^1.3.
+    mkdir -p src/zlib-1.3.0/include src/squish-1.0.0/include
+    printf '[package]\nname = "zlib"\nversion = "1.3.0"\n' > src/zlib-1.3.0/cx.toml
+    printf 'inline int zlib_value() { return 1; }\n' > src/zlib-1.3.0/include/zlib.h
+    printf '[package]\nname = "squish"\nversion = "1.0.0"\n[dependencies]\nzlib = "^1.3"\n' > src/squish-1.0.0/cx.toml
+    printf '#include <zlib.h>\ninline int squish() { return zlib_value() * 10; }\n' > src/squish-1.0.0/include/squish.h
+    publish zlib 1.3.0 cx "$WORK/src/zlib-1.3.0"
+    publish squish 1.0.0 cx "$WORK/src/squish-1.0.0" zlib=^1.3
+    "$CX" -q new twocopies --vcs none
+    cd twocopies
+    printf 'squish = "1"\nopenssl = { conan = "openssl/3.3.2" }\n' >> cx.toml
+    printf '#include <squish.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", squish()); }\n' > src/main.cpp
+    # Conan's openssl brings a zlib along: two copies, and the fix.
+    out="$("$CX" build 2>&1)" || fail "the build with two zlibs failed: $out"
+    expect_contains "$out" "\`zlib\` may be linked twice: \`zlib\` 1.3.0 from the registry, and \`zlib/1.3.1\` from Conan"
+    expect_contains "$out" "add \`zlib = { conan = \"zlib/1.3.1\" }\` to the root's cx.toml"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "10"
+    # A range can't override: the error says to use an exact version.
+    printf 'zlib = { conan = "zlib/[>=1.3 <2]" }\n' >> cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a Conan range replaced the registry's zlib"; fi
+    expect_contains "$out" "declare it in the root's cx.toml with an exact version"
+    # An exact version that squish's ^1.3 doesn't allow: the solver says why.
+    edit 's|zlib/\[>=1.3 <2\]|zlib/1.2.13|' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "zlib 1.2.13 satisfied ^1.3"; fi
+    expect_contains "$out" "comes from the root's \`conan+zlib/1.2.13\`, which overrides every other declaration"
+    # The override: everyone gets Conan's zlib, which stays out of cx.lock; no warning any more.
+    edit 's|zlib/1.2.13|zlib/1.3.1|' cx.toml
+    out="$("$CX" build 2>&1)" || fail "the build with Conan's zlib for everyone failed: $out"
+    [[ "$out" != *"linked twice"* ]] || fail "the override still warns: $out"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "70"
+    ! grep -q 'name = "zlib"' cx.lock || fail "cx.lock records the overridden zlib: $(cat cx.lock)"
+    grep -q 'name = "squish"' cx.lock || fail "cx.lock lost squish"
+    expect_contains "$("$CX" tree 2>/dev/null)" "zlib (conan: zlib/1.3.1)"
+    "$CX" -q build --locked --offline >/dev/null 2>&1 || fail "the locked, offline build with the override failed"
 )
 cd "$WORK"
 

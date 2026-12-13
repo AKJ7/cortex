@@ -70,6 +70,13 @@ $ cx add fmt --vcpkg --features color               # needs vcpkg: set VCPKG_ROO
   choose one); Conan's home is `<cache>/conan` unless `CONAN_HOME` or
   `conan.home = "user"`. Commit `cx-conan.lock` and `cx-xmake.lock`;
   `cx update` re-pins. Warm builds run neither tool.
+- "`zlib` may be linked twice: ... from the registry, and `zlib/1.3.1` from
+  Conan": Conan or xrepo installs a library that cx also builds. Fix it with
+  the line the warning suggests: a Conan or xmake dependency with an *exact*
+  version in the root cx.toml (`zlib = { conan = "zlib/1.3.1" }`) replaces
+  every other package's declaration of that name (their ranges must still
+  contain the version). Ranges and platform-specific declarations don't
+  override.
 - Unused dependencies: `cx check --unused-deps` lists declared dependencies
   none of the files include; keep one with
   `[package.metadata.cx] used-dependencies = ["name"]`.
@@ -133,7 +140,8 @@ preference:
 2. Pick a different version of the other package (`cx add newapi@^0.9`).
 3. Override with a local or git copy: a `path` or `git` dependency in the
    *root* cx.toml overrides that package everywhere in the graph (registry
-   ranges must still contain its version).
+   ranges must still contain its version). A Conan or xmake dependency with
+   an exact version overrides the same way.
 
 "there are no versions of X" plus "is not in the registry" means the name is
 wrong or the registry isn't configured; "no versions of X[feat]" means no

@@ -4,6 +4,9 @@
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
  * @brief Dependencies from Conan and xmake (roadmap 70).
+ *
+ * The packages these tools install never enter cx's solver, so `warn_overlaps` compares what their
+ * lockfiles list with the resolution afterwards: a library that comes from two sources is linked twice.
  */
 #include "cx/buildsys/conan_xmake.hpp"
 
@@ -21,6 +24,7 @@
 #include "cx/support/term.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -138,6 +142,53 @@ std::vector<std::string> xrepo_command(const provision::Located& xmake) {
         return {xmake.program.string()};
     }
     return {xmake.program.string(), "lua", "private.xrepo"};
+}
+
+/// A name as the overlap check compares it: lower case, `-` as `_`.
+std::string comparable(std::string_view name) {
+    std::string out;
+    for (const char c : name) {
+        out += c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+/// The names a resolved package goes by: its cx name and its name where it comes from.
+std::vector<std::string> aliases_of(const ResolvedPackage& pkg) {
+    std::vector<std::string> out{comparable(pkg.name)};
+    const auto add = [&](std::string_view name) {
+        if (auto key = comparable(name); !key.empty() && !std::ranges::contains(out, key)) {
+            out.push_back(std::move(key));
+        }
+    };
+    switch (pkg.kind) {
+    case ResolvedPackage::Kind::Conan: add(pkg.declaration.conan.reference.name); break;
+    case ResolvedPackage::Kind::Xmake: add(pkg.declaration.xmake.name); break;
+    case ResolvedPackage::Kind::Vcpkg: add(pkg.declaration.vcpkg.port); break;
+    case ResolvedPackage::Kind::System: add(pkg.declaration.system.package); break;
+    default: break;
+    }
+    return out;
+}
+
+/// "`zlib` 1.3.1 from the registry": where a resolved package comes from, for the overlap warning.
+std::string described(const ResolvedPackage& pkg) {
+    const auto& decl = pkg.declaration;
+    switch (pkg.kind) {
+    case ResolvedPackage::Kind::System: return std::format("the system package `{}`", decl.system.package);
+    case ResolvedPackage::Kind::Vcpkg: return std::format("the vcpkg port `{}`", decl.vcpkg.port);
+    case ResolvedPackage::Kind::Conan: return std::format("`{}` from Conan", decl.conan.reference.to_string());
+    case ResolvedPackage::Kind::Xmake: return std::format("`{}` from xmake", decl.xmake.to_string());
+    default: break;
+    }
+    const auto version = pkg.version ? " " + pkg.version->to_string() : std::string{};
+    switch (decl.kind) {
+    case Dependency::Kind::Registry: return std::format("`{}`{} from the registry", pkg.name, version);
+    case Dependency::Kind::Git: return std::format("`{}`{} from `{}`", pkg.name, version, decl.git.url);
+    case Dependency::Kind::Path:
+        return std::format("`{}`{} from the path `{}`", pkg.name, version, decl.path.path.generic_string());
+    default: return std::format("`{}`{}", pkg.name, version);
+    }
 }
 
 } // namespace
@@ -623,6 +674,105 @@ Result<std::vector<std::string>> prepare_xmake(const Resolution& resolution, con
             return fs::write_file(stamp_file, fresh + lock_text);
         })
         .transform([&] { return std::vector<std::string>{cmake_arg}; });
+}
+
+Result<std::vector<Installed>> conan_lock_packages(std::string_view json) {
+    return json::parse(json).and_then([](const json::Value& doc) -> Result<std::vector<Installed>> {
+        if (doc.as_object() == nullptr) {
+            return fail("`cx-conan.lock` is not a Conan 2 lockfile (a JSON object)");
+        }
+        std::vector<Installed> out;
+        const auto* required = doc.find("requires");
+        if (required == nullptr) {
+            return out;
+        }
+        const auto* items = required->as_array();
+        if (items == nullptr) {
+            return fail("`cx-conan.lock`: `requires` must be an array of references");
+        }
+        for (const auto& item : *items) {
+            const auto* text = item.as_string();
+            if (text == nullptr) {
+                return fail("`cx-conan.lock`: `requires` must be an array of references");
+            }
+            // `name/version[@user/channel][#revision][%timestamp]`
+            auto reference = std::string_view{*text};
+            reference = reference.substr(0, reference.find_first_of("#%"));
+            reference = reference.substr(0, reference.find('@'));
+            const auto slash = reference.find('/');
+            if (slash == std::string_view::npos || slash == 0 || slash + 1 == reference.size()) {
+                return fail("`cx-conan.lock`: `{}` is not a Conan reference", *text);
+            }
+            out.push_back({.tool = Tool::Conan,
+                           .name = std::string{reference.substr(0, slash)},
+                           .version = std::string{reference.substr(slash + 1)}});
+        }
+        std::ranges::sort(out, {}, &Installed::name);
+        return out;
+    });
+}
+
+std::vector<std::string> overlaps(const Resolution& resolution, const std::vector<Installed>& installed) {
+    std::set<std::string> out; // sorted, and one warning per clash however often the lockfile lists it
+    for (const auto& item : installed) {
+        const bool conan = item.tool == Tool::Conan;
+        const auto own = conan ? ResolvedPackage::Kind::Conan : ResolvedPackage::Kind::Xmake;
+        const auto key = comparable(item.name);
+        for (const auto& pkg : resolution.packages) {
+            // Packages from the same tool are one install, which has one copy of each library.
+            if (pkg.kind == own || !std::ranges::contains(aliases_of(pkg), key)) {
+                continue;
+            }
+            Dependency replacement;
+            replacement.name = pkg.name;
+            replacement.kind = conan ? Dependency::Kind::Conan : Dependency::Kind::Xmake;
+            replacement.conan.reference = {.name = item.name, .version = item.version};
+            replacement.xmake = {.name = item.name, .version = item.version};
+            const auto spec =
+                conan ? std::format("{}/{}", item.name, item.version) : std::format("{} {}", item.name, item.version);
+            // Only the root of a single package overrides, and only with an exact version (roadmap 70).
+            std::string fix = "keep only one of them";
+            if (!pkg.is_external() && !resolution.root.is_workspace_resolution() &&
+                exact_external_version(replacement)) {
+                fix = std::format("to use {}'s for every package, add `{} = {{ {} = \"{}\" }}` to the root's cx.toml",
+                                  conan ? "Conan" : "xmake", pkg.name, conan ? "conan" : "xmake", spec);
+            }
+            out.insert(std::format("`{}` may be linked twice: {}, and `{}` from {} (in `{}`); two copies of a "
+                                   "library in one program can fail to link or misbehave; {}",
+                                   pkg.name, described(pkg), spec, conan ? "Conan" : "xmake",
+                                   conan ? "cx-conan.lock" : "cx-xmake.lock", fix));
+        }
+    }
+    return {out.begin(), out.end()};
+}
+
+void warn_overlaps(const Resolution& resolution, const Context& context) {
+    const auto uses = [&](ResolvedPackage::Kind kind) {
+        return std::ranges::any_of(resolution.packages, [&](const ResolvedPackage& p) { return p.kind == kind; });
+    };
+    std::vector<Installed> installed;
+    // A lockfile without packages of its kind is left over from earlier builds: nothing of it is installed.
+    if (const auto lockfile = context.root_dir / "cx-conan.lock";
+        uses(ResolvedPackage::Kind::Conan) && fs::exists(lockfile)) {
+        auto packages = fs::read_file(lockfile).and_then([](const std::string& t) { return conan_lock_packages(t); });
+        if (packages) {
+            installed.insert(installed.end(), packages->begin(), packages->end());
+        }
+    }
+    if (const auto lockfile = context.root_dir / "cx-xmake.lock";
+        uses(ResolvedPackage::Kind::Xmake) && fs::exists(lockfile)) {
+        auto pins = fs::read_file(lockfile).and_then([](const std::string& t) { return parse_xmake_lock(t); });
+        // Pins are by cx name; xrepo knows the package by the spec's.
+        for (const auto& pin : pins ? *pins : std::vector<XmakePin>{}) {
+            const auto* pkg = resolution.find(pin.name);
+            if (pkg != nullptr && pkg->kind == ResolvedPackage::Kind::Xmake) {
+                installed.push_back({.tool = Tool::Xmake, .name = xrepo_name(*pkg), .version = pin.version});
+            }
+        }
+    }
+    for (const auto& warning : overlaps(resolution, installed)) {
+        term::warn(warning);
+    }
 }
 
 Result<void> forget_pins(const path& root_dir, const Resolution& resolution, const std::vector<std::string>& names) {

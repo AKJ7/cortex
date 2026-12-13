@@ -66,7 +66,7 @@ one with the same name. cx guarantees that:
   in another registry as a fallback.
 - **One name, one source:** all declarations of a name must agree on the
   source, unless the root's `cx.toml` overrides it with a `git` or `path`
-  dependency.
+  dependency, or a Conan or xmake one with an exact version.
 - **The lockfile records it:** each `cx.lock` entry has its full source
   (`registry+<url>`). When a package's source changes, the change is shown
   when `cx.lock` is updated, and with `--locked` it's an error:

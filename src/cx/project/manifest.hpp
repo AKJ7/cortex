@@ -184,6 +184,19 @@ struct Dependency {
  */
 std::string external_source_id(const Dependency& dep);
 
+/**
+ * @brief The exact version a Conan or xmake declaration asks for, as a semver version.
+ *
+ * `1.3.1` is itself; `3.4` and `2` are padded with zeros (`3.4.0`, `2.0.0`). Ranges (`[>=1.83 <1.87]`,
+ * `5.x`), versions without one, versions semver can't express (`1.2.3.4`, `cci.20230101`) and other
+ * kinds of dependency have none. A root declaration with one overrides other packages' declarations
+ * of the same name (roadmap 70).
+ *
+ * @param dep The declaration
+ * @return The version, or nullopt when there is no exact one
+ */
+std::optional<Version> exact_external_version(const Dependency& dep);
+
 /// `[workspace]` in a workspace's root cx.toml (roadmap 06).
 struct WorkspaceSpec {
     std::vector<std::string> members; // directories or globs, relative to the root

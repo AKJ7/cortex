@@ -258,6 +258,10 @@ Result<std::vector<std::string>> prepare(const Resolution& resolution, const Too
         return forward_error(xmake);
     }
     args.insert(args.end(), xmake->begin(), xmake->end());
+    // The host build of build-dependencies installs the same packages: warn once.
+    if (!host_build) {
+        conan_xmake::warn_overlaps(resolution, context);
+    }
     bool configure = false;
     bool autoreconf = false;
     bool scons = false;

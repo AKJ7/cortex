@@ -190,6 +190,52 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
 Result<std::vector<std::string>> prepare_xmake(const Resolution& resolution, const Toolchain& toolchain,
                                                const Context& context);
 
+/** @brief The tool that installed a package. */
+enum class Tool { Conan, Xmake };
+
+/** @brief A package a Conan or xmake install brings into the build, its dependencies' included. */
+struct Installed {
+    Tool tool = Tool::Conan;
+    /** The tool's name for it (`zlib`). */
+    std::string name;
+    std::string version;
+
+    bool operator==(const Installed&) const = default;
+};
+
+/**
+ * @brief The packages `cx-conan.lock` lists as `requires`: everything Conan links, transitive ones included.
+ *
+ * `build_requires` are left out: tools Conan runs, never linked.
+ *
+ * @param json The lockfile's text
+ * @return The packages, or an error when it isn't a Conan 2 lockfile
+ */
+Result<std::vector<Installed>> conan_lock_packages(std::string_view json);
+
+/**
+ * @brief Libraries that come into the build twice: from a Conan or xmake install and from another source.
+ *
+ * Names are compared without case and with `-` as `_`, against each package's cx name and its name
+ * where it comes from (the Conan reference's, the xrepo spec's, the vcpkg port's, the system
+ * package's). Packages from the same tool are one install, so they never clash.
+ *
+ * @param resolution The resolved graph
+ * @param installed What Conan and xrepo install
+ * @return One warning per clash, saying how to keep one copy; sorted
+ */
+std::vector<std::string> overlaps(const Resolution& resolution, const std::vector<Installed>& installed);
+
+/**
+ * @brief Warns about the libraries `overlaps()` finds, from `cx-conan.lock` and `cx-xmake.lock`.
+ *
+ * Call it after both installs. A lockfile cx can't read only skips its part: the check never fails a build.
+ *
+ * @param resolution The resolved graph
+ * @param context The build
+ */
+void warn_overlaps(const Resolution& resolution, const Context& context);
+
 /**
  * @brief Forgets pinned Conan and xmake versions for `cx update`: all of them, or the named packages'.
  *
