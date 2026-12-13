@@ -95,6 +95,8 @@ struct Command {
     std::vector<Command> subcommands = {};
     /** What a shell completes for the arguments after the positionals. */
     Complete trailing_complete = Complete::File;
+    /** The program the command belongs to, for usage lines and errors: `cx`, or `cx-registry`. */
+    std::string program = "cx";
 };
 
 class Matches {

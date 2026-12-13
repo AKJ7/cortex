@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: AKJ7/cortex/setup-cx@v1   # installs cx, caches its downloads, annotates diagnostics
         with:
-          version: 1.2.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
+          version: 1.3.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check

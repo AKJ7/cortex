@@ -4943,7 +4943,7 @@ Result<int> tools_install(const std::optional<std::string>& which) {
         const auto tool = provision::from_name(*which);
         if (!tool) {
             return fail("unknown tool `{}`; cx manages `cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, "
-                        "`python` and `scons`",
+                        "`python`, `scons`, `conan` and `xmake`",
                         *which);
         }
         selected.push_back(*tool);
@@ -5890,8 +5890,8 @@ const std::vector<Entry>& commands() {
             std::nullopt}}},
          cmd_config},
         {{"tools",
-          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, vcpkg, make, "
-          "pkg-config)",
+          "Show or download the external tools cx runs (CMake, Ninja, LLVM tools, Doxygen, Python, SCons, Conan, "
+          "xmake, vcpkg, make, pkg-config, debuggers)",
           {},
           with_common({}),
           std::nullopt,
@@ -5899,10 +5899,10 @@ const std::vector<Entry>& commands() {
            {"install",
             "Download and unpack a tool's pinned release, unless it's cached",
             {choices({"TOOL",
-                      "`cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, `python` or `scons` (default: the "
-                      "first five)",
+                      "`cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, `python`, `scons`, `conan` or "
+                      "`xmake` (default: the first five)",
                       false},
-                     {"cmake", "ninja", "clang-format", "clang-tidy", "doxygen", "python", "scons"})},
+                     {"cmake", "ninja", "clang-format", "clang-tidy", "doxygen", "python", "scons", "conan", "xmake"})},
             {},
             std::nullopt}}},
          cmd_tools},

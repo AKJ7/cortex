@@ -18,7 +18,7 @@ branding:
 inputs:
   version:
     description: >-
-      The cx to install: an exact version such as 1.2.0, or `latest` (the default). The project's
+      The cx to install: an exact version such as 1.3.0, or `latest` (the default). The project's
       `package.cx-version` is checked against it.
     required: false
     default: latest

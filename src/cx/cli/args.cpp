@@ -161,16 +161,16 @@ std::optional<std::string> Matches::subcommand() const {
 }
 
 Result<Matches> parse(const Command &command, std::span<const std::string> argv) {
+    const auto full_name = command.program + " " + command.name;
     if (!command.subcommands.empty()) {
         const auto at = subcommand_position(command, argv);
         if (!at) {
-            return fail("`cx {}` needs a subcommand: {}; see `cx {} --help`", command.name, subcommand_list(command),
-                        command.name);
+            return fail("`{}` needs a subcommand: {}; see `{} --help`", full_name, subcommand_list(command), full_name);
         }
         const auto found = find_subcommand(command, argv);
         if (!found) {
-            return fail("unknown subcommand `{}` for `cx {}` (expected {}); see `cx {} --help`", argv[*at],
-                        command.name, subcommand_list(command), command.name);
+            return fail("unknown subcommand `{}` for `{}` (expected {}); see `{} --help`", argv[*at], full_name,
+                        subcommand_list(command), full_name);
         }
         const auto rest = without(argv, found->first);
         return parse(found->second, rest).transform([&](Matches m) {
@@ -180,7 +180,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
     }
     Matches m;
     const auto unexpected_argument = [&](const std::string &arg) {
-        return fail("unexpected argument `{}` for `cx {}`; see `cx {} --help`", arg, command.name, command.name);
+        return fail("unexpected argument `{}` for `{}`; see `{} --help`", arg, full_name, full_name);
     };
     const auto store = [&](const Option &opt, std::string value) -> Result<void> {
         auto &slot = m.values_[opt.long_name];
@@ -195,7 +195,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
         const std::string &arg = argv[i];
         if (arg == "--") {
             if (!command.trailing_help) {
-                return fail("`cx {}` does not accept arguments after `--`", command.name);
+                return fail("`{}` does not accept arguments after `--`", full_name);
             }
             m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end());
             break;
@@ -233,7 +233,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
                     m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());
                     break;
                 }
-                return fail("unexpected argument `{}` for `cx {}`", arg, command.name);
+                return fail("unexpected argument `{}` for `{}`", arg, full_name);
             }
             m.positionals_.push_back(arg);
             continue;
@@ -258,7 +258,7 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
 
     for (std::size_t i = 0; i < command.positionals.size(); ++i) {
         if (command.positionals[i].required && i >= m.positionals_.size()) {
-            return fail("missing required argument <{}> for `cx {}`", command.positionals[i].name, command.name);
+            return fail("missing required argument <{}> for `{}`", command.positionals[i].name, full_name);
         }
     }
     return m;
@@ -282,8 +282,8 @@ std::string help(const Command &command, std::span<const std::string> argv) {
         return std::format("  {}{}{}\n", spec, std::string(pad, ' '), text);
     };
 
-    std::string out = command.summary + "\n\n" + header("Usage:") + " " + literal("cx " + command.name) + " " +
-                      placeholder("[OPTIONS]");
+    std::string out = command.summary + "\n\n" + header("Usage:") + " " +
+                      literal(command.program + " " + command.name) + " " + placeholder("[OPTIONS]");
     if (!command.subcommands.empty()) {
         out += " " + placeholder("<COMMAND>");
     }
@@ -335,7 +335,7 @@ std::string help(const Command &command, std::span<const std::string> argv) {
 
     if (!command.subcommands.empty()) {
         out += std::format("\nSee `{}` for a command's arguments and options.\n",
-                           literal(std::format("cx {} <COMMAND> --help", command.name)));
+                           literal(std::format("{} {} <COMMAND> --help", command.program, command.name)));
     }
     return out;
 }

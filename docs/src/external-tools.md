@@ -46,6 +46,11 @@ llvm-profdata 18.1.3    /usr/bin/llvm-profdata  (from PATH)
 llvm-cov      18.1.3    /usr/bin/llvm-cov  (from PATH)
 gcov          13.3.0    /usr/bin/gcov  (from PATH)
 pkg-config    2.1.0     /usr/bin/pkg-config  (from PATH)
+gdb           15.0.50   /usr/bin/gdb  (from PATH)
+lldb          18.1.3    /usr/bin/lldb  (from PATH)
+devenv        -         `devenv` was not found in PATH; install Visual Studio and run cx from a developer prompt, or choose another with `--debugger`, or set `tools.devenv` to the program
+conan         2.35.0    not downloaded yet: cx downloads it when it's needed, or with `cx tools install conan`
+xmake         3.1.3     not downloaded yet: cx downloads it when it's needed, or with `cx tools install xmake`
 ```
 
 ## The pinned releases

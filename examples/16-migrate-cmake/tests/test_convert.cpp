@@ -5,7 +5,7 @@
 int main() {
     using tempconv::Scale;
     int failures = 0;
-    auto check = [&](const char* input, Scale to, const char* expected) {
+    auto check = [&](const char *input, Scale to, const char *expected) {
         const auto t = tempconv::parse(input);
         const std::string got = t ? tempconv::format(tempconv::convert(*t, to)) : "(no parse)";
         if (got != expected) {

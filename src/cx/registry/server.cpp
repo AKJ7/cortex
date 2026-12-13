@@ -1238,7 +1238,10 @@ Result<int> run(std::span<const std::string> args) {
         std::println("cx-registry {}", kVersion);
         return 0;
     }
-    const auto all = commands();
+    auto all = commands();
+    for (auto& c : all) {
+        c.program = "cx-registry";
+    }
     const auto command = std::ranges::find(all, args[0], &args::Command::name);
     if (command == all.end()) {
         return fail("unknown command `{}`; run `cx-registry --help`", args[0]);

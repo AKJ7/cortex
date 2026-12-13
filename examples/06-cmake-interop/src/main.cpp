@@ -11,7 +11,7 @@ int main() {
     for (int i = 0; i < 4; ++i) {
         workers.emplace_back([&] { ++done; });
     }
-    for (auto& worker : workers) {
+    for (auto &worker : workers) {
         worker.join();
     }
     std::println("{}, on {} threads", greet_message(), done.load());

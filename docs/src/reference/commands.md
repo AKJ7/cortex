@@ -863,7 +863,8 @@ cx tools install [TOOL]
 
 Shows or downloads the [external tools](../external-tools.md) cx runs:
 `cmake`, `ninja`, `clang-format`, `clang-tidy`, `doxygen`, `python`,
-`scons`, `vcpkg`, `make` and `autoreconf`.
+`scons`, `conan`, `xmake`, `vcpkg`, `make`, `autoreconf`, `pkg-config`, the
+coverage tools and the debuggers.
 
 - **`list`** prints, for each tool, its version, the program cx runs and
   why (from `PATH`, managed by cx, or set by `tools.<name>`), on stdout. The
@@ -872,8 +873,9 @@ Shows or downloads the [external tools](../external-tools.md) cx runs:
   or CMake's default). It never downloads anything.
 - **`install`** downloads and unpacks the pinned release of `TOOL`, or of
   CMake, Ninja, clang-format, clang-tidy and Doxygen, unless it's in the
-  cache already. `python` and `scons` are only installed when named. `vcpkg`,
-  `make` and `autoreconf` have no download.
+  cache already. `python`, `scons`, `conan` and `xmake` are only installed
+  when named. `vcpkg`, `make`, `autoreconf`, `pkg-config`, the coverage tools
+  and the debuggers have no download.
 
 ## cx toolchain
 

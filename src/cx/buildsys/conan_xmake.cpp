@@ -766,7 +766,12 @@ void warn_overlaps(const Resolution& resolution, const Context& context) {
         for (const auto& pin : pins ? *pins : std::vector<XmakePin>{}) {
             const auto* pkg = resolution.find(pin.name);
             if (pkg != nullptr && pkg->kind == ResolvedPackage::Kind::Xmake) {
-                installed.push_back({.tool = Tool::Xmake, .name = xrepo_name(*pkg), .version = pin.version});
+                // xrepo reports versions as `v0.8.3`; specs take `0.8.3`.
+                auto version = pin.version;
+                if (version.size() > 1 && version[0] == 'v' && std::isdigit(static_cast<unsigned char>(version[1]))) {
+                    version.erase(0, 1);
+                }
+                installed.push_back({.tool = Tool::Xmake, .name = xrepo_name(*pkg), .version = std::move(version)});
             }
         }
     }

@@ -47,9 +47,14 @@ Hello, world!
 
 **Dependencies**
 
-- Registry, git, local path, system (`find_package` or pkg-config) and vcpkg
-  dependencies; any CMake, Autotools (`configure`) or SCons project works as a
-  git or path dependency.
+- Registry, git, local path, system (`find_package` or pkg-config), vcpkg,
+  Conan and xmake dependencies; any CMake, Autotools (`configure`) or SCons
+  project works as a git or path dependency. cx warns when Conan or xmake
+  brings in a library the build also gets elsewhere, and a Conan or xmake
+  dependency in your `cx.toml` can replace it for every package.
+- Plain CMake projects can keep their `CMakeLists.txt` and get their
+  dependencies from cx: `find_package()` is answered by `cx cmake-provider`,
+  and `cx init --cmake-preset` writes a preset for IDEs.
 - `[patch]` fixes a dependency without forking it: unified diffs applied to
   whatever version is resolved (recorded in `cx.lock`), or another source.
 - Private dependencies by default (`public = true` for those in a library's
@@ -57,7 +62,9 @@ Hello, world!
 - Version solving with PubGrub, one version per package, and failure reports
   that explain the conflict.
 - `cx.lock` with versions, git commits and SHA-256 checksums; `--locked` for
-  CI; `cx update` for some or all packages.
+  CI; `cx update` for some or all packages; `cx lock` to resolve without
+  building, and to settle merge conflicts in `cx.lock` (also as a git merge
+  driver).
 - Registries over HTTPS, HTTP or a directory, with caching, conditional
   requests, retries and `--offline`. Tokens with `cx login`, from the OS
   keychain, or from a credential helper. Registry mirrors (Artifactory, a
@@ -74,8 +81,11 @@ Hello, world!
 - `cx-registry`, a small self-hosted registry server with publish tokens,
   users and teams, package owners (`cx owner`) and an audit log.
 - Ed25519-signed registry indexes, dependency-confusion protection,
-  `cx audit` against advisory databases, `cx verify`, and `cx sbom`
-  (CycloneDX or SPDX).
+  `cx audit` against advisory databases and a `[policy]` of allowed
+  licenses, sources and packages, `cx verify`, and `cx sbom` (CycloneDX or
+  SPDX).
+- Reproducible builds (`reproducible = true` in a profile), checked by
+  `cx verify --rebuild`.
 - `cx install` / `cx uninstall` for binaries; `cx install --lib` exports a
   CMake package (and a pkg-config `.pc` file) so plain CMake, Meson or
   Makefile projects can use a cx library.
@@ -91,6 +101,17 @@ Hello, world!
 - `cx check` for fast error checking, `cx cache gc` to keep the cache small.
 - `cx test --coverage` (GCC or Clang; summary, HTML, lcov, Cobertura) and
   `cx fuzz` for libFuzzer targets in `fuzz/`.
+- Test cases as tests of their own (GoogleTest, Catch2, doctest, or a
+  two-option protocol for your own harness), and benchmark baselines
+  (`cx bench --save-baseline`/`--baseline`, Google Benchmark, nanobench,
+  Catch2) that fail CI on a slowdown beyond the noise.
+- `cx expand` and `cx asm` show a file after the preprocessor or as
+  assembly, with the build's exact flags; `cx debug` starts a program under
+  GDB, LLDB or Visual Studio. `--unused-deps` finds dependencies nothing
+  includes, and `--each-feature`/`--feature-powerset` build every feature
+  combination.
+- `cx new --template` starts a package from a template directory or git
+  repository; `cx target add` sets up WebAssembly, Android and iOS builds.
 - `cx watch` re-runs a command on every change; precompiled headers and unity
   builds from `cx.toml`; `cx build --timings` shows where a build's time goes.
 - Tab completion for bash, zsh, fish and PowerShell (`cx completions`), and a
@@ -104,11 +125,13 @@ Hello, world!
 - A progress display, `--message-format json` for editors and CI, and
   `cx metadata` for IDEs; `cx generate` for any CMake-aware IDE.
 - Configuration files for team and personal settings (`cx config`), with
-  `[alias]` shortcuts; any `cx-<name>` program in `PATH` runs as `cx <name>`.
+  `[alias]` shortcuts; any `cx-<name>` program in `PATH` runs as `cx <name>`,
+  and `[package.metadata]` holds other tools' settings.
 - `cx tree --invert` and `cx why` explain why a package (or feature) is in
   the graph.
-- cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python and SCons,
-  or downloads pinned releases when they're missing (`cx tools`).
+- cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python, SCons,
+  Conan and xmake, or downloads pinned releases when they're missing
+  (`cx tools`).
 - Managed compilers: `[toolchain] compiler = "clang@22"` downloads the
   official LLVM release, so every machine builds with the same Clang
   (`cx toolchain`).
@@ -129,8 +152,11 @@ code generation, profiles, shared libraries, platform-specific dependencies,
 modules, dependencies from git, vcpkg and configure scripts, popular
 libraries together, a CMake project migrated with `cx init --from`,
 coverage and fuzzing, a single-file program, a registry mirror with a patched
-dependency, pkg-config, and aliases with an external command). Each `cx.toml`
-starts with the commands to try.
+dependency, pkg-config, aliases with an external command, test cases and
+benchmark baselines, a dependency policy with a reproducible build, a project
+template, a CMake project fed by `cx cmake-provider`, inspection commands and
+`[package.metadata]`, and Conan and xmake packages). Each `cx.toml` starts
+with the commands to try.
 
 ## Installing cx
 
@@ -178,16 +204,18 @@ dependencies, and the version in `cx.toml`.
 
 | Command | What it does |
 | --- | --- |
-| `cx new <path> [--lib] [--c]` | Create a package in a new directory |
-| `cx init [path] [--lib] [--c]` | Create a package in an existing directory |
+| `cx new <path> [--lib] [--c]` | Create a package in a new directory (`--template T` to start from a template) |
+| `cx init [path] [--lib] [--c]` | Create a package in an existing directory (`--from CMakeLists.txt` drafts its cx.toml, `--cmake-preset` adds a preset for `cx cmake-provider`) |
 | `cx build [-r] [--profile P] [-j N] [-F features]` | Build the package and its dependencies (`--examples`, `--all-targets` for more; `--timings` for a report of where the time went) |
 | `cx check` | Check the sources for errors without generating code or linking |
+| `cx expand <file>` / `cx asm <file> [filter]` | Print a file after the preprocessor, or the assembly of its functions, with the build's flags |
+| `cx debug [--bin B \| --test T]` | Build, then start a program under GDB, LLDB or the Visual Studio debugger |
 | `cx run [--bin B \| --example E] [-- args]` | Build, then run a binary or example |
 | `cx run hello.cpp [-- args]` | Build and run a single-file program (dependencies in a `// /// cx` block) |
 | `cx watch [command]` | Run `cx check` (or another command) again whenever a source file changes |
-| `cx test [-r] [-- ctest args]` | Build, then run every file in `tests/` as a test |
+| `cx test [-r] [filter] [-- ctest args]` | Build, then run the tests in `tests/` (each test case on its own with `[test] framework`) |
 | `cx test --coverage [--report html\|lcov\|cobertura]` | Run the tests with coverage instrumentation and report the package's coverage |
-| `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them |
+| `cx bench [-- args]` | Build the benchmarks in `benches/` (release profile) and run them (`--save-baseline`, `--baseline` to compare) |
 | `cx fuzz list/run/reproduce/minimize` | Build and run the libFuzzer targets in `fuzz/` (Clang) |
 | `cx add <name>[@req]` | Add a registry dependency (pins `^<newest>` if no requirement is given) |
 | `cx add <name> --git URL [--tag T]` | Add a git dependency |
@@ -195,14 +223,17 @@ dependencies, and the version in `cx.toml`.
 | `cx add <name> --system [--package P]` | Add an installed package (found with `find_package`) |
 | `cx add <name> --pkg-config M [--version R]` | Add an installed library found through its pkg-config module |
 | `cx add <name> --vcpkg [--package P]` | Add a vcpkg port (cx runs `vcpkg install`) |
+| `cx add <name> --conan REF` / `--xmake SPEC` | Add a Conan package (`openssl/3.3.2`) or an xmake-repo package (`"glfw 3.4"`) |
 | `cx add <name> --features a,b [--optional]` | Enable features of the dependency, or make it optional |
 | `cx remove <name>` | Remove a dependency |
+| `cx lock [--check \| --merge]` | Resolve and write `cx.lock` without building; settle merge conflicts in it |
 | `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest) |
 | `cx tree [--invert NAME]` | Show the dependency tree (or what depends on a package) |
 | `cx why <name>` (or `<name>[feature]`) | Show the shortest path to a package or a feature, with each declaration |
 | `cx search <text>` / `cx info <name>[@req]` | Find packages in the registry / show one's versions, features and dependencies |
 | `cx outdated` | Show locked, compatible and latest versions of the registry dependencies |
 | `cx generate` | Write the generated CMake project, for IDEs |
+| `cx cmake-provider` | Fetch the dependencies of a CMake project with `build = "cmake"` and print its dependency provider |
 | `cx clean` | Delete `target/` |
 | `cx cache info/gc/clean` | Show or clean up cx's cache of downloads and builds |
 | `cx package` | Build a reproducible `.tar.gz` of the package and check that it builds |
@@ -212,7 +243,7 @@ dependencies, and the version in `cx.toml`.
 | `cx login [--registry R]` / `cx logout` | Store or remove a registry token |
 | `cx config get/set/unset/list` | Show or change settings in the configuration files |
 | `cx vendor` | Copy every locked dependency's sources into `vendor/`, for offline builds |
-| `cx audit` / `cx verify` | Check `cx.lock` against advisories / re-download and re-check every locked package |
+| `cx audit` / `cx verify` | Check `cx.lock` against advisories and `[policy]` / re-download and re-check every locked package (`--rebuild`: build twice and compare) |
 | `cx sbom [--format spdx]` | Write a software bill of materials (CycloneDX or SPDX JSON) |
 | `cx semver-check` | Compare the public API with the last published version, and check the version bump |
 | `cx index keygen/sign/search/pubkey` | Sign a static registry index (Ed25519), and write its `search.toml` |
@@ -222,6 +253,7 @@ dependencies, and the version in `cx.toml`.
 | `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
 | `cx tools list/install` | Show or download the external tools cx runs |
 | `cx toolchain list/install/remove` | Manage the compilers `toolchain.compiler = "clang@22"` downloads |
+| `cx target list/add` | Set up WebAssembly, Android or iOS builds from the SDK found |
 | `cx version [--short]` | Print the package's version (each member's in a workspace) |
 | `cx self update` / `cx self version` | Update cx itself, or show which cx this is (`cx --version` prints cx's version) |
 | `cx completions <shell>` | Print the Tab-completion script for bash, zsh, fish or PowerShell |
@@ -279,6 +311,8 @@ fmt    = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }
 mylib  = { path = "../mylib" }
 zlib   = { system = "ZLIB", version = "1.2" }
 gtk    = { system = true, pkg-config = "gtk4", version = ">=4.10" }
+ssl    = { conan = "openssl/3.3.2", package = "OpenSSL" }          # installed by Conan 2
+glfw   = { xmake = "glfw 3.4" }                                    # installed by xrepo
 
 [dev-dependencies]     # only linked into tests
 # ...
@@ -321,6 +355,11 @@ Dependency keys:
   with pkg-config instead (`version` is then a requirement like `"1.6"`).
 - **`vcpkg`**: `true`, or a vcpkg port name; cx installs it with vcpkg and
   finds it like a system package (`package`, `version`, `components`).
+- **`conan`**: a Conan reference (`"openssl/3.3.2"`, ranges as Conan writes
+  them), or `true`; Conan 2 installs it, and cx finds it with
+  `find_package()`. **`xmake`**: an xrepo spec (`"glfw 3.4"`), or `true`;
+  linked as `<name>::<name>`. Their versions are pinned in `cx-conan.lock`
+  and `cx-xmake.lock`, never in `cx.lock`.
 - **`build-system`**, **`libs`**, **`include-dirs`**: for git and path
   sources built with `configure` or SCons, which libraries to link.
 - **`targets`**: the CMake targets to link. Without it, cx tries
@@ -353,7 +392,8 @@ error: failed to resolve dependencies
   `cx update`.
 - **Overrides:** a `path` or `git` dependency in your own `cx.toml` overrides
   the registry version of that package everywhere in the graph. Use it to test
-  a local fork. `[patch.<name>]` changes a dependency without depending on it
+  a local fork. A Conan or xmake dependency with an exact version overrides
+  the same way. `[patch.<name>]` changes a dependency without depending on it
   yourself: diffs applied to the resolved version, or another source
   ([Patching a dependency](docs/src/dependencies.md#patching-a-dependency)).
 - **Registries:** name them in `.cx/config.toml` (`[registries] default =

@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
 ### Added
 
 - **Conan and xmake dependencies.** `{ conan = "openssl/3.3.2" }` installs a
@@ -19,6 +21,16 @@ All notable changes to cx are listed here. The format follows
   either tool, offline too. `cx add --conan`/`--xmake`, `conan.profile`,
   `conan.remotes` and `conan.home` settings, and pinned Conan 2 and xmake
   releases (`tools.conan`, `tools.xmake`; a Conan 1 in PATH is skipped).
+  ([Dependencies](docs/src/dependencies.md#conan))
+- **One copy of a library across Conan, xmake and cx's sources.** After
+  installing, cx compares the packages in `cx-conan.lock` (transitive ones
+  included) and `cx-xmake.lock` with the rest of the build and warns about a
+  library that comes from two sources, such as a registry `zlib` next to the
+  one Conan installs for `openssl`. The fix it suggests: a Conan or xmake
+  dependency with an exact version in the root's cx.toml (`zlib = { conan =
+  "zlib/1.3.1" }`) now replaces every other package's declaration of that
+  name, like a `git` or `path` override; their ranges must still contain the
+  version, and it stays out of `cx.lock`.
   ([Dependencies](docs/src/dependencies.md#conan))
 - **cx dependencies in plain CMake projects: `cx cmake-provider`.** A CMake
   project adds a cx.toml with `build = "cmake"`; `find_package()` of its
@@ -149,6 +161,15 @@ All notable changes to cx are listed here. The format follows
   the wrong subcommand (`cx cache info --max-age 1d`) or a missing argument
   (`cx config get`) is now an error from the parser. See
   [Commands](docs/src/reference/commands.md).
+
+### Fixed
+
+- `cx-registry <command> --help` and its argument errors named the program
+  `cx` instead of `cx-registry`.
+- `cx tools install`'s help, its unknown-tool error and its shell
+  completions now list `conan` and `xmake`, which it already installed.
+- Examples 06 and 16 follow cx's default style again, so `cx fmt --check`
+  passes in them.
 
 ## [1.2.0] - 2026-12-06
 
@@ -726,7 +747,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AKJ7/cortex/releases/tag/v1.0.0

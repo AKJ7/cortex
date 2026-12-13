@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <string>
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     using tempconv::Scale;
     for (int i = 1; i < argc; ++i) {
         const auto t = tempconv::parse(argv[i]);
