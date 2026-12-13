@@ -109,7 +109,7 @@ TEST_CASE("process: standard input") {
 #endif
 
 #ifndef _WIN32
-TEST_CASE("process: a background child, stopped with what it started (roadmap 41)") {
+TEST_CASE("process: a background child, stopped with what it started") {
     auto quick = process::Child::spawn({"sh", "-c", "exit 3"});
     REQUIRE_OK(quick);
     std::optional<int> code;

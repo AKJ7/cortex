@@ -261,7 +261,7 @@ Result<std::string> inline_dependency(const Dependency& dep) {
 namespace {
 
 /// cx.toml as it goes into the archive: `workspace = true` replaced by the declaration.
-/// The manifest text without its `[patch]` tables (roadmap 45): they only count in the root,
+/// The manifest text without its `[patch]` tables: they only count in the root,
 /// and their diff files needn't be in the package.
 std::string without_patch_tables(std::string_view text) {
     std::string out;
@@ -393,7 +393,7 @@ Result<IndexVersion> make_index_entry(
     entry.features = m.features;
     entry.description = m.description;
     entry.license = m.license;
-    // Roadmap 34: without `package.cx-version`, the newest key the manifest uses says.
+    // Without `package.cx-version`, the newest key the manifest uses says.
     entry.cx_version = cx_version_text(m.cx_version.value_or(needed_cx_version(m).first));
     std::vector<std::pair<const Dependency*, bool>> declared; // (dependency, is a build-dependency)
     for (const auto& dep : m.dependencies) {

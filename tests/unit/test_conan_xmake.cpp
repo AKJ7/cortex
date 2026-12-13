@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for Conan and xmake dependencies (roadmap 70).
+ * @brief Tests for Conan and xmake dependencies.
  */
 #include "test.hpp"
 

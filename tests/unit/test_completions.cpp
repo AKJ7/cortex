@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests of the shell completion scripts and `cx __complete`'s values (roadmap 49).
+ * @brief Tests of the shell completion scripts and `cx __complete`'s values.
  */
 #include "test.hpp"
 

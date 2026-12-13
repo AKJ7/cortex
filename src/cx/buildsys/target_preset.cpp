@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief The WebAssembly, Android and iOS presets and the Android runner (roadmap 56).
+ * @brief The WebAssembly, Android and iOS presets and the Android runner.
  */
 #include "cx/buildsys/target_preset.hpp"
 

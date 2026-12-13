@@ -369,7 +369,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
         });
     }
     if (conan != nullptr) {
-        // Roadmap 70: `true` (any version, or `version`) or a reference whose version is written in it.
+        // `true` (any version, or `version`) or a reference whose version is written in it.
         dep.kind = Dependency::Kind::Conan;
         std::string text;
         if (conan->is_string() && !conan->as_string().empty()) {
@@ -575,7 +575,7 @@ Result<std::vector<Dependency>> parse_dependencies(const toml::Table* table, con
 }
 
 /// `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
-/// (roadmap 18): added to the package's lists with `platform` set, so the solver sees
+///: added to the package's lists with `platform` set, so the solver sees
 /// them on every platform and cx.lock doesn't depend on the platform.
 Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifest, const WorkspaceLookup& workspace) {
     const auto* targets = top.table("target");
@@ -969,7 +969,7 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
         });
 }
 
-/// `[policy]` (roadmap 53), with its `[[policy.exception]]` array.
+/// `[policy]`, with its `[[policy.exception]]` array.
 Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1083,7 +1083,7 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
         });
 }
 
-/// `[[bench]] harness` (roadmap 57); the same values as `bench::parse_harness`.
+/// `[[bench]] harness`; the same values as `bench::parse_harness`.
 Result<void> check_bench_harness(std::string_view harness) {
     for (std::string_view known : {"google-benchmark", "nanobench", "catch2", "none"}) {
         if (harness == known) {
@@ -1453,7 +1453,7 @@ WorkspaceLookup workspace_lookup(const Manifest& manifest) {
     };
 }
 
-/// `[patch.<name>]` (roadmap 45).
+/// `[patch.<name>]`.
 Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1544,7 +1544,7 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     return {};
 }
 
-/// Roadmap 68: with `build = "cmake"`, cx generates none of the package's targets, so the
+/// With `build = "cmake"`, cx generates none of the package's targets, so the
 /// sections that describe them would be silently ignored.
 Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
     if (!manifest.cmake_build) {
@@ -1564,7 +1564,7 @@ Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
     return {};
 }
 
-/// `[package.metadata.cx]` (roadmap 69): the only part of `metadata` cx reads. Its keys
+/// `[package.metadata.cx]`: the only part of `metadata` cx reads. Its keys
 /// are checked like any other section's; names must be the package's dependencies and
 /// features, so a stale opt-out is noticed.
 Result<void> parse_metadata_cx(Manifest& manifest) {
@@ -1649,7 +1649,7 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
         .and_then([&] { return parse_policy(top.table("policy"), manifest); });
 }
 
-/// Roadmap 34: a manifest for a newer cx stops before anything else is read, so its
+/// A manifest for a newer cx stops before anything else is read, so its
 /// unknown keys are never reported (they'd only be noise).
 Result<void> check_document_cx_version(const toml::Table& doc) {
     const auto* package = toml::find(doc, "package");
@@ -1729,7 +1729,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] { return parse_build(top.table("build"), manifest.build); })
                 .and_then([&]() -> Result<void> {
-                    // Roadmap 39: `<header>` as written; anything else is a file of the package.
+                    // `<header>` as written; anything else is a file of the package.
                     for (const auto& header : manifest.build.precompiled_headers) {
                         const bool angle = header.size() > 2 && header.starts_with('<') && header.ends_with('>');
                         if (!angle && (std::filesystem::path{header}.is_absolute() ||
@@ -2197,7 +2197,7 @@ Result<PlatformSpec> parse_platform(const toml::Table& table, std::string_view t
                 }
                 out.runner = std::move(argv);
             }
-            // `cmake-defines = { ANDROID_ABI = "arm64-v8a" }` (roadmap 56): strings, numbers or booleans.
+            // `cmake-defines = { ANDROID_ABI = "arm64-v8a" }`: strings, numbers or booleans.
             if (const auto* defines = t.table("cmake-defines")) {
                 std::map<std::string, std::string> values;
                 for (const auto& [key, value] : *defines) {

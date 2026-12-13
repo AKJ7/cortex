@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx semver-check` (roadmap 38): public API changes against the last published version.
+ * @brief `cx semver-check`: public API changes against the last published version.
  *
  * Both versions' public headers (`include/`) are compiled by Clang into a JSON AST
  * (`-Xclang -ast-dump=json`). The dump is read as a stream: only the top-level

@@ -367,7 +367,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                             return fail("in {}: invalid registry name `{}`: use letters, digits, `-` and `_`",
                                         layer.origin, name);
                         }
-                        // Roadmap 47: where to download from instead; the identity stays `index`.
+                        // Where to download from instead; the identity stays `index`.
                         if (const auto* mirror = view->get("mirror")) {
                             const auto where = std::format("registries.{}.mirror", name);
                             if (auto ok = check_mirror(mirror->as_string(), where); !ok) {
@@ -416,7 +416,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
-            // Roadmap 54: a relative template directory is relative to the file's project.
+            // A relative template directory is relative to the file's project.
             if (const auto* templates = top.table("templates")) {
                 for (const auto& [name, value] : *templates) {
                     if (auto r = add("templates." + name, resolve_path(value)); !r) {
@@ -496,7 +496,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     }
                 }
             }
-            // Roadmap 70: where Conan's settings start, and which remotes it may use.
+            // Where Conan's settings start, and which remotes it may use.
             if (const auto* conan = top.table("conan")) {
                 auto view = TableView::validate(
                     *conan, "conan",

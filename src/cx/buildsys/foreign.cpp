@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Dependencies with other build systems: detection, vcpkg ports and the tools they need (roadmap 43).
+ * @brief Dependencies with other build systems: detection, vcpkg ports and the tools they need.
  */
 #include "cx/buildsys/foreign.hpp"
 
@@ -157,7 +157,7 @@ std::optional<std::string> vcpkg_triplet(const cfg::Platform& platform) {
     } else if (platform.arch == "x86" || platform.arch == "arm" || platform.arch == "riscv64") {
         arch = platform.arch;
     } else if (platform.arch == "wasm32" && platform.os == "emscripten") {
-        return "wasm32-emscripten"; // roadmap 56's preset
+        return "wasm32-emscripten"; // the Emscripten preset of `cx target`
     } else {
         return std::nullopt;
     }
@@ -242,7 +242,7 @@ Result<std::vector<std::string>> prepare(const Resolution& resolution, const Too
                                          const path& target_dir, bool host_build, std::string_view profile,
                                          std::string_view build_type, bool locked) {
     std::vector<std::string> args;
-    // Roadmap 70: Conan and xmake packages, each with its own stamp.
+    // Conan and xmake packages, each with its own stamp.
     const conan_xmake::Context context{.target_dir = target_dir,
                                        .root_dir = resolution.root.root,
                                        .profile = std::string{host_build ? "host-" : ""} + std::string{profile},
@@ -291,7 +291,7 @@ Result<std::vector<std::string>> prepare(const Resolution& resolution, const Too
         }
         args.push_back("-DCX_TOOL_SCONS=" + cmake_list(*command));
     }
-    // Roadmap 46: pkg-config modules are found by CMake's FindPkgConfig with the program cx chose.
+    // Pkg-config modules are found by CMake's FindPkgConfig with the program cx chose.
     if (std::ranges::any_of(resolution.packages, [](const ResolvedPackage& pkg) {
             return pkg.kind == ResolvedPackage::Kind::System && pkg.declaration.system.pkg_config;
         })) {

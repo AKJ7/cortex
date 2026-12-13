@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Unused dependencies and feature combinations (roadmap 67).
+ * @brief Unused dependencies and feature combinations.
  */
 #include "cx/commands/hygiene.hpp"
 

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for `cx sbom` (roadmap 37): purls, components and the exact documents.
+ * @brief Tests for `cx sbom`: purls, components and the exact documents.
  */
 #include "test.hpp"
 

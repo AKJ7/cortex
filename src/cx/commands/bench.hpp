@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Benchmark baselines for `cx bench` (roadmap 57): reading results, saving and comparing them.
+ * @brief Benchmark baselines for `cx bench`: reading results, saving and comparing them.
  *
  * cx asks each benchmark framework for its own machine-readable output (Google
  * Benchmark's JSON, Catch2's XML reporter, nanobench's JSON template), turns it into

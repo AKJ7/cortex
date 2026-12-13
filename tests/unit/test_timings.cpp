@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests of `cx build --timings`: Ninja's log, attribution, traces and the report (roadmap 51).
+ * @brief Tests of `cx build --timings`: Ninja's log, attribution, traces and the report.
  */
 #include "test.hpp"
 

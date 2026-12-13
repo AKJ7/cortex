@@ -5,8 +5,8 @@
  *
  * @brief Build profiles: the built-in ones and `[profile.<name>]`, resolved.
  *
- * `debug` and `release` are built in (roadmap 03), and so are `coverage` (roadmap 35:
- * `debug` with coverage instrumentation) and `fuzz` (roadmap 36: `debug` at `-O1` with
+ * `debug` and `release` are built in, and so are `coverage` (`debug`
+ * with coverage instrumentation) and `fuzz` (`debug` at `-O1` with
  * the address and undefined-behavior sanitizers, for libFuzzer). `[profile.<name>]`
  * adjusts them or defines new ones that inherit from another profile.
  */
@@ -34,11 +34,11 @@ struct Profile {
     bool coverage_all = false;
     /** Built for libFuzzer: `fuzz` or a profile inheriting from it. */
     bool fuzz = false;
-    /** Unity builds of the root's targets (roadmap 39): `[build] unity`, else the profile's `unity`. */
+    /** Unity builds of the root's targets: `[build] unity`, else the profile's `unity`. */
     bool unity = false;
     /** Sources per unity batch; 0 is CMake's default. */
     int unity_batch_size = 0;
-    /** Reproducible output (roadmap 52); applies to every package, like `sanitizers`. */
+    /** Reproducible output; applies to every package, like `sanitizers`. */
     bool reproducible = false;
     // Root package only, after [build]'s.
     std::vector<std::string> defines;

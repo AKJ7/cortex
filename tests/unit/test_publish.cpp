@@ -63,7 +63,7 @@ TEST_CASE("archive: crc32 and gzip framing") {
     const auto gz = archive::gzip(big);
     CHECK_EQ(static_cast<unsigned char>(gz[0]), 0x1fU);
     CHECK_EQ(static_cast<unsigned char>(gz[1]), 0x8bU);
-    CHECK(gz.size() < 2000u); // compressed now (roadmap 22)
+    CHECK(gz.size() < 2000u); // compressed now
     const auto body = zip::inflate(std::string_view{gz}.substr(10, gz.size() - 18));
     REQUIRE_OK(body);
     CHECK(*body == big);
@@ -182,9 +182,9 @@ std = []
     CHECK_EQ(v.version.to_string(), "1.2.0");
     CHECK_EQ(v.checksum, "sha256:abc");
     CHECK(v.cx_package);
-    CHECK_EQ(v.language, std::optional<std::string>{"c++"}); // roadmap 24
+    CHECK_EQ(v.language, std::optional<std::string>{"c++"}); // standards in resolution
     CHECK_EQ(v.standard, std::optional<int>{23});
-    CHECK_EQ(v.cx_version, std::optional<std::string>{"1.0"}); // roadmap 34: nothing newer is used
+    CHECK_EQ(v.cx_version, std::optional<std::string>{"1.0"}); // the minimum cx version: nothing newer is used
     CHECK(v.features == entry->features);
     REQUIRE(v.dependencies.size() == 2u);
     CHECK_EQ(v.dependencies[1].name, "opt");
@@ -201,7 +201,7 @@ std = []
     CHECK(!v.build_script);
 }
 
-TEST_CASE("index: upstream archives, options and overlays (roadmap 29)") {
+TEST_CASE("index: upstream archives, options and overlays") {
     const std::string text = R"([[version]]
 version = "11.1.4"
 build = "cmake"

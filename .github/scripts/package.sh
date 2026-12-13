@@ -20,7 +20,7 @@ for program in cx cx-registry; do
     chmod 755 "$stage/$name/$program$exe"
 done
 cp LICENSE README.md "$stage/$name/"
-# Shell completion scripts (roadmap 49), written by the cx being packed (it runs here).
+# Shell completion scripts, written by the cx being packed (it runs here).
 mkdir -p "$stage/$name/completions"
 "$bin/cx$exe" completions bash > "$stage/$name/completions/cx.bash"
 "$bin/cx$exe" completions zsh > "$stage/$name/completions/_cx"

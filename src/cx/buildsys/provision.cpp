@@ -193,7 +193,7 @@ constexpr std::array<Download, 6> kSConsDownloads{{
 #undef CX_SCONS_WHEEL
 #undef CX_SCONS_SHA256
 
-// Roadmap 70: Conan's self-contained executables need the `_internal/` directory next to them.
+// Conan's self-contained executables need the `_internal/` directory next to them.
 #define CX_CONAN "https://github.com/conan-io/conan/releases/download/2.35.0/conan-2.35.0-"
 constexpr std::string_view kConanVersion = "2.35.0";
 constexpr std::array<Download, 6> kConanDownloads{{

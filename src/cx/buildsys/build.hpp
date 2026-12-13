@@ -38,15 +38,15 @@ struct BuildOptions {
     std::optional<std::string> package = std::nullopt;
     /// `cx check`: configure, then build only generated files and module interfaces.
     bool check_only = false;
-    /** `--coverage --include-deps` (roadmap 35): instrument every package, not only the root. */
+    /** `--coverage --include-deps`: instrument every package, not only the root. */
     bool coverage_dependencies = false;
-    /** `cx fuzz` (roadmap 36): also build the fuzz targets. */
+    /** `cx fuzz`: also build the fuzz targets. */
     bool build_fuzz = false;
-    /** `cx build --timings` (roadmap 51): measure the build and write `target/cx-timings/`. */
+    /** `cx build --timings`: measure the build and write `target/cx-timings/`. */
     std::optional<timings::Options> timings = std::nullopt;
-    /** Roadmap 52: `SOURCE_DATE_EPOCH` for a reproducible profile; nullopt: the environment's, git's, or 0. */
+    /** `SOURCE_DATE_EPOCH` for a reproducible profile; nullopt: the environment's, git's, or 0. */
     std::optional<std::string> source_date_epoch = std::nullopt;
-    /** Roadmap 67: build here instead of `target/<profile>/` (a feature combination's `target/cx-features/...`). */
+    /** Build here instead of `target/<profile>/` (a feature combination's `target/cx-features/...`). */
     std::optional<std::filesystem::path> output_dir = std::nullopt;
 };
 

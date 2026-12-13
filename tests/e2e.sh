@@ -1625,7 +1625,7 @@ step "publish: into a static index, then install from it"
     "$CX" -q publish
     [[ -f "$PUBINDEX/archives/pubmath-1.0.0.tar.gz" ]] || fail "the archive was not copied"
     expect_contains "$(cat "$PUBINDEX/pu/bm/pubmath")" 'version = "1.0.0"'
-    # The cx-version `cx new` wrote goes into the index entry (roadmap 34).
+    # The cx-version `cx new` wrote goes into the index entry.
     grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
         fail "the index entry has no cx-version"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
@@ -3819,7 +3819,7 @@ else
 fi
 cd "$WORK"
 
-step "package metadata: [package.metadata] and [workspace.metadata] (roadmap 69)"
+step "package metadata: [package.metadata] and [workspace.metadata]"
 (
     cd "$WORK"
     "$CX" -q new metapkg --lib --vcs none
@@ -3840,7 +3840,7 @@ step "package metadata: [package.metadata] and [workspace.metadata] (roadmap 69)
     expect_contains "$("$CX" metadata 2>/dev/null)" '"workspace_metadata":{"release":{"tag-prefix":"v"}}'
 )
 
-step "inspection: cx expand, cx asm and cx debug (roadmap 66)"
+step "inspection: cx expand, cx asm and cx debug"
 (
     cd "$WORK"
     "$CX" -q new inspect --vcs none
@@ -3870,7 +3870,7 @@ step "inspection: cx expand, cx asm and cx debug (roadmap 66)"
     expect_contains "$out" "arg=parser"
 )
 
-step "dependency hygiene: --unused-deps and feature combinations (roadmap 67)"
+step "dependency hygiene: --unused-deps and feature combinations"
 (
     cd "$WORK"
     mkdir -p hyg/used/include/used hyg/unused/include/unused hyg/app/src
@@ -3899,7 +3899,7 @@ step "dependency hygiene: --unused-deps and feature combinations (roadmap 67)"
     if out="$("$CX" check --each-feature --features json 2>&1)"; then fail "--features was accepted with --each-feature"; fi
 )
 
-step "plain CMake projects: cx cmake-provider and cx init --cmake-preset (roadmap 68)"
+step "plain CMake projects: cx cmake-provider and cx init --cmake-preset"
 (
     cd "$WORK"
     mkdir -p cmakeprov/lib/include/provlib cmakeprov/app/src
@@ -3939,7 +3939,7 @@ EOT
     expect_contains "$("$CX" init --cmake-preset 2>&1)" "already has a \`cx\` preset"
 )
 
-step "Conan and xmake dependencies with stand-in tools (roadmap 70)"
+step "Conan and xmake dependencies with stand-in tools"
 (
     cd "$WORK"
     mkdir -p stubtools
@@ -4015,7 +4015,7 @@ EOT
 )
 cd "$WORK"
 
-step "A library from Conan and from cx's registry: the warning and the root's override (roadmap 70)"
+step "A library from Conan and from cx's registry: the warning and the root's override"
 (
     cd "$WORK"
     export CX_REGISTRY="${FILE_URL}$INDEX" CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" \

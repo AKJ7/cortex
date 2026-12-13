@@ -258,15 +258,15 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     for (const auto& p : children(cache / "install")) {
         add(Kind::Install, p);
     }
-    // Builds of single-file programs (roadmap 40), one per script.
+    // Builds of single-file programs, one per script.
     for (const auto& p : children(cache / "scripts")) {
         add(Kind::Scripts, p);
     }
-    // Dependencies with [patch] files applied (roadmap 45), one per source and set of patches.
+    // Dependencies with [patch] files applied, one per source and set of patches.
     for (const auto& p : children(cache / "patched")) {
         add(Kind::Patched, p);
     }
-    // Conan's home (roadmap 70), one entry: Conan manages what's inside.
+    // Conan's home, one entry: Conan manages what's inside.
     if (fs::is_directory(cache / "conan")) {
         add(Kind::Conan, cache / "conan");
     }
@@ -306,7 +306,7 @@ std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOpti
             if (name.ends_with(".tar.gz")) {
                 name.resize(name.size() - 7);
             } else if (name.ends_with(".overlay")) {
-                name.resize(name.size() - 8); // a seed index's overlay files (roadmap 29)
+                name.resize(name.size() - 8); // a seed index's overlay files
             }
             return keep.registry.contains(name);
         }

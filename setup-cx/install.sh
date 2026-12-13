@@ -103,7 +103,7 @@ fetch "$release/cx-release.toml" "$work/cx-release.toml" || die "found no cx rel
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$work/cx-release.toml" | head -n 1)"
 [[ -n "$version" ]] || die "$release/cx-release.toml has no version"
 
-# package.cx-version is the oldest cx the project needs (roadmap 34).
+# package.cx-version is the oldest cx the project needs.
 manifest="${SETUP_CX_DIRECTORY:-.}/cx.toml"
 if [[ -f "$manifest" ]]; then
     needed="$(sed -n 's/^cx-version *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"

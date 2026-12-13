@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for reproducible builds (roadmap 52): path maps, `SOURCE_DATE_EPOCH` and output hashes.
+ * @brief Tests for reproducible builds: path maps, `SOURCE_DATE_EPOCH` and output hashes.
  */
 #include "test.hpp"
 

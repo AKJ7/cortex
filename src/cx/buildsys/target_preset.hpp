@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Target presets (roadmap 56): WebAssembly, Android and iOS settings for
+ * @brief Target presets: WebAssembly, Android and iOS settings for
  *        `[target.<triple>]`, from the SDKs found on this machine, and the Android runner.
  *
  * A preset is a starting point: `cx target add` writes the same keys a user would write by

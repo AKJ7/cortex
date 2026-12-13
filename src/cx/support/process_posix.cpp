@@ -355,7 +355,7 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
     return result;
 }
 
-// --- Child (roadmap 41) --------------------------------------------------------
+// --- Child --------------------------------------------------------
 
 struct Child::State {
     pid_t pid = -1;

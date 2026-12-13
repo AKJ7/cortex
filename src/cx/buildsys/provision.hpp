@@ -8,7 +8,7 @@
 #pragma once
 
 // The external programs cx runs: CMake (and its ctest), Ninja, clang-format,
-// clang-tidy and Doxygen, plus the build systems of foreign dependencies (roadmap 43): Python and
+// clang-tidy and Doxygen, plus the build systems of foreign dependencies: Python and
 // SCons, vcpkg, make and autoreconf. CMake, Ninja, the LLVM tools, Doxygen, Python and
 // SCons are found in PATH or downloaded (Doxygen only for Linux x86-64, macOS and Windows x64): cx pins one release of each (URL and SHA-256 per
 // platform) and unpacks it into `<cache>/tools/`, so a machine needs no CMake, LLVM or
@@ -47,17 +47,17 @@ enum class Tool {
     Vcpkg,
     Make,
     Autoreconf,
-    /** Coverage tools (roadmap 35): found next to the compiler or in PATH, never downloaded. */
+    /** Coverage tools: found next to the compiler or in PATH, never downloaded. */
     LlvmProfdata,
     LlvmCov,
     Gcov,
-    /** pkg-config or pkgconf (roadmap 46): found only, never downloaded. */
+    /** pkg-config or pkgconf: found only, never downloaded. */
     PkgConfig,
-    /** Debuggers for `cx debug` (roadmap 66): found only, never downloaded. */
+    /** Debuggers for `cx debug`: found only, never downloaded. */
     Gdb,
     Lldb,
     Devenv,
-    /** Conan 2 and xmake (its `xrepo`) for `conan`/`xmake` dependencies (roadmap 70): pinned downloads. */
+    /** Conan 2 and xmake (its `xrepo`) for `conan`/`xmake` dependencies: pinned downloads. */
     Conan,
     Xmake,
 };
@@ -124,7 +124,7 @@ Result<std::optional<Located>> locate(Tool tool);
  * @brief Makes "auto" use `program` for `tool` instead of looking in PATH, for this run.
  *
  * `cx fmt` and `cx lint` pass the clang-format and clang-tidy of the project's managed
- * compiler (roadmap 30), so formatting and linting match the compiler.
+ * compiler, so formatting and linting match the compiler.
  *
  * @param tool The tool
  * @param program The program to use while `tools.<name>` is "auto"

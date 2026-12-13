@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Reproducible builds (roadmap 52): path maps, `SOURCE_DATE_EPOCH`, the hashes of a
+ * @brief Reproducible builds: path maps, `SOURCE_DATE_EPOCH`, the hashes of a
  *        build's outputs and their comparison for `cx verify --rebuild`.
  *
  * The compiler and linker flags themselves are in the generated CMake (`cmake_gen.cpp`,

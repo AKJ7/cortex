@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Unused dependencies and feature combinations (roadmap 67): `--unused-deps`,
+ * @brief Unused dependencies and feature combinations: `--unused-deps`,
  *        `--each-feature` and `--feature-powerset` of `cx check`, `cx build` and `cx test`.
  *
  * A dependency is used when any file of the package includes one of its headers; the scan

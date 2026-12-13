@@ -1,4 +1,4 @@
-# Tests the setup-cx action (roadmap 50) on Linux, macOS and Windows: the first job
+# Tests the setup-cx action on Linux, macOS and Windows: the first job
 # installs the latest release, builds two examples and fills the cache; the second
 # restores that cache (an exact hit) and builds them again with `--locked --offline`,
 # which must make no requests (CLAUDE.md, "Network use").

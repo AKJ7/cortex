@@ -147,7 +147,7 @@ TEST_CASE("test runner: summary and messages") {
              std::string{R"({"reason":"test-started","format_version":1,"name":"core/a"})"});
 }
 
-TEST_CASE("test runner: test cases with spaces in their names (roadmap 58)") {
+TEST_CASE("test runner: test cases with spaces in their names") {
     const auto names = test_runner::parse_list("  Test  #1: unit/manifest: [test] timeout\n"
                                                "  Test  #2: unit/why: the shortest path\n");
     CHECK_EQ(names, (std::vector<std::string>{"unit/manifest: [test] timeout", "unit/why: the shortest path"}));
@@ -170,7 +170,7 @@ TEST_CASE("test runner: test cases with spaces in their names (roadmap 58)") {
     CHECK_EQ(collector.finished()[0].name, "unit/manifest: [test] timeout");
 }
 
-TEST_CASE("test runner: selecting test cases by program (roadmap 58)") {
+TEST_CASE("test runner: selecting test cases by program") {
     const std::vector<std::string> all{"unit/manifest: x", "unit/why: y", "smoke", "units"};
     auto r = test_runner::select(all, {.tests = {"unit"}, .programs = {"unit"}});
     REQUIRE_OK(r);

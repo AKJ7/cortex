@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for SPDX license expressions and `[policy]` (roadmap 53).
+ * @brief Tests for SPDX license expressions and `[policy]`.
  */
 #include "test.hpp"
 

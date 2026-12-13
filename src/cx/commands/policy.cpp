@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Checking packages against `[policy]` (roadmap 53).
+ * @brief Checking packages against `[policy]`.
  */
 #include "cx/commands/policy.hpp"
 

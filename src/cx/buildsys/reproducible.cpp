@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Path maps, `SOURCE_DATE_EPOCH` and output hashes for reproducible builds (roadmap 52).
+ * @brief Path maps, `SOURCE_DATE_EPOCH` and output hashes for reproducible builds.
  */
 #include "cx/buildsys/reproducible.hpp"
 

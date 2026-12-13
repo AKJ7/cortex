@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx fmt` and `cx lint` (roadmap 13): clang-format and clang-tidy over a package's
+// `cx fmt` and `cx lint`: clang-format and clang-tidy over a package's
 // own files (from PATH or downloaded, see provision.hpp). Each uses the project's
 // `.clang-format` or `.clang-tidy` when there is one, and otherwise defaults that cx
 // supplies. `cx doc` is in doc.hpp.

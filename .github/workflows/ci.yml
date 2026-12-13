@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # zsh and fish: the e2e test checks their completion scripts (roadmap 49) when they're installed.
+          # zsh and fish: the e2e test checks their completion scripts when they're installed.
           - name: linux-gcc
             os: ubuntu-24.04
             cc: gcc-14

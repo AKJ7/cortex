@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx tree`, `cx tree --invert` and `cx why` (roadmap 32). Everything here reads a
+// `cx tree`, `cx tree --invert` and `cx why`. Everything here reads a
 // `Resolution` (what a build would use), so none of it resolves or changes cx.lock.
 // The text is returned rather than printed, so tests can check it.
 

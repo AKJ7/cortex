@@ -1,6 +1,6 @@
 #pragma once
 
-// Ed25519 signatures for registry indexes (roadmap 10), through Monocypher's
+// Ed25519 signatures for registry indexes, through Monocypher's
 // RFC 8032 implementation. cx never implements cryptography itself.
 //
 //   public key:   "ed25519:<base64 of 32 bytes>"         (in config.toml `keys`)

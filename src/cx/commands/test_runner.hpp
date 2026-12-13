@@ -3,11 +3,11 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx test` (roadmap 33): selecting tests, and reading ctest's progress lines.
+ * @brief `cx test`: selecting tests, and reading ctest's progress lines.
  *
  * ctest still runs the tests; cx picks which ones (by listing them first with `ctest -N`),
  * translates its own options into ctest's, and reads ctest's progress lines to report
- * events and a final summary. With a `[test] framework` (roadmap 58), each case of a test
+ * events and a final summary. With a `[test] framework`, each case of a test
  * program is a ctest test named `<program>/<case>`.
  */
 #pragma once
@@ -42,7 +42,7 @@ struct Selection {
     /// Inside a member of a workspace with several members: only its tests (named
     /// `<member>/<stem>`), matched by stem.
     std::optional<std::string> member = std::nullopt;
-    /** Programs whose cases are tests (roadmap 58), by ctest name: `--test` with one picks all its cases. */
+    /** Programs whose cases are tests, by ctest name: `--test` with one picks all its cases. */
     std::vector<std::string> programs = {};
 };
 

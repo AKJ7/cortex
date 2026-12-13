@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Shell completion scripts (`cx completions <shell>`) and `cx __complete` (roadmap 49).
+ * @brief Shell completion scripts (`cx completions <shell>`) and `cx __complete`.
  *
  * The scripts are generated from the command table, so every command, option and fixed
  * value (`args::Option::choices`) is in them without extra work. Values that depend on

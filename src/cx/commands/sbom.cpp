@@ -383,7 +383,7 @@ std::string purl(const ResolvedPackage& package, const LockedPackage* locked) {
     case Dependency::Kind::Vcpkg:
         return make_purl("generic", dep.vcpkg.port.empty() ? package.name : dep.vcpkg.port, std::nullopt);
     case Dependency::Kind::Conan: {
-        // Roadmap 70: the purl spec's conan type, with user and channel as qualifiers.
+        // The purl spec's conan type, with user and channel as qualifiers.
         const auto& ref = dep.conan.reference;
         const bool exact = !ref.version.starts_with('[');
         std::map<std::string, std::string> qualifiers;

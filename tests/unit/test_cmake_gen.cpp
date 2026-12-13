@@ -3,8 +3,8 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for parts of the generated CMake: precompiled headers, unity builds (roadmap 39) and
- *        reproducible builds (roadmap 52).
+ * @brief Tests for parts of the generated CMake: precompiled headers, unity builds and
+ *        reproducible builds.
  */
 #include "test.hpp"
 
@@ -89,7 +89,7 @@ TEST_CASE("cmake_gen: unity builds follow the profile's CX_UNITY") {
     CHECK(text->contains("UNITY_BUILD_BATCH_SIZE \"${CX_UNITY_BATCH_SIZE}\""));
 }
 
-TEST_CASE("cmake_gen: reproducible builds per compiler (roadmap 52)") {
+TEST_CASE("cmake_gen: reproducible builds per compiler") {
     TempDir dir;
     const auto text = generated(dir, "");
     REQUIRE_OK(text);
@@ -106,7 +106,7 @@ TEST_CASE("cmake_gen: reproducible builds per compiler (roadmap 52)") {
                          "-Wdate-time)"));
 }
 
-TEST_CASE("cmake_gen: test cases are listed when ctest runs (roadmap 58)") {
+TEST_CASE("cmake_gen: test cases are listed when ctest runs") {
     TempDir dir;
     const auto text = generated(dir, "[test]\nframework = \"gtest\"\n");
     REQUIRE_OK(text);

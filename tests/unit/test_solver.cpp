@@ -381,7 +381,7 @@ TEST_CASE("solver: random registries agree with exhaustive search") {
     }
 }
 
-// `dep?/feature` (roadmap 12): a requirement that only applies when another package
+// `dep?/feature`: a requirement that only applies when another package
 // is selected anyway.
 
 TEST_CASE("solver: a conditional requirement does not pull its condition in") {

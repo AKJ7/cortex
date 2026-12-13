@@ -361,7 +361,7 @@ std::vector<std::string> without_outputs(const std::vector<std::string>& argumen
     for (std::size_t i = 1; i < arguments.size(); ++i) {
         const auto& a = arguments[i];
         if (msvc) {
-            // A precompiled header (roadmap 39) may not be built yet: /FI includes the header itself.
+            // A precompiled header may not be built yet: /FI includes the header itself.
             if (a.starts_with("/Fo") || a.starts_with("-Fo") || a.starts_with("/Fd") || a.starts_with("-Fd") ||
                 a.starts_with("/Yu") || a.starts_with("-Yu") || a.starts_with("/Fp") || a.starts_with("-Fp")) {
                 continue;
@@ -369,7 +369,7 @@ std::vector<std::string> without_outputs(const std::vector<std::string>& argumen
             out.push_back(a);
             continue;
         }
-        // Clang's precompiled header (roadmap 39) may not be built yet; the `-include` of the
+        // Clang's precompiled header may not be built yet; the `-include` of the
         // header that follows it works without it (GCC's `-include` falls back by itself).
         if (a == "-Xclang" && i + 3 < arguments.size() && arguments[i + 1] == "-include-pch" &&
             arguments[i + 2] == "-Xclang") {

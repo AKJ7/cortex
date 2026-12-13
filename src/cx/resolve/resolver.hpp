@@ -28,8 +28,8 @@ struct ResolvedPackage {
         Vcpkg,     // installed by vcpkg, then found with find_package()
         Configure, // built with its `configure` script and make (an ExternalProject)
         SCons,     // built with SCons (an ExternalProject)
-        Conan,     // installed by Conan, then found with find_package() (roadmap 70)
-        Xmake,     // installed by xrepo, linked as an imported target made from `xrepo fetch` (roadmap 70)
+        Conan,     // installed by Conan, then found with find_package()
+        Xmake,     // installed by xrepo, linked as an imported target made from `xrepo fetch`
     };
 
     /// Found with find_package(): no sources of its own, never in the solver or cx.lock.
@@ -45,7 +45,7 @@ struct ResolvedPackage {
     std::filesystem::path source_dir;    // all but System / Vcpkg
     std::optional<Manifest> manifest;    // Native
     std::vector<std::string> dependencies; // direct dependency names
-    std::vector<std::string> build_dependencies = {}; // whose binaries its generators run (roadmap 25)
+    std::vector<std::string> build_dependencies = {}; // whose binaries its generators run
     bool dev_only = false;               // only reachable through the root's [dev-dependencies]
     std::optional<std::string> commit;   // git packages
     std::optional<Version> version;      // selected version (not for system packages)
@@ -60,7 +60,7 @@ struct Resolution {
     Manifest root;
     std::vector<std::string> root_dependencies;     // names
     std::vector<std::string> root_dev_dependencies; // names
-    std::vector<std::string> root_build_dependencies = {}; // names (roadmap 25)
+    std::vector<std::string> root_build_dependencies = {}; // names
     std::vector<std::string> root_features;         // enabled features of the root package
     /// All packages in dependency order (a package appears after everything it depends on).
     std::vector<ResolvedPackage> packages;
@@ -89,11 +89,11 @@ struct ResolveOptions {
     bool lowest = false;
     FeatureSelection features = {};
     /// The `--target` triple that platform-specific dependencies are chosen for
-    /// (roadmap 18); nullopt: the host. Solving ignores it, so cx.lock doesn't depend on it.
+    ///; nullopt: the host. Solving ignores it, so cx.lock doesn't depend on it.
     std::optional<std::string> platform = std::nullopt;
     /// Use the dependencies of every platform (`cx vendor`).
     bool all_platforms = false;
-    /** Use this lockfile instead of reading cx.lock (`cx lock` after a merge, roadmap 55). */
+    /** Use this lockfile instead of reading cx.lock (`cx lock` after a merge). */
     std::optional<Lockfile> lockfile = std::nullopt;
     /** More versions to prefer, after the locked ones: the other side of a lockfile merge. */
     std::vector<LockedPackage> lock_alternatives = {};
@@ -103,8 +103,8 @@ struct ResolveOptions {
 /// selected sources and writes cx.lock if it changed.
 Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options = {});
 
-/// Solves versions only: no sources fetched, cx.lock left as it is (`cx outdated`, roadmap
-/// 31). With `options.update`, cx.lock is ignored, as `cx update` would; otherwise locked
+/// Solves versions only: no sources fetched, cx.lock left as it is (`cx outdated`).
+/// With `options.update`, cx.lock is ignored, as `cx update` would; otherwise locked
 /// versions are preferred. Returns the version of every package except the root.
 Result<std::map<std::string, Version>> solve_versions(const Manifest& root, const ResolveOptions& options = {});
 

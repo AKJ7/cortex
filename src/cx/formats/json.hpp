@@ -5,8 +5,8 @@
  *
  * @brief A small JSON writer and reader.
  *
- * Minimal JSON: the writer for `--message-format json` and `cx metadata` (roadmap 14),
- * and a reader for files cx imports (`cx init --from vcpkg.json`, roadmap 28). Objects
+ * Minimal JSON: the writer for `--message-format json` and `cx metadata`,
+ * and a reader for files cx imports (`cx init --from vcpkg.json`). Objects
  * keep their insertion order, so output is deterministic.
  */
 #pragma once
@@ -87,7 +87,7 @@ Value strings(const std::vector<std::string>& items);
 /**
  * @brief The JSON form of a TOML value: tables become objects (keys sorted), arrays arrays.
  *
- * cx's TOML subset has no dates, so every value has a JSON form (roadmap 69).
+ * cx's TOML subset has no dates, so every value has a JSON form.
  *
  * @param value The TOML value
  * @return The JSON value

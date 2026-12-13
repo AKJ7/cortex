@@ -1,6 +1,6 @@
 #pragma once
 
-// Discovering packages (roadmap 31): `cx search`, `cx info` and `cx outdated`. The
+// Discovering packages: `cx search`, `cx info` and `cx outdated`. The
 // formatting is kept apart from the lookups so tests can check it without a registry.
 
 #include "cx/formats/json.hpp"

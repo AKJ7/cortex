@@ -5,7 +5,7 @@
  *
  * @brief The unit tests' runner: runs every `TEST_CASE`, or those a filter picks.
  *
- * It also speaks cx's test-case protocol (roadmap 58), so `cx test` runs each case as
+ * It also speaks cx's test-case protocol, so `cx test` runs each case as
  * its own test: `--cx-list` prints the cases, and a case's exact name runs only it.
  */
 #include "test.hpp"
@@ -33,7 +33,7 @@ std::vector<std::string>& failures() {
 int main(int argc, char** argv) {
     const std::string_view filter = argc > 1 ? argv[1] : "";
     const auto& cases = cx::test::registry();
-    // cx's test-case protocol (roadmap 58): `--cx-list` prints one case per line, and a
+    // cx's test-case protocol: `--cx-list` prints one case per line, and a
     // case's exact name runs only that case. Any other argument is a substring filter.
     if (filter == "--cx-list") {
         for (const auto& c : cases) {

@@ -1,6 +1,6 @@
 #pragma once
 
-// Credential providers (roadmap 19): where registry tokens come from when no
+// Credential providers: where registry tokens come from when no
 // `CX_TOKEN` / `CX_TOKEN_<NAME>` environment variable sets one.
 //
 //   cx:token                       credentials.toml (the default)

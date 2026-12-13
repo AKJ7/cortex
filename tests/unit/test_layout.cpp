@@ -187,7 +187,7 @@ TEST_CASE("layout: module interface units") {
     CHECK(modules->library_sources.empty());
 }
 
-TEST_CASE("layout: fuzz targets, without the corpus (roadmap 36)") {
+TEST_CASE("layout: fuzz targets, without the corpus") {
     TempDir dir;
     for (const auto* f : {"src/lib.cpp", "fuzz/parse.cpp", "fuzz/big/main.cpp", "fuzz/big/helper.cpp",
                           "fuzz/corpus/parse/seed.cpp", "fuzz/corpus/big/main.cpp"}) {
@@ -210,7 +210,7 @@ TEST_CASE("layout: fuzz targets, without the corpus (roadmap 36)") {
     CHECK_ERR(scan(dup, "[[fuzz]]\nname = \"missing\"\n"));
 }
 
-TEST_CASE("layout: test frameworks and bench harnesses (roadmaps 57, 58)") {
+TEST_CASE("layout: test frameworks and bench harnesses") {
     TempDir dir;
     for (const auto* f : {"tests/unit.cpp", "tests/smoke.cpp", "benches/parse.cpp"}) {
         touch(dir, f);

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Applying the root's `[patch.<name>] files` to a dependency's sources (roadmap 45).
+ * @brief Applying the root's `[patch.<name>] files` to a dependency's sources.
  *
  * The pristine sources (an extracted, checksum-verified archive, a git checkout or a
  * vendored copy) stay as they are. The patched copy lives in

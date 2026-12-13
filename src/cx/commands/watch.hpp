@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx watch` (roadmap 41): which files to watch, noticing changes, and debouncing.
+ * @brief `cx watch`: which files to watch, noticing changes, and debouncing.
  *
  * Watching is polling: every few hundred milliseconds cx compares each watched file's
  * modification time and size with the last ones it saw. That needs no platform API, and

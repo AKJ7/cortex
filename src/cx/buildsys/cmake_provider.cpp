@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx cmake-provider` and `cx init --cmake-preset` (roadmap 68).
+ * @brief `cx cmake-provider` and `cx init --cmake-preset`.
  */
 #include "cx/buildsys/cmake_provider.hpp"
 
@@ -219,7 +219,7 @@ Result<std::filesystem::path> write(const Resolution& resolution, const Toolchai
                   .packages = provided_packages(resolution),
                   .variables = variables_from_arguments(*prepared),
                   .arguments = arguments};
-    // The artifact cache (roadmap 08) applies as in a cx build.
+    // The artifact cache applies as in a cx build.
     if (auto cache = fs::cache_dir(); cache && config::current().artifact_cache()) {
         script.variables.emplace_back("CX_ARTIFACT_CACHE", (*cache / "artifacts").generic_string());
     }

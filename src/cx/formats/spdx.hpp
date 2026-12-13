@@ -5,7 +5,7 @@
  *
  * @brief SPDX license expressions: a parser and an evaluator against a list of allowed licenses.
  *
- * Used by `[policy] licenses` (roadmap 53). The grammar is SPDX 2.3's annex D: license
+ * Used by `[policy] licenses`. The grammar is SPDX 2.3's annex D: license
  * identifiers (with an optional `+`), `LicenseRef-`/`DocumentRef-` references, `WITH`,
  * `AND`, `OR` and parentheses. `AND` binds tighter than `OR`, `WITH` tighter than both.
  */

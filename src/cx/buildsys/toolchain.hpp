@@ -7,10 +7,10 @@
  */
 #pragma once
 
-// Toolchains and cross-compilation (roadmap 07): `[toolchain]` picks compilers,
+// Toolchains and cross-compilation: `[toolchain]` picks compilers,
 // `[target.<triple>]` describes another platform for `--target <triple>`. Both can
 // be in cx.toml or the configuration files; CC and CXX in the environment win over
-// both, then the configuration files, then cx.toml. `compiler` (roadmap 30) picks both
+// both, then the configuration files, then cx.toml. `compiler` picks both
 // compilers at once: a managed release from compilers.hpp, "msvc" or "system".
 
 #include "cx/buildsys/compilers.hpp"
@@ -33,7 +33,7 @@ struct Toolchain {
     std::optional<std::filesystem::path> toolchain_file;
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::string> runner;          // prefix for running target programs
-    /** `[target.<triple>] cmake-defines` (roadmap 56): passed as `-D<KEY>=<VALUE>`. */
+    /** `[target.<triple>] cmake-defines`: passed as `-D<KEY>=<VALUE>`. */
     std::map<std::string, std::string> cmake_defines;
     /** The effective `toolchain.compiler` ("system" when none is set). */
     compilers::Spec compiler;

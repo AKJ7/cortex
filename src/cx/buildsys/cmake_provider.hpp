@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief cx dependencies in plain CMake projects (roadmap 68): `cx cmake-provider`'s
+ * @brief cx dependencies in plain CMake projects: `cx cmake-provider`'s
  *        `target/cx/provider/`, and the files `cx init --cmake-preset` writes.
  *
  * A project keeps its CMakeLists.txt and adds a cx.toml with `build = "cmake"` that only

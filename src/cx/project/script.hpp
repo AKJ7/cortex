@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Single-file programs (roadmap 40): a manifest embedded in a C or C++ source file.
+ * @brief Single-file programs: a manifest embedded in a C or C++ source file.
  *
  * The manifest is ordinary `cx.toml` text between a `// /// cx` line and a `// ///`
  * line, each line of it prefixed with `// ` (or just `//` when empty):

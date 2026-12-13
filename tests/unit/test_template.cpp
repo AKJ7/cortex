@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for project templates (roadmap 54): parsing, sources, placeholders and rendering.
+ * @brief Tests for project templates: parsing, sources, placeholders and rendering.
  */
 #include "test.hpp"
 

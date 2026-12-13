@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief cx's configuration files and credentials (roadmap 01).
+ * @brief cx's configuration files and credentials.
  *
  * The files:
  *
@@ -48,7 +48,7 @@ struct Layer {
     std::filesystem::path base = {};
 };
 
-/** @brief A registry's mirror (roadmap 47): where its index and archives are downloaded from. */
+/** @brief A registry's mirror: where its index and archives are downloaded from. */
 struct Mirror {
     /** The mirror's URL: https://, http://, file:// or a directory. */
     std::string url;
@@ -71,7 +71,7 @@ struct Config {
     /// Registry name -> token, from credentials.toml.
     std::map<std::string, std::string, std::less<>> tokens;
     std::string credentials_origin;
-    /// `[registries.<name>] credential-provider`: the one provider of that registry (roadmap 19).
+    /// `[registries.<name>] credential-provider`: the one provider of that registry.
     std::map<std::string, std::vector<std::string>, std::less<>> credential_providers;
     /// `[registry] global-credential-providers`: tried in order for the other registries.
     std::vector<std::vector<std::string>> global_credential_providers;
@@ -123,12 +123,12 @@ struct Config {
     /// "sccache", "none", or a program to use as the compiler launcher.
     [[nodiscard]] std::string compiler_cache() const;
     /// `build.compile-commands` (or `$CX_BUILD_COMPILE_COMMANDS`): where editors find
-    /// `compile_commands.json` (roadmap 27): "root" (default), "none", or a directory
+    /// `compile_commands.json`: "root" (default), "none", or a directory
     /// relative to the project root.
     [[nodiscard]] std::string compile_commands() const;
     /// `build.artifact-cache` (or `$CX_ARTIFACT_CACHE`): reuse built dependencies.
     [[nodiscard]] bool artifact_cache() const;
-    /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store (roadmap 26).
+    /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store.
     [[nodiscard]] std::optional<std::string> artifact_store() const;
     /// `build.artifact-store-write` (or `$CX_ARTIFACT_STORE_WRITE`): upload new artifacts.
     [[nodiscard]] bool artifact_store_write() const;
@@ -138,7 +138,7 @@ struct Config {
     [[nodiscard]] std::optional<std::string> artifact_signing_key() const;
     /// `source.vendor` (or `$CX_VENDOR`): build from vendored sources only.
     [[nodiscard]] std::optional<std::filesystem::path> vendor_dir() const;
-    /** `conan.profile` (roadmap 70): the Conan profile cx starts from instead of a detected one. */
+    /** `conan.profile`: the Conan profile cx starts from instead of a detected one. */
     [[nodiscard]] std::optional<std::string> conan_profile() const;
     /** `conan.remotes`: the only Conan remotes cx lets Conan use; empty: Conan's own list. */
     [[nodiscard]] std::vector<std::string> conan_remotes() const;
@@ -157,7 +157,7 @@ struct Config {
     [[nodiscard]] std::optional<std::string> tools_mirror() const;
 
     /**
-     * @brief An alias from `[alias]` (roadmap 48).
+     * @brief An alias from `[alias]`.
      *
      * @param name The alias, e.g. "br"
      * @return Its words (a string value split on whitespace, a list as it is) and the file
@@ -173,7 +173,7 @@ struct Config {
     [[nodiscard]] std::vector<std::string> alias_names() const;
 
     /**
-     * @brief A named project template from `[templates]` (roadmap 54).
+     * @brief A named project template from `[templates]`.
      *
      * @param name The template's name, e.g. "acme-lib"
      * @return Its source (a directory, relative ones resolved against the file's project, or a

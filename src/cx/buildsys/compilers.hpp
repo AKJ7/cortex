@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Managed compilers (roadmap 30): `toolchain.compiler`, the pinned releases, and `<cache>/toolchains/`.
+ * @brief Managed compilers: `toolchain.compiler`, the pinned releases, and `<cache>/toolchains/`.
  */
 #pragma once
 

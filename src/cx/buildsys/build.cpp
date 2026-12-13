@@ -524,7 +524,7 @@ Result<void> report_timings(const timings::Collector &collector, const timings::
 
 } // namespace
 
-/// Cross builds with build-dependencies (roadmap 25): builds their binaries for the host
+/// Cross builds with build-dependencies: builds their binaries for the host
 /// in `target/host/<profile>/`, and returns the `-D` arguments that pass them to the
 /// target build. Without `--target`, both are the same build and this does nothing.
 Result<std::vector<std::string>> build_host_tools(const Resolution &resolution, const Manifest &manifest,
@@ -633,7 +633,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
     const auto build_dir = output_dir / "build";
     const unsigned jobs = options.jobs.value_or(std::max(1U, std::thread::hardware_concurrency()));
     const bool workspace = manifest.is_workspace_resolution();
-    // `--timings` (roadmap 51): nothing is measured without it.
+    // `--timings`: nothing is measured without it.
     std::optional<timings::Collector> collector;
     if (options.timings) {
         collector.emplace(start);
@@ -736,7 +736,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     // `--timings=trace` compiles the root package with -ftime-trace (cmake_gen.cpp).
                     host_args->push_back(std::format("-DCX_TIME_TRACE={}",
                                                      options.timings && options.timings->trace ? "ON" : "OFF"));
-                    // Roadmap 52: the paths a reproducible build maps (cmake_gen.cpp applies them).
+                    // The paths a reproducible build maps (cmake_gen.cpp applies them).
                     host_args->push_back(std::format("-DCX_REPRODUCIBLE={}", profile.reproducible ? "ON" : "OFF"));
                     host_args->push_back(std::format(
                         "-DCX_PREFIX_MAPS={}",
@@ -749,7 +749,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         .and_then([&]() -> Result<void> {
                             timed("configure", phase_start);
                             phase_start = Clock::now();
-                            // Roadmap 26: compiled dependencies from the remote artifact store. CMake
+                            // Compiled dependencies from the remote artifact store. CMake
                             // decided what to import while configuring, so configure again if any came.
                             auto store = artifact_store::settings();
                             if (!store) {
@@ -765,7 +765,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                             return again;
                         })
                         .transform([&] {
-                            // Roadmap 27: before compiling, so editors have the flags even when
+                            // Before compiling, so editors have the flags even when
                             // the build then fails on a compile error.
                             compile_commands::update(manifest.root, manifest.target_dir(), build_dir);
                         });
@@ -784,7 +784,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         roots.emplace_back(manifest.root, manifest.name);
                     }
                     phase_start = Clock::now();
-                    // Roadmap 52: a fixed date for __DATE__/__TIME__ and the tools that read it.
+                    // A fixed date for __DATE__/__TIME__ and the tools that read it.
                     std::vector<std::pair<std::string, std::string>> env;
                     if (profile.reproducible) {
                         auto epoch =
@@ -830,7 +830,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                                           build_dir);
                 })
                 .and_then([&]() -> Result<void> {
-                    // Roadmap 52: the hashes of what a reproducible build made, for attestations.
+                    // The hashes of what a reproducible build made, for attestations.
                     if (!profile.reproducible || options.check_only) {
                         return {};
                     }

@@ -167,11 +167,11 @@ endfunction()
 
 )cmake";
 
-// Test cases (roadmap 58): `cx_test_cases()` registers a test program whose cases ctest
+// Test cases: `cx_test_cases()` registers a test program whose cases ctest
 // lists when it runs (like CMake's `DISCOVERY_MODE PRE_TEST`), so a build never runs test
 // code. The script it writes runs the program's list command, through the runner when
 // cross-compiling, and turns each case into a ctest test named `<program>/<case>`.
-constexpr std::string_view kTestCaseHelpers = R"cmake(# --- test cases (roadmap 58), listed when ctest runs
+constexpr std::string_view kTestCaseHelpers = R"cmake(# --- test cases, listed when ctest runs
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/cx_test_cases.cmake" @ONLY CONTENT [====[
 # Written by cx: lists a test program's cases when ctest runs.
 function(_cx_bracket out text)
@@ -330,7 +330,7 @@ endfunction()
 
 )cmake";
 
-// Dependencies with their own build systems (roadmap 43, see foreign.hpp). Raw text, as kHelpers.
+// Dependencies with their own build systems (see foreign.hpp). Raw text, as kHelpers.
 constexpr std::string_view kForeignHelpers = R"cmake(# --- dependencies built with configure or SCons
 include(ExternalProject)
 cmake_host_system_information(RESULT _cx_foreign_jobs QUERY NUMBER_OF_LOGICAL_CORES)
@@ -461,7 +461,7 @@ list(APPEND CMAKE_FIND_ROOT_PATH "${CX_VCPKG_PREFIX}")
 
 )cmake";
 
-// Roadmap 70: Conan's CMakeDeps package files, installed before configuring.
+// Conan's CMakeDeps package files, installed before configuring.
 constexpr std::string_view kConanPrelude = R"cmake(# --- Conan: the packages cx installed before configuring
 if(NOT CX_CONAN_PREFIX)
   message(FATAL_ERROR "cx: this project has Conan dependencies, but CX_CONAN_PREFIX is not set. Build with cx, "
@@ -474,7 +474,7 @@ set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
 
 )cmake";
 
-// Roadmap 70: xrepo has no CMake package files; cx writes imported targets from `xrepo fetch`.
+// Xrepo has no CMake package files; cx writes imported targets from `xrepo fetch`.
 constexpr std::string_view kXrepoPrelude = R"cmake(# --- xmake: the packages cx installed with xrepo before configuring
 if(NOT CX_XREPO_CMAKE)
   message(FATAL_ERROR "cx: this project has xmake dependencies, but CX_XREPO_CMAKE is not set. Build with cx, "
@@ -522,11 +522,11 @@ function(cx_profile_settings target)
   if(CX_COVERAGE STREQUAL "ROOT")
     target_compile_options("${target}" PRIVATE ${_cx_coverage_flags})
   endif()
-  # Roadmap 52: a reproducible build warns about __DATE__ and __TIME__ in the root's code.
+  # A reproducible build warns about __DATE__ and __TIME__ in the root's code.
   if(CX_REPRODUCIBLE AND NOT MSVC)
     target_compile_options("${target}" PRIVATE -Wdate-time)
   endif()
-  # `cx build --timings=trace` (roadmap 51): Clang writes <object>.json next to each object.
+  # `cx build --timings=trace`: Clang writes <object>.json next to each object.
   if(CX_TIME_TRACE)
     target_compile_options("${target}" PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-ftime-trace>
                                                $<$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>:-ftime-trace>)
@@ -615,7 +615,7 @@ else()
   set(_cx_compiler_path "${CMAKE_C_COMPILER}")
   set(_cx_compiler_version "${CMAKE_C_COMPILER_VERSION}")
 endif()
-# --- profile: coverage (roadmap 35). ROOT instruments the root's (members') targets in
+# --- profile: coverage. ROOT instruments the root's (members') targets in
 # cx_profile_settings(), ALL every package; every program links the runtime.
 if(CX_COVERAGE)
   if(MSVC)
@@ -640,7 +640,7 @@ if(CX_COVERAGE)
   file(WRITE "${CMAKE_BINARY_DIR}/cx-coverage.txt"
     "backend=${_cx_coverage_backend}\ncompiler=${_cx_compiler_path}\nversion=${_cx_compiler_version}\n")
 endif()
-# --- profile: fuzzing (roadmap 36). Every package is instrumented for libFuzzer; only the
+# --- profile: fuzzing. Every package is instrumented for libFuzzer; only the
 # fuzz targets link its main().
 if(CX_FUZZ)
   if(NOT _cx_compiler_id MATCHES "Clang" OR MSVC)
@@ -650,7 +650,7 @@ if(CX_FUZZ)
   endif()
   add_compile_options(-fsanitize=fuzzer-no-link)
 endif()
-# --- profile: reproducible output (roadmap 52). Every package: a dependency's objects embed
+# --- profile: reproducible output. Every package: a dependency's objects embed
 # paths too. cx passes the path maps (the project to ".", its cache to "/cx") and runs the
 # build with SOURCE_DATE_EPOCH set.
 if(CX_REPRODUCIBLE)
@@ -716,7 +716,7 @@ if(CX_ARTIFACT_CACHE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CX_INSTALL_LIB)
     "${CMAKE_CXX_LIBRARY_ARCHITECTURE}")
   list(JOIN _cx_toolchain_parts "|" _cx_toolchain_identity)
 endif()
-# The artifact directories of this build, for cx's remote artifact store (roadmap 26).
+# The artifact directories of this build, for cx's remote artifact store.
 set(_cx_artifact_dirs "")
 
 )cmake";
@@ -731,7 +731,7 @@ public:
                                                                : std::vector<std::string>{resolution.root.name}),
           host_(host), provider_(provider) {
         compute_identities();
-        // Build-dependencies (roadmap 25), and in host mode everything they need.
+        // Build-dependencies, and in host mode everything they need.
         for (const auto& name : build_tools(res_)) {
             tools_.insert(name);
         }
@@ -783,7 +783,7 @@ public:
                                     return p.manifest && p.manifest->import_std;
                                 });
         line("cmake_minimum_required(VERSION {})", import_std ? "3.30" : modules ? "3.28" : "3.25");
-        // Roadmap 68: added to the user's project, whose `<project>_SOURCE_DIR` (a cache entry) must stay its own.
+        // Added to the user's project, whose `<project>_SOURCE_DIR` (a cache entry) must stay its own.
         line("project({} VERSION {} LANGUAGES{}{})", provider_ ? q("cx_dependencies") : q(res_.root.name),
              cmake_version(res_.root.version), use_c || (provider_ && !use_cxx) ? " C" : "", use_cxx ? " CXX" : "");
         line("");
@@ -931,7 +931,7 @@ private:
     std::map<std::string, std::optional<std::string>> identities_;
     std::string out_;
     bool host_ = false;
-    /** Roadmap 68: the dependencies of a `build = "cmake"` package, for `cx cmake-provider`. */
+    /** The dependencies of a `build = "cmake"` package, for `cx cmake-provider`. */
     bool provider_ = false;
     /** find_package(PkgConfig) was emitted already. */
     bool pkg_config_found_ = false;
@@ -941,7 +941,7 @@ private:
 
     [[nodiscard]] bool is_member(std::string_view name) const { return std::ranges::contains(members_, name); }
 
-    /** Whether a member has a test program with a `framework` (roadmap 58). */
+    /** Whether a member has a test program with a `framework`. */
     [[nodiscard]] bool uses_test_cases() const {
         return std::ranges::any_of(members_, [&](const std::string& member) {
             const auto it = layouts_.find(member);
@@ -970,7 +970,7 @@ private:
             for (const auto& f : pkg.features) {
                 text += "feature " + f + "\n";
             }
-            // Roadmap 45: a patched build never matches an unpatched cache entry.
+            // A patched build never matches an unpatched cache entry.
             for (const auto& p : locked->patches) {
                 text += "patch " + p + "\n";
             }
@@ -1084,7 +1084,7 @@ private:
         line("");
     }
 
-    /// An xrepo package (roadmap 70): its imported target comes from CX_XREPO_CMAKE.
+    /// An xrepo package: its imported target comes from CX_XREPO_CMAKE.
     void emit_xmake(const ResolvedPackage& pkg) {
         line("# --- {} (xmake package {})", pkg.name, pkg.declaration.xmake.to_string());
         line("if(NOT TARGET {0}::{0})", pkg.name);
@@ -1095,7 +1095,7 @@ private:
         line("");
     }
 
-    /// A pkg-config module (roadmap 46), as the imported target PkgConfig::CX_PC_<ID>.
+    /// A pkg-config module, as the imported target PkgConfig::CX_PC_<ID>.
     void emit_pkg_config(const ResolvedPackage& pkg) {
         const auto& sys = pkg.declaration.system;
         line("# --- {} (system, pkg-config module {})", pkg.name, *sys.pkg_config);
@@ -1169,7 +1169,7 @@ private:
     }
 
     /// Emits link commands from `target` to each named dependency, with `scope`; with
-    /// `private_scope`, dependencies not in `public_deps` get that one instead (roadmap 17).
+    /// `private_scope`, dependencies not in `public_deps` get that one instead.
     Result<void> emit_links(const std::string& target, std::string_view scope, const std::vector<std::string>& deps,
                             std::optional<std::string_view> private_scope = std::nullopt,
                             const std::set<std::string>& public_deps = {}) {
@@ -1242,7 +1242,7 @@ private:
         if (m.import_std) {
             line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
         }
-        // Roadmap 39: module units never take part in unity builds or precompiled headers.
+        // Module units never take part in unity builds or precompiled headers.
         line("set_source_files_properties({} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)",
              join_quoted([&] {
                  std::vector<std::string> files;
@@ -1256,7 +1256,7 @@ private:
         line("add_dependencies({} {})", kCheckTarget, lib);
     }
 
-    /// The dependencies of a package's library that are part of its interface (roadmap 17):
+    /// The dependencies of a package's library that are part of its interface:
     /// `public = true`, or, when `public` isn't stated, one whose headers the package's
     /// public headers include. Members are told to say so in cx.toml.
     Result<std::set<std::string>> public_dependencies(const std::string& name, const Manifest& m,
@@ -1355,7 +1355,7 @@ private:
         });
     }
 
-    /// `[build] precompiled-headers` (roadmap 39), for the package's language only: a C++
+    /// `[build] precompiled-headers`, for the package's language only: a C++
     /// package's C sources don't get `<vector>`.
     void emit_precompiled_headers(const std::string& target, const Manifest& m) {
         if (m.build.precompiled_headers.empty()) {
@@ -1427,7 +1427,7 @@ private:
         });
     }
 
-    /// A dependency's static library that can come from the artifact cache (roadmap 08):
+    /// A dependency's static library that can come from the artifact cache:
     /// imported from `<cache>/artifacts/<name>-<key>/` when it is there, built (and then
     /// stored) otherwise. The key is computed by CMake, from `identity` and the toolchain.
     Result<void> emit_cached_library(const std::string& name, const Manifest& m, const PackageLayout& layout,
@@ -1519,7 +1519,7 @@ private:
         });
     }
 
-    /// Install rules for `cx install` (roadmap 09). Binaries are always installable
+    /// Install rules for `cx install`. Binaries are always installable
     /// (component `bin`). The library, its headers, the native dependencies it
     /// bundles and a CMake package config (component `lib`) only exist when cx
     /// configures with CX_INSTALL_LIB=<this package>, as `cx install --lib` does.
@@ -1664,7 +1664,7 @@ private:
         line("");
     }
 
-    /// `<libdir>/pkgconfig/<name>.pc` for `cx install --lib` (roadmap 46), with paths relative
+    /// `<libdir>/pkgconfig/<name>.pc` for `cx install --lib`, with paths relative
     /// to the file, so the installed tree can be moved.
     void emit_pc_file(const std::string& name, const Manifest& m, const PackageLayout& layout,
                       const std::vector<std::string>& deps, const std::vector<const ResolvedPackage*>& bundled,
@@ -1778,7 +1778,7 @@ private:
             line("target_link_libraries({} PRIVATE {}{})", target, library_target(name), use_shared ? "_shared" : "");
         }
         // The package's own programs use its private dependencies too, which the library
-        // doesn't pass on (roadmap 17).
+        // doesn't pass on.
         linked = emit_links(target, "PRIVATE", deps);
         // Examples, benches and tests may use dev-dependencies.
         if (t.kind != Target::Kind::Bin) {
@@ -1812,7 +1812,7 @@ private:
             case Target::Kind::Test:
                 line("add_dependencies({} {})", kTestsTarget, target);
                 if (t.harness && *t.harness != "none") {
-                    // Roadmap 58: one ctest test per case, listed when ctest runs.
+                    // One ctest test per case, listed when ctest runs.
                     const bool dll_path = m.library_kind != LibraryKind::Static && layout.compiles_library();
                     line("cx_test_cases({} {} {} {} {})", target, *t.harness, q(test_name(name, t)), q(m.root),
                          dll_path ? "\"$<$<BOOL:${WIN32}>:${CX_OUTPUT_DIR}>\"" : "\"\"");
@@ -1896,9 +1896,9 @@ private:
         return generated_dir(res_.root.target_dir(), name);
     }
 
-    /// `[[generate]]` (roadmap 16): one custom command each. Its tool must be in PATH
+    /// `[[generate]]`: one custom command each. Its tool must be in PATH
     /// (or a file of the package), checked when CMake configures.
-    /// A build-dependency's binaries (roadmap 25), outside the default build: generators
+    /// A build-dependency's binaries, outside the default build: generators
     /// that run them depend on them, so they are built when needed.
     Result<void> emit_tool_binaries(const std::string& name, const Manifest& m, const PackageLayout& layout,
                                     const std::vector<std::string>& deps, const std::vector<std::string>& features) {
@@ -2079,7 +2079,7 @@ private:
         return out;
     }
 
-    /// `build.cmake` (roadmap 16): included after the package's targets, with a small,
+    /// `build.cmake`: included after the package's targets, with a small,
     /// documented set of variables. Anything else it uses is unsupported.
     void emit_build_script(const std::string& name, const Manifest& m, const PackageLayout& layout,
                            const std::vector<std::string>& features) {

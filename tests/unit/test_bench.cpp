@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for `cx bench`'s baselines (roadmap 57): reading results, comparing, thresholds.
+ * @brief Tests for `cx bench`'s baselines: reading results, comparing, thresholds.
  */
 #include "test.hpp"
 

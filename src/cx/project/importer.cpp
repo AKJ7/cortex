@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Reading CMakeLists.txt and vcpkg.json, and drafting a cx.toml from them (roadmap 28).
+ * @brief Reading CMakeLists.txt and vcpkg.json, and drafting a cx.toml from them.
  */
 #include "cx/project/importer.hpp"
 
@@ -1280,7 +1280,7 @@ void CMakeScanner::find_package(const Frame& frame, const CMakeCommand& command,
     }
     const auto& package = words.front();
     if (package == "PkgConfig") {
-        return; // cx finds pkg-config itself for `pkg-config` dependencies (roadmap 46)
+        return; // cx finds pkg-config itself for `pkg-config` dependencies
     }
     auto& dep = dependency(package, DependencyDraft::Source::System, ctx);
     dep.package = package;

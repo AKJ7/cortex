@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx expand`, `cx asm` and `cx debug` (roadmap 66): rewritten compile commands,
+ * @brief `cx expand`, `cx asm` and `cx debug`: rewritten compile commands,
  *        assembly listings and debugger command lines.
  */
 #include "cx/commands/inspect.hpp"

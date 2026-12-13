@@ -33,9 +33,9 @@ struct IndexDependency {
     std::vector<std::string> features = {}; // features requested on the dependency
     bool default_features = true;
     /// `target = "cfg(windows)"`: only used on platforms the condition (or triple)
-    /// applies to (roadmap 18). The solver considers it on every platform.
+    /// applies to. The solver considers it on every platform.
     std::optional<std::string> platform = std::nullopt;
-    /// `build = true`: a build-dependency (roadmap 25), whose binaries the build runs.
+    /// `build = true`: a build-dependency, whose binaries the build runs.
     bool build = false;
 };
 
@@ -46,20 +46,20 @@ struct IndexVersion {
     bool yanked = false;
     bool cx_package = false;      // the archive contains a cx.toml (else: a plain CMake project)
     bool build_script = false;    // building it runs its own code ([[generate]] or build.cmake)
-    /// The language standard the package's cx.toml asks for (roadmap 24): `language`
+    /// The language standard the package's cx.toml asks for: `language`
     /// and `standard` in the index. Unset in older entries and plain CMake packages.
     std::optional<std::string> language = std::nullopt; // "c" or "c++"
     std::optional<int> standard = std::nullopt;
-    /** `cx-version` (roadmap 34): the oldest cx that can build this version, as written ("1.2"). */
+    /** `cx-version`: the oldest cx that can build this version, as written ("1.2"). */
     std::optional<std::string> cx_version = std::nullopt;
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
     std::vector<IndexDependency> dependencies;
     std::map<std::string, std::vector<std::string>> features; // feature -> what it enables
     /// `description` and `license` from the package's cx.toml, for `cx search` and `cx info`
-    /// (roadmap 31). Unset in older entries.
+    ///. Unset in older entries.
     std::optional<std::string> description = std::nullopt;
     std::optional<std::string> license = std::nullopt;
-    // Roadmap 29 (seed indexes of upstream libraries); usable by any registry.
+    // Seed indexes of upstream libraries; usable by any registry.
     /// `url`: where the archive is (absolute, or relative to the index), instead of `dl`.
     std::optional<std::string> url = std::nullopt;
     /// `strip-prefix`: the archive's top directory, which becomes the package root ("" for
@@ -95,7 +95,7 @@ struct ArchiveRequest {
 using TokenSource = std::function<Result<std::optional<std::string>>()>;
 
 /**
- * @brief Where a registry is downloaded from instead of its index URL (roadmap 47).
+ * @brief Where a registry is downloaded from instead of its index URL.
  *
  * The registry's identity (source id, `cx.lock`, the index cache) stays the index URL.
  */
@@ -230,7 +230,7 @@ private:
     /// HTTP base (no trailing slash) or local directory. Same as base_/root_ without a mirror.
     std::string upstream_base_;
     std::filesystem::path upstream_root_;
-    std::optional<std::string> mirror_; // roadmap 47
+    std::optional<std::string> mirror_; // where files are downloaded from, if not the registry
     bool mirror_archives_ = true;
     TokenSource mirror_token_source_;
     mutable std::optional<std::optional<std::string>> mirror_token_;

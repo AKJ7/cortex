@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `[policy]` (roadmap 53): checking a resolution's packages against licenses,
+ * @brief `[policy]`: checking a resolution's packages against licenses,
  *        sources and denied packages, for `cx audit`.
  *
  * The check reads the SBOM's components (`sbom::components`), so licenses come from the

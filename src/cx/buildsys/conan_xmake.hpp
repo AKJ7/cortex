@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Dependencies from Conan and xmake (roadmap 70): the generated conanfile.txt, the Conan
+ * @brief Dependencies from Conan and xmake: the generated conanfile.txt, the Conan
  *        settings cx derives, `xrepo` command lines, imported targets from `xrepo fetch`, and
  *        the lockfiles `cx-conan.lock` and `cx-xmake.lock`.
  *

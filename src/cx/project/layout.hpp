@@ -5,7 +5,7 @@
  *
  * @brief The targets of a package, found by its directory layout.
  *
- * The conventional layout of a cx package (roadmap 04):
+ * The conventional layout of a cx package:
  *
  *   include/                 public headers
  *   src/main.{c,cpp}         the binary named after the package
@@ -42,7 +42,7 @@ struct Target {
     std::vector<std::string> required_features = {};
     bool is_main = false; // src/main.*: the package's own binary
     /**
-     * A bench's `harness` (roadmap 57) or a test program's `framework` (roadmap 58), as
+     * A bench's `harness` or a test program's `framework`, as
      * written in cx.toml; nullopt: none set ("none" for tests, detected for benches).
      */
     std::optional<std::string> harness = std::nullopt;

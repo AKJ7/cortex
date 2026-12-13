@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx vendor` (roadmap 11): copies the sources of every locked registry and git
+// `cx vendor`: copies the sources of every locked registry and git
 // dependency into a directory, so builds need no network and no cache.
 //
 //   vendor/

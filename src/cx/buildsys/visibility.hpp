@@ -1,6 +1,6 @@
 #pragma once
 
-// Public and private dependencies (roadmap 17). A library's dependency is public
+// Public and private dependencies. A library's dependency is public
 // when `public = true`, private with `public = false`, and otherwise public only if
 // the package's own public headers (`include/`) include one of its headers, so
 // packages written before `public` existed keep working.
@@ -54,7 +54,7 @@ DependencyHeaders headers_of(const ResolvedPackage& dep);
 
 /**
  * @brief Whether one of a dependency's include directories holds a file, so that "none of its
- *        headers is included" can be decided (roadmap 67).
+ *        headers is included" can be decided.
  *
  * @param headers The dependency's headers
  * @return Whether there is a header to look for

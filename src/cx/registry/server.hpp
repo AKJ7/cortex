@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx-registry`: a small self-hosted registry server (roadmap 20).
+ * @brief `cx-registry`: a small self-hosted registry server.
  *
  * It serves a static index directory (the same layout `cx publish --index` writes
  * and any static web server can serve) and implements the publish API of
@@ -12,9 +12,9 @@
  *   GET/HEAD /<index file>, /<file>.sig, /config.toml, /archives/...   (ETag + 304)
  *   PUT /api/v1/packages/<name>/<version>              publish (token scope `publish`)
  *   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
- *   GET /api/v1/search?q=<text>&limit=<n>             search (roadmap 31), answered as
+ *   GET /api/v1/search?q=<text>&limit=<n>             search, answered as
  *                                                      a search.toml (see search.hpp)
- *   GET|PUT|DELETE /api/v1/packages/<name>/owners      package owners (roadmap 42, see owners.hpp)
+ *   GET|PUT|DELETE /api/v1/packages/<name>/owners      package owners (see owners.hpp)
  *
  * Uploads are checked before anything is written: the checksum, the archive's
  * cx.toml (name and version as in the URL) and an index entry that matches what
@@ -74,7 +74,7 @@ struct Token {
     std::string sha256;               // of the token, hex
     std::vector<std::string> scopes;  // "publish", "yank", "owners"
     std::vector<std::string> packages = {}; // globs; empty: every package
-    /** The user it belongs to (roadmap 42): then only that user's packages, too. */
+    /** The user it belongs to: then only that user's packages, too. */
     std::optional<std::string> user = std::nullopt;
 };
 
@@ -116,7 +116,7 @@ private:
     Result<void> refresh_search(const std::string& name);
     HttpResponse publish(const HttpRequest& request, const std::string& name, const Version& version);
     HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
-    /** GET, PUT (add) and DELETE (remove) of a package's owners (roadmap 42). */
+    /** GET, PUT (add) and DELETE (remove) of a package's owners. */
     HttpResponse owners(const HttpRequest& request, const std::string& name);
     /// The request's token if it may use `scope` on `package`, else the error response.
     std::expected<Token, HttpResponse> authorize(const HttpRequest& request, std::string_view scope,

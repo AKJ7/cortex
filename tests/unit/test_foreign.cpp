@@ -77,7 +77,7 @@ TEST_CASE("foreign: vcpkg triplets") {
     CHECK_EQ(triplet("aarch64-pc-windows-msvc"), "arm64-windows-static-md");
     CHECK_EQ(triplet("x86_64-w64-mingw32"), "x64-mingw-static");
     CHECK_EQ(triplet("aarch64-linux-android"), "arm64-android");
-    CHECK_EQ(triplet("wasm32-unknown-emscripten"), "wasm32-emscripten"); // roadmap 56
+    CHECK_EQ(triplet("wasm32-unknown-emscripten"), "wasm32-emscripten"); // the Emscripten preset of `cx target`
     CHECK_EQ(triplet("wasm32-wasip1"), "-");
     CHECK(foreign::vcpkg_triplet(cfg::host()).has_value());
 }

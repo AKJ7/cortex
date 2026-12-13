@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx test` (roadmap 33): selecting tests, and reading ctest's progress lines.
+ * @brief `cx test`: selecting tests, and reading ctest's progress lines.
  */
 #include "cx/commands/test_runner.hpp"
 
@@ -101,7 +101,7 @@ std::vector<std::string> parse_list(std::string_view output) {
         if (!line.starts_with("Test ")) {
             continue;
         }
-        // The rest of the line is the name: test cases (roadmap 58) may have spaces in theirs.
+        // The rest of the line is the name: test cases may have spaces in theirs.
         if (auto rest = after_number(line.substr(5), true); rest && !rest->empty()) {
             out.emplace_back(*rest);
         }
@@ -121,7 +121,7 @@ Result<std::vector<std::string>> select(const std::vector<std::string>& all, con
     const auto exactly = [&](const std::string& name, std::string_view wanted) {
         return name == wanted || stem_of(name) == wanted;
     };
-    // `--test <program>` also picks every case of a program whose cases are tests (roadmap 58).
+    // `--test <program>` also picks every case of a program whose cases are tests.
     const auto picks = [&](const std::string& name, std::string_view wanted) {
         return exactly(name, wanted) || std::ranges::any_of(selection.programs, [&](const std::string& program) {
                    return (program == wanted || stem_of(program) == wanted) && name.starts_with(program + "/");

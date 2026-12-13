@@ -1,6 +1,6 @@
 #pragma once
 
-// Editor integration (roadmap 27): clangd and most other C/C++ language servers look
+// Editor integration: clangd and most other C/C++ language servers look
 // for `compile_commands.json` in the source directory and its parents, never in
 // `target/<profile>/build/`. After each configure, cx makes `<root>/compile_commands.json`
 // point at the current build tree's file: a symbolic link, or a copy where links can't

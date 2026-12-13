@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Dependencies from Conan and xmake (roadmap 70).
+ * @brief Dependencies from Conan and xmake.
  *
  * The packages these tools install never enter cx's solver, so `warn_overlaps` compares what their
  * lockfiles list with the resolution afterwards: a library that comes from two sources is linked twice.
@@ -730,7 +730,7 @@ std::vector<std::string> overlaps(const Resolution& resolution, const std::vecto
             replacement.xmake = {.name = item.name, .version = item.version};
             const auto spec =
                 conan ? std::format("{}/{}", item.name, item.version) : std::format("{} {}", item.name, item.version);
-            // Only the root of a single package overrides, and only with an exact version (roadmap 70).
+            // Only the root of a single package overrides, and only with an exact version.
             std::string fix = "keep only one of them";
             if (!pkg.is_external() && !resolution.root.is_workspace_resolution() &&
                 exact_external_version(replacement)) {

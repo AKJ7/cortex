@@ -171,7 +171,7 @@ Result<void> apply_specs(PackageLayout& layout, const Manifest& m, Target::Kind 
     return {};
 }
 
-/// Roadmap 58: `[test] framework` for every test program, then `[test.programs.<name>]`.
+/// `[test] framework` for every test program, then `[test.programs.<name>]`.
 Result<void> apply_test_frameworks(PackageLayout& layout, const Manifest& m) {
     for (auto& t : layout.targets) {
         if (t.kind == Target::Kind::Test) {
@@ -273,7 +273,7 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
                      })
                      .and_then([&](std::vector<Target> found) { return add_targets(layout, std::move(found)); });
     }
-    // fuzz/ (roadmap 36) like benches/, except fuzz/corpus/, which holds inputs, not code.
+    // fuzz/ like benches/, except fuzz/corpus/, which holds inputs, not code.
     result = std::move(result)
                  .and_then([&] { return fs::list_files(root / "fuzz", true); })
                  .and_then([&](std::vector<path> files) {
@@ -364,7 +364,7 @@ path executable_path(const path& output_dir, const Target& target) {
     case Target::Kind::Test: break;
     }
     const auto file = dir / (target.name + std::string{executable_suffix()});
-    // WebAssembly targets (roadmap 56) name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI).
+    // WebAssembly targets name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI).
     if (!fs::exists(file)) {
         for (std::string_view suffix : {".js", ".wasm"}) {
             if (auto other = dir / (target.name + std::string{suffix}); fs::exists(other)) {

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Project templates for `cx new --template` (roadmap 54).
+ * @brief Project templates for `cx new --template`.
  *
  * A template is a directory with a `cx-template.toml`: its files are copied with
  * `{{name}}`-style placeholders replaced in their contents and names. Templates are data:

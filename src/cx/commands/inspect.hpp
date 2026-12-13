@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx expand`, `cx asm` and `cx debug` (roadmap 66): compile commands rewritten for the
+ * @brief `cx expand`, `cx asm` and `cx debug`: compile commands rewritten for the
  *        preprocessor and the assembler, assembly listings filtered by function, and debugger command lines.
  *
  * The commands come from the build tree's `compile_commands.json`, as `cx check` reads it, so

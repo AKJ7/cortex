@@ -1,6 +1,6 @@
 #pragma once
 
-// What cx does with the output of `cmake --build` (roadmap 14):
+// What cx does with the output of `cmake --build`:
 //
 //  - On a terminal (and without --verbose), progress lines from Ninja ("[3/97] ...")
 //    and Make ("[ 42%] ...") become one updating progress bar, build-system chatter

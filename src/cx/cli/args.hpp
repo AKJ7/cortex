@@ -5,7 +5,7 @@
  *
  * @brief The declarative argument parser behind every `cx` command, and `--help`.
  *
- * The same declarations drive the shell completion scripts (roadmap 49): an option's or
+ * The same declarations drive the shell completion scripts: an option's or
  * argument's `choices` and `complete` say what can be typed there.
  */
 #pragma once
@@ -23,7 +23,7 @@
 namespace cx::args {
 
 /**
- * @brief What a shell completes for an option's value or an argument (roadmap 49).
+ * @brief What a shell completes for an option's value or an argument.
  *
  * The kinds after `Dir` depend on the project; the completion scripts ask
  * `cx __complete <kind>` for them.
@@ -93,7 +93,7 @@ struct Command {
      * command's own options are shared: they are accepted before and after the name.
      */
     std::vector<Command> subcommands = {};
-    /** What a shell completes for the arguments after the positionals (roadmap 49). */
+    /** What a shell completes for the arguments after the positionals. */
     Complete trailing_complete = Complete::File;
 };
 

@@ -34,21 +34,21 @@ std::string executable_target(std::string_view package, const Target& target, bo
 inline constexpr std::string_view kTestsTarget = "cx_tests";
 inline constexpr std::string_view kExamplesTarget = "cx_examples";
 inline constexpr std::string_view kBenchesTarget = "cx_benches";
-/** Groups the fuzz targets (roadmap 36), which only exist in builds with the `fuzz` profile. */
+/** Groups the fuzz targets, which only exist in builds with the `fuzz` profile. */
 inline constexpr std::string_view kFuzzTarget = "cx_fuzz";
-/// What `cx check` builds before checking sources (roadmap 23): generated files and
+/// What `cx check` builds before checking sources: generated files and
 /// module interfaces, never objects of ordinary sources.
 inline constexpr std::string_view kCheckTarget = "cx_check_prepare";
 
 /// Generates the CMakeLists.txt that builds the root package and all its dependencies.
 Result<std::string> generate_cmake(const Resolution& resolution);
 
-/// For a cross build (roadmap 25): a CMakeLists.txt with only the build-dependencies
+/// For a cross build: a CMakeLists.txt with only the build-dependencies
 /// (and what they need), so their binaries can be built for the host first.
 Result<std::string> generate_host_cmake(const Resolution& resolution);
 
 /**
- * @brief The CMake project of a package's dependencies only, for `cx cmake-provider` (roadmap 68).
+ * @brief The CMake project of a package's dependencies only, for `cx cmake-provider`.
  *
  * Every dependency's targets, features, links and options are those of a cx build; the
  * root package's targets are left out, and the project is called `cx_dependencies`, so

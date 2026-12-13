@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Reading, fetching and rendering project templates (roadmap 54).
+ * @brief Reading, fetching and rendering project templates.
  */
 #include "cx/project/template.hpp"
 

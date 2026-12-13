@@ -7,7 +7,7 @@
  */
 #pragma once
 
-// Cache maintenance (roadmap 21): what is in `<cache>` (CX_HOME, ~/.cache/cx), when
+// Cache maintenance: what is in `<cache>` (CX_HOME, ~/.cache/cx), when
 // each entry was last used, and removing what hasn't been used for a while.
 //
 // Entries, by kind:
@@ -16,7 +16,7 @@
 //   git        git/db/<repo>, git/checkouts/<repo>/<commit>
 //   artifacts  artifacts/<name>-<key> (compiled dependencies)
 //   tools      tools/<tool>-<version>-<platform>
-//   toolchains toolchains/<family>-<version>-<platform> (managed compilers, roadmap 30)
+//   toolchains toolchains/<family>-<version>-<platform> (managed compilers)
 //   install    install/<key> (build trees of `cx install`)
 //
 // cx records the entries it uses in memory and writes them to `<cache>/last-use.toml`
@@ -67,7 +67,7 @@ Result<std::vector<Entry>> scan(const std::filesystem::path& cache, const std::s
 struct Keep {
     std::set<std::string> registry; // "<name>-<version>"
     std::set<std::string> git;      // "db/<repo>" and "checkouts/<repo>/<commit>"
-    /** Patched sources (roadmap 45): "<name>-<version>" of locked packages with patches. */
+    /** Patched sources: "<name>-<version>" of locked packages with patches. */
     std::set<std::string> patched = {};
 };
 Keep keep_for(const Lockfile& lock);

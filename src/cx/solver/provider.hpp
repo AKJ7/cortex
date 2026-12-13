@@ -48,7 +48,7 @@ public:
     virtual Result<std::vector<Requirement>> dependencies(PackageId package, const Version& version) = 0;
 
     /// The versions to try first, in order, if they are allowed (normally the locked one;
-    /// after a lockfile merge, both sides' versions, roadmap 55).
+    /// after a lockfile merge, both sides' versions).
     virtual std::vector<Version> preferred(PackageId package) = 0;
 
     /// Without a preferred version: which of the allowed versions (in the order they

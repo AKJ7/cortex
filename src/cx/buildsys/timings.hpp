@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx build --timings` (roadmap 51): cx's phases, Ninja's log, Clang's time traces, and the report.
+ * @brief `cx build --timings`: cx's phases, Ninja's log, Clang's time traces, and the report.
  *
  * Ninja logs every edge it runs in `<build>/.ninja_log` (start and end in milliseconds
  * since that Ninja started, plus the output path). The log keeps earlier runs' entries,

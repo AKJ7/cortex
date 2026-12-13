@@ -98,13 +98,13 @@ using std::filesystem::path;
 
 // --- shared options -------------------------------------------------------
 
-/** @brief `option` with the values a shell completes for it (roadmap 49). */
+/** @brief `option` with the values a shell completes for it. */
 Option choices(Option option, std::vector<std::string> values) {
     option.choices = std::move(values);
     return option;
 }
 
-/** @brief `option` with what else a shell completes for its value (roadmap 49). */
+/** @brief `option` with what else a shell completes for its value. */
 Option completing(Option option, Complete kind) {
     option.complete = kind;
     return option;
@@ -138,7 +138,7 @@ const Option kProfile =
 const Option kPlatform{"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"};
 const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
-// Roadmap 35: `cx test --coverage` and `cx run --coverage`.
+// `cx test --coverage` and `cx run --coverage`.
 const Option kCoverage{"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"};
 const Option kCoverageReport =
     choices({"report", 0, "KIND", "With --coverage: `summary` (default), `html`, `lcov` or `cobertura`"},
@@ -156,7 +156,7 @@ const Option kPackage = completing({"package", 'p', "NAME", "In a workspace: onl
 const Option kWorkspace{"workspace", 0, "", "In a workspace: every member, even inside a member's directory"};
 
 /// Options of commands that build or inspect the package with a feature selection.
-// Roadmap 67: on `cx check`, `cx build` and `cx test`.
+// On `cx check`, `cx build` and `cx test`.
 const Option kUnusedDeps{"unused-deps", 0, "", "Warn about dependencies none of the package's files include"};
 const Option kEachFeature{"each-feature", 0, "",
                           "Build once per feature on its own, plus with none and all (in target/cx-features/)"};
@@ -194,7 +194,7 @@ std::vector<Option> scaffold_options() {
     });
 }
 
-/// `cx new` can start from a template (roadmap 54).
+/// `cx new` can start from a template.
 std::vector<Option> new_options() {
     auto options = scaffold_options();
     options.insert(options.end(),
@@ -209,7 +209,7 @@ std::vector<Option> new_options() {
     return options;
 }
 
-/// `cx init` also imports an existing build (roadmap 28).
+/// `cx init` also imports an existing build.
 std::vector<Option> init_options() {
     auto options = scaffold_options();
     options.push_back(completing(
@@ -453,7 +453,7 @@ Result<int> run_scaffold(const Matches& m, const path& dir, bool is_new) {
     });
 }
 
-/// `cx new --template` (roadmap 54): where the template is, named ones first.
+/// `cx new --template`: where the template is, named ones first.
 Result<path> template_dir(const Matches& m) {
     std::string text = *m.value("template");
     if (is_valid_package_name(text) && !fs::exists(text)) {
@@ -558,7 +558,7 @@ Result<int> cmd_new(const Matches& m) {
 }
 
 /// `cx init --from CMakeLists.txt --from vcpkg.json`: a cx.toml drafted from the build the
-/// project already has, with what couldn't be translated listed (roadmap 28).
+/// project already has, with what couldn't be translated listed.
 Result<int> run_import(const Matches& m, const path& dir) {
     for (std::string_view flag : {"lib", "bin", "c"}) {
         if (m.flag(flag)) {
@@ -646,7 +646,7 @@ Result<int> run_import(const Matches& m, const path& dir) {
     });
 }
 
-/// `cx init --cmake-preset` (roadmap 68): a CMake project gets the dependencies in its cx.toml
+/// `cx init --cmake-preset`: a CMake project gets the dependencies in its cx.toml
 /// from cx. Writes a cx.toml with `build = "cmake"` if there is none, `cx-provider.cmake`, and a
 /// `cx` configure preset; never replaces a file or a preset.
 Result<int> run_cmake_preset(const Matches& m, const path& dir) {
@@ -735,7 +735,7 @@ Result<void> add_named_examples(const Matches& m, const Context& ctx, BuildOptio
 
 Result<std::size_t> positive_number(const Matches& m, std::string_view option, std::size_t fallback);
 
-// --- unused dependencies and feature combinations (roadmap 67) ---------------
+// --- unused dependencies and feature combinations ---------------
 
 /// `--unused-deps`: warns about the built packages' dependencies none of their files include.
 Result<void> warn_unused_dependencies(const BuildResult& result) {
@@ -852,7 +852,7 @@ Result<int> cmd_build(const Matches& m) {
             if (auto added = add_named_examples(m, ctx, options); !added) {
                 return forward_error(added);
             }
-            // Roadmap 51: `--timings[=html|json|trace]`.
+            // `--timings[=html|json|trace]`.
             if (m.flag("timings")) {
                 auto timings = timings::parse_options(m.value("timings").value_or(""));
                 if (!timings) {
@@ -893,7 +893,7 @@ Result<int> run_executable(const path& program, const std::vector<std::string>& 
     return process::run(argv).transform([](const process::Output& out) { return out.exit_code; });
 }
 
-// --- coverage (roadmap 35) --------------------------------------------------
+// --- coverage --------------------------------------------------
 
 /// `--coverage`: the `coverage` profile, unless `--profile` names one built on it.
 Result<void> use_coverage_profile(const Matches& m, const Manifest& root, BuildOptions& options) {
@@ -1203,7 +1203,7 @@ Result<void> add_named_examples(const Matches& m, const Context& ctx, BuildOptio
     return {};
 }
 
-/// `cx run hello.cpp` (roadmap 40): builds the script in its cache directory and runs it.
+/// `cx run hello.cpp`: builds the script in its cache directory and runs it.
 Result<int> run_script(const Matches& m, const path& file) {
     if (m.value("bin") || m.value("example") || m.flag("coverage")) {
         return fail("`--bin`, `--example` and `--coverage` don't apply to a script");
@@ -1257,7 +1257,7 @@ Result<int> cmd_run(const Matches& m) {
                             return run_executable(program, program_args, result.toolchain.runner);
                         });
                     }
-                    // Roadmap 35: for programs whose tests are scripts.
+                    // For programs whose tests are scripts.
                     return check_features(located.target, features)
                         .and_then([&] { return coverage::read_build_info(result.build_dir); })
                         .and_then([&](const coverage::BuildInfo& info) -> Result<int> {
@@ -1360,7 +1360,7 @@ Result<int> cmd_test(const Matches& m) {
                 const std::vector<std::string> base{provision::ctest(*cmake).string(), "--test-dir",
                                                     result.build_dir.string(), "-C",
                                                     std::string{result.profile.cmake_build_type()}};
-                // Roadmap 58: the programs whose cases are the tests, by ctest name.
+                // The programs whose cases are the tests, by ctest name.
                 std::vector<std::string> programs;
                 for (const auto& p : result.packages) {
                     for (const auto* t : p.layout.of(Target::Kind::Test)) {
@@ -1421,7 +1421,7 @@ Result<int> cmd_test(const Matches& m) {
                     ctest.insert(ctest.end(), {"--parallel", std::to_string(*options.jobs)});
                 }
                 ctest.insert(ctest.end(), m.trailing().begin(), m.trailing().end());
-                // Roadmap 35: start from no data, and tell Clang's programs where to write it.
+                // Start from no data, and tell Clang's programs where to write it.
                 std::optional<coverage::BuildInfo> coverage_info;
                 if (m.flag("coverage")) {
                     auto prepared = coverage::read_build_info(result.build_dir).and_then([&](coverage::BuildInfo info) {
@@ -1479,7 +1479,7 @@ Result<int> cmd_test(const Matches& m) {
     });
 }
 
-// --- watch (roadmap 41) -----------------------------------------------------
+// --- watch -----------------------------------------------------
 
 Result<int> cmd_watch(const Matches& m) {
     // Everything after the command is the command's: `-x` there would be run as part of it.
@@ -1591,7 +1591,7 @@ Result<int> cmd_watch(const Matches& m) {
     });
 }
 
-// --- fuzz (roadmap 36) ------------------------------------------------------
+// --- fuzz ------------------------------------------------------
 
 /// A fuzz target and the package it belongs to.
 struct FuzzTarget {
@@ -1772,7 +1772,7 @@ Result<int> cmd_fuzz(const Matches& m) {
     });
 }
 
-/// The harness of a bench (roadmap 57): `[[bench]] harness`, else guessed from the package's dependencies.
+/// The harness of a bench: `[[bench]] harness`, else guessed from the package's dependencies.
 bench::Harness bench_harness(const Target& target, const Manifest& manifest) {
     if (target.harness) {
         if (auto harness = bench::parse_harness(*target.harness)) {
@@ -1963,7 +1963,7 @@ Result<int> cmd_bench(const Matches& m) {
 }
 
 /// `cx clean --gc`: target/ directories of profiles that no longer exist, and of
-/// `--target` triples not built for 90 days (roadmap 21).
+/// `--target` triples not built for 90 days.
 Result<int> clean_stale(const Manifest& root) {
     const auto target = root.target_dir();
     const auto is_profile_dir = [](const path& dir) { return fs::is_directory(dir / "build"); };
@@ -2057,7 +2057,7 @@ Result<int> cmd_clean(const Matches& m) {
 
 // --- cache ------------------------------------------------------------------
 
-/// `cx cache info|gc|clean` (roadmap 21).
+/// `cx cache info|gc|clean`.
 Result<int> cmd_cache(const Matches& m) {
     const auto action = *m.subcommand();
     std::vector<cache::Kind> kinds;
@@ -2168,7 +2168,7 @@ Result<Resolution> resolve_project() {
 }
 
 /// Where `cx add` and `cx remove` edit the manifest: `cx.toml`, or with `--script FILE` the
-/// manifest embedded in a script (roadmap 40).
+/// manifest embedded in a script.
 struct ManifestDoc {
     Manifest manifest;
     std::optional<path> script;
@@ -2319,7 +2319,7 @@ Result<std::string> dependency_inline_table(const Matches& m, const path& base,
                           : fs::absolute(p).and_then([&](const path& abs) { return fs::relative(abs, base); });
         source = std::move(stored).transform([&](const path& value) { field("path", value.generic_string()); });
     } else if (const auto module = m.value("pkg-config")) {
-        // Roadmap 46: a system library found through its .pc file.
+        // A system library found through its .pc file.
         fields.emplace_back("system = true");
         field("pkg-config", *module);
         if (const auto v = m.value("version")) {
@@ -2336,7 +2336,7 @@ Result<std::string> dependency_inline_table(const Matches& m, const path& base,
         }
         list_field("components", m.values("component"));
     } else if (const auto conan = m.value("conan")) {
-        // Roadmap 70: `--conan <REFERENCE>`, or `--conan` alone for any version (or `--version`).
+        // `--conan <REFERENCE>`, or `--conan` alone for any version (or `--version`).
         if (conan->empty()) {
             fields.emplace_back("conan = true");
             if (const auto v = m.value("version")) {
@@ -2431,7 +2431,7 @@ Result<int> cmd_add(const Matches& m) {
     const bool registry = !m.value("git") && !m.value("path") && !external;
     const bool dev = m.flag("dev");
     const auto platform = m.value("platform");
-    // `--platform 'cfg(windows)'` adds to [target.'cfg(windows)'.dependencies] (roadmap 18).
+    // `--platform 'cfg(windows)'` adds to [target.'cfg(windows)'.dependencies].
     Dependency declared;
     declared.platform = platform;
     const bool build_dep = m.flag("build");
@@ -2537,7 +2537,7 @@ Result<int> cmd_update(const Matches& m) {
         }
         options.lowest = *resolution == "lowest";
     }
-    // Roadmap 40: a script's resolution goes into `<file>.lock` next to it.
+    // A script's resolution goes into `<file>.lock` next to it.
     if (const auto file = m.value("script")) {
         return script::prepare(*file).and_then([&](const script::Prepared& prepared) {
             return resolve(prepared.manifest, options)
@@ -2565,7 +2565,7 @@ Result<int> cmd_update(const Matches& m) {
             }
         }
         return resolve(manifest, options).and_then([&](const Resolution& res) -> Result<int> {
-            // Roadmap 70: Conan's and xrepo's pins are chosen again at the next build.
+            // Conan's and xrepo's pins are chosen again at the next build.
             if (auto forgotten = conan_xmake::forget_pins(manifest.root, res, options.update_packages); !forgotten) {
                 return forward_error(forgotten);
             }
@@ -2575,7 +2575,7 @@ Result<int> cmd_update(const Matches& m) {
     });
 }
 
-// --- lock (roadmap 55) --------------------------------------------------------
+// --- lock --------------------------------------------------------
 
 /// "v1.2.0" or "v1.2.0 (abcdef012345)".
 std::string locked_text(const LockedPackage& p) {
@@ -2697,7 +2697,7 @@ Result<int> cmd_lock(const Matches& m) {
     });
 }
 
-// --- search / info / outdated (roadmap 31) ----------------------------------
+// --- search / info / outdated ----------------------------------
 
 /// The registry `search` and `info` use: `--registry`, else the default one.
 Result<registry::Index> chosen_index(const Matches& m) {
@@ -2914,7 +2914,7 @@ json::Value authors_json(const std::vector<Author>& authors) {
     return out;
 }
 
-/// `cx cmake-provider` (roadmap 68): resolves and fetches the dependencies, writes their CMake and
+/// `cx cmake-provider`: resolves and fetches the dependencies, writes their CMake and
 /// `provider.cmake` into `target/cx/provider/`, and prints that file's path.
 Result<int> cmd_cmake_provider(const Matches& m) {
     return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
@@ -2953,7 +2953,7 @@ Result<int> cmd_cmake_provider(const Matches& m) {
     });
 }
 
-/// `[package.metadata]` or `[workspace.metadata]` as JSON (roadmap 69): an object, or null.
+/// `[package.metadata]` or `[workspace.metadata]` as JSON: an object, or null.
 json::Value metadata_json(const std::optional<toml::Table>& metadata) {
     return metadata ? json::from_toml(*metadata) : json::Value{};
 }
@@ -3020,7 +3020,7 @@ Result<int> cmd_metadata(const Matches& m) {
                     doc.set("compile_commands", (output_dir / "build" / "compile_commands.json").generic_string());
                     doc.set("members", json::strings(members));
                     doc.set("packages", std::move(packages));
-                    // Roadmap 69: the workspace's own tables, for tools that read them.
+                    // The workspace's own tables, for tools that read them.
                     std::optional<toml::Table> workspace_metadata;
                     if (ctx.is_workspace() && ctx.project.workspace->manifest.workspace) {
                         workspace_metadata = ctx.project.workspace->manifest.workspace->metadata;
@@ -3120,7 +3120,7 @@ Result<int> cmd_index(const Matches& m) {
         });
     }
     if (action == "search") {
-        // Roadmap 31: the list `cx search` reads from a static registry.
+        // The list `cx search` reads from a static registry.
         const path dir{m.positional(0).value_or(".")};
         return index_files(dir)
             .and_then([&](const std::vector<path>&) { return registry::rebuild_search_file(dir); })
@@ -3255,7 +3255,7 @@ Result<int> cmd_lint(const Matches& m) {
     });
 }
 
-/// `cx check` (roadmap 23): syntax-only compiles of the package's own sources.
+/// `cx check`: syntax-only compiles of the package's own sources.
 Result<int> cmd_check(const Matches& m) {
     return load_context(m).and_then([&](const Context& ctx) {
         bool unused_checked = false;
@@ -3322,7 +3322,7 @@ Result<int> cmd_check(const Matches& m) {
     });
 }
 
-// --- expand / asm / debug (roadmap 66) --------------------------------------
+// --- expand / asm / debug --------------------------------------
 
 /// What `cx expand` and `cx asm` work from: the build (configured, generated files current)
 /// and the build's compile command for FILE.
@@ -3519,7 +3519,7 @@ Result<int> cmd_debug(const Matches& m) {
                 } else {
                     program = executable_path(result.output_dir, located->target);
                 }
-                // Roadmap 66: a cross build is debugged through its runner when that can wait for a debugger.
+                // A cross build is debugged through its runner when that can wait for a debugger.
                 if (!result.toolchain.runner.empty()) {
                     if (!inspect::runner_supports_debugging(result.toolchain.runner)) {
                         return fail("`cx debug` can't debug through the runner `{}`: only QEMU's user mode (`-g "
@@ -3673,7 +3673,7 @@ std::string indented(std::string_view text, std::string_view prefix) {
     return out;
 }
 
-/// Roadmap 53: checks the resolution against the root's `[policy]` and prints each violation
+/// Checks the resolution against the root's `[policy]` and prints each violation
 /// with its path from the root and the exception that would allow it. Returns the failures.
 Result<std::size_t> audit_policy(const Project& project, const PolicySpec& spec) {
     Manifest root = project.workspace ? workspace_root_manifest(*project.workspace, {}) : *project.package;
@@ -3860,7 +3860,7 @@ GitSource parse_git_source(std::string_view id) {
     return out;
 }
 
-/// `cx verify --rebuild` (roadmap 52): builds the project, then a copy of it next to it (so
+/// `cx verify --rebuild`: builds the project, then a copy of it next to it (so
 /// relative path dependencies still resolve) at another path, and compares their outputs.
 Result<int> verify_rebuild(const Matches& m) {
     return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
@@ -4288,7 +4288,7 @@ Result<void> verify_package(const Manifest& manifest, const registry::PackageArc
 
 Result<registry::PackageArchive> make_package(const Project& project, const Manifest& manifest, bool verify) {
     term::status("Packaging", "{} v{} ({})", manifest.name, manifest.version, manifest.root.string());
-    // Roadmap 34: an older cx would pick this version and then fail on keys it doesn't know.
+    // An older cx would pick this version and then fail on keys it doesn't know.
     if (const auto [needed, key] = needed_cx_version(manifest); manifest.cx_version && *manifest.cx_version < needed) {
         term::warn(std::format("`package.cx-version` is \"{}\", but `{}` needs cx {}; set `cx-version = \"{}\"` in "
                                "[package]",
@@ -4310,7 +4310,7 @@ Result<registry::PackageArchive> make_package(const Project& project, const Mani
         });
 }
 
-// --- semver-check (roadmap 38) ---------------------------------------------
+// --- semver-check ---------------------------------------------
 
 Result<registry::Index> target_index(const Matches& m);
 
@@ -4483,7 +4483,7 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
         });
 }
 
-/// `cx package` and `cx publish` (roadmap 38): refuses a version whose API changes need a
+/// `cx package` and `cx publish`: refuses a version whose API changes need a
 /// bigger version bump. A check that can't run is a warning.
 Result<void> check_semver(const Matches& m, const Manifest& manifest, registry::Index& index, const path& target_dir) {
     if (m.flag("no-semver-check")) {
@@ -4563,7 +4563,7 @@ Result<int> cmd_package(const Matches& m) {
                 return 0;
             });
         }
-        // Roadmap 38: against the default registry's versions, if there is one.
+        // Against the default registry's versions, if there is one.
         if (!m.flag("no-semver-check")) {
             auto url = registry::registry_url(std::nullopt);
             auto index = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
@@ -4589,7 +4589,7 @@ Result<void> resign(const Matches& m, const registry::Index& index, const std::s
     }
     return read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
         return sign_file(index.local_root() / registry::index_path(name), key).and_then([&]() -> Result<void> {
-            // publish and yank also changed the search list (roadmap 31).
+            // publish and yank also changed the search list.
             const auto search = index.local_root() / registry::kSearchFile;
             return fs::exists(search) ? sign_file(search, key) : Result<void>{};
         });
@@ -4700,7 +4700,7 @@ Result<int> cmd_yank(const Matches& m) {
     });
 }
 
-/// `cx owner list|add|remove <NAME> [OWNER]` (roadmap 42).
+/// `cx owner list|add|remove <NAME> [OWNER]`.
 Result<int> cmd_owner(const Matches& m) {
     const auto action = *m.subcommand();
     const auto name = *m.positional(0);
@@ -4774,7 +4774,7 @@ Result<int> config_get(const std::string& key) {
                 // Values from the files print unquoted; environment values were quoted by list().
                 std::println("{}", entry != nullptr && item.origin == entry->origin ? config::display(entry->value)
                                                                                     : trim_quotes(item.value));
-                // Roadmap 47: say where the registry is really downloaded from (stdout stays the URL).
+                // Say where the registry is really downloaded from (stdout stays the URL).
                 if (key.starts_with("registries.") && key.find('.', 11) == std::string::npos) {
                     const auto name = key.substr(11);
                     const auto registry = name == "default" ? std::nullopt : std::optional{name};
@@ -4985,7 +4985,7 @@ Result<int> cmd_tools(const Matches& m) {
     return tools_install(m.positional(0));
 }
 
-// --- target presets (roadmap 56) ----------------------------------------------
+// --- target presets ----------------------------------------------
 
 Result<int> target_list() {
     const auto env = presets::Environment::system();
@@ -5058,7 +5058,7 @@ Result<int> cmd_target(const Matches& m) {
     return target_list();
 }
 
-// --- managed compilers (roadmap 30) -------------------------------------------
+// --- managed compilers -------------------------------------------
 
 /// The spec `cx toolchain install` acts on: the argument, else the project's `toolchain.compiler`.
 Result<compilers::Spec> toolchain_spec(const std::optional<std::string>& given, std::string_view action) {
@@ -5254,7 +5254,7 @@ Result<int> cmd_config(const Matches& m) {
     return config_unset(m, key);
 }
 
-/// The provider `cx login` and `cx logout` use: the registry's first (roadmap 19).
+/// The provider `cx login` and `cx logout` use: the registry's first.
 credential::Provider login_provider(const std::optional<std::string>& registry) {
     return config::current().providers(registry).front();
 }
@@ -6037,7 +6037,7 @@ std::vector<Command> command_specs() {
     return out;
 }
 
-/// `cx completions <shell>` (roadmap 49): the script on stdout.
+/// `cx completions <shell>`: the script on stdout.
 Result<int> cmd_completions(const Matches& m) {
     return completions::parse_shell(m.positional(0).value_or("")).transform([](completions::Shell shell) {
         std::print("{}", completions::script(shell, command_specs()));
@@ -6057,7 +6057,7 @@ Result<void> ensure_config() {
     });
 }
 
-/// The error for a name that is no command, with the closest one as a suggestion (roadmap 48).
+/// The error for a name that is no command, with the closest one as a suggestion.
 Error unknown_command(std::string_view name) {
     auto candidates = builtin_names();
     const auto& aliases = config::current().alias_names();
@@ -6103,7 +6103,7 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
             return forward_error(loaded);
         }
         apply_config_color();
-        // Built-in commands win over aliases (roadmap 48); say so rather than ignore it silently.
+        // Built-in commands win over aliases; say so rather than ignore it silently.
         if (const auto alias = config::current().alias(entry.spec.name)) {
             term::warn(std::format("the alias `{}` in {} is ignored, because `{}` is a built-in command",
                                    entry.spec.name, alias->second, entry.spec.name));
@@ -6170,7 +6170,7 @@ Result<int> run_external(const std::filesystem::path& program, const std::vector
     return process::run(argv, options).transform([](const process::Output& out) { return out.exit_code; });
 }
 
-/// `cx --list`: built-in commands, aliases and external subcommands (roadmap 48).
+/// `cx --list`: built-in commands, aliases and external subcommands.
 void print_command_list() {
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
@@ -6288,12 +6288,12 @@ Result<int> complete_values(const std::vector<std::string>& rest) {
  * @return The exit code, or an error
  */
 Result<int> run_named(const std::string& name, const std::vector<std::string>& rest, bool allow_alias) {
-    // The completion scripts' hidden helper (roadmap 49): values that depend on the
+    // The completion scripts' hidden helper: values that depend on the
     // project, one per line. It never fails loudly: a broken project completes nothing.
     if (name == "__complete") {
         return complete_values(rest);
     }
-    // Roadmap 56: the runner `cx target add` writes for Android targets.
+    // The runner `cx target add` writes for Android targets.
     if (name == "__run-android") {
         if (rest.empty()) {
             return fail("usage: `cx __run-android <PROGRAM> [ARGS]...` (the runner of Android targets)");
@@ -6340,7 +6340,7 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
     if (const auto* entry = find_builtin(name)) {
         return run_command(*entry, rest);
     }
-    // Not built in: an alias (roadmap 48), then a `cx-<name>` program.
+    // Not built in: an alias, then a `cx-<name>` program.
     if (auto loaded = ensure_config(); !loaded) {
         return forward_error(loaded);
     }
@@ -6421,7 +6421,7 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
 int main(int argc, char** argv) {
     std::vector<std::string> args{argv + 1, argv + argc};
     // A `#!/usr/bin/env -S cx run --script` line runs `cx run --script FILE ARGS...`: everything
-    // after the file is the program's, even what looks like cx's options (roadmap 40).
+    // after the file is the program's, even what looks like cx's options.
     const bool completing = !args.empty() && args.front() == "__complete";
     if (const auto run = std::ranges::find(args, "run"); run != args.end() && !completing) {
         const auto flag = std::find(run, args.end(), "--script");
@@ -6436,7 +6436,7 @@ int main(int argc, char** argv) {
             term::error(error.message());
             return 1;
         });
-        // Cache bookkeeping (roadmap 21) never changes the command's result.
+        // Cache bookkeeping never changes the command's result.
         if (auto flushed = cache::flush(); !flushed) {
             term::warn(std::format("could not record cache use: {}", flushed.error().message()));
         }

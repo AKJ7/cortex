@@ -163,7 +163,7 @@ if(WIN32)
     target_sources(cx PRIVATE src/cx.manifest)
 endif()
 
-# The registry server (roadmap 20), next to cx so the tests find it.
+# The registry server, next to cx so the tests find it.
 add_executable(cx-registry src/bin/cx-registry.cpp)
 target_link_libraries(cx-registry PRIVATE cx_core)
 if(WIN32)

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for target presets (roadmap 56): each preset's settings from a fake SDK layout.
+ * @brief Tests for target presets: each preset's settings from a fake SDK layout.
  */
 #include "test.hpp"
 

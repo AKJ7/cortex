@@ -162,7 +162,7 @@ int main(void) {{
 }
 
 /// Makes sure `.gitignore` ignores build output and the editors' `compile_commands.json` link
-/// (roadmap 27), appending what's missing to an existing file.
+///, appending what's missing to an existing file.
 Result<void> ensure_gitignore(const std::filesystem::path& dir) {
     const auto gitignore = dir / ".gitignore";
     auto existing = fs::exists(gitignore) ? fs::read_file(gitignore) : Result<std::string>{""};

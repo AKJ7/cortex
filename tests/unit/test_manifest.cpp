@@ -545,7 +545,7 @@ TEST_CASE("manifest: parsing an author string") {
     CHECK_ERR(parse_author("Ada <>"));
 }
 
-TEST_CASE("manifest: package.cx-version (roadmap 34)") {
+TEST_CASE("manifest: package.cx-version") {
     const auto v = parse_cx_version("1.2");
     REQUIRE_OK(v);
     CHECK_EQ(v->to_string(), "1.2.0");
@@ -582,7 +582,7 @@ TEST_CASE("manifest: package.cx-version (roadmap 34)") {
     CHECK_ERR(load(bad, "[package]\nname = \"p\"\ncx-version = \"^1\"\n"));
 }
 
-TEST_CASE("manifest: the cx version a manifest needs (roadmap 34)") {
+TEST_CASE("manifest: the cx version a manifest needs") {
     TempDir dir;
     const auto plain = load(dir, "[package]\nname = \"p\"\n");
     REQUIRE_OK(plain);
@@ -595,7 +595,7 @@ TEST_CASE("manifest: the cx version a manifest needs (roadmap 34)") {
     CHECK_EQ(needed_cx_version(*t).second, "test.timeout");
 }
 
-TEST_CASE("manifest: [test] framework and [test.programs] (roadmap 58)") {
+TEST_CASE("manifest: [test] framework and [test.programs]") {
     TempDir dir;
     const auto m = load(dir, "[package]\nname = \"p\"\n[test]\nframework = \"gtest\"\n"
                              "[test.programs.unit]\nframework = \"cx\"\n");
@@ -615,7 +615,7 @@ TEST_CASE("manifest: [test] framework and [test.programs] (roadmap 58)") {
     CHECK_ERR(load(virt, "[workspace]\nmembers = []\n[test]\nframework = \"cx\"\n"));
 }
 
-TEST_CASE("manifest: [[bench]] harness (roadmap 57)") {
+TEST_CASE("manifest: [[bench]] harness") {
     TempDir dir;
     const auto m = load(dir, "[package]\nname = \"p\"\n[[bench]]\nname = \"parse\"\nharness = \"nanobench\"\n");
     REQUIRE_OK(m);

@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for unused dependencies and feature combinations (roadmap 67).
+ * @brief Tests for unused dependencies and feature combinations.
  */
 #include "test.hpp"
 

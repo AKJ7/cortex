@@ -1,6 +1,6 @@
 #pragma once
 
-// `--message-format json` (roadmap 14): one JSON object per line on stdout, for
+// `--message-format json`: one JSON object per line on stdout, for
 // IDEs and CI. Status lines stay on stderr either way.
 //
 // Every message has "reason" and "format_version" (currently 1); fields are only

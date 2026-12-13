@@ -60,7 +60,7 @@ struct SystemSource {
     std::string package;                  // find_package name, defaults to the dependency name
     std::optional<std::string> version;   // minimum version passed to find_package
     std::vector<std::string> components;  // find_package COMPONENTS
-    /** `pkg-config = "<module>"` (roadmap 46): found with pkg-config instead of find_package(); `version` is then a
+    /** `pkg-config = "<module>"`: found with pkg-config instead of find_package(); `version` is then a
      * cx requirement. */
     std::optional<std::string> pkg_config = std::nullopt;
 };
@@ -71,7 +71,7 @@ struct VcpkgSource {
     std::string port; // the vcpkg port, defaults to the dependency name
 };
 
-/** @brief A Conan reference (roadmap 70): `name/version[@user/channel]`, the version maybe a range. */
+/** @brief A Conan reference: `name/version[@user/channel]`, the version maybe a range. */
 struct ConanReference {
     std::string name;
     /** The version or a range such as `[>=1.83 <1.87]`; `[*]` for any. */
@@ -91,14 +91,14 @@ struct ConanReference {
  */
 Result<ConanReference> parse_conan_reference(std::string_view text);
 
-/** @brief A package installed by Conan (`{ conan = "openssl/3.3.2" }`), found with find_package() (roadmap 70). */
+/** @brief A package installed by Conan (`{ conan = "openssl/3.3.2" }`), found with find_package(). */
 struct ConanSource {
     ConanReference reference;
     /** `remote`: one of the user's Conan remotes; nullopt: Conan's order. */
     std::optional<std::string> remote = std::nullopt;
 };
 
-/** @brief An xrepo package spec (roadmap 70): `"name version"`, or the name alone for any version. */
+/** @brief An xrepo package spec: `"name version"`, or the name alone for any version. */
 struct XrepoSpec {
     std::string name;
     /** The version or a range such as `5.x`; nullopt: the newest. */
@@ -130,9 +130,9 @@ struct Dependency {
     PathSource path;
     SystemSource system; // System, and the find_package() part of Vcpkg and Conan
     VcpkgSource vcpkg;
-    /** Roadmap 70: `conan = "<reference>"`. */
+    /** `conan = "<reference>"`. */
     ConanSource conan = {};
-    /** Roadmap 70: `xmake = "<spec>"`, linked as an imported `<name>::<name>` made from `xrepo fetch`. */
+    /** `xmake = "<spec>"`, linked as an imported `<name>::<name>` made from `xrepo fetch`. */
     XrepoSpec xmake = {};
     BuildSystem build_system = BuildSystem::Auto; // git/path sources without a cx.toml
     /// Libraries a `configure` or SCons project builds, as `[<dir>/]<name>`: with
@@ -159,13 +159,13 @@ struct Dependency {
     /// Declared as `{ workspace = true }`: the source came from [workspace.dependencies].
     bool inherited = false;
     /// `public = true`: part of the library's interface, so its users get its headers too
-    /// (roadmap 17). nullopt: not stated; public only if the package's own public headers
+    ///. nullopt: not stated; public only if the package's own public headers
     /// include it.
     std::optional<bool> is_public;
     /// Declared in `[target.<platform>.dependencies]`: only used when building for a
-    /// platform that `<platform>` (a `cfg(...)` or a triple) applies to (roadmap 18).
+    /// platform that `<platform>` (a `cfg(...)` or a triple) applies to.
     std::optional<std::string> platform;
-    /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom` (roadmap 37). */
+    /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom`. */
     std::optional<std::string> license;
 
     /// System, vcpkg, Conan and xmake packages are found outside cx's solver: they never
@@ -190,30 +190,30 @@ std::string external_source_id(const Dependency& dep);
  * `1.3.1` is itself; `3.4` and `2` are padded with zeros (`3.4.0`, `2.0.0`). Ranges (`[>=1.83 <1.87]`,
  * `5.x`), versions without one, versions semver can't express (`1.2.3.4`, `cci.20230101`) and other
  * kinds of dependency have none. A root declaration with one overrides other packages' declarations
- * of the same name (roadmap 70).
+ * of the same name.
  *
  * @param dep The declaration
  * @return The version, or nullopt when there is no exact one
  */
 std::optional<Version> exact_external_version(const Dependency& dep);
 
-/// `[workspace]` in a workspace's root cx.toml (roadmap 06).
+/// `[workspace]` in a workspace's root cx.toml.
 struct WorkspaceSpec {
     std::vector<std::string> members; // directories or globs, relative to the root
     std::vector<std::string> exclude;
     /// [workspace.dependencies]: what `{ workspace = true }` in a member refers to.
     std::vector<Dependency> dependencies;
-    /** `[workspace.metadata]` (roadmap 69): tables for other tools, never interpreted by cx. */
+    /** `[workspace.metadata]`: tables for other tools, never interpreted by cx. */
     std::optional<toml::Table> metadata = std::nullopt;
 };
 
 /**
- * @brief `[package.metadata.cx]` (roadmap 69): cx's own opt-outs from optional checks.
+ * @brief `[package.metadata.cx]`: cx's own opt-outs from optional checks.
  */
 struct MetadataCx {
-    /** Dependencies `cx check --unused-deps` treats as used, though no header of theirs is included (roadmap 67). */
+    /** Dependencies `cx check --unused-deps` treats as used, though no header of theirs is included. */
     std::vector<std::string> used_dependencies = {};
-    /** Feature sets `--each-feature`/`--feature-powerset` skip, each sorted (roadmap 67). */
+    /** Feature sets `--each-feature`/`--feature-powerset` skip, each sorted. */
     std::vector<std::vector<std::string>> skip_feature_sets = {};
 };
 
@@ -224,7 +224,7 @@ struct BuildSettings {
     std::vector<std::string> link_libraries; // extra libraries (e.g. "m", "pthread")
     std::vector<std::string> include_dirs;  // extra include directories (relative to package root)
     bool warnings = true;                   // enable a sensible warning set
-    /** Headers to precompile (roadmap 39): `<vector>` as written, or paths relative to the package. */
+    /** Headers to precompile: `<vector>` as written, or paths relative to the package. */
     std::vector<std::string> precompiled_headers = {};
     /** Unity builds by default (`[build] unity`); a profile's `unity` wins. */
     bool unity = false;
@@ -236,7 +236,7 @@ struct TargetSpec {
     std::string name;
     std::optional<std::string> path; // relative to the package root
     std::vector<std::string> required_features;
-    /** `[[bench]] harness` (roadmap 57) or `[test.programs.<name>] framework` (roadmap 58); nullopt: the default. */
+    /** `[[bench]] harness` or `[test.programs.<name>] framework`; nullopt: the default. */
     std::optional<std::string> harness = std::nullopt;
 };
 
@@ -245,19 +245,19 @@ enum class LibraryKind { Static, Shared, Both };
 
 std::string_view to_string(LibraryKind kind);
 
-/// One `[[generate]]` entry: a command that writes files at build time (roadmap 16).
+/// One `[[generate]]` entry: a command that writes files at build time.
 struct GeneratorSpec {
     std::vector<std::string> command; // `{out}`, `{root}` and `{bin:<package>/<binary>}` are replaced
     std::vector<std::string> inputs;  // globs relative to the package root; changes re-run it
     std::vector<std::string> outputs; // relative to `{out}`; .c/.cc/.cpp become library sources
 };
 
-/// `[toolchain]`: which compilers to use (roadmap 07). Also in the config files.
+/// `[toolchain]`: which compilers to use. Also in the config files.
 struct ToolchainSpec {
     std::optional<std::string> cc;
     std::optional<std::string> cxx;
     std::optional<std::string> min_version; // of the C++ (else C) compiler
-    /** `compiler` (roadmap 30): "system", "msvc" or a managed "clang@22"; never set with `cc`/`cxx`. */
+    /** `compiler`: "system", "msvc" or a managed "clang@22"; never set with `cc`/`cxx`. */
     std::optional<std::string> compiler;
     /** Where `compiler` was set, for messages: "cx.toml", or a configuration file's origin. */
     std::string compiler_origin;
@@ -270,11 +270,11 @@ struct PlatformSpec {
     std::optional<std::vector<std::string>> runner;      // runs target programs, e.g. qemu
     std::optional<std::string> cc;
     std::optional<std::string> cxx;
-    /** `cmake-defines` (roadmap 56): `-D<KEY>=<VALUE>` for configuring, e.g. `ANDROID_ABI`. */
+    /** `cmake-defines`: `-D<KEY>=<VALUE>` for configuring, e.g. `ANDROID_ABI`. */
     std::optional<std::map<std::string, std::string>> cmake_defines = std::nullopt;
 };
 
-/// `[resolver]` in the root manifest (roadmap 24).
+/// `[resolver]` in the root manifest.
 struct ResolverSpec {
     /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
     enum class Policy { Fallback, Deny, Allow };
@@ -283,20 +283,20 @@ struct ResolverSpec {
     /// the root uses: prefer older versions that fit (`fallback`, the default), never
     /// pick them (`deny`), or ignore standards (`allow`).
     Policy incompatible_standards = Policy::Fallback;
-    /** The same choice for versions that need a newer cx than this one (roadmap 34). */
+    /** The same choice for versions that need a newer cx than this one. */
     Policy incompatible_cx_versions = Policy::Fallback;
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
 };
 
-/// `[test]` (roadmap 33): settings for `cx test`. Like profiles, only the root's
+/// `[test]`: settings for `cx test`. Like profiles, only the root's
 /// (the workspace root's) count.
 struct TestSpec {
     /// Seconds each test (a program, or a case) may run before it counts as timed out; nullopt: no limit.
     std::optional<std::int64_t> timeout;
     /**
-     * `framework` (roadmap 58): how the package's test programs list their cases: "gtest",
+     * `framework`: how the package's test programs list their cases: "gtest",
      * "catch2", "doctest", "cx" or "none" (nullopt). Unlike `timeout`, each package's own counts.
      */
     std::optional<std::string> framework = std::nullopt;
@@ -322,7 +322,7 @@ struct PolicyException {
 };
 
 /**
- * @brief `[policy]` (roadmap 53): rules for the dependencies that `cx audit` checks.
+ * @brief `[policy]`: rules for the dependencies that `cx audit` checks.
  *
  * Like profiles, only the root's (the workspace root's) count.
  */
@@ -351,10 +351,10 @@ struct ProfileSpec {
     std::optional<bool> debug;            // debug info
     std::optional<bool> lto;
     std::optional<std::vector<std::string>> sanitizers;
-    /** Unity builds (roadmap 39), and how many sources go into one (CMake's default: 8). */
+    /** Unity builds, and how many sources go into one (CMake's default: 8). */
     std::optional<bool> unity = std::nullopt;
     std::optional<int> unity_batch_size = std::nullopt;
-    /** Reproducible output (roadmap 52): mapped paths, a fixed date, deterministic archives and links. */
+    /** Reproducible output: mapped paths, a fixed date, deterministic archives and links. */
     std::optional<bool> reproducible = std::nullopt;
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
@@ -382,7 +382,7 @@ Result<void> check_author(const Author& author);
 std::string author_toml(const Author& author);
 
 /**
- * @brief `[patch.<name>]` (roadmap 45): a change to a dependency, from the root manifest only.
+ * @brief `[patch.<name>]`: a change to a dependency, from the root manifest only.
  *
  * Either unified diffs applied to whatever version the solver picks, a replacement
  * source (`path` or `git`) that doesn't make the package a dependency of the root, or
@@ -415,17 +415,17 @@ struct Manifest {
     std::optional<std::string> default_run;
     Language language = Language::Cxx;
     int standard = 23; // C++ standard, or C standard when language == C
-    /** `package.cx-version` (roadmap 34): the oldest cx that can build the package. */
+    /** `package.cx-version`: the oldest cx that can build the package. */
     std::optional<Version> cx_version;
     /**
-     * `package.build = "cmake"` (roadmap 68): the package's own CMakeLists.txt builds it, and
+     * `package.build = "cmake"`: the package's own CMakeLists.txt builds it, and
      * cx only provides its dependencies (`cx cmake-provider`).
      */
     bool cmake_build = false;
 
     std::vector<Dependency> dependencies;
     std::vector<Dependency> dev_dependencies; // only used for tests
-    /// [build-dependencies] (roadmap 25): cx packages whose binaries `[[generate]]`
+    /// [build-dependencies]: cx packages whose binaries `[[generate]]`
     /// commands run as `{bin:<package>/<binary>}`. Built for the host, never linked.
     std::vector<Dependency> build_dependencies;
     /// [features]: feature -> what it enables. Items are "other-feature",
@@ -436,9 +436,9 @@ struct Manifest {
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
     std::vector<TargetSpec> benches;
-    /** `[[fuzz]]` (roadmap 36): libFuzzer targets outside `fuzz/`, or their `required-features`. */
+    /** `[[fuzz]]`: libFuzzer targets outside `fuzz/`, or their `required-features`. */
     std::vector<TargetSpec> fuzz_targets;
-    /** `[test.programs.<name>]` (roadmap 58): a test program's own `framework` (in `harness`). */
+    /** `[test.programs.<name>]`: a test program's own `framework` (in `harness`). */
     std::vector<TargetSpec> tests = {};
     /// [profile.<name>]: only the root package's count.
     std::map<std::string, ProfileSpec> profiles;
@@ -449,9 +449,9 @@ struct Manifest {
     /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
     std::map<std::string, PatchSpec> patches;
     TestSpec test;                                  // [test]
-    /** `[policy]` (roadmap 53): only the root's (the workspace root's) counts. */
+    /** `[policy]`: only the root's (the workspace root's) counts. */
     std::optional<PolicySpec> policy = std::nullopt;
-    /** `[package.metadata]` (roadmap 69): tables for other tools, never interpreted (apart from `cx`). */
+    /** `[package.metadata]`: tables for other tools, never interpreted (apart from `cx`). */
     std::optional<toml::Table> metadata = std::nullopt;
     /** `[package.metadata.cx]`, parsed. */
     MetadataCx metadata_cx = {};

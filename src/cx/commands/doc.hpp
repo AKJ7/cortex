@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx doc` (roadmap 13, made Cargo-like in roadmap 44): the API reference of a
+// `cx doc`, Cargo-style: the API reference of a
 // package and of every cx package it depends on, with Doxygen.
 //
 // - Each package goes to `target/doc/<name>/`, in dependency order. It writes a tag

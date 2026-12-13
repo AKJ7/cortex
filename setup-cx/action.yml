@@ -1,4 +1,4 @@
-# setup-cx (roadmap 50): installs cx, caches its downloads between runs, and turns cx's
+# setup-cx: installs cx, caches its downloads between runs, and turns cx's
 # and the compilers' diagnostics into annotations.
 #
 #   - uses: AKJ7/cortex/setup-cx@v1

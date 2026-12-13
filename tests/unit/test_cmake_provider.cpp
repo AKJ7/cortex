@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Tests for cx dependencies in plain CMake projects (roadmap 68): the provider's CMake and presets.
+ * @brief Tests for cx dependencies in plain CMake projects: the provider's CMake and presets.
  */
 #include "test.hpp"
 

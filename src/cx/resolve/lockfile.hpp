@@ -27,7 +27,7 @@ struct LockedPackage {
     std::optional<std::string> commit = std::nullopt;   // git
     std::optional<std::string> checksum = std::nullopt; // registry: "sha256:<hex>"
     std::vector<std::string> dependencies = {};         // names of the packages it depends on (sorted)
-    /** `[patch.<name>] files` of the root (roadmap 45): "sha256:<hex>" of each diff, in the order they apply. */
+    /** `[patch.<name>] files` of the root: "sha256:<hex>" of each diff, in the order they apply. */
     std::vector<std::string> patches = {};
 
     bool operator==(const LockedPackage&) const = default;
@@ -57,7 +57,7 @@ Result<Lockfile> load_lockfile(const std::filesystem::path& path);
 Result<Lockfile> parse_lockfile_text(std::string_view text);
 
 /**
- * @brief The sides of a `cx.lock` with git merge-conflict markers (roadmap 55).
+ * @brief The sides of a `cx.lock` with git merge-conflict markers.
  *
  * Lines outside the markers belong to every side. `base` is only set for
  * diff3-style conflicts (`|||||||` sections).

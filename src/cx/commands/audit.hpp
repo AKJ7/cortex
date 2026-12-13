@@ -1,6 +1,6 @@
 #pragma once
 
-// `cx audit` (roadmap 10): checks cx.lock against an advisory database, a git
+// `cx audit`: checks cx.lock against an advisory database, a git
 // repository (or directory) of TOML files, one advisory each:
 //
 //   [advisory]

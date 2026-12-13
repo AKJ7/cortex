@@ -36,7 +36,7 @@ Result<void> scaffold(const std::filesystem::path& dir, const ScaffoldOptions& o
 Result<void> scaffold_manifest(const std::filesystem::path& dir, std::string_view manifest, bool init_git);
 
 /**
- * @brief Writes a rendered template's files into `dir` (roadmap 54).
+ * @brief Writes a rendered template's files into `dir`.
  *
  * Like `scaffold`, it never overwrites a file, runs `git init` when asked (unless `dir` is
  * inside a work tree already) and makes sure `.gitignore` ignores `/target`.
