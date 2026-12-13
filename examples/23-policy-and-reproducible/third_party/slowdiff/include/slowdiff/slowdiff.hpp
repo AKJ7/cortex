@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <format>
 #include <string>
 #include <string_view>
@@ -15,7 +16,23 @@ inline std::string diff(std::string_view want, std::string_view got) {
     if (i == want.size() && i == got.size()) {
         return "";
     }
-    return std::format("texts differ at byte {}:\n  want: {:?}\n  got:  {:?}\n", i, want.substr(i), got.substr(i));
+    // Newlines and quotes escaped by hand: GCC 14's library has no `{:?}` for strings.
+    const auto quoted = [](std::string_view text) {
+        std::string out = "\"";
+        for (const char c : text) {
+            if (c == '\n') {
+                out += "\\n";
+            } else {
+                if (c == '"' || c == '\\') {
+                    out += '\\';
+                }
+                out += c;
+            }
+        }
+        return out + '"';
+    };
+    return std::format("texts differ at byte {}:\n  want: {}\n  got:  {}\n", i, quoted(want.substr(i)),
+                       quoted(got.substr(i)));
 }
 
 } // namespace slowdiff

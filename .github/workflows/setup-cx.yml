@@ -1,7 +1,9 @@
 # Tests the setup-cx action on Linux, macOS and Windows: the first job
 # installs the latest release, builds two examples and fills the cache; the second
 # restores that cache (an exact hit) and builds them again with `--locked --offline`,
-# which must make no requests (CLAUDE.md, "Network use").
+# which must make no requests (CLAUDE.md, "Network use"). The examples' cx.lock files
+# are git-ignored, so each job writes them with `cx update` first (the examples have no
+# registry or git dependencies, so that needs no network).
 #
 # CMake and Ninja are cx's pinned downloads here (CX_CMAKE/CX_NINJA = managed), so
 # the offline build only works if the cache brought them back.
@@ -78,7 +80,7 @@ jobs:
         shell: bash
         run: |
           for example in 01-hello 02-library; do
-            (cd "examples/$example" && cx build --locked)
+            (cd "examples/$example" && cx update && cx build --locked)
           done
 
   offline:
@@ -132,5 +134,5 @@ jobs:
         shell: bash
         run: |
           for example in 01-hello 02-library; do
-            (cd "examples/$example" && rm -rf target && cx build --locked --offline)
+            (cd "examples/$example" && rm -rf target && cx update --offline && cx build --locked --offline)
           done

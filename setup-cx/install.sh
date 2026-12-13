@@ -59,6 +59,24 @@ sha256() {
     fi
 }
 
+# version_at_least HAVE NEEDED: whether cx HAVE is NEEDED (such as 1.2 or 1.3.0) or newer.
+# Plain bash rather than `sort -V`: on Windows runners whose PATH was exported from
+# vcvars64.bat, `sort` and `find` can be System32's programs, which know no such options.
+version_at_least() {
+    local have="${1%%-*}" needed="${2%%-*}" i h n
+    local -a hs ns
+    IFS=. read -r -a hs <<< "$have"
+    IFS=. read -r -a ns <<< "$needed"
+    for i in 0 1 2; do
+        h="${hs[i]:-0}"
+        n="${ns[i]:-0}"
+        ((10#$h > 10#$n)) && return 0
+        ((10#$h < 10#$n)) && return 1
+    done
+    # Same x.y.z: a pre-release is older than the release a cx-version names.
+    [[ "$1" != *-* || "$2" == *-* ]]
+}
+
 # An OpenSSL that verifies Ed25519 signatures (3.x; macOS's LibreSSL can't).
 openssl3() {
     local candidate
@@ -107,7 +125,7 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$work/cx-release.toml" | head -
 manifest="${SETUP_CX_DIRECTORY:-.}/cx.toml"
 if [[ -f "$manifest" ]]; then
     needed="$(sed -n 's/^cx-version *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
-    if [[ -n "$needed" && "$(printf '%s\n%s\n' "$needed" "$version" | sort -V | head -n 1)" != "$needed" ]]; then
+    if [[ -n "$needed" ]] && ! version_at_least "$version" "$needed"; then
         die "$manifest needs cx $needed or newer (\`cx-version\`), but this is cx $version; raise \`version\`"
     fi
 fi
@@ -148,7 +166,8 @@ if [[ "$file" == *.zip ]]; then
     if command -v unzip >/dev/null 2>&1; then
         unzip -q "$work/$file" -d "$work/unpacked"
     else
-        pwsh -NoProfile -Command "Expand-Archive -Path '$work/$file' -DestinationPath '$work/unpacked'"
+        # pwsh needs Windows paths, not MSYS ones such as /tmp/...
+        pwsh -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$work/$file")' -DestinationPath '$(cygpath -w "$work/unpacked")'"
     fi
 else
     tar -xzf "$work/$file" -C "$work/unpacked"
@@ -159,7 +178,14 @@ exe=""
 dir="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-$HOME}}/cx/$version/$platform"
 mkdir -p "$dir"
 for program in cx cx-registry; do
-    found="$(find "$work/unpacked" -type f -name "$program$exe" | head -n 1)"
+    # A glob, not `find` (see version_at_least).
+    found=""
+    for candidate in "$work/unpacked/$program$exe" "$work/unpacked"/*/"$program$exe"; do
+        if [[ -f "$candidate" ]]; then
+            found="$candidate"
+            break
+        fi
+    done
     [[ -n "$found" ]] || die "$file has no $program$exe"
     cp "$found" "$dir/$program$exe"
     chmod 755 "$dir/$program$exe"
@@ -174,6 +200,7 @@ echo "CX_HOME=$(native "$home")" >> "${GITHUB_ENV:-/dev/null}"
 {
     echo "version=$version"
     echo "path=$(native "$dir")"
-    echo "cx-home=$home"
+    # Native too: actions/cache gets paths under it, and it can't read MSYS ones such as /c/Users/...
+    echo "cx-home=$(native "$home")"
 } >> "${GITHUB_OUTPUT:-/dev/stdout}"
 say "installed cx $version in $dir"

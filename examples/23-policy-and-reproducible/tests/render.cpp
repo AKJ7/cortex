@@ -2,6 +2,7 @@
 #include <slowdiff/slowdiff.hpp>
 #include <tablefmt/tablefmt.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 #include <print>
 

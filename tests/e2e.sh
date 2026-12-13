@@ -51,7 +51,8 @@ export GIT_CONFIG_GLOBAL=/dev/null
 
 step() { printf '\n=== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-expect_eq() { local got="${1//$'\r'/}"; [[ "$got" == "$2" ]] || fail "expected '$2', got '$got'"; }
+# Both sides without CRs: on Windows, cx's own output (also when it's the expected value) has CRLF line ends.
+expect_eq() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == "$want" ]] || fail "expected '$want', got '$got'"; }
 expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
 # no_tar CMD...: runs CMD with a `tar` that fails first in PATH. cx unpacks archives itself; this
 # script still uses the real `tar` to make them.
@@ -512,7 +513,7 @@ else
     echo "(skipped cx fmt: clang-format is not installed)"
 fi
 if command -v clang-tidy >/dev/null; then
-    "$CX" -q lint >/dev/null 2>&1 || fail "cx lint failed on a new package"
+    out="$("$CX" -q lint 2>&1)" || fail "cx lint failed on a new package: $out"
     printf 'void tooled_null() {\n    int* p = 0;\n    (void)p;\n}\n' > src/lintme.cpp
     if out="$("$CX" lint 2>&1)"; then fail "cx lint missed a seeded issue"; fi
     expect_contains "$out" "src/lintme.cpp:2:14: warning: use nullptr [modernize-use-nullptr]"
@@ -3738,7 +3739,9 @@ step "reproducible builds: reproducible = true, cx-outputs.sha256 and cx verify 
     [[ ! -e "../.reproapp-cx-rebuild" ]] || fail "the rebuild's copy was left behind"
     # The binary names neither the project's nor the cache's absolute path, and the hashes are listed.
     out="$(./target/release/reproapp)"
-    [[ "$out" == /cx/registry/*/src/repro_where-1.0.0/src/where.cpp" ./src/main.cpp" ]] || fail "unmapped paths: $out"
+    # GCC keeps the "./" the project maps to; Clang drops it ("src/main.cpp").
+    [[ "$out" =~ ^/cx/registry/[^/]+/src/repro_where-1\.0\.0/src/where\.cpp\ (\./)?src/main\.cpp$ ]] ||
+        fail "unmapped paths: $out"
     expect_contains "$(cat target/release/cx-outputs.sha256)" "  reproapp"
     # The same with Clang, where it's installed.
     if command -v clang++ >/dev/null && command -v clang >/dev/null; then
@@ -3773,6 +3776,8 @@ esac
 EOF
     chmod +x fakeadb/adb
     export FAKE_DEVICE="$WORK/fakedevice" ANDROID_NDK_HOME="$WORK/fakendk" PATH="$WORK/fakeadb:$PATH"
+    # cx also reads these, and GitHub's runners point them at a real NDK.
+    unset ANDROID_NDK_ROOT ANDROID_NDK
     "$CX" -q new droid --vcs none
     cd droid
     out="$("$CX" target list)"
