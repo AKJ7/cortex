@@ -6,10 +6,12 @@
  * @brief The declarative argument parser behind every `cx` command, and `--help`.
  *
  * The same declarations drive the shell completion scripts: an option's or
- * argument's `choices` and `complete` say what can be typed there.
+ * argument's `choices` and `complete` say what can be typed there, and the
+ * machine-readable reference of `cx help --format json|markdown`.
  */
 #pragma once
 
+#include "cx/formats/json.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -138,5 +140,58 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
  * @return The help text
  */
 std::string help(const Command &command, std::span<const std::string> argv = {});
+
+/**
+ * @brief The subcommand that `words` names, as `cx <command> <words> --help` would describe it.
+ *
+ * Like help(), it follows subcommands as deep as `words` names them; the result has its
+ * parents' names (`cache gc`) and the options it shares with them.
+ *
+ * @param command The command
+ * @param words Subcommand names after the command's name
+ * @return The subcommand, or an error naming a word that is no subcommand
+ */
+Result<Command> subcommand_named(const Command& command, std::span<const std::string> words);
+
+/**
+ * @brief The usage line of a command without colors: `cx build [OPTIONS] [FILTER] [-- <ARGS>...]`.
+ *
+ * @param command The command
+ * @return The line, without a newline
+ */
+std::string usage(const Command& command);
+
+/**
+ * @brief An option as JSON, as help_json() lists it.
+ *
+ * @param option The option
+ * @return An object with `long`, `short`, `value`, `help`, `repeatable`, `optional_value` and `choices`
+ */
+json::Value option_json(const Option& option);
+
+/**
+ * @brief A command as JSON, for `cx help --format json`.
+ *
+ * The object has `name`, `summary`, `usage`, `arguments`, `options` and `subcommands`
+ * (`trailing_arguments` when it takes arguments after `--`). Options carry `long`,
+ * `short` (or null), `value` (or null for a flag), `help`, `repeatable`, `optional_value`
+ * and `choices`.
+ *
+ * @param command The command
+ * @return The JSON object
+ */
+json::Value help_json(const Command& command);
+
+/**
+ * @brief A command's reference in Markdown, for `cx help --format markdown`.
+ *
+ * A heading with the command, its summary, usage, and tables of its arguments, options and
+ * subcommands, followed by a section for each subcommand one level deeper.
+ *
+ * @param command The command
+ * @param level The heading level of the command's section (`##` is 2)
+ * @return The Markdown text, ending with a newline
+ */
+std::string help_markdown(const Command& command, int level = 2);
 
 } // namespace cx::args

@@ -264,9 +264,11 @@ Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
         // updated and the change is reported.
         if (const auto* locked_entry = lock_.find(dep.name);
             !pkg.declaration && options_.locked && locked_entry != nullptr && locked_entry->source != source) {
-            return fail("`{}` is locked from `{}`, but `{}` now takes it from `{}`; with --locked, cx won't switch a "
-                        "package's source. If the change is intended, run without --locked to update cx.lock",
-                        dep.name, locked_entry->source, packages_[by].name, source);
+            return fail_kind(
+                ErrorKind::Locked,
+                "`{}` is locked from `{}`, but `{}` now takes it from `{}`; with --locked, cx won't switch a "
+                "package's source. If the change is intended, run without --locked to update cx.lock",
+                dep.name, locked_entry->source, packages_[by].name, source);
         }
         if (!pkg.declaration) {
             pkg.declaration = dep;

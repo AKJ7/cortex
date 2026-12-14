@@ -24,6 +24,7 @@
 #include "cx/cli/args.hpp"
 #include "cx/cli/completions.hpp"
 #include "cx/cli/external.hpp"
+#include "cx/cli/mcp.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
 #include "cx/commands/bench.hpp"
@@ -36,6 +37,7 @@
 #include "cx/commands/sbom.hpp"
 #include "cx/commands/self_update.hpp"
 #include "cx/commands/semver_check.hpp"
+#include "cx/commands/skills.hpp"
 #include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
 #include "cx/commands/tree.hpp"
@@ -1513,7 +1515,22 @@ Result<int> cmd_test(const Matches& m) {
                         return forward_error(reported);
                     }
                 }
-                return run->exit_code;
+                if (run->exit_code != 0) {
+                    // Exit code 7, whatever ctest's own code was (ctest says 8 for failed tests).
+                    std::vector<std::string> failed;
+                    for (const auto& event : collector.finished()) {
+                        if (event.outcome == test_runner::Outcome::Failed ||
+                            event.outcome == test_runner::Outcome::Timeout) {
+                            failed.push_back(event.name);
+                        }
+                    }
+                    if (failed.empty()) {
+                        return fail_kind(ErrorKind::Test, "ctest failed (exit code {})", run->exit_code);
+                    }
+                    return fail_kind(ErrorKind::Test, "{} test{} failed; run one again with `cx test --exact {}`",
+                                     failed.size(), failed.size() == 1 ? "" : "s", failed.front());
+                }
+                return 0;
             });
         });
     });
@@ -2265,6 +2282,40 @@ Result<ManifestDoc> manifest_doc(const Matches& m, std::string_view command) {
 }
 
 /// Writes `updated` to the manifest and re-resolves; restores the original on failure.
+/**
+ * @brief After `cx add`: warns when the new dependency compiles CUDA or HIP code and no toolkit is found.
+ *
+ * Only a warning: the toolkit may be found by other means when CMake configures. GPU sources
+ * behind features the dependency doesn't enable don't count.
+ *
+ * @param pkg The added dependency, as resolved
+ */
+void warn_missing_gpu_toolkit(const ResolvedPackage& pkg) {
+    if (!pkg.manifest) {
+        return;
+    }
+    auto layout = scan_layout(*pkg.manifest);
+    if (!layout) {
+        return;
+    }
+    drop_disabled_gpu_sources(*layout, *pkg.manifest, pkg.features);
+    const auto env_set = [](const char* name) {
+        const char* value = std::getenv(name);
+        return value != nullptr && *value != '\0';
+    };
+    if (layout->uses_cuda && !process::find_program("nvcc") && !env_set("CUDACXX")) {
+        term::warn(std::format("`{}` has CUDA sources, and no CUDA toolkit was found (no `nvcc` in PATH, no "
+                               "`CUDACXX`); install the CUDA toolkit before building",
+                               pkg.name));
+    }
+    if (layout->uses_hip && !process::find_program("hipcc") && !env_set("ROCM_PATH") && !env_set("HIPCXX") &&
+        !fs::is_directory("/opt/rocm")) {
+        term::warn(std::format("`{}` has HIP sources, and no ROCm installation was found (no `hipcc` in PATH, no "
+                               "`ROCM_PATH`); install ROCm before building",
+                               pkg.name));
+    }
+}
+
 Result<Resolution> apply_manifest_change(const ManifestDoc& doc, const std::string& original,
                                          const std::string& updated) {
     return doc.write(updated)
@@ -2520,6 +2571,9 @@ Result<int> cmd_add(const Matches& m) {
                         .and_then([&](const Resolution& resolution) -> Result<std::string> {
                             // Without an explicit requirement, pin to the resolved version: "^1.4.2".
                             const auto* pkg = resolution.find(name);
+                            if (pkg != nullptr) {
+                                warn_missing_gpu_toolkit(*pkg);
+                            }
                             if (!registry || requirement || pkg == nullptr || !pkg->version) {
                                 return std::string{};
                             }
@@ -2778,6 +2832,50 @@ Result<int> cmd_search(const Matches& m) {
     });
 }
 
+/**
+ * @brief `cx info NAME --usage`: the package's usage notes for coding agents, on stdout.
+ *
+ * The archive is downloaded (or taken from the cache) and the notes read from it: the file
+ * `package.usage` names, else the `## Usage` section of its README.
+ *
+ * @param index The registry
+ * @param name The package
+ * @param version The version to show
+ * @return 0, also when the package has no notes (a warning says so)
+ */
+Result<int> print_usage(registry::Index& index, const std::string& name, const registry::IndexVersion& version) {
+    return index.fetch(name, version).and_then([&](const path& dir) -> Result<int> {
+        // A plain CMake package has no cx.toml, but may have a README.
+        std::optional<std::string> declared;
+        if (fs::is_regular_file(dir / kManifestName)) {
+            auto manifest = load_manifest(dir);
+            if (!manifest) {
+                return forward_error(manifest);
+            }
+            declared = manifest->usage;
+        }
+        auto notes = discover::usage_notes(dir, declared);
+        if (!notes) {
+            return forward_error(notes);
+        }
+        if (messages::json_mode()) {
+            auto msg = messages::message("usage");
+            msg.set("name", name);
+            msg.set("version", version.version.to_string());
+            msg.set("text", *notes ? json::Value{**notes} : json::Value{});
+            messages::emit(msg);
+        } else if (*notes) {
+            std::print("{}{}", **notes, (*notes)->ends_with('\n') ? "" : "\n");
+        }
+        if (!*notes) {
+            term::warn(std::format("`{}` {} has no usage notes: no `package.usage` file and no `## Usage` section in "
+                                   "its README",
+                                   name, version.version.to_string()));
+        }
+        return 0;
+    });
+}
+
 Result<int> cmd_info(const Matches& m) {
     const auto spec = *m.positional(0);
     const auto at = spec.find('@');
@@ -2791,6 +2889,10 @@ Result<int> cmd_info(const Matches& m) {
             if (versions->empty()) {
                 return Result<int>{
                     fail("`{}` is not in the registry at `{}`; try `cx search {}`", name, index.url(), name)};
+            }
+            if (m.flag("usage")) {
+                return discover::pick_version(name, *versions, requirement)
+                    .and_then([&](const registry::IndexVersion* shown) { return print_usage(index, name, *shown); });
             }
             return discover::pick_version(name, *versions, requirement)
                 .transform([&](const registry::IndexVersion* shown) {
@@ -3353,7 +3455,8 @@ Result<int> cmd_check(const Matches& m) {
                     messages::emit(done);
                 }
                 if (failed > 0) {
-                    return fail("{} of {} file{} failed to compile", failed, checked, checked == 1 ? "" : "s");
+                    return fail_kind(ErrorKind::Build, "{} of {} file{} failed to compile", failed, checked,
+                                     checked == 1 ? "" : "s");
                 }
                 term::status("Finished", "checked {} file{} ({} up to date)", checked, checked == 1 ? "" : "s", fresh);
                 return 0;
@@ -3798,7 +3901,8 @@ Result<int> cmd_audit(const Matches& m) {
             problems.push_back(std::format("{} policy violation{}", policy_failures, policy_failures == 1 ? "" : "s"));
         }
         if (!problems.empty()) {
-            return fail("cx.lock has {}", problems.size() == 1 ? problems[0] : problems[0] + " and " + problems[1]);
+            return fail_kind(ErrorKind::Audit, "cx.lock has {}",
+                             problems.size() == 1 ? problems[0] : problems[0] + " and " + problems[1]);
         }
         if (counts.warnings > 0) {
             term::warn(std::format("{} advisor{} with warnings", counts.warnings, counts.warnings == 1 ? "y" : "ies"));
@@ -5306,6 +5410,67 @@ Result<int> cmd_self(const Matches& m) {
     return 0;
 }
 
+/**
+ * @brief Where `cx skills install` writes: `--dir`, `--global`'s `~/.claude/skills`, else the
+ *        project's (workspace root's) `.claude/skills`, or the current directory's without a project.
+ *
+ * @param m The parsed arguments
+ * @return The skills directory, or an error when the home directory isn't known
+ */
+Result<path> skills_dir(const Matches& m) {
+    if (const auto dir = m.value("dir")) {
+        return fs::absolute(*dir);
+    }
+    if (m.flag("global")) {
+#ifdef _WIN32
+        const char* home = std::getenv("USERPROFILE");
+#else
+        const char* home = std::getenv("HOME");
+#endif
+        if (home == nullptr || *home == '\0') {
+            return fail("cannot find the home directory for `--global`; give the directory with `--dir`");
+        }
+        return path{home} / ".claude" / "skills";
+    }
+    return fs::current_path().transform([](const path& cwd) {
+        const auto package = find_project_root(cwd);
+        const auto root = package ? find_workspace_root(*package).value_or(*package) : cwd;
+        return root / ".claude" / "skills";
+    });
+}
+
+/** @brief `cx skills list|install`: the agent skills compiled into this cx. */
+Result<int> cmd_skills(const Matches& m) {
+    const auto files = skills::embedded();
+    const auto known = skills::list(files);
+    if (*m.subcommand() == "list") {
+        if (messages::json_mode()) {
+            for (const auto& skill : known) {
+                auto msg = messages::message("skill");
+                msg.set("name", skill.name);
+                msg.set("description", skill.description);
+                msg.set("files", skill.files);
+                messages::emit(msg);
+            }
+            return 0;
+        }
+        for (const auto& skill : known) {
+            std::println("{}", term::paint(skill.name, term::Style::Literal, term::Stream::Out));
+            std::println("    {}", skill.description);
+        }
+        return 0;
+    }
+    const auto names = m.values("skill");
+    return skills_dir(m).and_then([&](const path& dir) {
+        return skills::install(files, dir, names).transform([&](std::size_t written) {
+            const auto count = names.empty() ? known.size() : names.size();
+            term::status("Installed", "{} skill{} ({} file{}) for cx {} in `{}`", count, count == 1 ? "" : "s", written,
+                         written == 1 ? "" : "s", kVersion, dir.string());
+            return 0;
+        });
+    });
+}
+
 Result<int> cmd_config(const Matches& m) {
     const auto action = *m.subcommand();
     if (action == "list") {
@@ -5720,7 +5885,9 @@ const std::vector<Entry>& commands() {
         {{"info",
           "Show a package from the registry: versions, features, dependencies",
           {{"NAME[@REQ]", "The package, and optionally a version or requirement (default: the newest)", true}},
-          with_common({{"registry", 0, "NAME", "Registry to look in (default: the default registry)"}, kMessageFormat}),
+          with_common({{"registry", 0, "NAME", "Registry to look in (default: the default registry)"},
+                       {"usage", 0, "", "Print the package's usage notes for coding agents (downloads it)"},
+                       kMessageFormat}),
           std::nullopt},
          cmd_info},
         {{"outdated",
@@ -6032,6 +6199,26 @@ const std::vector<Entry>& commands() {
             std::nullopt},
            {"version", "Print this cx's version, platform and path", {}, {}, std::nullopt}}},
          cmd_self},
+        {{"mcp",
+          "Serve cx's commands as tools to coding agents (Model Context Protocol on stdin and stdout)",
+          {},
+          {},
+          std::nullopt},
+         [](const Matches&) { return mcp::serve(); }},
+        {{"skills",
+          "List or install the agent skills (Claude Code) that describe this cx",
+          {},
+          with_common({}),
+          std::nullopt,
+          {{"list", "List the skills compiled into this cx", {}, {kMessageFormat}, std::nullopt},
+           {"install",
+            "Write the skills into the project's `.claude/skills/` (replacing older copies of cx's skills)",
+            {},
+            {{"skill", 0, "NAME", "Only this skill (repeatable)", true},
+             {"global", 0, "", "Install into `~/.claude/skills/`, for every project"},
+             completing({"dir", 0, "DIR", "Install into this skills directory"}, Complete::Dir)},
+            std::nullopt}}},
+         cmd_skills},
         {{"completions",
           "Print the completion script for a shell: bash, zsh, fish or powershell",
           {choices({"SHELL", "`bash`, `zsh`, `fish` or `powershell`", true}, completions::shell_names())},
@@ -6141,9 +6328,10 @@ Error unknown_command(std::string_view name) {
         candidates.push_back(plugin);
     }
     if (const auto suggestion = external::suggest(name, candidates)) {
-        return Error{std::format("no such command `{}`; did you mean `{}`? (see `cx --list`)", name, *suggestion)};
+        return Error{std::format("no such command `{}`; did you mean `{}`? (see `cx --list`)", name, *suggestion),
+                     ErrorKind::Usage};
     }
-    return Error{std::format("no such command `{}`; see `cx --list`", name)};
+    return Error{std::format("no such command `{}`; see `cx --list`", name), ErrorKind::Usage};
 }
 
 /// Whether `--color` was given; it wins over `term.color` in the configuration.
@@ -6173,7 +6361,8 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
             return 0;
         }
     }
-    return args::parse(entry.spec, rest).and_then([&](const Matches& matches) -> Result<int> {
+    auto parsed = args::parse(entry.spec, rest).transform_error(with_kind(ErrorKind::Usage));
+    return std::move(parsed).and_then([&](const Matches& matches) -> Result<int> {
         if (auto loaded = ensure_config(); !loaded) {
             return forward_error(loaded);
         }
@@ -6193,11 +6382,11 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
             term::set_verbose(true);
         }
         if (const auto format = matches.value("message-format")) {
-            auto parsed = messages::parse_format(*format);
-            if (!parsed) {
-                return forward_error(parsed);
+            auto chosen = messages::parse_format(*format);
+            if (!chosen) {
+                return std::unexpected(std::move(chosen).error().with_kind(ErrorKind::Usage));
             }
-            messages::set_format(*parsed);
+            messages::set_format(*chosen);
         }
         return entry.run(matches);
     });
@@ -6297,7 +6486,7 @@ Result<void> apply_color_option(const std::vector<std::string>& argv) {
         std::optional<std::string> value;
         if (argv[i] == "--color") {
             if (i + 1 >= argv.size()) {
-                return fail("`--color` requires a value <WHEN>");
+                return fail_kind(ErrorKind::Usage, "`--color` requires a value <WHEN>");
             }
             value = argv[i + 1];
         } else if (argv[i].starts_with("--color=")) {
@@ -6306,7 +6495,7 @@ Result<void> apply_color_option(const std::vector<std::string>& argv) {
         if (value) {
             auto mode = term::parse_color_mode(*value);
             if (!mode) {
-                return forward_error(mode);
+                return std::unexpected(std::move(mode).error().with_kind(ErrorKind::Usage));
             }
             term::set_color_mode(*mode);
             g_color_flag = true;
@@ -6354,6 +6543,137 @@ Result<int> complete_values(const std::vector<std::string>& rest) {
     return 0;
 }
 
+/** @brief `cx help`'s own arguments: the command words, and `--format`. */
+struct HelpRequest {
+    std::vector<std::string> words;
+    /** "json" or "markdown"; nullopt for the text `--help` prints. */
+    std::optional<std::string> format;
+};
+
+/**
+ * @brief Parses `cx help [COMMAND...] [--format FMT]`.
+ *
+ * @param rest The arguments after `help`
+ * @return The request, or a usage error for an unknown option or format
+ */
+Result<HelpRequest> parse_help_request(const std::vector<std::string>& rest) {
+    HelpRequest out;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const auto& word = rest[i];
+        std::optional<std::string> value;
+        if (word == "--format") {
+            if (i + 1 >= rest.size()) {
+                return fail_kind(ErrorKind::Usage, "`--format` requires a value <FMT>: `text`, `json` or `markdown`");
+            }
+            value = rest[++i];
+        } else if (word.starts_with("--format=")) {
+            value = word.substr(9);
+        } else if (word.starts_with('-')) {
+            return fail_kind(ErrorKind::Usage, "unexpected argument `{}` for `cx help`; see `cx help help`", word);
+        } else {
+            out.words.push_back(word);
+            continue;
+        }
+        if (*value != "text" && *value != "json" && *value != "markdown") {
+            return fail_kind(ErrorKind::Usage,
+                             "invalid value `{}` for `--format` (expected `text`, `json` or "
+                             "`markdown`)",
+                             *value);
+        }
+        out.format = *value == "text" ? std::nullopt : value;
+    }
+    return out;
+}
+
+/** @brief `cx help` itself, as the reference lists it. */
+const Command& help_spec() {
+    static const Command spec{
+        "help",
+        "Print help for a command",
+        {{"COMMAND", "The command, and its subcommands (`cx help cache gc`)"}},
+        {choices({"format", 0, "FMT", "`text` (default), `json` or `markdown`: the reference of cx or a command"},
+                 {"text", "json", "markdown"})},
+        std::nullopt,
+        {},
+        Complete::Command};
+    return spec;
+}
+
+/**
+ * @brief `cx help --format json|markdown [COMMAND...]`: the reference of this cx, or of one command.
+ *
+ * Both come from the command table, like `--help` and the completion scripts, so they can't
+ * drift from what this cx accepts.
+ *
+ * @param words The command and subcommand names; empty for every command
+ * @param format "json" or "markdown"
+ * @return 0, or a usage error for an unknown command
+ */
+Result<int> print_reference(const std::vector<std::string>& words, std::string_view format) {
+    const bool json = format == "json";
+    if (!words.empty()) {
+        const auto* entry = words[0] == "help" ? nullptr : find_builtin(words[0]);
+        const auto& spec = entry != nullptr ? entry->spec : help_spec();
+        if (entry == nullptr && words[0] != "help") {
+            return std::unexpected(unknown_command(words[0]));
+        }
+        return args::subcommand_named(spec, std::span{words}.subspan(1)).transform([&](const Command& command) {
+            std::print("{}", json ? args::help_json(command).pretty() + "\n" : args::help_markdown(command, 1));
+            return 0;
+        });
+    }
+    if (json) {
+        json::Array list;
+        for (const auto& command : command_specs()) {
+            list.push_back(args::help_json(command));
+        }
+        list.push_back(args::help_json(help_spec()));
+        json::Array codes;
+        for (const auto kind :
+             {ErrorKind::Other, ErrorKind::Usage, ErrorKind::Manifest, ErrorKind::Resolution, ErrorKind::Network,
+              ErrorKind::Build, ErrorKind::Test, ErrorKind::Locked, ErrorKind::Audit}) {
+            json::Value code = json::Object{};
+            code.set("code", exit_code(kind));
+            code.set("kind", kind_name(kind));
+            codes.push_back(std::move(code));
+        }
+        json::Value out = json::Object{};
+        out.set("format_version", messages::kFormatVersion);
+        out.set("program", "cx");
+        out.set("version", kVersion);
+        json::Array globals;
+        for (const auto& o : completions::global_options().options) {
+            globals.push_back(args::option_json(o));
+        }
+        out.set("global_options", std::move(globals));
+        out.set("commands", std::move(list));
+        out.set("exit_codes", std::move(codes));
+        std::println("{}", out.pretty());
+        return 0;
+    }
+    std::string text =
+        std::format("# cx {} command reference\n\nGenerated by `cx help --format markdown`.\n\n", kVersion);
+    text += "## Global options\n\nThese come before the command (`cx -v build`); most commands accept them too.\n\n";
+    text += "| Option | Description |\n| --- | --- |\n";
+    for (const auto& o : completions::global_options().options) {
+        text += std::format("| `{}--{}{}` | {} |\n", o.short_name != 0 ? std::format("-{}, ", o.short_name) : "",
+                            o.long_name, o.value_name.empty() ? "" : " <" + o.value_name + ">", o.help);
+    }
+    text += "\n## Exit codes\n\n| Code | Meaning |\n| --- | --- |\n";
+    text += "| `0` | success |\n";
+    for (const auto kind :
+         {ErrorKind::Other, ErrorKind::Usage, ErrorKind::Manifest, ErrorKind::Resolution, ErrorKind::Network,
+          ErrorKind::Build, ErrorKind::Test, ErrorKind::Locked, ErrorKind::Audit}) {
+        text += std::format("| `{}` | `{}` |\n", exit_code(kind), kind_name(kind));
+    }
+    for (const auto& command : command_specs()) {
+        text += "\n" + args::help_markdown(command, 2);
+    }
+    text += "\n" + args::help_markdown(help_spec(), 2);
+    std::print("{}", text);
+    return 0;
+}
+
 /**
  * @brief Runs `cx <name> <rest>`: a built-in command, an alias or an external subcommand.
  *
@@ -6381,13 +6701,25 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
         return presets::run_android(*adb, rest[0], {rest.begin() + 1, rest.end()});
     }
     if (name == "help") {
-        if (rest.empty()) {
+        auto request = parse_help_request(rest);
+        if (!request) {
+            return forward_error(request);
+        }
+        if (request->format) {
+            return print_reference(request->words, *request->format);
+        }
+        const auto& words = request->words;
+        if (words.empty()) {
             print_main_help();
             return 0;
         }
-        if (const auto* entry = find_builtin(rest[0])) {
+        if (words[0] == "help") {
+            std::print("{}", args::help(help_spec()));
+            return 0;
+        }
+        if (const auto* entry = find_builtin(words[0])) {
             // `cx help cache gc` is `cx cache gc --help`.
-            std::print("{}", args::help(entry->spec, std::span{rest}.subspan(1)));
+            std::print("{}", args::help(entry->spec, std::span{words}.subspan(1)));
             return 0;
         }
         // `cx help <alias>` says what it stands for; `cx help <plugin>` asks the plugin.
@@ -6395,22 +6727,22 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
             return forward_error(loaded);
         }
         const auto builtins = builtin_names();
-        auto alias = external::expand_alias(rest[0], config::current(), builtins);
+        auto alias = external::expand_alias(words[0], config::current(), builtins);
         if (!alias) {
             return forward_error(alias);
         }
         if (*alias) {
-            std::string words;
+            std::string expansion;
             for (const auto& word : **alias) {
-                words += (words.empty() ? "" : " ") + word;
+                expansion += (expansion.empty() ? "" : " ") + word;
             }
-            std::println("`{}` is an alias for `cx {}`", rest[0], words);
+            std::println("`{}` is an alias for `cx {}`", words[0], expansion);
             return 0;
         }
-        if (const auto program = external::find(rest[0], external::search_dirs())) {
+        if (const auto program = external::find(words[0], external::search_dirs())) {
             return run_external(*program, {"--help"});
         }
-        return std::unexpected(unknown_command(rest[0]));
+        return std::unexpected(unknown_command(words[0]));
     }
     if (const auto* entry = find_builtin(name)) {
         return run_command(*entry, rest);
@@ -6479,7 +6811,7 @@ Result<int> dispatch(const std::vector<std::string>& argv) {
         } else if (a == "-v" || a == "--verbose") {
             term::set_verbose(true);
         } else {
-            return fail("unknown option `{}`; see `cx --help`", a);
+            return fail_kind(ErrorKind::Usage, "unknown option `{}`; see `cx --help`", a);
         }
     }
     if (i == argv.size()) {
@@ -6507,10 +6839,16 @@ int main(int argc, char** argv) {
     // cx itself never throws; this only guards against the standard library
     // throwing (e.g. std::bad_alloc) so such failures still produce a message.
     try {
-        const int code = *dispatch(args).or_else([](const Error& error) -> Result<int> {
+        std::optional<ErrorKind> failure;
+        const int code = *dispatch(args).or_else([&](const Error& error) -> Result<int> {
             term::error(error.message());
-            return 1;
+            failure = error.kind();
+            return exit_code(error.kind());
         });
+        // With --message-format json, the last line says how the run ended, as the exit code does.
+        if (messages::json_mode() && !completing) {
+            messages::emit(messages::exited(code, failure ? kind_name(*failure) : code == 0 ? "success" : "other"));
+        }
         // Cache bookkeeping never changes the command's result.
         if (auto flushed = cache::flush(); !flushed) {
             term::warn(std::format("could not record cache use: {}", flushed.error().message()));
@@ -6526,13 +6864,15 @@ int main(int argc, char** argv) {
     }
 }
 
+std::vector<args::Command> command_table() { return command_specs(); }
+
 int registry_main(int argc, char** argv) {
     const std::vector<std::string> args{argv + 1, argv + argc};
     // The same last-resort guard as main().
     try {
         return *registry::server::run(args).or_else([](const Error& error) -> Result<int> {
             term::error(error.message());
-            return 1;
+            return exit_code(error.kind());
         });
     } catch (const std::exception& e) {
         term::error(std::format("internal error: {}", e.what()));

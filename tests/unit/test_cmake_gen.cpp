@@ -103,7 +103,7 @@ TEST_CASE("cmake_gen: reproducible builds per compiler") {
     CHECK(text->contains("add_link_options(LINKER:--build-id=sha1)"));
     // The root's own targets warn about __DATE__ and __TIME__.
     CHECK(text->contains("  if(CX_REPRODUCIBLE AND NOT MSVC)\n    target_compile_options(\"${target}\" PRIVATE "
-                         "-Wdate-time)"));
+                         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wdate-time>)"));
 }
 
 TEST_CASE("cmake_gen: test cases are listed when ctest runs") {

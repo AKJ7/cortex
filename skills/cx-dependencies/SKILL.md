@@ -33,7 +33,7 @@ Which source to choose:
 
 | The library is... | Use |
 | --- | --- |
-| in the configured registry | `cx add <name>`; find it with `cx search <text>`, check it with `cx info <name>` |
+| in the configured registry | `cx add <name>`; find it with `cx search <text>`, check it with `cx info <name>`, and read how to use it with `cx info <name> --usage` |
 | on GitHub or another git host | `--git <url>` with `--tag` (reproducible) rather than `--branch` |
 | next to your project / a local fork | `--path` |
 | installed by the OS (`apt`, `brew`) | `--system` (it never enters the lockfile); `--pkg-config <module>` when it ships only a `.pc` file (GTK, libdrm, most freedesktop libraries) |

@@ -187,6 +187,14 @@ index files a hard error.
 `cx metadata` gives the resolved graph and the `compile_commands.json` path
 for other tools.
 
+Exit codes say what failed, so a step can react without parsing stderr:
+`2` usage, `3` invalid cx.toml/config, `4` resolution, `5` network/registry
+(also `--offline` misses), `6` build failed, `7` tests failed, `8` `--locked`
+would change cx.lock, `9` audit findings, `1` anything else. With
+`--message-format json` the last line is `{"reason":"exit","code":N,"kind":"..."}`.
+`cx help --format json` describes every command and option of the installed
+cx, and `cx mcp` serves build, check, test, metadata and more as MCP tools.
+
 ## Cross-compilation
 
 Define `[target.<triple>]` (toolchain file, sysroot, `runner = "qemu-..."`),

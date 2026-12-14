@@ -264,6 +264,135 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
     return m;
 }
 
+Result<Command> subcommand_named(const Command& command, std::span<const std::string> words) {
+    Command out = command;
+    for (const auto& word : words) {
+        const auto it = std::ranges::find(out.subcommands, word, &Command::name);
+        if (it == out.subcommands.end()) {
+            if (out.subcommands.empty()) {
+                return fail_kind(ErrorKind::Usage, "`{} {}` has no subcommands", out.program, out.name);
+            }
+            return fail_kind(ErrorKind::Usage, "unknown subcommand `{}` for `{} {}` (expected {})", word, out.program,
+                             out.name, subcommand_list(out));
+        }
+        out = with_parent(out, *it);
+    }
+    return out;
+}
+
+std::string usage(const Command& command) {
+    std::string out = command.program + " " + command.name + " [OPTIONS]";
+    if (!command.subcommands.empty()) {
+        out += " <COMMAND>";
+    }
+    for (const auto& p : command.positionals) {
+        out += p.required ? std::format(" <{}>", p.name) : std::format(" [{}]", p.name);
+    }
+    if (command.trailing_help) {
+        out += " [-- <ARGS>...]";
+    }
+    return out;
+}
+
+json::Value option_json(const Option& o) {
+    json::Value out = json::Object{};
+    out.set("long", "--" + o.long_name);
+    out.set("short", o.short_name != 0 ? json::Value{std::string{'-', o.short_name}} : json::Value{});
+    out.set("value", o.value_name.empty() ? json::Value{} : json::Value{o.value_name});
+    out.set("help", o.help);
+    out.set("repeatable", o.repeatable);
+    out.set("optional_value", o.optional_value);
+    out.set("choices", json::strings(o.choices));
+    return out;
+}
+
+json::Value help_json(const Command& command) {
+    json::Array arguments;
+    for (const auto& p : command.positionals) {
+        json::Value arg = json::Object{};
+        arg.set("name", p.name);
+        arg.set("help", p.help);
+        arg.set("required", p.required);
+        arg.set("choices", json::strings(p.choices));
+        arguments.push_back(std::move(arg));
+    }
+    json::Array options;
+    for (const auto& o : command.options) {
+        options.push_back(option_json(o));
+    }
+    json::Array subcommands;
+    for (const auto& sub : command.subcommands) {
+        subcommands.push_back(help_json(with_parent(command, sub)));
+    }
+    json::Value out = json::Object{};
+    out.set("name", command.name);
+    out.set("summary", command.summary);
+    out.set("usage", usage(command));
+    out.set("arguments", std::move(arguments));
+    if (command.trailing_help) {
+        out.set("trailing_arguments", *command.trailing_help);
+    }
+    out.set("options", std::move(options));
+    out.set("subcommands", std::move(subcommands));
+    return out;
+}
+
+std::string help_markdown(const Command& command, int level) {
+    // A table cell: `|` would end it, and a line break would end the row.
+    const auto cell = [](std::string_view text) {
+        std::string out;
+        for (const char c : text) {
+            if (c == '|') {
+                out += "\\|";
+            } else {
+                out += c == '\n' ? ' ' : c;
+            }
+        }
+        return out;
+    };
+    const auto values = [](const std::vector<std::string>& choices) {
+        std::string out;
+        for (const auto& choice : choices) {
+            out += std::format("{}`{}`", out.empty() ? " (one of " : ", ", choice);
+        }
+        return out.empty() ? out : out + ")";
+    };
+    std::string out =
+        std::format("{} `{} {}`\n\n{}\n\n**Usage:** `{}`\n", std::string(static_cast<std::size_t>(level), '#'),
+                    command.program, command.name, command.summary, usage(command));
+    if (!command.positionals.empty() || command.trailing_help) {
+        out += "\n**Arguments:**\n\n| Argument | Description |\n| --- | --- |\n";
+        for (const auto& p : command.positionals) {
+            out += std::format("| `{}` | {}{} |\n", p.required ? "<" + p.name + ">" : "[" + p.name + "]", cell(p.help),
+                               cell(values(p.choices)));
+        }
+        if (command.trailing_help) {
+            out += std::format("| `[ARGS]...` | {} |\n", cell(*command.trailing_help));
+        }
+    }
+    out += "\n**Options:**\n\n| Option | Description |\n| --- | --- |\n";
+    for (const auto& o : command.options) {
+        std::string spec =
+            o.short_name != 0 ? std::format("-{}, --{}", o.short_name, o.long_name) : std::format("--{}", o.long_name);
+        if (!o.value_name.empty()) {
+            spec += o.optional_value ? " [<" + o.value_name + ">]" : " <" + o.value_name + ">";
+        }
+        out += std::format("| `{}` | {}{}{} |\n", spec, cell(o.help), cell(values(o.choices)),
+                           o.repeatable ? " (repeatable)" : "");
+    }
+    out += "| `-h, --help` | Print help |\n";
+    if (!command.subcommands.empty()) {
+        out += "\n**Commands:**\n\n| Command | Description |\n| --- | --- |\n";
+        for (const auto& sub : command.subcommands) {
+            out += std::format("| `{} {} {}` | {} |\n", command.program, command.name, sub.name, cell(sub.summary));
+        }
+        for (const auto& sub : command.subcommands) {
+            out += "\n" + help_markdown(with_parent(command, sub), level + 1);
+        }
+    }
+    return out;
+}
+
 std::string help(const Command &command, std::span<const std::string> argv) {
     if (!command.subcommands.empty()) {
         if (const auto found = find_subcommand(command, argv)) {

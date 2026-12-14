@@ -691,6 +691,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"version", Kind::String},
                                    {"description", Kind::String},
                                    {"license", Kind::String},
+                                   {"usage", Kind::String},
                                    {"authors", Kind::Any},
                                    {"language", Kind::String},
                                    {"standard", Kind::Any},
@@ -722,6 +723,15 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             manifest.description = package.string("description");
             manifest.license = package.string("license");
+            if (const auto usage = package.string("usage")) {
+                const auto file = std::filesystem::path{*usage}.lexically_normal();
+                if (usage->empty() || file.has_root_path() || (!file.empty() && *file.begin() == "..")) {
+                    return fail("`package.usage` must be a file inside the package, relative to cx.toml (e.g. "
+                                "\"USAGE.md\"), not `{}`",
+                                *usage);
+                }
+                manifest.usage = file.generic_string();
+            }
             if (const auto build = package.string("build")) {
                 if (*build != "cx" && *build != "cmake") {
                     return fail("`package.build` must be \"cx\" (the default: cx builds the package) or \"cmake\" "
@@ -768,6 +778,86 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
         });
 }
 
+/** `[build.cuda]` or `[build.hip]` (`lang` is "cuda" or "hip"). */
+Result<std::optional<GpuSettings>> parse_gpu(const toml::Table* table, std::string_view lang) {
+    if (table == nullptr) {
+        return std::optional<GpuSettings>{};
+    }
+    const bool cuda = lang == "cuda";
+    auto view = cuda ? TableView::validate(*table, "build.cuda",
+                                           {{"architectures", Kind::StringArray},
+                                            {"standard", Kind::Integer},
+                                            {"required-features", Kind::StringArray},
+                                            {"separable-compilation", Kind::Bool},
+                                            {"compiler", Kind::String}})
+                     : TableView::validate(*table, "build.hip",
+                                           {{"architectures", Kind::StringArray},
+                                            {"standard", Kind::Integer},
+                                            {"required-features", Kind::StringArray}});
+    return std::move(view).and_then([&](const TableView& t) -> Result<std::optional<GpuSettings>> {
+        GpuSettings out;
+        out.architectures = t.strings("architectures");
+        for (const auto& arch : out.architectures) {
+            // CUDA: 80, 90a, 86-real, 75-virtual, native, all, all-major; HIP: gfx90a, gfx1100, ...
+            const bool keyword = arch == "native" || arch == "all" || arch == "all-major";
+            const bool valid = cuda ? keyword || (!arch.empty() && std::isdigit(static_cast<unsigned char>(arch[0])))
+                                    : arch.starts_with("gfx");
+            const bool plain = std::ranges::all_of(
+                arch, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-'; });
+            if (!valid || !plain) {
+                return fail("`build.{}.architectures` has `{}`; use {}", lang, arch,
+                            cuda ? "compute capabilities such as \"80\" or \"90a\" (also \"86-real\"), or "
+                                   "\"native\", \"all\" or \"all-major\""
+                                 : "AMD GPU names such as \"gfx90a\" or \"gfx1100\"");
+            }
+        }
+        if (cuda && std::ranges::contains(out.architectures, "native") && out.architectures.size() > 1) {
+            return fail("`build.cuda.architectures`: \"native\" can't be combined with other architectures");
+        }
+        if (const auto standard = t.integer("standard")) {
+            if (!std::ranges::contains(std::array{11, 14, 17, 20, 23, 26}, *standard)) {
+                return fail("`build.{}.standard` is {}; use 11, 14, 17, 20, 23 or 26", lang, *standard);
+            }
+            out.standard = static_cast<int>(*standard);
+        }
+        // nvcc's settings: in [build.hip] they are unknown keys, which only warn.
+        out.separable_compilation = cuda && t.boolean("separable-compilation").value_or(false);
+        if (const auto compiler = cuda ? t.string("compiler") : std::nullopt) {
+            if (*compiler != "nvcc" && *compiler != "clang") {
+                return fail("`build.cuda.compiler` is `{}`; it must be \"nvcc\" or \"clang\"", *compiler);
+            }
+            out.compiler = *compiler;
+        }
+        out.required_features = t.strings("required-features");
+        return std::optional{std::move(out)};
+    });
+}
+
+/** `[build.sycl]`. */
+Result<std::optional<SyclSettings>> parse_sycl(const toml::Table* table) {
+    if (table == nullptr) {
+        return std::optional<SyclSettings>{};
+    }
+    return TableView::validate(*table, "build.sycl",
+                               {{"targets", Kind::StringArray}, {"required-features", Kind::StringArray}})
+        .and_then([](const TableView& t) -> Result<std::optional<SyclSettings>> {
+            SyclSettings out;
+            out.targets = t.strings("targets");
+            for (const auto& target : out.targets) {
+                const bool plain = !target.empty() && std::ranges::all_of(target, [](char c) {
+                    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.';
+                });
+                if (!plain) {
+                    return fail("`build.sycl.targets` has `{}`; use the compiler's target names, such as "
+                                "\"spir64\", \"spir64_x86_64\" or \"nvptx64-nvidia-cuda\"",
+                                target);
+                }
+            }
+            out.required_features = t.strings("required-features");
+            return std::optional{std::move(out)};
+        });
+}
+
 Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
     if (table == nullptr) {
         return {};
@@ -783,6 +873,9 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"precompiled-headers", Kind::StringArray},
                                    {"unity", Kind::Bool},
                                    {"backend", Kind::String},
+                                   {"cuda", Kind::Table},
+                                   {"hip", Kind::Table},
+                                   {"sycl", Kind::Table},
                                })
         .and_then([&](const TableView& b) -> Result<TableView> {
             if (const auto backend = b.string("backend")) {
@@ -791,6 +884,21 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                 }
                 build.backend = *backend;
             }
+            auto cuda = parse_gpu(b.table("cuda"), "cuda");
+            if (!cuda) {
+                return forward_error(cuda);
+            }
+            auto hip = parse_gpu(b.table("hip"), "hip");
+            if (!hip) {
+                return forward_error(hip);
+            }
+            auto sycl = parse_sycl(b.table("sycl"));
+            if (!sycl) {
+                return forward_error(sycl);
+            }
+            build.cuda = std::move(*cuda);
+            build.hip = std::move(*hip);
+            build.sycl = std::move(*sycl);
             return b;
         })
         .transform([&](const TableView& b) {
@@ -1191,6 +1299,26 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
 }
 
 Result<void> check_required_features(const Manifest& manifest) {
+    std::vector<std::pair<std::string_view, std::vector<std::string>>> gpu_features;
+    for (const auto& [gpu, lang] : {std::pair{&manifest.build.cuda, "cuda"}, std::pair{&manifest.build.hip, "hip"}}) {
+        if (*gpu) {
+            gpu_features.emplace_back(lang, (*gpu)->required_features);
+        }
+    }
+    if (manifest.build.sycl) {
+        gpu_features.emplace_back("sycl", manifest.build.sycl->required_features);
+    }
+    for (const auto& [lang, required] : gpu_features) {
+        for (const auto& feature : required) {
+            const bool optional_dep = std::ranges::any_of(
+                manifest.dependencies, [&](const Dependency& d) { return d.optional && d.name == feature; });
+            if (!manifest.features.contains(feature) && !optional_dep) {
+                return fail("`build.{}.required-features` names the feature `{}`, which is not defined in "
+                            "[features]; add `{} = []` to [features]",
+                            lang, feature, feature);
+            }
+        }
+    }
     for (const auto* list : {&manifest.bins, &manifest.examples, &manifest.benches, &manifest.fuzz_targets}) {
         for (const auto& target : *list) {
             for (const auto& feature : target.required_features) {
@@ -1837,25 +1965,27 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
 } // namespace
 
 Result<Manifest> load_manifest(const std::filesystem::path& dir) {
-    return fs::weakly_canonical(dir).and_then([](std::filesystem::path root) -> Result<Manifest> {
-        Manifest manifest;
-        manifest.root = std::move(root);
-        const auto path = manifest.manifest_path();
-        if (!fs::exists(path)) {
-            return fail("could not find `{}` in `{}`", kManifestName, manifest.root.string());
-        }
-        return toml::parse_file(path)
-            .and_then([&](const toml::Table& doc) { return parse_document(doc, std::move(manifest)); })
-            .transform_error(context(std::format("failed to parse `{}`", path.string())));
-    });
+    return fs::weakly_canonical(dir)
+        .and_then([](std::filesystem::path root) -> Result<Manifest> {
+            Manifest manifest;
+            manifest.root = std::move(root);
+            const auto path = manifest.manifest_path();
+            if (!fs::exists(path)) {
+                return fail("could not find `{}` in `{}`", kManifestName, manifest.root.string());
+            }
+            return toml::parse_file(path)
+                .and_then([&](const toml::Table& doc) { return parse_document(doc, std::move(manifest)); })
+                .transform_error(context(std::format("failed to parse `{}`", path.string())));
+        })
+        .transform_error(with_kind(ErrorKind::Manifest));
 }
 
 Result<Manifest> parse_manifest(std::string_view text, const std::filesystem::path& root) {
     Manifest manifest;
     manifest.root = root;
-    return toml::parse(text, kManifestName).and_then([&](const toml::Table& doc) {
-        return parse_document(doc, std::move(manifest));
-    });
+    return toml::parse(text, kManifestName)
+        .and_then([&](const toml::Table& doc) { return parse_document(doc, std::move(manifest)); })
+        .transform_error(with_kind(ErrorKind::Manifest));
 }
 
 std::string external_source_id(const Dependency& dep) {
@@ -2097,6 +2227,10 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
                                       [](const Dependency& d) { return d.kind == Dependency::Kind::Xmake; })},
         Entry{"workspace.metadata", {1, 3, 0, {}, {}}, m.workspace && m.workspace->metadata.has_value()},
         Entry{"build.backend", {1, 4, 0, {}, {}}, m.build.backend.has_value()},
+        Entry{"package.usage", {1, 4, 0, {}, {}}, m.usage.has_value()},
+        Entry{"build.cuda", {1, 4, 0, {}, {}}, m.build.cuda.has_value()},
+        Entry{"build.hip", {1, 4, 0, {}, {}}, m.build.hip.has_value()},
+        Entry{"build.sycl", {1, 4, 0, {}, {}}, m.build.sycl.has_value()},
         Entry{"package.freestanding", {1, 4, 0, {}, {}}, m.freestanding},
         Entry{"target.<platform>.build", {1, 4, 0, {}, {}}, !m.target_builds.empty()},
         Entry{"target.<triple>.static",

@@ -13,23 +13,29 @@
 #include <algorithm>
 #include <format>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace cx::build_model {
 
 Result<std::map<std::string, PackageLayout>> scan_layouts(const Resolution& resolution, bool with_root) {
     std::map<std::string, PackageLayout> layouts;
-    const auto add = [&](const std::string& name, const Manifest& manifest) -> Result<void> {
+    const auto add = [&](const std::string& name, const Manifest& manifest,
+                         const std::vector<std::string>& features) -> Result<void> {
         return scan_layout(manifest).transform([&](PackageLayout layout) {
             add_generated_sources(layout, manifest, generated_dir(resolution.root.target_dir(), name));
+            // GPU sources behind features that are off aren't built, and need no toolkit.
+            drop_disabled_gpu_sources(layout, manifest, features);
             layouts.emplace(name, std::move(layout));
         });
     };
     // A workspace's synthetic root has no sources of its own.
-    auto result = resolution.root.is_workspace_resolution() || !with_root ? Result<void>{}
-                                                                          : add(resolution.root.name, resolution.root);
+    auto result = resolution.root.is_workspace_resolution() || !with_root
+                      ? Result<void>{}
+                      : add(resolution.root.name, resolution.root, resolution.root_features);
     for (const auto& pkg : resolution.packages) {
         if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
-            result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest); });
+            result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest, pkg.features); });
         }
     }
     return std::move(result).transform([&] { return std::move(layouts); });

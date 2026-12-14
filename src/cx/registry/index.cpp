@@ -187,6 +187,7 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
         out.standard = static_cast<int>(standard->as_integer());
     }
     out.targets = string_list(entry.find("targets"));
+    out.languages = string_list(entry.find("languages"));
     const auto where = std::format("`{}` {}", name, out.version);
     if (auto seed = parse_seed_fields(entry, where, out); !seed) {
         return forward_error(seed);
@@ -357,6 +358,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.language && v.standard) {
         out += std::format("language = {}\nstandard = {}\n", toml::quote(*v.language), *v.standard);
+    }
+    if (!v.languages.empty()) {
+        out += std::format("languages = {}\n", list(v.languages));
     }
     if (v.cx_version) {
         out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
@@ -597,16 +601,19 @@ Error Index::status_error(long status, const std::string& url) const {
                             "`mirror-credential-provider` in the registry's `[registries.{}]` table",
                             *mirror_, url_, url, status,
                             mirror_token_ && *mirror_token_ ? "the token was not accepted" : "it needs a token",
-                            config::registry_name(name_))};
+                            config::registry_name(name_)),
+                ErrorKind::Network};
         }
         return Error{std::format("registry `{}` refused `{}` (HTTP {}): {}; run `{}` to store a token", url_, url,
-                                 status, token_ && *token_ ? "the token was not accepted" : "it needs a token", login)};
+                                 status, token_ && *token_ ? "the token was not accepted" : "it needs a token", login),
+                     ErrorKind::Network};
     }
     if (mirror_) {
         return Error{
-            std::format("the mirror `{}` of registry `{}` answered HTTP {} for `{}`", *mirror_, url_, status, url)};
+            std::format("the mirror `{}` of registry `{}` answered HTTP {} for `{}`", *mirror_, url_, status, url),
+            ErrorKind::Network};
     }
-    return Error{std::format("registry `{}` answered HTTP {} for `{}`", url_, status, url)};
+    return Error{std::format("registry `{}` answered HTTP {} for `{}`", url_, status, url), ErrorKind::Network};
 }
 
 std::string Index::archive_url(const std::string& name, const Version& version) const {
@@ -681,7 +688,9 @@ Result<std::optional<std::string>> Index::load_unverified(const std::string& rel
         return from_cache();
     }
     if (http::offline()) {
-        return fail("`{}` is not in the offline cache of registry `{}`; run once without --offline", relative, url_);
+        return fail_kind(ErrorKind::Network,
+                         "`{}` is not in the offline cache of registry `{}`; run once without --offline", relative,
+                         url_);
     }
 
     auto prepared = this->request(base_ + "/" + relative);
@@ -928,8 +937,8 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
     // Download what is missing, in parallel, and keep verified archives in the cache.
     if (!downloads.empty()) {
         if (http::offline()) {
-            return fail("`{}` {} is not in the offline cache; run once without --offline",
-                        requests[to_download.front()].name, requests[to_download.front()].version->version);
+            return fail_kind(ErrorKind::Network, "`{}` {} is not in the offline cache; run once without --offline",
+                             requests[to_download.front()].name, requests[to_download.front()].version->version);
         }
         for (const auto i : to_download) {
             term::status("Downloading", "{} v{}", requests[i].name, requests[i].version->version);
@@ -1024,8 +1033,9 @@ Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) 
         return {};
     }
     if (http::offline()) {
-        return fail("the overlay of `{}` {} is not in the offline cache; run once without --offline",
-                    pending.front().request->name, pending.front().request->version->version);
+        return fail_kind(ErrorKind::Network,
+                         "the overlay of `{}` {} is not in the offline cache; run once without --offline",
+                         pending.front().request->name, pending.front().request->version->version);
     }
     auto responses = http::get_all(downloads);
     for (std::size_t k = 0; k < pending.size(); ++k) {

@@ -77,6 +77,7 @@ add_library(cx_core STATIC
     src/cx/cli/cli.cpp
     src/cx/cli/completions.cpp
     src/cx/cli/external.cpp
+    src/cx/cli/mcp.cpp
     src/cx/cli/messages.cpp
     src/cx/commands/audit.cpp
     src/cx/commands/bench.cpp
@@ -89,6 +90,7 @@ add_library(cx_core STATIC
     src/cx/commands/sbom.cpp
     src/cx/commands/semver_check.cpp
     src/cx/commands/self_update.cpp
+    src/cx/commands/skills.cpp
     src/cx/commands/test_runner.cpp
     src/cx/commands/tools.cpp
     src/cx/commands/tree.cpp
@@ -143,6 +145,19 @@ add_library(cx_core STATIC
     src/cx/support/term.cpp
 )
 target_include_directories(cx_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# The agent skills of skills/, compiled in for `cx skills install` (cx.toml's
+# [[generate]] runs the same script).
+file(GLOB_RECURSE _cx_skill_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/skills/*")
+set(_cx_skills_data "${CMAKE_CURRENT_BINARY_DIR}/generated/cx_skills_data.cpp")
+add_custom_command(
+    OUTPUT "${_cx_skills_data}"
+    COMMAND "${CMAKE_COMMAND}" "-DSKILLS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/skills" "-DOUTPUT=${_cx_skills_data}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+    DEPENDS ${_cx_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+    COMMENT "Embedding the agent skills"
+    VERBATIM)
+target_sources(cx_core PRIVATE "${_cx_skills_data}")
 target_compile_definitions(cx_core PUBLIC "CX_VERSION=\"${PROJECT_VERSION}\"")
 target_compile_features(cx_core PUBLIC cxx_std_23)
 target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher)

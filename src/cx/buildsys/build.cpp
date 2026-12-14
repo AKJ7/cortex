@@ -190,9 +190,8 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
         std::string out;
         for (auto part : text | std::views::split('\n')) {
             std::string_view line{part.begin(), part.end()};
-            for (std::string_view key :
-                 {"-DCMAKE_C_COMPILER=", "-DCMAKE_CXX_COMPILER=", "-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_SYSROOT=",
-                  "-DCX_VCPKG_PREFIX="}) {
+            for (std::string_view key : {"-DCMAKE_C_COMPILER=", "-DCMAKE_CXX_COMPILER=", "-DCMAKE_TOOLCHAIN_FILE=",
+                                         "-DCMAKE_SYSROOT=", "-DCX_VCPKG_PREFIX=", "-DCX_CUDA_COMPILER="}) {
                 if (line.starts_with(key)) {
                     out += std::string{line} + '\n';
                 }
@@ -223,7 +222,10 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
     if (!fresh && previous && *previous == stamp) {
         return {};
     }
-    return run_quietly(args, "CMake configure").and_then([&] { return fs::write_file(stamp_path, stamp); });
+    // A failed configure is a failed build (exit code 6), like a failed compile.
+    return run_quietly(args, "CMake configure").transform_error(with_kind(ErrorKind::Build)).and_then([&] {
+        return fs::write_file(stamp_path, stamp);
+    });
 }
 
 /// Package roots and names, to attribute compiler diagnostics.
@@ -277,16 +279,18 @@ Result<void> compile(const path& build_dir, unsigned jobs, const Profile& profil
     };
     // The default build first, then the targets outside it, in one more call.
     auto built = default_build ? run(args) : Result<void>{};
-    return std::move(built).and_then([&]() -> Result<void> {
-        if (targets.empty()) {
-            return {};
-        }
-        if (!ninja) {
-            args.emplace_back("--target");
-        }
-        args.insert(args.end(), targets.begin(), targets.end());
-        return run(args);
-    });
+    return std::move(built)
+        .and_then([&]() -> Result<void> {
+            if (targets.empty()) {
+                return {};
+            }
+            if (!ninja) {
+                args.emplace_back("--target");
+            }
+            args.insert(args.end(), targets.begin(), targets.end());
+            return run(args);
+        })
+        .transform_error(with_kind(ErrorKind::Build));
 }
 
 /// Dependencies from registries or git that run their own code while building
@@ -1165,6 +1169,12 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                                   "-DCX_PREFIX_MAPS={}", profile.reproducible ? cmake_list(reproducible::prefix_maps(
                                                                                     manifest.root, cache_dir_or_none()))
                                                                               : std::string{}));
+                              // The compiler of CUDA sources: switching between nvcc and Clang needs a
+                              // fresh CMake cache, like another C++ compiler (see configure()).
+                              host_args->push_back(std::format(
+                                  "-DCX_CUDA_COMPILER={}", resolution.root.build.cuda
+                                                               ? resolution.root.build.cuda->compiler.value_or("nvcc")
+                                                               : std::string{}));
                               timed("generate and prepare", phase_start);
                               phase_start = Clock::now();
                               return configure(source_dir, build_dir, output_dir, profile, toolchain,

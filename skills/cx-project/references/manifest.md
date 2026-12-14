@@ -25,6 +25,7 @@ language = "c++"          # "c" or "c++"; default "c++"
 standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)
 description = "..."       # required by `cx publish`
 license = "MIT"           # required by `cx publish`
+usage = "AGENTS.md"       # usage notes for coding agents (`cx info --usage`); default: README's ## Usage
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # as in uv; name and/or email
 default-run = "tool"      # the binary `cx run` runs when there are several
 import-std = false        # `import std;` (C++23; cx builds the module, see the modules notes below)
@@ -95,6 +96,20 @@ link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m", "pthread"]
 include-dirs = ["third_party"]       # relative to the package
 warnings = true                      # -Wall -Wextra -Wpedantic (/W4 on MSVC), this package only
+
+[build.cuda]                         # .cu sources
+architectures = ["80", "90"]         # root only; also "native", "all", "all-major"; default: the compiler's
+standard = 20                        # default: package.standard, at most 20
+separable-compilation = false        # relocatable device code
+compiler = "nvcc"                    # or "clang" (root only)
+required-features = ["cuda"]         # build the .cu files only with these features
+
+[build.hip]                          # .hip sources: architectures (gfx names), standard, required-features
+architectures = ["gfx90a"]
+
+[build.sycl]                         # SYCL code: -fsycl on the package's targets (needs icpx or a SYCL clang++)
+targets = ["spir64"]                 # -fsycl-targets; root only
+required-features = ["sycl"]
 ```
 
 ## targets

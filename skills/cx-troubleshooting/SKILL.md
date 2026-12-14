@@ -29,6 +29,17 @@ run/test. The first line of the error usually says which:
 | ctest output with `Failed` | tests | the test's own output (`--output-on-failure` is on) |
 | editor can't find dependency headers | editor | run `cx build` once (it links `compile_commands.json` into the root); a warning that the file `wasn't written by cx` means an old one is in the way |
 
+The exit code says the same: `2` usage, `3` cx.toml/config, `4` resolution,
+`5` network, `6` build, `7` tests, `8` `--locked` would change cx.lock, `9`
+audit, `1` other (`cx run` passes the program's code through).
+
+GPU builds: `has CUDA sources (.cu), but no CUDA compiler was found` means
+no `nvcc` in PATH and no `CUDACXX`; install the toolkit (the next build
+finds it) or build without the feature that enables the `.cu` files.
+`doesn't accept -fsycl` means `[build.sycl]` needs a SYCL compiler
+(`CXX=icpx`). nvcc rejects
+host-only flags in `[build] flags`: pass them as `-Xcompiler=<flag>`.
+
 ## Step 2: get more information
 
 - **`-v`** (`cx -v build`) prints every command cx runs and the full CMake

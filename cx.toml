@@ -19,6 +19,14 @@ third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher"
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.
 defines = ['CX_VERSION="1.3.0"']
 
+# The agent skills of skills/, compiled in for `cx skills install` (CMakeLists.txt runs
+# the same script).
+[[generate]]
+command = ["cmake", "-DSKILLS_DIR={root}/skills", "-DOUTPUT={out}/cx_skills_data.cpp", "-P",
+           "cmake/EmbedSkills.cmake"]
+inputs = ["skills/**", "cmake/EmbedSkills.cmake"]
+outputs = ["cx_skills_data.cpp"]
+
 [test]
 # tests/unit/ speaks cx's test-case protocol (`--cx-list`), so `cx test` runs and
 # reports each TEST_CASE on its own: `cx test manifest`, `cx test --list`.

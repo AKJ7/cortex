@@ -1,5 +1,6 @@
 add_executable(cx_unit_tests
     unit/main.cpp
+    unit/test_agent.cpp
     unit/test_archive.cpp
     unit/test_args.cpp
     unit/test_artifact_store.cpp
@@ -22,6 +23,7 @@ add_executable(cx_unit_tests
     unit/test_external.cpp
     unit/test_firmware.cpp
     unit/test_foreign.cpp
+    unit/test_gpu.cpp
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
@@ -29,6 +31,7 @@ add_executable(cx_unit_tests
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
+    unit/test_mcp.cpp
     unit/test_mirror.cpp
     unit/test_number.cpp
     unit/test_pkg_config.cpp

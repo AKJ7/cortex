@@ -979,43 +979,46 @@ Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> cred
 }
 
 Result<Config> load(const path& cwd) {
-    return user_dir().and_then([&](const path& dir) -> Result<Config> {
-        std::vector<Layer> layers;
-        const auto user_file = dir / "config.toml";
-        auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
-        if (!user) {
-            return forward_error(user);
-        }
-        if (*user) {
-            layers.push_back(std::move(**user));
-        }
-        if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
-            auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
-                                      project_file->parent_path().parent_path());
-            if (!project) {
-                return forward_error(project);
+    return user_dir()
+        .and_then([&](const path& dir) -> Result<Config> {
+            std::vector<Layer> layers;
+            const auto user_file = dir / "config.toml";
+            auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
+            if (!user) {
+                return forward_error(user);
             }
-            if (*project) {
-                layers.push_back(std::move(**project));
+            if (*user) {
+                layers.push_back(std::move(**user));
             }
-        }
-        std::optional<Layer> credentials;
-        const auto credentials_file = dir / "credentials.toml";
-        if (fs::is_regular_file(credentials_file)) {
-            if (!private_enough(credentials_file)) {
-                term::warn(std::format("`{0}` can be read by other users, so cx does not use it; run `chmod 600 {0}`",
-                                       credentials_file.string()));
-            } else {
-                auto parsed =
-                    read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
-                if (!parsed) {
-                    return forward_error(parsed);
+            if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
+                auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
+                                          project_file->parent_path().parent_path());
+                if (!project) {
+                    return forward_error(project);
                 }
-                credentials = std::move(*parsed);
+                if (*project) {
+                    layers.push_back(std::move(**project));
+                }
             }
-        }
-        return merge(layers, std::move(credentials));
-    });
+            std::optional<Layer> credentials;
+            const auto credentials_file = dir / "credentials.toml";
+            if (fs::is_regular_file(credentials_file)) {
+                if (!private_enough(credentials_file)) {
+                    term::warn(
+                        std::format("`{0}` can be read by other users, so cx does not use it; run `chmod 600 {0}`",
+                                    credentials_file.string()));
+                } else {
+                    auto parsed =
+                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
+                    if (!parsed) {
+                        return forward_error(parsed);
+                    }
+                    credentials = std::move(*parsed);
+                }
+            }
+            return merge(layers, std::move(credentials));
+        })
+        .transform_error(with_kind(ErrorKind::Manifest));
 }
 
 const Config& current() { return global(); }

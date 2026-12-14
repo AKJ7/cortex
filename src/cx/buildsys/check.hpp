@@ -47,8 +47,25 @@ bool is_msvc(std::string_view compiler);
  */
 std::vector<std::string> without_outputs(const std::vector<std::string>& arguments);
 
-/// A compile command turned into a syntax-only check: no object file, and (except for
-/// MSVC) dependencies written to `depfile`.
+/**
+ * @brief Whether a compiler is NVIDIA's CUDA compiler driver, `nvcc`.
+ *
+ * @param compiler The compiler's path or name
+ * @return Whether it is nvcc
+ */
+bool is_nvcc(std::string_view compiler);
+
+/**
+ * @brief A compile command turned into a check: no object file kept, and (except for MSVC)
+ *        dependencies written to `depfile`.
+ *
+ * GCC, Clang (also compiling CUDA and HIP) and MSVC check the syntax only. nvcc has no such
+ * mode, so it compiles to a throwaway object next to `depfile` (`<depfile>.o`).
+ *
+ * @param arguments The compile command, compiler first
+ * @param depfile Where the dependencies go
+ * @return The check's command
+ */
 std::vector<std::string> syntax_only(std::vector<std::string> arguments, const std::filesystem::path& depfile);
 
 /// The prerequisites a Make-style depfile lists.

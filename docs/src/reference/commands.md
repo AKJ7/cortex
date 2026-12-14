@@ -1,8 +1,9 @@
 # Commands {#reference-commands}
 
 Run `cx help <command>` or `cx <command> --help` for the same information in
-the terminal. Commands with subcommands (`cache`, `config`, `fuzz`, `index`,
-`owner`, `self`, `tools` and `toolchain`) list them, and each subcommand has its
+the terminal, or `cx help --format json` / `--format markdown` for the
+reference of the installed cx (see [cx help](#cx-help)). Commands with subcommands (`cache`, `config`, `fuzz`, `index`,
+`owner`, `self`, `skills`, `tools` and `toolchain`) list them, and each subcommand has its
 own help: `cx cache gc --help` or `cx help cache gc`. The command's options
 (such as `--registry` for `cx owner`) go before or after the subcommand's name.
 
@@ -21,6 +22,26 @@ own help: `cx cache gc --help` or `cx help cache gc`. The command's options
 A name that isn't a built-in command runs an alias from `[alias]`, else a
 `cx-<name>` program (see [Aliases and external commands](../extending.md));
 `cx help <name>` explains an alias or runs `cx-<name> --help`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | success |
+| `1` | any other error |
+| `2` | usage error: an unknown command or option, a bad argument |
+| `3` | an invalid `cx.toml` or configuration file, or no `cx.toml` at all |
+| `4` | the dependencies could not be resolved |
+| `5` | a network or registry error, including what `--offline` can't find in the cache |
+| `6` | the build failed (configuring, compiling or linking; `cx check`'s errors too) |
+| `7` | tests failed |
+| `8` | `--locked` would change `cx.lock` (or `cx-conan.lock`, `cx-xmake.lock`) |
+| `9` | `cx audit` found advisories or policy violations |
+
+`cx run`, `cx bench`, `cx fuzz` and [external commands](../extending.md)
+exit with the program's own code. With `--message-format json`, the last
+line is an [`exit` message](../output.md) with the code and its name. See
+[Coding agents](../agents.md#exit-codes).
 
 ## Feature and workspace options
 
@@ -164,6 +185,9 @@ case, and `--test <program>` runs every case of the program.
 | `--report <KIND>` | with `--coverage`: `summary` (default), `html` (`target/coverage/report/`), `lcov` (`target/coverage/lcov.info`) or `cobertura` (`target/coverage/cobertura.xml`) |
 | `--output <PATH>` | with `--report`: where to write it |
 | `--include-deps` | with `--coverage`: measure the dependencies too |
+
+Failed tests end with `error: 2 tests failed; run one again with ...` and
+exit code 7, whatever ctest's own code was.
 
 ```console
 $ cx test parser                  # tests whose name contains "parser"
@@ -409,7 +433,12 @@ version, `@^1` the newest matching one.
 | Option | Meaning |
 | --- | --- |
 | `--registry <NAME>` | the registry to look in (default: the default registry) |
-| `--message-format json` | one `package-info` message |
+| `--usage` | print the package's [usage notes](../agents.md#usage-notes) instead (downloads the archive): the file `package.usage` names, else its README's `## Usage` section |
+| `--message-format json` | one `package-info` message (with `--usage`: one `usage` message) |
+
+A package with CUDA or HIP sources shows `gpu: cuda` (or `hip`): building it
+needs that toolkit, unless its GPU code is behind a feature (see
+[GPU code](../gpu.md)).
 
 ## cx outdated
 
@@ -547,7 +576,8 @@ cx check [OPTIONS]
 ```
 
 Compiles the package's sources for errors only (`-fsyntax-only`, MSVC `/Zs`),
-without generating code or linking. Accepts the options of `cx build`
+without generating code or linking. CUDA files compiled by nvcc, which has no
+syntax-only mode, are compiled to a throwaway object instead. Accepts the options of `cx build`
 (`--release`, `--profile`, `--target`, `--jobs`, `--locked`, features, `-p`).
 `--all-targets` also checks tests, examples and benches. `--unused-deps`,
 `--each-feature` and `--feature-powerset [--depth <N>]` work as on `cx
@@ -946,6 +976,64 @@ Updates cx itself, like `uv self update`. See
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | `update`: show what would be installed, and change nothing |
+
+## cx mcp
+
+```
+cx mcp
+```
+
+A [Model Context Protocol](https://modelcontextprotocol.io) server on
+standard input and output, for coding agents: JSON-RPC messages, one per
+line. Its tools are cx commands (`build`, `check`, `test`, `run`, `fmt`,
+`add`, `remove`, `metadata`, `tree`, `why`, `info`, `search`, `help`), run
+in the directory `cx mcp` was started in. Each result is the command's
+output followed by `[cx exited with code N (kind)]`, an error when `N` isn't
+0. It stops when its input ends. See
+[Coding agents](../agents.md#mcp-server).
+
+## cx skills
+
+```
+cx skills list
+cx skills install [--skill <NAME>]... [--global | --dir <DIR>]
+```
+
+The [agent skills](../agents.md#agent-skills) for Claude Code that are
+compiled into this cx, so they always describe the installed version.
+
+- **`list`** prints each skill's name and description (`--message-format
+  json`: one `skill` message each, with `name`, `description`, `files`).
+- **`install`** writes them into the project's `.claude/skills/` (the
+  workspace root's; the current directory's outside a project). Each skill
+  is a directory `cx-<topic>/` with a `SKILL.md`; files that are already
+  current are left alone, and nothing else in the directory is touched.
+
+| Option | Meaning |
+| --- | --- |
+| `--skill <NAME>` | `install`: only this skill (repeatable) |
+| `--global` | `install`: into `~/.claude/skills/`, for every project |
+| `--dir <DIR>` | `install`: into this skills directory |
+
+## cx help
+
+```
+cx help [COMMAND [SUBCOMMAND]] [--format text|json|markdown]
+```
+
+Without `--format` (or with `text`), the same as `cx <command> --help`; with
+no command, cx's overview. The other formats describe this cx exactly, from
+the same command table as `--help` and the completion scripts:
+
+- **`json`:** one document. Without a command: `format_version`,
+  `program`, `version`, `global_options`, `commands` and `exit_codes`
+  (`code`, `kind`). Each command has `name`, `summary`, `usage`,
+  `arguments` (`name`, `help`, `required`, `choices`), `trailing_arguments`
+  (when it takes arguments after `--`), `options` (`long`, `short`,
+  `value`, `help`, `repeatable`, `optional_value`, `choices`) and
+  `subcommands`. With a command, just that command's object.
+- **`markdown`:** the reference of every command, or of one (`cx help build
+  --format markdown`), with a table of arguments and of options each.
 
 ## cx completions
 

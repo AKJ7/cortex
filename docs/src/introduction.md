@@ -46,6 +46,7 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage scripts
 - @subpage build-scripts
 - @subpage modules
+- @subpage gpu
 - @subpage workspaces
 - @subpage toolchains
 - @subpage embedded
@@ -60,6 +61,7 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage extending
 - @subpage output
 - @subpage ci
+- @subpage agents
 - @subpage dev-tools
 - @subpage ides
 - @subpage external-tools

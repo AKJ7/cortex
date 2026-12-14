@@ -12,6 +12,7 @@ standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 
 description = "..."       # optional
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # optional, see below
 license = "MIT"           # optional (required by `cx publish`)
+usage = "AGENTS.md"       # optional: usage notes for coding agents, packaged (see Coding agents)
 default-run = "tool"      # optional: the binary `cx run` runs when there are several
 import-std = false        # optional: `import std;` (C++23; cx builds the module, see C++20 modules)
 freestanding = false      # optional: works without a hosted C/C++ library (see Bare-metal targets)
@@ -50,6 +51,20 @@ warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for thi
 precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
 unity = false                   # unity builds by default; a profile's `unity` wins
 backend = "cmake"               # "cmake" (default), "ninja" or "auto"; the configuration wins (see Toolchains)
+
+[build.cuda]                    # .cu sources (see GPU code)
+architectures = ["80", "90"]    # the root's count; default: the compiler's
+standard = 20                   # default: package.standard, at most 20
+separable-compilation = false
+compiler = "nvcc"               # or "clang"; the root's counts
+required-features = ["cuda"]    # build the .cu sources only with these features
+
+[build.hip]                     # .hip sources: architectures, standard, required-features
+architectures = ["gfx90a"]
+
+[build.sycl]                    # the package is SYCL code: -fsycl (see GPU code)
+targets = ["spir64"]            # -fsycl-targets; the root's count
+required-features = ["sycl"]
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
@@ -166,6 +181,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `toolchain.compiler`, `test.timeout` | 1.1 |
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
+| `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
 
 ## Metadata for other tools
 

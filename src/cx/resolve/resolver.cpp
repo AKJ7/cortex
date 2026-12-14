@@ -70,10 +70,10 @@ Result<Resolution> write_lockfile(const Manifest& root, const Lockfile& before, 
         return resolution;
     }
     if (current && has_conflict_markers(*current) && locked) {
-        return fail("`{}` has merge conflicts; run `cx lock` to resolve them", path.string());
+        return fail_kind(ErrorKind::Locked, "`{}` has merge conflicts; run `cx lock` to resolve them", path.string());
     }
     if (locked) {
-        return fail("`{}` needs to be updated but --locked was passed", path.string());
+        return fail_kind(ErrorKind::Locked, "`{}` needs to be updated but --locked was passed", path.string());
     }
     report_changes(before, resolution.lockfile);
     return fs::write_file(path, text).transform([&] { return std::move(resolution); });
@@ -99,7 +99,8 @@ Result<std::map<std::string, Version>> solve_versions(const Manifest& root, cons
         return solver::solve(provider, *root_version)
             .and_then([&](const solver::SolveOutcome& outcome) -> Result<std::map<std::string, Version>> {
                 if (const auto* failure = std::get_if<solver::NoSolution>(&outcome)) {
-                    return fail("failed to resolve dependencies\n\n{}", indent(failure->report));
+                    return fail_kind(ErrorKind::Resolution, "failed to resolve dependencies\n\n{}",
+                                     indent(failure->report));
                 }
                 std::map<std::string, Version> out;
                 for (const auto& [id, version] : std::get<solver::Solution>(outcome).versions) {
@@ -126,7 +127,8 @@ Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options) 
         return solver::solve(provider, *root_version)
             .and_then([&](const solver::SolveOutcome& outcome) -> Result<Resolution> {
                 if (const auto* failure = std::get_if<solver::NoSolution>(&outcome)) {
-                    return fail("failed to resolve dependencies\n\n{}", indent(failure->report));
+                    return fail_kind(ErrorKind::Resolution, "failed to resolve dependencies\n\n{}",
+                                     indent(failure->report));
                 }
                 return provider.materialize(std::get<solver::Solution>(outcome));
             })

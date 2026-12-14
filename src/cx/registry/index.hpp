@@ -50,6 +50,8 @@ struct IndexVersion {
     /// and `standard` in the index. Unset in older entries and plain CMake packages.
     std::optional<std::string> language = std::nullopt; // "c" or "c++"
     std::optional<int> standard = std::nullopt;
+    /** `languages`: GPU languages the package's sources use ("cuda", "hip"), so users learn they need a toolkit. */
+    std::vector<std::string> languages = {};
     /** `cx-version`: the oldest cx that can build this version, as written ("1.2"). */
     std::optional<std::string> cx_version = std::nullopt;
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)

@@ -40,8 +40,50 @@ All notable changes to cx are listed here. The format follows
   Cortex-M, RISC-V and ESP32 with QEMU runners; and the
   `embedded-cortex-m` template for `cx new`. ([Bare-metal targets](docs/src/embedded.md))
 
+- **CUDA and HIP sources.** `.cu` and `.hip` files are sources like `.cpp`
+  ones: cx enables the language, finds the toolkit (with an error that says
+  what to set when it can't), links the runtime, and passes the C++ compiler
+  as nvcc's host compiler. `[build.cuda]` and `[build.hip]` set the
+  `architectures` (the root's), the `standard`, `separable-compilation` and
+  `compiler = "clang"`; `required-features` keeps GPU code optional, so the
+  CPU code builds without a toolkit. Index entries carry
+  `languages = ["cuda"]`, `cx info` shows it, and `cx add` warns when no
+  toolkit is found. GPU dependencies come from the artifact cache, keyed by
+  the toolkit and the architectures; `cx check` checks `.cu` files too, and
+  an installed toolkit or another `compiler` needs no `cx clean`.
+  ([GPU code](docs/src/gpu.md))
+- **SYCL.** `[build.sycl]` compiles and links a package with `-fsycl` (and
+  the root's `targets` as `-fsycl-targets`), optionally behind
+  `required-features`, with a clear error for compilers without SYCL.
+  ([SYCL](docs/src/gpu.md#sycl))
+- **`cx mcp`**: a Model Context Protocol server on stdio, whose tools
+  (`build`, `check`, `test`, `run`, `fmt`, `add`, `remove`, `metadata`,
+  `tree`, `why`, `info`, `search`, `help`) run cx and return its output with
+  the exit code and its kind. ([Coding agents](docs/src/agents.md#mcp-server))
+- **Exit codes that say what failed.** `2` usage, `3` invalid cx.toml or
+  configuration, `4` resolution, `5` network or registry, `6` build, `7`
+  tests, `8` `--locked` would change cx.lock, `9` audit findings, `1`
+  anything else; with `--message-format json`, a final `exit` message with
+  the code and its kind. ([Coding agents](docs/src/agents.md#exit-codes))
+- **`cx help --format json|markdown`**: the reference of every command,
+  option and exit code of the installed cx, or of one command, from the same
+  table as `--help`. ([Coding agents](docs/src/agents.md))
+- **`cx skills list|install`**: the Claude Code skills of `skills/` are
+  compiled into cx, so `cx skills install` writes the ones that describe the
+  installed version into `.claude/skills/` (or `~/.claude/skills/` with
+  `--global`). ([Coding agents](docs/src/agents.md#agent-skills))
+- **Usage notes for agents.** `cx info <name> --usage` prints the file
+  `package.usage` names (packaged by `cx package`), else the `## Usage`
+  section of the package's README. ([Coding agents](docs/src/agents.md#usage-notes))
 - **Examples** 28–31: `import std`, the Ninja backend, firmware with a board
   support package, and a static musl program. ([examples](examples/README.md))
+
+### Changed
+
+- **Exit codes.** Scripts that check for a non-zero exit code keep working,
+  but most errors no longer exit with `1` (see above), and a failed
+  `cx test` exits with `7` instead of ctest's own `8`, adding
+  `error: N tests failed`.
 
 ### Removed
 

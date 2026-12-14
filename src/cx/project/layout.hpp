@@ -13,6 +13,7 @@
  *   src/bin/<name>/main.cpp  one binary per directory (every source in it)
  *   src/.../<file>.cpp       everything else, at any depth: library sources
  *   src/.../<file>.cppm      C++20 module interface units of the library (also .ixx)
+ *   src/.../<file>.cu        CUDA sources (`.hip`: HIP), compiled as such wherever C++ sources may be
  *   examples/<name>.cpp      examples (also examples/<name>/main.cpp)
  *   benches/<name>.cpp       benchmarks (also benches/<name>/main.cpp)
  *   fuzz/<name>.cpp          libFuzzer targets (also fuzz/<name>/main.cpp); fuzz/corpus/ holds inputs
@@ -60,6 +61,10 @@ struct PackageLayout {
     bool has_src_dir = false;
     bool uses_c = false;
     bool uses_cxx = false;
+    /** Whether any source (library or target) is CUDA (`.cu`). */
+    bool uses_cuda = false;
+    /** Whether any source is HIP (`.hip`). */
+    bool uses_hip = false;
 
     [[nodiscard]] bool has_library() const {
         return !library_sources.empty() || !module_units.empty() || has_include_dir;
@@ -79,8 +84,41 @@ std::filesystem::path generated_dir(const std::filesystem::path& target_dir, std
 /// Adds the C and C++ sources that `[[generate]]` writes to the library sources.
 void add_generated_sources(PackageLayout& layout, const Manifest& manifest, const std::filesystem::path& gen_dir);
 
-/// Whether a file is a C or C++ source file (by extension).
+/// Whether a file is a C, C++, CUDA or HIP source file (by extension).
 bool is_source_file(const std::filesystem::path& file);
+
+/** @brief The GPU languages cx compiles. */
+enum class GpuLanguage { Cuda, Hip };
+
+/**
+ * @brief The GPU language of a source file, by extension.
+ *
+ * @param file The file
+ * @return CUDA for `.cu`, HIP for `.hip`, nullopt for anything else
+ */
+std::optional<GpuLanguage> gpu_language(const std::filesystem::path& file);
+
+/**
+ * @brief The GPU languages a layout uses, as index entries list them.
+ *
+ * @param layout The layout
+ * @return "cuda" and/or "hip", sorted
+ */
+std::vector<std::string> gpu_languages(const PackageLayout& layout);
+
+/**
+ * @brief Leaves out the GPU sources whose `[build.cuda]`/`[build.hip]` `required-features` aren't all enabled.
+ *
+ * Library sources of that language are dropped and the language counts as unused, so the
+ * build needs no toolkit for it. Programs with such sources already require the features
+ * (scan_layout() adds them), so they are skipped by the usual feature check.
+ *
+ * @param layout The package's layout
+ * @param manifest The package's manifest
+ * @param features The package's enabled features
+ */
+void drop_disabled_gpu_sources(PackageLayout& layout, const Manifest& manifest,
+                               const std::vector<std::string>& features);
 
 /// ".exe" on Windows, "" elsewhere.
 std::string_view executable_suffix();

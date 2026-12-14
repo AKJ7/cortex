@@ -11,6 +11,7 @@
 #include "cx/formats/archive.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
+#include "cx/project/layout.hpp"
 #include "cx/project/manifest_edit.hpp"
 #include "cx/registry/owners.hpp"
 #include "cx/registry/search.hpp"
@@ -125,6 +126,10 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
         }
         // Build scripts, and what generators read and run.
         target_paths.emplace_back("build.cmake");
+        // The usage notes `cx info --usage` shows.
+        if (m.usage) {
+            target_paths.push_back(*m.usage);
+        }
         for (const auto& g : m.generators) {
             target_paths.insert(target_paths.end(), g.inputs.begin(), g.inputs.end());
             if (g.command.front().find('/') != std::string::npos && !path{g.command.front()}.is_absolute()) {
@@ -391,6 +396,11 @@ Result<IndexVersion> make_index_entry(
     entry.language = std::string{to_string(m.language)};
     entry.standard = m.standard;
     entry.features = m.features;
+    // GPU languages from the sources (the server sees the same files in the archive). A layout
+    // that doesn't scan fails the package's verification build anyway.
+    if (auto layout = scan_layout(m)) {
+        entry.languages = gpu_languages(*layout);
+    }
     entry.description = m.description;
     entry.license = m.license;
     // Without `package.cx-version`, the newest key the manifest uses says.

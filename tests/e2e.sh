@@ -552,6 +552,109 @@ else
 fi
 cd "$WORK"
 
+step "CUDA sources behind a feature (built only where nvcc is)"
+cd "$WORK"
+"$CX" -q new gpuapp --vcs none
+cd gpuapp
+cat >> cx.toml <<'EOF'
+
+[features]
+cuda = []
+
+[build.cuda]
+required-features = ["cuda"]
+EOF
+mkdir -p include/gpuapp
+echo 'int gpu_sum(int n);' > include/gpuapp/gpu.hpp
+cat > src/gpu.cu <<'EOF'
+#include <gpuapp/gpu.hpp>
+__global__ void sum_kernel(int n, int* out) { atomicAdd(out, n); }
+int gpu_sum(int n) {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+        return -1; // no GPU: the caller falls back to the CPU
+    }
+    int* out = nullptr;
+    cudaMallocManaged(&out, sizeof(int));
+    *out = 0;
+    sum_kernel<<<1, 1>>>(n, out);
+    cudaDeviceSynchronize();
+    const int result = *out;
+    cudaFree(out);
+    return result;
+}
+EOF
+cat > src/main.cpp <<'EOF'
+#include <cstdio>
+#ifdef CX_FEATURE_GPUAPP_CUDA
+#include <gpuapp/gpu.hpp>
+#endif
+int main() {
+    int sum = -1;
+#ifdef CX_FEATURE_GPUAPP_CUDA
+    sum = gpu_sum(6);
+#endif
+    if (sum < 0) {
+        sum = 6; // the CPU path
+    }
+    std::printf("sum %d\n", sum);
+}
+EOF
+# Without the feature, the CUDA source is left out and no toolkit is needed.
+expect_eq "$("$CX" -q run 2>/dev/null)" "sum 6"
+if command -v nvcc >/dev/null; then
+    expect_eq "$("$CX" -q run --features cuda 2>/dev/null)" "sum 6"
+    grep -q 'gpu.cu' target/debug/build/compile_commands.json || fail "gpu.cu was not compiled"
+else
+    if [[ -z "${CUDACXX:-}" ]]; then
+        if out="$("$CX" build --features cuda 2>&1)"; then fail "a CUDA build without nvcc succeeded"; fi
+        expect_contains "$out" "\`gpuapp\` has CUDA sources (.cu), but no CUDA compiler was found"
+    fi
+    echo "(skipped building CUDA: nvcc is not installed)"
+fi
+cd "$WORK"
+
+step "cx mcp: build and test through the Model Context Protocol"
+cd "$WORK"
+"$CX" -q new mcpapp --vcs none
+cd mcpapp
+mkdir -p tests
+echo 'int main() { return 1; }' > tests/fails.cpp
+mcp_out="$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"build","arguments":{"release":true}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test"}}' | "$CX" mcp)"
+expect_eq "$(printf '%s\n' "$mcp_out" | wc -l | tr -d ' ')" 4
+expect_contains "$mcp_out" '"serverInfo":{"name":"cx"'
+expect_contains "$mcp_out" '"name":"metadata"'
+expect_contains "$mcp_out" '[cx exited with code 0 (success)]"}],"isError":false'
+expect_contains "$mcp_out" '[cx exited with code 7 (tests-failed)]"}],"isError":true'
+[[ -x target/release/mcpapp || -f target/release/mcpapp.exe ]] || fail "the build tool did not build"
+cd "$WORK"
+
+step "SYCL code behind a feature"
+"$CX" -q new syclapp --vcs none
+cd syclapp
+cat >> cx.toml <<'EOF'
+
+[features]
+sycl = []
+
+[build.sycl]
+required-features = ["sycl"]
+EOF
+expect_contains "$("$CX" generate --features sycl >/dev/null 2>&1; cat target/cx/CMakeLists.txt)" \
+    "target_link_options(cx_syclapp_bin PRIVATE -fsycl)"
+"$CX" -q build >/dev/null 2>&1 || fail "the build without the sycl feature failed"
+if out="$("$CX" build --features sycl 2>&1)"; then
+    echo "(a SYCL compiler is installed: built with -fsycl)"
+else
+    expect_contains "$out" "doesn't accept -fsycl"
+fi
+cd "$WORK"
+
 step "toolchains: compilers, a toolchain file with a runner, and min-version"
 cd "$WORK"
 "$CX" -q new tcapp --vcs none
@@ -1000,6 +1103,80 @@ step "registry: unknown packages"
 if out="$("$CX" add no-such-package 2>&1)"; then fail "adding a missing package succeeded"; fi
 expect_contains "$out" "there are no versions of no-such-package"
 expect_contains "$out" "is not in the registry"
+
+step "exit codes say what failed"
+# The exit code of a command, without stopping the script.
+code_of() { "$@" >/dev/null 2>&1 && echo 0 || echo $?; }
+cd "$WORK"
+"$CX" -q new codes --vcs none
+cd codes
+cp cx.toml cx.toml.good
+expect_eq "$(code_of "$CX" build --no-such-flag)" 2
+expect_eq "$(code_of "$CX" no-such-command)" 2
+expect_eq "$(code_of "$CX" help --format yaml)" 2
+echo 'broken = ' >> cx.toml
+expect_eq "$(code_of "$CX" build)" 3
+cp cx.toml.good cx.toml
+echo 'mathx = "^99"' >> cx.toml
+expect_eq "$(code_of "$CX" build)" 4
+# A git dependency never fetched (an empty cache), with --offline. (The test registry is a local
+# directory, which --offline may read.)
+cp cx.toml.good cx.toml
+echo "greeter = { git = \"${FILE_URL}$WORK/gitdep\", tag = \"v1\" }" >> cx.toml
+expect_eq "$(CX_HOME="$WORK/cold-home" code_of "$CX" --offline build)" 5
+rm -rf "$WORK/cold-home"
+cp cx.toml.good cx.toml
+echo 'mathx = "^1"' >> cx.toml
+"$CX" -q build >/dev/null 2>&1 || fail "the build with mathx failed"
+cp src/main.cpp main.cpp.good
+echo 'int main() { return not_declared; }' > src/main.cpp
+expect_eq "$(code_of "$CX" build)" 6
+# The last JSON message says the same.
+json_out="$("$CX" build --message-format json 2>/dev/null || true)"
+expect_eq "$(printf '%s\n' "$json_out" | tail -n 1)" \
+    '{"reason":"exit","format_version":1,"code":6,"kind":"build-failed"}'
+cp main.cpp.good src/main.cpp
+mkdir -p tests
+echo 'int main() { return 1; }' > tests/fails.cpp
+expect_eq "$(code_of "$CX" test)" 7
+expect_contains "$("$CX" test 2>&1 || true)" "error: 1 test failed; run one again with \`cx test --exact fails\`"
+rm tests/fails.cpp
+edit 's/mathx = "\^1"/mathx = "=1.0.0"/' cx.toml
+expect_eq "$(code_of "$CX" build --locked)" 8
+expect_contains "$("$CX" build --message-format json 2>/dev/null | tail -n 1)" '"code":0,"kind":"success"'
+
+step "cx help --format json|markdown, and cx skills"
+"$CX" help --format json > help.json
+python3 - help.json <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+names = {c["name"] for c in doc["commands"]}
+for name in ("build", "test", "add", "skills", "help"):
+    assert name in names, name
+assert {"code": 6, "kind": "build-failed"} in doc["exit_codes"], doc["exit_codes"]
+PY
+expect_contains "$("$CX" help build --format markdown)" '# `cx build`'
+expect_contains "$("$CX" help cache gc --format markdown)" '| `--max-age <AGE>` |'
+expect_contains "$("$CX" skills list)" "cx-project"
+"$CX" -q skills install
+[[ -f .claude/skills/cx-project/SKILL.md ]] || fail "cx skills install wrote no cx-project skill"
+"$CX" -q skills install --dir "$WORK/agent-skills" --skill cx-ci
+[[ -f "$WORK/agent-skills/cx-ci/SKILL.md" && ! -e "$WORK/agent-skills/cx-project" ]] || fail "--skill installed the wrong skills"
+cd "$WORK/regapp"
+
+step "registry: cx info --usage reads the package's usage notes"
+notes_dir="$WORK/src/notes-1.0.0"
+mkdir -p "$notes_dir/include"
+printf '[package]\nname = "notes"\nversion = "1.0.0"\n' > "$notes_dir/cx.toml"
+echo 'inline int notes() { return 1; }' > "$notes_dir/include/notes.hpp"
+printf '# notes\n\nNotes.\n\n## Usage\n\nCall `notes()`.\n\n## License\n\nMIT\n' > "$notes_dir/README.md"
+publish notes 1.0.0 cx "$notes_dir"
+expect_eq "$("$CX" info notes --usage 2>/dev/null)" $'## Usage\n\nCall `notes()`.'
+cp -r "$notes_dir" "$WORK/src/notes-1.1.0" && notes_dir="$WORK/src/notes-1.1.0"
+printf '[package]\nname = "notes"\nversion = "1.1.0"\nusage = "AGENTS.md"\n' > "$notes_dir/cx.toml"
+echo "Prefer notes() over reading the header." > "$notes_dir/AGENTS.md"
+publish notes 1.1.0 cx "$notes_dir"
+expect_eq "$("$CX" info notes@1.1.0 --usage 2>/dev/null)" "Prefer notes() over reading the header."
 
 step "registry: checksums are verified"
 publish mathx 1.3.0 cx "$(make_mathx 1.3.0 1.3.0)"

@@ -17,8 +17,8 @@ $ cx semver-check                     # compare the API with the last published 
 - **Always:** `cx.toml`.
 - **By default:** `include/`, `src/`, `tests/`, `examples/`, `benches/`,
   `fuzz/`, the files of `[[bin]]`, `[[example]]`, `[[bench]]` and `[[fuzz]]`
-  paths, and top-level
-  `LICENSE*`, `README*` and `COPYING*` files.
+  paths, the [usage notes](agents.md#usage-notes) file `package.usage`
+  names, and top-level `LICENSE*`, `README*` and `COPYING*` files.
 - **Never:** `target/`, `.git/`, `.cx/` and `cx.lock`.
 
 Adjust the list with globs in `[package]`. `*` matches within a directory,

@@ -455,8 +455,9 @@ Result<std::vector<std::string>> prepare_conan(const Resolution& resolution, con
     const auto output = dir / "out";
     const auto lockfile = context.root_dir / "cx-conan.lock";
     if (context.locked && !fs::exists(lockfile)) {
-        return fail("`--locked`, but there is no `cx-conan.lock` to install the Conan packages from; build once "
-                    "without `--locked` and commit the file");
+        return fail_kind(ErrorKind::Locked,
+                         "`--locked`, but there is no `cx-conan.lock` to install the Conan packages from; build once "
+                         "without `--locked` and commit the file");
     }
     const auto home = conan_home();
     // Every build that uses Conan's home keeps it from `cx cache gc`, warm ones included.
@@ -600,9 +601,10 @@ Result<std::vector<std::string>> prepare_xmake(const Resolution& resolution, con
         if (it != pins.end()) {
             job.pin = &*it;
         } else if (context.locked) {
-            return fail("`--locked`, but `cx-xmake.lock` has no version for `{}` (`{}`); build once without "
-                        "`--locked` and commit the file",
-                        pkg->name, job.spec);
+            return fail_kind(ErrorKind::Locked,
+                             "`--locked`, but `cx-xmake.lock` has no version for `{}` (`{}`); build once without "
+                             "`--locked` and commit the file",
+                             pkg->name, job.spec);
         }
         const auto installed = job.pin ? xrepo_name(*pkg) + " " + job.pin->version : job.spec;
         for (const auto& a : xrepo_arguments(*target, job.configs, managed, installed)) {
@@ -655,7 +657,8 @@ Result<std::vector<std::string>> prepare_xmake(const Resolution& resolution, con
     }
     const auto lock_text = write_xmake_lock(new_pins);
     if (context.locked && lock_text != read_or_empty(lockfile)) {
-        return fail("`--locked`, but `cx-xmake.lock` would change; build without `--locked` to update it");
+        return fail_kind(ErrorKind::Locked,
+                         "`--locked`, but `cx-xmake.lock` would change; build without `--locked` to update it");
     }
     return fs::write_if_changed(cmake_file, cmake)
         .and_then([&](bool) { return fs::write_if_changed(lockfile, lock_text); })

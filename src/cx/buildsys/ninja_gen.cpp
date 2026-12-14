@@ -1334,6 +1334,12 @@ std::optional<std::string> unsupported(const Resolution& resolution,
             return std::format("`{}` sets `build.unity`", name);
         }
         const auto layout = layouts.find(name);
+        if (m.build.sycl) {
+            return std::format("`{}` uses SYCL ([build.sycl])", name);
+        }
+        if (layout != layouts.end() && (layout->second.uses_cuda || layout->second.uses_hip)) {
+            return std::format("`{}` has {} sources", name, layout->second.uses_cuda ? "CUDA" : "HIP");
+        }
         if (layout != layouts.end() && member) {
             for (const auto& t : layout->second.targets) {
                 if (t.kind == Target::Kind::Test && t.harness && *t.harness != "none") {

@@ -47,6 +47,7 @@ src/main.cpp              the binary named after the package
 src/bin/<name>.cpp        more binaries (or src/bin/<name>/main.cpp + helpers)
 src/**.cpp                everything else: library sources
 src/**.cppm               C++20 module units of the library (needs Ninja)
+src/**.cu, src/**.hip     CUDA / HIP sources (needs the toolkit; see below)
 examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
 benches/<name>.cpp        benchmarks: cx bench
 fuzz/<name>.cpp           libFuzzer targets (LLVMFuzzerTestOneInput): cx fuzz run <name>; seeds in fuzz/corpus/<name>/
@@ -177,6 +178,21 @@ For every key, read `references/manifest.md`.
   (Cortex-M, RISC-V, ESP32 presets) and `[target.'cfg(target_os = "none")'.build]`;
   `[build] backend = "auto"` skips CMake's configure for cx-only graphs. See
   `references/manifest.md`.
+- **GPU code:** `.cu` (CUDA) and `.hip` (HIP) files are sources like `.cpp`;
+  cx enables the language, finds the toolkit (`nvcc` in PATH or `CUDACXX`;
+  ROCm in `ROCM_PATH`) and links the runtime. Keep them optional so the CPU
+  code builds without a toolkit:
+  ```toml
+  [features]
+  cuda = []
+  [build.cuda]
+  architectures = ["80", "90"]      # root only; default: the compiler's
+  required-features = ["cuda"]      # .cu files only with --features cuda
+  ```
+  C++ code checks `CX_FEATURE_<PACKAGE>_CUDA`. nvcc's default standard is at
+  most C++20 (`standard = 20`); `compiler = "clang"` compiles CUDA with Clang.
+  SYCL is plain `.cpp` with `[build.sycl] targets = [...]` (`-fsycl`, needs
+  `CXX=icpx` or a SYCL clang++).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.

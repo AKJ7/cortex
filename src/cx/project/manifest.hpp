@@ -217,6 +217,37 @@ struct MetadataCx {
     std::vector<std::vector<std::string>> skip_feature_sets = {};
 };
 
+/**
+ * @brief `[build.cuda]` or `[build.hip]`: how a package's GPU sources (`.cu`, `.hip`) are compiled.
+ *
+ * `architectures` and `compiler` only count in the root's (workspace root's) cx.toml: every
+ * package's GPU code is compiled for the same devices with the same compiler.
+ */
+struct GpuSettings {
+    /** `architectures`: `CMAKE_<LANG>_ARCHITECTURES`; empty: the compiler's default. */
+    std::vector<std::string> architectures = {};
+    /** `standard`: the C++ standard of the GPU sources; nullopt: `package.standard` (CUDA: at most 20). */
+    std::optional<int> standard = std::nullopt;
+    /** `separable-compilation` (CUDA): relocatable device code, so kernels may call device code of other files. */
+    bool separable_compilation = false;
+    /** `compiler` (CUDA): "nvcc" (nullopt: the default) or "clang", the C++ compiler compiling CUDA itself. */
+    std::optional<std::string> compiler = std::nullopt;
+    /** `required-features`: the GPU sources are only built, and the toolkit only needed, with these features. */
+    std::vector<std::string> required_features = {};
+};
+
+/**
+ * @brief `[build.sycl]`: the package's C++ is SYCL code, compiled and linked with `-fsycl`.
+ *
+ * `targets` only counts in the root's (workspace root's) cx.toml.
+ */
+struct SyclSettings {
+    /** `targets`: `-fsycl-targets` (e.g. "spir64", "nvptx64-nvidia-cuda"); empty: the compiler's default. */
+    std::vector<std::string> targets = {};
+    /** `required-features`: `-fsycl` only with these features, so the package builds with any compiler without them. */
+    std::vector<std::string> required_features = {};
+};
+
 struct BuildSettings {
     std::vector<std::string> defines;       // target_compile_definitions
     std::vector<std::string> flags;         // target_compile_options
@@ -230,6 +261,12 @@ struct BuildSettings {
     bool unity = false;
     /** `build.backend`: "cmake", "ninja" or "auto" (nullopt: the configuration's, else "cmake"). */
     std::optional<std::string> backend = std::nullopt;
+    /** `[build.cuda]`: settings of the `.cu` sources. */
+    std::optional<GpuSettings> cuda = std::nullopt;
+    /** `[build.hip]`: settings of the `.hip` sources. */
+    std::optional<GpuSettings> hip = std::nullopt;
+    /** `[build.sycl]`: the package is SYCL code. */
+    std::optional<SyclSettings> sycl = std::nullopt;
 };
 
 /// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
@@ -422,6 +459,8 @@ struct Manifest {
     std::optional<std::string> description;
     std::vector<Author> authors;
     std::optional<std::string> license;
+    /** `package.usage`: a file (relative to the package) with usage notes for coding agents, packaged. */
+    std::optional<std::string> usage;
     /// Globs that adjust which files `cx package` puts in the archive.
     std::vector<std::string> include;
     std::vector<std::string> exclude;

@@ -22,6 +22,9 @@ server (API registry).
   newest older version in the registry and refuse a bump that's too small
   (`has breaking changes for a patch release`; `--no-semver-check` skips it).
   `cx semver-check` shows the changes on their own (`--baseline 1.4.0`).
+- Usage notes for coding agents: a `## Usage` section in the README, or
+  `usage = "AGENTS.md"` in `[package]` (packaged; `cx info <name> --usage`
+  prints it).
 - `cx-version = "1.2"` in `[package]`: the oldest cx that can build it. Older
   cx versions then pick an older version of the package instead of failing on
   it. Without it, `cx publish` fills in the index entry's from the newest key

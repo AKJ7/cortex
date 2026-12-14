@@ -142,7 +142,8 @@ Result<path> ensure_db(const std::string& name, const GitSource& source) {
             if (fs::exists(db / "HEAD")) {
                 return db; // use what an earlier run fetched
             }
-            return fail("`{}` ({}) has never been fetched, and cx is in offline mode", name, source.url);
+            return fail_kind(ErrorKind::Network, "`{}` ({}) has never been fetched, and cx is in offline mode", name,
+                             source.url);
         }
         Result<void> created;
         const bool fresh = !fs::exists(db / "HEAD");

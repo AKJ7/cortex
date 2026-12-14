@@ -67,6 +67,13 @@ json::Value package(const ResolvedPackage& pkg, const Resolution& resolution) {
     return out;
 }
 
+json::Value exited(int code, std::string_view kind) {
+    auto out = message("exit");
+    out.set("code", code);
+    out.set("kind", kind);
+    return out;
+}
+
 json::Value resolved(const Resolution& resolution) {
     json::Array packages;
     for (const auto& pkg : resolution.packages) {
