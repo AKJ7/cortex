@@ -69,6 +69,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
     src/cx/buildsys/reproducible.cpp
+    src/cx/buildsys/resources.cpp
     src/cx/buildsys/std_module.cpp
     src/cx/buildsys/target_preset.cpp
     src/cx/buildsys/timings.cpp
@@ -100,6 +101,7 @@ add_library(cx_core STATIC
     src/cx/commands/upgrade.cpp
     src/cx/commands/vendor.cpp
     src/cx/commands/watch.cpp
+    src/cx/commands/why_settings.cpp
     src/cx/config/config.cpp
     src/cx/config/credential.cpp
     src/cx/config/keychain.cpp

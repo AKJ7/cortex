@@ -622,7 +622,8 @@ Result<std::optional<Layer>> read_layer(const path& file, std::string origin, pa
         return std::optional<Layer>{};
     }
     return toml::parse_file(file).transform([&](toml::Table table) {
-        return std::optional{Layer{.origin = std::move(origin), .table = std::move(table), .base = std::move(base)}};
+        return std::optional{
+            Layer{.origin = std::move(origin), .table = std::move(table), .base = std::move(base), .file = file}};
     });
 }
 
@@ -968,6 +969,9 @@ Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> cred
     for (const auto& layer : layers) {
         if (auto r = merge_layer(layer, config); !r) {
             return forward_error(r);
+        }
+        if (!layer.file.empty()) {
+            config.files.push_back(layer.file);
         }
     }
     if (credentials) {

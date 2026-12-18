@@ -209,7 +209,8 @@ backend = "auto"     # "cmake" (the default), "ninja" or "auto"
   CMake backend makes CMake write, flag for flag.
 - **What it can't build** (`auto` uses CMake for these): plain CMake, system,
   pkg-config, vcpkg, Conan, xmake, configure and SCons dependencies;
-  `build.cmake`; `[[generate]]`; build-dependencies; test cases
+  `build.cmake`; `[[generate]]`; [`[[resource]]`](package-layout.md#resources);
+  build-dependencies; test cases
   (`[test] framework`); precompiled headers and unity builds; the coverage
   and fuzz profiles; the artifact cache and store; `cx install --lib`; CMake
   toolchain files and `cmake-defines`; firmware settings; MSVC; Windows.

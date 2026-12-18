@@ -317,6 +317,20 @@ struct GeneratorSpec {
     std::vector<std::string> outputs; // relative to `{out}`; .c/.cc/.cpp become library sources
 };
 
+/**
+ * @brief One `[[resource]]` entry: files a package's programs read at run time.
+ *
+ * `cx build` copies them next to the programs, `cx install` into `<prefix>/share/<package>/`.
+ */
+struct ResourceSpec {
+    /** Globs relative to the package root. */
+    std::vector<std::string> files;
+    /** The directory they go to, relative to the program's directory ("." for next to it). */
+    std::string to = ".";
+    /** The programs that get them, as `<kind>:<name>` (`bin:editor`); empty: every program of the package. */
+    std::vector<std::string> targets = {};
+};
+
 /// `[toolchain]`: which compilers to use. Also in the config files.
 struct ToolchainSpec {
     std::optional<std::string> cc;
@@ -578,6 +592,8 @@ struct Manifest {
     /** `package.freestanding`: the package builds without a hosted C or C++ library. */
     bool freestanding = false;
     std::vector<GeneratorSpec> generators;          // [[generate]]
+    /** `[[resource]]`: files copied next to the programs, in order. */
+    std::vector<ResourceSpec> resources = {};
     ResolverSpec resolver;                          // [resolver]
     /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
     std::map<std::string, PatchSpec> patches;

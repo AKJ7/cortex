@@ -1372,6 +1372,9 @@ std::optional<std::string> unsupported(const Resolution& resolution,
         if (!m.generators.empty()) {
             return std::format("`{}` has `[[generate]]` steps", name);
         }
+        if (!m.resources.empty()) {
+            return std::format("`{}` has `[[resource]]` files", name);
+        }
         const bool member = std::ranges::contains(members, name);
         if (member && !m.build.precompiled_headers.empty()) {
             return std::format("`{}` uses `build.precompiled-headers`", name);

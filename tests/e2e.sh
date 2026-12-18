@@ -4954,4 +4954,143 @@ step "A library from Conan and from cx's registry: the warning and the root's ov
 )
 cd "$WORK"
 
+step "resources: [[resource]] files next to the programs, resource_dir(), cx install and a dependency's files"
+(
+    cd "$WORK"
+    EXE=""
+    [[ -n "$WINDOWS" ]] && EXE=.exe
+    rm -rf resapp resdata && "$CX" -q new resapp --vcs none && "$CX" -q new resdata --lib --vcs none
+    mkdir -p resdata/data resapp/assets/fonts resapp/fixtures
+    echo "theme: dark" > resdata/data/theme.txt
+    printf '\n[[resource]]\nfiles = ["data/*"]\n' >> resdata/cx.toml
+    printf '#pragma once\n#include <string>\nnamespace resdata {\nstd::string theme();\n}\n' > resdata/include/resdata/resdata.hpp
+    cat > resdata/src/resdata.cpp <<'EOF'
+#include <resdata/resdata.hpp>
+#include <resdata/resources.hpp>
+
+#include <fstream>
+#include <string>
+
+namespace resdata {
+std::string theme() {
+    std::ifstream in{resource_dir() / "theme.txt"};
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+} // namespace resdata
+EOF
+    rm -rf resdata/tests
+    cd resapp
+    echo "Hello from a resource" > assets/greeting.txt
+    echo "font" > assets/fonts/mono.ttf
+    echo "fixture" > fixtures/input.txt
+    edit 's|^\[dependencies\]|[dependencies]\nresdata = { path = "../resdata" }|' cx.toml
+    printf '\n[[resource]]\nfiles = ["assets/**"]\nto = "assets"\n\n[[resource]]\nfiles = ["fixtures/*"]\ntargets = ["test:reads"]\n' >> cx.toml
+    cat > src/main.cpp <<'EOF'
+#include <resapp/resources.hpp>
+#include <resdata/resdata.hpp>
+
+#include <fstream>
+#include <iostream>
+#include <string>
+
+int main() {
+    std::ifstream in{resapp::resource_dir() / "assets" / "greeting.txt"};
+    std::string line;
+    std::getline(in, line);
+    std::cout << line << " (" << resdata::theme() << ")\n";
+}
+EOF
+    mkdir -p tests
+    cat > tests/reads.cpp <<'EOF'
+#include <resapp/resources.hpp>
+
+#include <filesystem>
+
+int main() {
+    const auto dir = resapp::resource_dir();
+    return std::filesystem::exists(dir / "input.txt") && std::filesystem::exists(dir / "assets" / "greeting.txt") ? 0
+                                                                                                                   : 1;
+}
+EOF
+    expect_eq "$("$CX" -q run 2>/dev/null)" "Hello from a resource (theme: dark)"
+    [[ -f target/debug/assets/fonts/mono.ttf ]] || fail "the nested resource wasn't copied: $(ls -R target/debug)"
+    [[ -f target/debug/resdata/theme.txt ]] || fail "the dependency's resource isn't in its own directory"
+    [[ ! -f target/debug/input.txt ]] || fail "the test's fixture was copied next to the binary"
+    "$CX" -q test >/dev/null 2>&1 || fail "the test didn't find its resources"
+    # A changed resource is copied again, without relinking the program.
+    program="target/debug/resapp$EXE"
+    before="$(cksum < "$program")"
+    sleep 1
+    echo "Changed greeting" > assets/greeting.txt
+    expect_eq "$("$CX" -q run 2>/dev/null)" "Changed greeting (theme: dark)"
+    expect_eq "$(cksum < "$program")" "$before"
+    # Installed: the files go to share/<package>/ and the program finds them from anywhere.
+    "$CX" -q install --root "$WORK/resprefix" >/dev/null 2>&1 || fail "cx install failed"
+    [[ -f "$WORK/resprefix/share/resapp/assets/greeting.txt" && -f "$WORK/resprefix/share/resdata/theme.txt" ]] ||
+        fail "cx install left out resources: $(find "$WORK/resprefix" -type f)"
+    expect_eq "$(cd / && "$WORK/resprefix/bin/resapp$EXE")" "Changed greeting (theme: dark)"
+    # <PACKAGE>_RESOURCE_DIR moves them.
+    mkdir -p "$WORK/resmoved/assets" && echo "Moved" > "$WORK/resmoved/assets/greeting.txt"
+    expect_eq "$(RESAPP_RESOURCE_DIR="$WORK/resmoved" "$WORK/resprefix/bin/resapp$EXE")" "Moved (theme: dark)"
+    "$CX" -q uninstall resapp --root "$WORK/resprefix" >/dev/null 2>&1 || fail "cx uninstall failed"
+    [[ ! -e "$WORK/resprefix/share/resapp" ]] || fail "cx uninstall left the resources"
+    # A cx dist archive keeps them next to the program.
+    if [[ -z "$WINDOWS" ]]; then
+        printf '\n[dist]\n' >> cx.toml
+        "$CX" -q dist >/dev/null 2>&1 || fail "cx dist failed"
+        mkdir -p unpacked && tar -xzf target/dist/resapp-0.1.0-*.tar.gz -C unpacked
+        expect_eq "$(cd / && "$WORK"/resapp/unpacked/resapp-0.1.0-*/resapp)" "Changed greeting (theme: dark)"
+    fi
+    # cx package keeps resources that `exclude` would drop.
+    edit 's|^\[package\]|[package]\nexclude = ["data/*"]|' ../resdata/cx.toml
+    expect_contains "$(cd ../resdata && "$CX" package --list 2>/dev/null)" "data/theme.txt"
+    # The Ninja backend says it can't, and "auto" falls back to CMake.
+    if out="$(CX_BUILD_BACKEND=ninja "$CX" build 2>&1)"; then fail "the Ninja backend built resources"; fi
+    expect_contains "$out" "has \`[[resource]]\` files"
+    # Two files at one place are an error naming both entries.
+    printf '\n[[resource]]\nfiles = ["fixtures/input.txt"]\nto = "assets"\n' >> cx.toml
+    mv fixtures/input.txt fixtures/greeting.txt && edit 's|fixtures/input.txt|fixtures/greeting.txt|' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "two resources at one place built"; fi
+    expect_contains "$out" "both put a file at \`assets/greeting.txt\`"
+)
+cd "$WORK"
+
+step "cx why for build settings: --flag, --define, --toolchain and --source"
+(
+    cd "$WORK"
+    rm -rf whyapp && "$CX" -q new whyapp --vcs none && cd whyapp
+    printf '\n[features]\ndefault = ["tls"]\ntls = []\n\n[profile.asan]\ninherits = "debug"\nsanitizers = ["address"]\n\n[profile.ci]\ninherits = "asan"\ndefines = ["CI_BUILD=1"]\n' >> cx.toml
+    asan_line="$(grep -n '^sanitizers' cx.toml | cut -d: -f1)"
+    ci_line="$(grep -n '^inherits = "asan"' cx.toml | cut -d: -f1)"
+    out="$("$CX" why --profile ci --flag -fsanitize=address 2>&1)" || fail "cx why --flag failed: $out"
+    expect_contains "$out" "set by [profile.asan] sanitizers = [\"address\"]  (cx.toml:$asan_line)"
+    expect_contains "$out" "inherited by [profile.ci] inherits = \"asan\"  (cx.toml:$ci_line)"
+    expect_contains "$out" "applies to: every package (members and dependencies)"
+    expect_contains "$("$CX" why --release --define NDEBUG 2>&1)" "chosen by profile \`release\`"
+    expect_contains "$("$CX" why --define CX_FEATURE_WHYAPP_TLS 2>&1)" "enabled by its own feature \`default\`"
+    if out="$("$CX" why --define NOT_DEFINED_ANYWHERE 2>&1)"; then fail "an unknown define was explained"; fi
+    expect_contains "$out" "no setting of this build (profile \`debug\`) adds the define"
+    # The environment wins, and says what it overrides (Windows has no gcc and cc to name).
+    if [[ -z "$WINDOWS" ]]; then
+        mkdir -p .cx && printf '[toolchain]\ncc = "cc"\n' > .cx/config.toml
+        out="$(CC=gcc "$CX" why --toolchain 2>&1)" || fail "cx why --toolchain failed: $out"
+        expect_contains "$out" "chosen by CC=gcc  (environment)"
+        expect_contains "$out" "overrides toolchain.cc = \"cc\"  (.cx/config.toml:2)"
+        rm -rf .cx
+    fi
+    # --source: before a build without, after it with the command line.
+    expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "compiled by the binary \`whyapp\` of \`whyapp\`"
+    "$CX" -q build >/dev/null 2>&1 || fail "the build failed"
+    expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "command (target/debug/build/compile_commands.json):"
+    json="$("$CX" why --define CX_FEATURE_WHYAPP_TLS --message-format json 2>/dev/null | head -n 1)"
+    expect_contains "$json" '"reason":"why-setting"'
+    expect_contains "$json" '"location":"cx.toml:'
+    # One question at a time.
+    if out="$("$CX" why whyapp --toolchain 2>&1)"; then fail "cx why took two questions"; fi
+    expect_contains "$out" "one thing at a time"
+)
+cd "$WORK"
+
 printf '\nall e2e checks passed\n'

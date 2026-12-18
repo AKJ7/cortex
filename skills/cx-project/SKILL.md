@@ -204,6 +204,18 @@ For every key, read `references/manifest.md`.
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.
+- **Files a program reads at run time** (assets, fonts, config templates,
+  test fixtures): `[[resource]]`, never a `build.cmake` copy step.
+  ```toml
+  [[resource]]
+  files = ["assets/**"]       # globs relative to the package
+  to = "assets"               # below the program's directory (default ".")
+  targets = ["bin:editor"]    # optional: only these programs (also test:<name>, ...)
+  ```
+  cx copies them next to the programs (again on change, without relinking),
+  `cx install` puts them in `<prefix>/share/<package>/`. Code finds them with
+  `#include <mypkg/resources.hpp>` and `mypkg::resource_dir() / "assets/x.png"`
+  (C: `mypkg_resource_dir(buf, size)`); `MYPKG_RESOURCE_DIR` overrides it.
 
 ## Workspaces
 

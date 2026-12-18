@@ -8,6 +8,7 @@
 #include "cx/cli/cli.hpp"
 
 #include "cx/buildsys/build.hpp"
+#include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/check.hpp"
@@ -47,6 +48,7 @@
 #include "cx/commands/upgrade.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/commands/watch.hpp"
+#include "cx/commands/why_settings.hpp"
 #include "cx/config/config.hpp"
 #include "cx/config/credential.hpp"
 #include "cx/fetch/git.hpp"
@@ -3196,8 +3198,135 @@ Result<int> cmd_tree(const Matches& m) {
     });
 }
 
+/// The warning flags `cx why --flag` shows: those of the compiler family a path names, else GCC's and Clang's.
+std::vector<lints::Compiler> lint_compilers(const std::optional<path>& cxx) {
+    const auto name = cxx ? cxx->stem().string() : std::string{};
+    if (name.contains("clang")) {
+        return {lints::Compiler::Clang};
+    }
+    if (name.contains("g++") || name.contains("gcc")) {
+        return {lints::Compiler::Gcc};
+    }
+    if (name == "cl") {
+        return {lints::Compiler::Msvc};
+    }
+    return {lints::Compiler::Gcc, lints::Compiler::Clang};
+}
+
+/// `cx why --define/--flag/--toolchain/--source`: what in the settings puts it into the build.
+Result<int> why_setting(const Matches& m, const Context& ctx) {
+    auto options = resolve_options(m);
+    ctx.adjust(options);
+    return build_options(m).and_then([&](const BuildOptions& build) -> Result<int> {
+        auto profile = resolve_profile(ctx.root, build.profile);
+        if (!profile) {
+            return forward_error(profile);
+        }
+        auto toolchain = resolve_toolchain(ctx.root, config::current(), build.platform, compilers::Fetch::Ignore);
+        if (!toolchain) {
+            return forward_error(toolchain);
+        }
+        const auto emit = [&](std::string_view kind, std::string_view query,
+                              const std::vector<why_settings::Explanation>& found, const json::Value& extra) {
+            if (messages::json_mode()) {
+                auto msg = messages::message("why-setting");
+                msg.set("kind", kind);
+                msg.set("query", query);
+                msg.set("profile", profile->name);
+                if (const auto* fields = extra.as_object()) {
+                    for (const auto& [key, value] : *fields) {
+                        msg.set(key, value);
+                    }
+                }
+                msg.set("settings", why_settings::to_json(found));
+                messages::emit(msg);
+            } else {
+                std::print("{}", why_settings::format(found));
+            }
+            return 0;
+        };
+        if (m.flag("toolchain")) {
+            return emit("toolchain", "", why_settings::explain_toolchain(ctx.root, config::current(), *toolchain),
+                        json::Value{});
+        }
+        return resolve(ctx.root, options).and_then([&](const Resolution& res) -> Result<int> {
+            auto layouts = build_model::scan_layouts(res);
+            if (!layouts) {
+                return forward_error(layouts);
+            }
+            const why_settings::Context context{.resolution = res,
+                                                .layouts = *layouts,
+                                                .profile = *profile,
+                                                .compilers = lint_compilers(toolchain->cxx),
+                                                .deny_warnings_flag = build.deny_warnings};
+            if (const auto file = m.value("source")) {
+                auto absolute = fs::current_path().transform([&](const path& cwd) { return cwd / *file; });
+                if (!absolute) {
+                    return forward_error(absolute);
+                }
+                const auto build_dir = toolchain->output_dir(ctx.root.target_dir(), profile->name);
+                std::optional<path> commands = build_dir / "build" / "compile_commands.json";
+                if (!fs::is_regular_file(*commands)) {
+                    commands = build_dir / "cx-ninja" / "compile_commands.json";
+                }
+                return why_settings::explain_source(context, path{std::filesystem::path(*absolute).lexically_normal()},
+                                                    commands)
+                    .transform([&](const why_settings::SourceAnswer& answer) {
+                        if (messages::json_mode()) {
+                            json::Value extra = json::Object{};
+                            extra.set("target", answer.target);
+                            extra.set("package", answer.package);
+                            extra.set("command", answer.command.empty() ? json::Value{} : json::Value{answer.command});
+                            return emit("source", *file, answer.settings, extra);
+                        }
+                        std::println("{}", term::paint(*file, term::Style::Header, term::Stream::Out));
+                        std::println("  compiled by {}\n", answer.target);
+                        std::print("{}", why_settings::format(answer.settings));
+                        if (!answer.command.empty()) {
+                            const auto shown = fs::relative(*commands, ctx.root.root).value_or(*commands);
+                            std::println("\ncommand ({}):\n  {}", shown.generic_string(), answer.command);
+                        } else {
+                            std::println("\n(no compile_commands.json for profile `{}` yet: build it to see the "
+                                         "final command line, which also has the flags CMake adds itself)",
+                                         profile->name);
+                        }
+                        return 0;
+                    });
+            }
+            const bool define = m.value("define").has_value();
+            const auto query = define ? *m.value("define") : *m.value("flag");
+            std::vector<why_settings::Explanation> found;
+            for (auto&& e : define ? why_settings::all_defines(context) : why_settings::all_flags(context)) {
+                if (why_settings::matches(e.subject, query, define)) {
+                    found.push_back(std::move(e));
+                }
+            }
+            if (found.empty()) {
+                return fail("no setting of this build (profile `{}`) adds the {} `{}`; cx only knows what it adds "
+                            "itself, so for {} that CMake, the compiler or a `build.cmake` add, build and look at "
+                            "`compile_commands.json` (`cx why --source <FILE>` shows a file's command line)",
+                            profile->name, define ? "define" : "flag", query, define ? "defines" : "flags");
+            }
+            return emit(define ? "define" : "flag", query, found, json::Value{});
+        });
+    });
+}
+
 Result<int> cmd_why(const Matches& m) {
-    return load_context(m).and_then([&](const Context& ctx) {
+    const int modes = int{m.positional(0).has_value()} + int{m.value("define").has_value()} +
+                      int{m.value("flag").has_value()} + int{m.flag("toolchain")} + int{m.value("source").has_value()};
+    if (modes == 0) {
+        return fail_kind(ErrorKind::Usage, "say what to explain: a package (`cx why fmt`, `cx why fmt[color]`), or "
+                                           "`--define NAME`, `--flag FLAG`, `--toolchain` or `--source FILE`");
+    }
+    if (modes > 1) {
+        return fail_kind(ErrorKind::Usage, "`cx why` explains one thing at a time: give a package, or one of "
+                                           "`--define`, `--flag`, `--toolchain` and `--source`");
+    }
+    return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+        if (!m.positional(0)) {
+            return why_setting(m, ctx);
+        }
         auto options = resolve_options(m);
         ctx.adjust(options);
         return resolve(ctx.root, options).and_then([&](const Resolution& res) {
@@ -6557,9 +6686,21 @@ const std::vector<Entry>& commands() {
           std::nullopt},
          cmd_tree},
         {{"why",
-          "Show why a package (or a feature, NAME[FEATURE]) is a dependency: the shortest path from the root",
-          {completing({"NAME[FEATURE]", "The package, optionally with one of its features", true}, Complete::Locked)},
-          with_common(with_features({kLocked, {"target", 0, "TRIPLE", "Use the dependencies of this target"}})),
+          "Show why a package (or a feature, NAME[FEATURE]) is a dependency, or which setting adds a define, flag "
+          "or compiler",
+          {completing({"NAME[FEATURE]", "The package, optionally with one of its features", false}, Complete::Locked)},
+          with_common(with_features(
+              {kLocked,
+               {"target", 0, "TRIPLE", "Use the dependencies and toolchain of this target"},
+               {"define", 0, "NAME", "Show which settings define NAME, for which packages"},
+               {"flag", 0, "FLAG", "Show which settings add FLAG (e.g. `-fsanitize=address`, `-O2`)"},
+               {"toolchain", 0, "", "Show the C and C++ compilers and which setting chose them"},
+               completing({"source", 0, "FILE", "Show what compiles FILE, with which settings and command line"},
+                          Complete::File),
+               {"release", 'r', "", "Explain the settings of the `release` profile"},
+               completing({"profile", 0, "NAME", "Explain the settings of this profile (default: `debug`)"},
+                          Complete::Profile),
+               {"deny-warnings", 0, "", "Explain the settings as `--deny-warnings` would build"}})),
           std::nullopt},
          cmd_why},
         {{"search",

@@ -1,0 +1,23 @@
+pkgbase = cx-bin
+	pkgdesc = Package manager and build tool for C and C++
+	pkgver = @PKGVER@
+	pkgrel = 1
+	url = https://github.com/AKJ7/cortex
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = cmake
+	depends = git
+	optdepends = ninja: faster builds
+	optdepends = clang: a C and C++ compiler
+	optdepends = gcc: a C and C++ compiler
+	provides = cx
+	conflicts = cx
+	options = !strip
+	options = !debug
+	source_x86_64 = cx-@VERSION@-linux-x86_64.tar.gz::@URL_LINUX_X86_64@
+	sha256sums_x86_64 = @SHA256_LINUX_X86_64@
+	source_aarch64 = cx-@VERSION@-linux-aarch64.tar.gz::@URL_LINUX_AARCH64@
+	sha256sums_aarch64 = @SHA256_LINUX_AARCH64@
+
+pkgname = cx-bin

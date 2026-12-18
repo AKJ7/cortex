@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: AKJ7.cx
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: AKJ7
+PublisherUrl: https://github.com/AKJ7
+PackageName: cx
+PackageUrl: https://github.com/AKJ7/cortex
+License: Apache-2.0
+LicenseUrl: https://github.com/AKJ7/cortex/blob/master/LICENSE
+ShortDescription: Package manager and build tool for C and C++
+Description: cx builds C and C++ projects from a cx.toml, resolves and locks their dependencies, and runs their tests, in the style of Cargo and uv.
+Moniker: cx
+Tags:
+- c
+- cpp
+- cmake
+- build-tool
+- package-manager
+ReleaseNotesUrl: https://github.com/AKJ7/cortex/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

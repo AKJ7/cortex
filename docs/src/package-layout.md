@@ -81,6 +81,71 @@ name = "tools"
 default-run = "mytool"
 ```
 
+## Resources
+
+Files a program reads at run time (shaders, fonts, config templates,
+translation catalogs, test fixtures) are `[[resource]]` entries:
+
+```toml
+[[resource]]
+files = ["assets/**"]          # globs, relative to the package root
+to = "assets"                  # relative to the program's directory (default ".")
+
+[[resource]]
+files = ["config/default.toml"]
+targets = ["bin:editor"]       # only next to this program (default: every program of the package)
+```
+
+- **Where a file goes:** to `to`, followed by its path below the glob's
+  directory (the part before the first wildcard). `assets/**` with
+  `to = "assets"` puts `assets/fonts/mono.ttf` at `assets/fonts/mono.ttf`;
+  `config/default.toml` with the default `to` puts it at `default.toml`. A
+  path without wildcards must exist; a glob may match nothing (files that a
+  later step creates).
+- **`targets`:** `bin:<name>`, `example:<name>`, `bench:<name>` or
+  `test:<name>`, as `cx build` names the programs. Without it, every program
+  of the package (binaries, examples, benches and tests) gets the files.
+  Two entries that put different files at one place for the same program are
+  an error.
+- **`cx build`** copies the files next to the programs: `target/<profile>/`
+  for binaries, `examples/` and `benches/` below it, and the build tree for
+  tests. A changed file is copied again on the next build without relinking
+  anything; only files that differ are copied.
+- **Dependencies' resources** go into a directory named after the dependency
+  next to the root's programs (`target/debug/icu-data/...`), so a library can
+  ship its data files. A workspace member's go next to the programs of the
+  members that use it.
+- **`cx install`** installs the resources of the installed binaries into
+  `<prefix>/share/<package>/` (a dependency's into `share/<dependency>/`), and
+  [`cx dist`](distributing.md) puts that `share/` next to the programs at the
+  archive's top.
+- **`cx package`** always packs the resource files, even when
+  `package.exclude` matches them, and warns about a glob that matches
+  nothing.
+
+Programs find the files through a generated header,
+`<name>/resources.hpp` (`resources.h` in a C package), which every package
+with resources gets:
+
+```cpp
+#include <mygame/resources.hpp>
+
+std::ifstream in{mygame::resource_dir() / "assets" / "levels.txt"};
+```
+
+`resource_dir()` returns, in order: `$<ID>_RESOURCE_DIR` when it's set (for
+`my-game`: `MY_GAME_RESOURCE_DIR`, for packagers who move the data);
+`<program dir>/../share/<package>` after `cx install`;
+`<program dir>/share/<package>` in a `cx dist` archive; and otherwise the
+program's directory in a build (a dependency's own directory below it). Every
+place is relative to the running program, so builds and installs move freely.
+In C, `size_t mygame_resource_dir(char* out, size_t size)` writes the
+directory into `out` and returns its length (0 if the program's directory
+can't be found or `out` is too small).
+
+The Ninja build backend doesn't copy resources yet: a package with
+`[[resource]]` builds with CMake (`build.backend = "auto"` falls back).
+
 ## Shared libraries
 
 The library is static by default. `[lib] kind` changes that for the root
@@ -104,8 +169,9 @@ kind = "shared"   # "static" (default), "shared", or "both"
 - **Where it goes:** `target/<profile>/libmylib.so` (`.dylib` on macOS, a
   `.dll` and its import library on Windows). Binaries find it next to
   themselves (`$ORIGIN` / `@loader_path`), so `target/<profile>/` can be
-  moved. Windows has no RPATH: examples and benches get a copy of the `.dll`
-  in their directory, and `cx test` puts `target/<profile>/` first in the
+  moved. Windows has no RPATH: every program gets a copy of the `.dll` files
+  it links (shared members, and imported libraries such as vcpkg's) next to
+  it after linking, and `cx test` puts `target/<profile>/` first in the
   tests' `PATH` (tests stay in the build tree).
 - **`both`:** builds the static and the shared library. The package's own
   binaries use the shared one.

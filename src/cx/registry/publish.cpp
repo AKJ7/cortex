@@ -151,8 +151,16 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
                        });
             included =
                 included || std::ranges::any_of(m.include, [&](const auto& p) { return fs::glob_match(p, file); });
-            if (included && file != kManifestName && file != kLockfileName &&
-                std::ranges::none_of(m.exclude, [&](const auto& p) { return fs::glob_match(p, file); })) {
+            // `[[resource]]` files are part of the package even when `exclude` matches them: its
+            // programs read them at run time.
+            const bool resource = std::ranges::any_of(m.resources, [&](const ResourceSpec& r) {
+                return std::ranges::any_of(r.files, [&](const std::string& glob) {
+                    return !file.starts_with("target/") && fs::glob_match(glob, file);
+                });
+            });
+            if ((included && file != kManifestName && file != kLockfileName &&
+                 std::ranges::none_of(m.exclude, [&](const auto& p) { return fs::glob_match(p, file); })) ||
+                (resource && file != kLockfileName)) {
                 out.push_back(file);
             } else if (file == kManifestName) {
                 out.push_back(file); // cx.toml is always included
@@ -350,6 +358,15 @@ Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) 
                                m.name));
     }
     return package_files(m).and_then([&](const std::vector<std::string>& files) -> Result<PackageArchive> {
+        for (const auto& r : m.resources) {
+            for (const auto& glob : r.files) {
+                if (std::ranges::none_of(files, [&](const std::string& f) { return fs::glob_match(glob, f); })) {
+                    term::warn(std::format("`[[resource]]` files `{}` matches no file, so the package has none of "
+                                           "it; programs that read it will miss it",
+                                           glob));
+                }
+            }
+        }
         const auto prefix = std::format("{}-{}", m.name, m.version);
         std::vector<archive::File> entries;
         for (const auto& file : files) {

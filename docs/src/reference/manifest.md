@@ -111,6 +111,11 @@ command = ["protoc", "--cpp_out={out}", "proto/api.proto"]
 inputs = ["proto/api.proto"]
 outputs = ["api.pb.h", "api.pb.cc"]
 
+[[resource]]                    # files next to the programs at run time; see Package layout
+files = ["assets/**"]           # globs relative to the package
+to = "assets"                   # relative to the program's directory (default ".")
+targets = ["bin:editor"]        # only these programs (default: every program of the package)
+
 [profile.release]               # see Profiles
 lto = true
 
@@ -213,7 +218,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
 | `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
-| `resolver.exclude-newer`, `resolver.cooldown` | 1.5 |
+| `resolver.exclude-newer`, `resolver.cooldown`, `[dist]`, `[[resource]]` | 1.5 |
 
 ## Metadata for other tools
 

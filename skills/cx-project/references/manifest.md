@@ -13,6 +13,7 @@ keys with the wrong type, so a typo shows up as `warning: unused manifest key`.
 - [profile](#profiles)
 - [toolchain and target](#toolchains)
 - [generate and build.cmake](#generated-code)
+- [resource](#resources)
 - [workspace](#workspaces)
 
 ## package
@@ -191,6 +192,23 @@ Outputs go to `target/cx/gen/<package>/`, which is on the include path. A
 `build.cmake` next to cx.toml is included after the package's targets with
 `CX_PACKAGE_NAME`, `CX_PACKAGE_DIR`, `CX_LIB_TARGET`, `CX_GEN_DIR`,
 `CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those.
+
+## resources
+
+```toml
+[[resource]]
+files = ["assets/**"]     # globs relative to the package; a path without wildcards must exist
+to = "assets"             # below the program's directory; default "."
+targets = ["bin:editor"]  # bin:/example:/bench:/test:<name>; default: every program of the package
+```
+
+A file lands at `to` + its path below the glob's directory (`assets/**` →
+below `assets/`). `cx build` copies them next to the programs (tests: in the
+build tree), a dependency's below `<dependency>/`; `cx install` into
+`<prefix>/share/<package>/`. `<package>/resources.hpp` (`.h` in C) has
+`<id>::resource_dir()` (C: `<id>_resource_dir(char*, size_t)`), which checks
+`<ID>_RESOURCE_DIR`, then the install and `cx dist` layouts, then the program's
+directory. Not with the Ninja backend; never artifact-cached.
 
 ## Modules
 

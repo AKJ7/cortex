@@ -48,6 +48,12 @@ host-only flags in `[build] flags`: pass them as `-Xcompiler=<flag>`.
   (or `NAME[FEATURE]`) is in it, and **`cx tree --invert <NAME>`** what
   depends on it; **`cx metadata`** shows targets,
   sources, features and the build and `compile_commands.json` paths.
+- **A surprising define, flag or compiler:** `cx why --define NDEBUG`,
+  `cx why --flag -fsanitize=address`, `cx why --toolchain` and
+  `cx why --source src/x.cpp` name the setting that adds it, with file and
+  line, what passed it on (`inherits`) and what it overrode (`CXX` over
+  `.cx/config.toml` over cx.toml). Add `--release`/`--profile` for other
+  profiles. `--source` shows the final command line once the profile is built.
 - **`cx config list`** shows every setting and where it came from (user file,
   project `.cx/config.toml`, environment). Surprising behavior is often a
   setting from another file or an exported `CX_*` variable.

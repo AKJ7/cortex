@@ -1628,6 +1628,66 @@ Result<std::vector<GeneratorSpec>> parse_generators(const toml::Value* value) {
     return out;
 }
 
+/// `[[resource]]`: which files, where to, and for which programs. The globs are expanded by
+/// scan_layout(), which also checks the programs exist.
+Result<std::vector<ResourceSpec>> parse_resources(const toml::Value* value) {
+    std::vector<ResourceSpec> out;
+    if (value == nullptr) {
+        return out;
+    }
+    constexpr std::string_view kArray = "`resource` must be an array of tables: write `[[resource]]`";
+    if (!value->is_array()) {
+        return fail("{}", kArray);
+    }
+    for (const auto& item : value->as_array()) {
+        if (!item.is_table()) {
+            return fail("{}", kArray);
+        }
+        auto view =
+            TableView::validate(item.as_table(), "resource",
+                                {{"files", Kind::StringArray}, {"to", Kind::String}, {"targets", Kind::StringArray}});
+        if (!view) {
+            return forward_error(view);
+        }
+        ResourceSpec spec{.files = view->strings("files"),
+                          .to = view->string("to").value_or("."),
+                          .targets = view->strings("targets")};
+        if (spec.files.empty()) {
+            return fail("every `[[resource]]` needs `files`, e.g. `files = [\"assets/**\"]`");
+        }
+        for (const auto& file : spec.files) {
+            const std::filesystem::path p{file};
+            if (file.empty() || p.has_root_path() || file.find('\\') != std::string::npos ||
+                std::ranges::contains(p, std::filesystem::path{".."})) {
+                return fail("`[[resource]]` files `{}` must be a glob relative to the package root, with `/` and "
+                            "without `..`",
+                            file);
+            }
+        }
+        const std::filesystem::path to{spec.to};
+        if (spec.to.empty() || to.has_root_path() || spec.to.find('\\') != std::string::npos ||
+            std::ranges::contains(to, std::filesystem::path{".."}) ||
+            spec.to.find_first_of("*?[{") != std::string::npos) {
+            return fail("`[[resource]]` `to = \"{}\"` must be a directory relative to the program's directory, "
+                        "such as \"assets\" or \".\"",
+                        spec.to);
+        }
+        for (const auto& target : spec.targets) {
+            const auto colon = target.find(':');
+            const auto kind = target.substr(0, colon);
+            if (colon == std::string::npos ||
+                (kind != "bin" && kind != "example" && kind != "bench" && kind != "test") ||
+                colon + 1 == target.size() || target.find_first_of("/\\", colon) != std::string::npos) {
+                return fail("`[[resource]]` targets `{}` must name a program as `bin:<name>`, `example:<name>`, "
+                            "`bench:<name>` or `test:<name>`",
+                            target);
+            }
+        }
+        out.push_back(std::move(spec));
+    }
+    return out;
+}
+
 Result<void> parse_toolchain_sections(const TableView& top, Manifest& manifest) {
     if (const auto* tc = top.table("toolchain")) {
         auto parsed = parse_toolchain(*tc, "");
@@ -1931,7 +1991,8 @@ Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
         return fail("`package.build = \"cmake\"` can't be used in a workspace's root; give the CMake project a "
                     "cx.toml of its own");
     }
-    for (std::string_view key : {"lib", "bin", "example", "bench", "fuzz", "generate", "build", "build-dependencies"}) {
+    for (std::string_view key :
+         {"lib", "bin", "example", "bench", "fuzz", "generate", "resource", "build", "build-dependencies"}) {
         if (top.get(key) != nullptr) {
             return fail("`package.build = \"cmake\"`: the package's own CMakeLists.txt builds it, so cx would ignore "
                         "`[{}]`; remove it",
@@ -2010,7 +2071,7 @@ Result<void> parse_metadata_cx(Manifest& manifest) {
 
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
-                                 "bin", "example", "bench", "fuzz", "generate", "lints", "dist"}) {
+                                 "bin", "example", "bench", "fuzz", "generate", "lints", "dist", "resource"}) {
         if (top.get(key) != nullptr && key == "lints") {
             return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
                         "[lints]; rename it to [workspace.lints] and add `lints.workspace = true` to the members",
@@ -2079,6 +2140,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"policy", Kind::Table},
                                    {"lints", Kind::Table},
                                    {"dist", Kind::Table},
+                                   {"resource", Kind::Any},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -2138,6 +2200,10 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);
+                    return parse_resources(top.get("resource"));
+                })
+                .and_then([&](std::vector<ResourceSpec> resources) {
+                    manifest.resources = std::move(resources);
                     return parse_lib(top.table("lib"), manifest);
                 })
                 .and_then([&] { return parse_targets(top.get("bin"), "bin"); })
@@ -2458,6 +2524,7 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"resolver.exclude-newer", {1, 5, 0, {}, {}}, m.resolver.exclude_newer.has_value()},
         Entry{"resolver.cooldown", {1, 5, 0, {}, {}}, m.resolver.cooldown.has_value()},
         Entry{"[dist]", {1, 5, 0, {}, {}}, m.dist.has_value()},
+        Entry{"[[resource]]", {1, 5, 0, {}, {}}, !m.resources.empty()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {

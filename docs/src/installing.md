@@ -26,6 +26,9 @@ $ cx uninstall mytool
   files and removes the ones the new version doesn't have.
 - **Shared libraries:** a package whose library is `shared` installs it with
   its binaries, which find it in `<root>/lib`.
+- **Resources:** the [`[[resource]]` files](package-layout.md#resources) the
+  binaries read go to `<root>/share/<package>/`, where `resource_dir()` finds
+  them.
 
 ## Running a tool without installing it
 

@@ -51,6 +51,9 @@ Hello, world!
 - A Ninja backend (`build.backend = "ninja"` or `"auto"`) that builds a graph
   of cx packages without CMake's configure step.
 - Code generation with `[[generate]]` commands or a `build.cmake` script.
+- `[[resource]]` files (assets, fonts, test fixtures) copied next to the
+  programs, installed into `share/<package>/`, and found at run time with the
+  generated `resource_dir()`.
 - Cargo-style features, including optional dependencies, `dep/feature`,
   `dep?/feature` and CMake options of plain CMake dependencies.
 
@@ -139,7 +142,8 @@ Hello, world!
   `[alias]` shortcuts; any `cx-<name>` program in `PATH` runs as `cx <name>`,
   and `[package.metadata]` holds other tools' settings.
 - `cx tree --invert` and `cx why` explain why a package (or feature) is in
-  the graph.
+  the graph; `cx why --define/--flag/--toolchain/--source` which setting (file
+  and line) adds a define or flag, or chose the compiler.
 - cx finds CMake, Ninja, clang-format, clang-tidy, Doxygen, Python, SCons,
   Conan and xmake, or downloads pinned releases when they're missing
   (`cx tools`).
@@ -181,6 +185,10 @@ cx self update                                                                  
 ```
 
 On Windows: `powershell -ExecutionPolicy Bypass -c "irm https://github.com/AKJ7/cortex/releases/latest/download/install.ps1 | iex"`.
+Package managers: `brew install AKJ7/cx/cx`, `scoop install cx/cx` (bucket
+`https://github.com/AKJ7/scoop-cx`), `winget install AKJ7.cx`,
+`uv tool install cx-bin`, `paru -S cx-bin`, `nix run github:AKJ7/cortex`, or
+the Docker image `ghcr.io/akj7/cx`.
 See [Installation](docs/src/installation.md) for the options and what's checked.
 
 ## Building cx
@@ -246,6 +254,7 @@ dependencies, and the version in `cx.toml`.
 | `cx upgrade [names...]` | Raise the requirements in `cx.toml` to the newest compatible releases (`--incompatible` across majors, `--dry-run`), then update `cx.lock` |
 | `cx tree [--invert NAME]` | Show the dependency tree (or what depends on a package) |
 | `cx why <name>` (or `<name>[feature]`) | Show the shortest path to a package or a feature, with each declaration |
+| `cx why --define N` / `--flag F` / `--toolchain` / `--source FILE` | Show which setting adds a define or flag, or chose the compiler, with file and line |
 | `cx search <text>` / `cx info <name>[@req]` | Find packages in the registry / show one's versions, features and dependencies |
 | `cx outdated` | Show locked, compatible and latest versions of the registry dependencies |
 | `cx generate` | Write the generated CMake project, for IDEs |

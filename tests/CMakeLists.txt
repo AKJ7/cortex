@@ -71,6 +71,7 @@ add_executable(cx_unit_tests
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_watch.cpp
+    unit/test_why_settings.cpp
     unit/test_workspace.cpp
     unit/test_xz.cpp
 )

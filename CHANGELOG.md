@@ -50,6 +50,31 @@ All notable changes to cx are listed here. The format follows
   scripts. Release archives for Linux and macOS carry them in
   `share/man/man1/`, and `install.sh` installs them
   (`CX_INSTALL_MAN_DIR`). ([Man pages](docs/src/installation.md#man-pages))
+- **Package managers.** Each stable release is packaged for Homebrew
+  (`brew install AKJ7/cx/cx`), Scoop, winget (`AKJ7.cx`), PyPI
+  (`uv tool install cx-bin`), the AUR (`cx-bin`), Nix
+  (`nix run github:AKJ7/cortex`) and Docker (`ghcr.io/akj7/cx`, with CMake,
+  Ninja and a managed Clang). Every package installs the release's own
+  programs, unchanged. `cx self update` leaves such installs to their package
+  manager and names its update command.
+  ([Package managers](docs/src/installation.md#package-managers))
+- **Resources.** `[[resource]]` entries (`files`, `to`, `targets`) copy files
+  that programs read at run time next to them: again whenever one changes,
+  without relinking. Dependencies' resources go into a directory of their
+  own, `cx install` puts them in `<prefix>/share/<package>/`, `cx dist`
+  archives keep them, and `cx package` always packs them. A generated
+  `<package>/resources.hpp` (`.h` for C) has `resource_dir()`, which finds
+  them relative to the running program (or `<PACKAGE>_RESOURCE_DIR`).
+  On Windows, every program now gets copies of the DLLs it links.
+  ([Resources](docs/src/package-layout.md#resources))
+- **`cx why` for build settings.** `cx why --define NAME`, `--flag FLAG`,
+  `--toolchain` and `--source FILE` say which setting adds a define or flag
+  or chose the compilers, with its file and line, what passed it on (a
+  profile's `inherits`, a feature's dependent) and what it overrode (`CXX`
+  over a configuration file over cx.toml). `--source` also shows the compile
+  command from `compile_commands.json`; `--message-format json` writes a
+  `why-setting` message, and `cx mcp` offers it as `why_setting`.
+  ([cx why](docs/src/reference/commands.md#build-settings))
 
 ## [1.4.0] - 2026-12-18
 

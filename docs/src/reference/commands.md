@@ -538,6 +538,7 @@ zlib v1.3.1
 
 ```
 cx why [OPTIONS] <NAME[FEATURE]>
+cx why [OPTIONS] --define <NAME> | --flag <FLAG> | --toolchain | --source <FILE>
 ```
 
 Shows why a package is a dependency: the shortest path from the root, one line
@@ -565,6 +566,63 @@ A package that isn't part of the build is an error that says whether cx.lock
 has it (then it's only used on other platforms, see `--target <TRIPLE>`, or by
 a feature that is off). Accepts `--locked`, `--target` and the feature options.
 Like `cx tree`, it resolves as a build would and changes nothing.
+
+### Build settings
+
+With `--define`, `--flag`, `--toolchain` or `--source`, `cx why` explains a
+setting instead: which layer adds a define or flag, or picks a compiler, with
+the file and line, what passed it on and what it overrode.
+
+```console
+$ cx why --profile ci --flag -fsanitize=address
+-fsanitize=address
+  set by [profile.asan] sanitizers = ["address"]  (cx.toml:41)
+    inherited by [profile.ci] inherits = "asan"  (cx.toml:47)
+  applies to: every package (members and dependencies)
+
+$ cx why --release --define NDEBUG
+NDEBUG
+  set by CMake's default flags for the Release build type (CMAKE_CXX_FLAGS_RELEASE, CMAKE_C_FLAGS_RELEASE)
+    chosen by profile `release`  (built in)
+  applies to: every package (members and dependencies)
+
+$ CXX=g++ cx why --toolchain
+C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
+  chosen by CXX=g++  (environment)
+    overrides toolchain.compiler = "clang@22"  (.cx/config.toml:3)
+...
+```
+
+- **`--define NAME`** (with or without `=VALUE`): `NDEBUG` from the Release
+  build type, `[build] defines` of any package, the profile's `defines`,
+  `CX_FEATURE_<PACKAGE>_<FEATURE>` with what enabled the feature (as
+  `cx why NAME[FEATURE]` says), and static libraries' `<ID>_STATIC_DEFINE`.
+- **`--flag FLAG`:** the standard (`-std=c++23`), the profile's opt-level,
+  debug info, sanitizers, LTO, coverage, fuzzing, reproducible output,
+  `flags` and `link-flags` (through `inherits`), CMake's build type defaults
+  (`-O3`, `-g`), `[build] flags` and `link-flags`, the members' `[lints]` (or
+  the default warnings) and `-Werror`. A flag matches exactly, as a prefix
+  (`-O`), or as one entry of a list (`-fsanitize=address` in
+  `-fsanitize=address,undefined`).
+- **`--toolchain`:** the C++ and C compilers (the managed release, or the
+  program and its `--version`) and the layer that chose each: `CC`/`CXX`, a
+  configuration file, cx.toml, `[target.<triple>]` with `--target`, or CMake's
+  default; then each lower layer it overrode.
+- **`--source FILE`:** which target compiles the file, every define and flag
+  that reaches it, and, once the profile has been built, its command line from
+  `compile_commands.json` (which also shows flags CMake adds itself).
+- **`applies to`** says which code a setting reaches: every package, the
+  members' own code, one package's sources, or a package and what uses its
+  library (public settings).
+- **Options:** `--release` and `--profile` pick the profile (default `debug`),
+  `--target` the platform, `--deny-warnings` counts as it would for a build.
+  `--message-format json` writes one `why-setting` message (`kind`, `query`,
+  `profile`, `settings` with each `subject`, `chain` of `relation`/`text`/
+  `location`, `applies_to` and `packages`; `--source` adds `target`,
+  `package` and `command`).
+- **What it doesn't know:** flags that CMake, the compiler or a `build.cmake`
+  add on their own aren't settings of cx; `--source` after a build shows them
+  in the command line. Like the rest of `cx why`, it never configures.
 
 ## cx generate
 
@@ -1043,8 +1101,9 @@ Updates cx itself, like `uv self update`. See
   (or `CX_SELF_UPDATE_URL`). It replaces the running `cx` and the
   `cx-registry` next to it, after checking the archive's SHA-256, the
   release's signature (once releases are signed) and that the new `cx` runs.
-  It refuses to replace a cx installed by Homebrew, Nix or the system's
-  package manager.
+  It refuses to replace a cx installed by a package manager (Homebrew,
+  Scoop, winget, PyPI, the AUR, Nix, the system's) and names that package
+  manager's update command instead.
 - **`version`** prints this cx's version, platform and path on stdout:
   `cx 0.1.0 (linux-x86_64, /home/me/.local/bin/cx)`.
 

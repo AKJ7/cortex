@@ -41,7 +41,9 @@ install.sh, install.ps1                         # with installers
   is built with the `release` profile (or `[dist] profile`, or `--profile`)
   and installed with CMake's `bin` component. The programs sit in the top
   directory, `mytool-1.2.0-<platform>/`, where users look for them; anything
-  else installed keeps its path. `include` adds files of the package with
+  else installed keeps its path, so [resources](package-layout.md#resources)
+  sit in `share/<package>/` next to the programs, where `resource_dir()`
+  finds them. `include` adds files of the package with
   their paths. A file named outright must exist; a glob may match nothing,
   for files a CI job generates on some platforms only.
 - **Reproducible:** entries are sorted, owned by 0, and every entry's time
