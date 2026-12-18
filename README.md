@@ -37,10 +37,19 @@ Hello, world!
   libraries with generated export headers, examples, benchmarks and tests.
 - Build profiles: `debug`, `release` and your own, with optimization level,
   debug info, LTO and sanitizers (ASan, UBSan, TSan, MSan, LSan).
+- Warnings chosen once in `[lints]` for GCC, Clang and MSVC: a level,
+  portable lints by name (`shadow = "deny"`), and warnings as errors with
+  `--deny-warnings` or `CX_DENY_WARNINGS=1` in CI.
 - Workspaces: several packages with one lockfile and one `target/`.
 - Toolchains: choose compilers, require a minimum version, cross-compile with
   `--target` and run through an emulator.
-- C++20 modules (`.cppm`, `.ixx`) and, where CMake supports it, `import std`.
+- C++20 modules (`.cppm`, `.ixx`) and `import std`, with the standard
+  library module built by cx (and cached across projects with Clang).
+- CUDA and HIP sources next to C++ ones, and SYCL code, behind features if
+  you like; bare-metal firmware with linker scripts, `.bin`/`.hex` images and
+  QEMU runners.
+- A Ninja backend (`build.backend = "ninja"` or `"auto"`) that builds a graph
+  of cx packages without CMake's configure step.
 - Code generation with `[[generate]]` commands or a `build.cmake` script.
 - Cargo-style features, including optional dependencies, `dep/feature`,
   `dep?/feature` and CMake options of plain CMake dependencies.
@@ -60,7 +69,9 @@ Hello, world!
 - Private dependencies by default (`public = true` for those in a library's
   interface), and platform-specific ones with `[target.'cfg(windows)'.dependencies]`.
 - Version solving with PubGrub, one version per package, and failure reports
-  that explain the conflict.
+  that explain the conflict. `[resolver.constraints]` rules out versions of a
+  transitive package, `[resolver.overrides]` replaces a requirement that's
+  wrong, and `cx update <name> --precise <version>` picks one exactly.
 - `cx.lock` with versions, git commits and SHA-256 checksums; `--locked` for
   CI; `cx update` for some or all packages; `cx lock` to resolve without
   building, and to settle merge conflicts in `cx.lock` (also as a git merge
@@ -134,15 +145,18 @@ Hello, world!
   (`cx tools`).
 - Managed compilers: `[toolchain] compiler = "clang@22"` downloads the
   official LLVM release, so every machine builds with the same Clang
-  (`cx toolchain`).
+  (`cx toolchain`); managed GCC, cross compilers and musl targets for static
+  Linux programs.
 - Editors work out of the box: after a build, `compile_commands.json` at the
   project root points at the build's, for clangd and other language servers
   ([CLion and VS Code setup](docs/src/ides.md)).
 - `cx search`, `cx info` and `cx outdated` to find packages and newer
-  versions.
+  versions, and `cx upgrade` to raise the requirements in `cx.toml` to them.
 - Linux and macOS; Windows (MSVC) support is new and so far only tested in
   CI.
-- [Agent skills](skills/README.md) that teach Claude Code to use cx.
+- [Agent skills](skills/README.md) that teach Claude Code to use cx, `cx mcp`
+  (a Model Context Protocol server for coding agents), exit codes that say
+  what failed, and `cx help --format json|markdown`.
 
 ## Examples
 
@@ -155,8 +169,9 @@ coverage and fuzzing, a single-file program, a registry mirror with a patched
 dependency, pkg-config, aliases with an external command, test cases and
 benchmark baselines, a dependency policy with a reproducible build, a project
 template, a CMake project fed by `cx cmake-provider`, inspection commands and
-`[package.metadata]`, and Conan and xmake packages). Each `cx.toml` starts
-with the commands to try.
+`[package.metadata]`, Conan and xmake packages, `import std`, the Ninja
+backend, firmware, a static musl program, `[lints]`, and constraints,
+overrides and `cx upgrade`). Each `cx.toml` starts with the commands to try.
 
 ## Installing cx
 
@@ -227,7 +242,8 @@ dependencies, and the version in `cx.toml`.
 | `cx add <name> --features a,b [--optional]` | Enable features of the dependency, or make it optional |
 | `cx remove <name>` | Remove a dependency |
 | `cx lock [--check \| --merge]` | Resolve and write `cx.lock` without building; settle merge conflicts in it |
-| `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest) |
+| `cx update [names...]` | Re-resolve everything, or just the named packages, to the newest allowed versions (`--resolution=lowest` for the oldest, `--precise V` for one exact version) |
+| `cx upgrade [names...]` | Raise the requirements in `cx.toml` to the newest compatible releases (`--incompatible` across majors, `--dry-run`), then update `cx.lock` |
 | `cx tree [--invert NAME]` | Show the dependency tree (or what depends on a package) |
 | `cx why <name>` (or `<name>[feature]`) | Show the shortest path to a package or a feature, with each declaration |
 | `cx search <text>` / `cx info <name>[@req]` | Find packages in the registry / show one's versions, features and dependencies |
@@ -257,6 +273,7 @@ dependencies, and the version in `cx.toml`.
 | `cx version [--short]` | Print the package's version (each member's in a workspace) |
 | `cx self update` / `cx self version` | Update cx itself, or show which cx this is (`cx --version` prints cx's version) |
 | `cx completions <shell>` | Print the Tab-completion script for bash, zsh, fish or PowerShell |
+| `cx mcp` / `cx skills list/install` | Serve cx's commands to coding agents (Model Context Protocol) / install the agent skills |
 | `cx <name>` / `cx --list` | Run an `[alias]` or a `cx-<name>` program / list commands, aliases and external commands |
 
 Common options:
@@ -396,6 +413,10 @@ error: failed to resolve dependencies
   the same way. `[patch.<name>]` changes a dependency without depending on it
   yourself: diffs applied to the resolved version, or another source
   ([Patching a dependency](docs/src/dependencies.md#patching-a-dependency)).
+- **Constraints and overrides:** `[resolver.constraints]` narrows a
+  package's versions wherever it's used without making it a dependency, and
+  `[resolver.overrides]` replaces every dependent's requirement on it
+  ([Constraints and overrides](docs/src/dependencies.md#constraints-and-overrides)).
 - **Registries:** name them in `.cx/config.toml` (`[registries] default =
   "https://..."`) or with `CX_REGISTRY` and `CX_REGISTRY_<NAME>`. URLs can be
   `https://`, `http://`, `file://` or a plain path. Tokens for private

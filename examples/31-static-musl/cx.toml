@@ -1,0 +1,18 @@
+# A program that runs on any Linux: linked statically against musl. Programs for musl
+# targets (`*-linux-musl`) are static by default; `static = false` links them
+# dynamically. Here the target uses musl's `musl-gcc` wrapper (Debian and Ubuntu: the
+# musl-tools package); with a managed compiler (`[toolchain] compiler = "gcc@15"`),
+# `--target x86_64-linux-musl` needs no section at all, once cx pins such releases.
+#
+#   cx run -- 360                             # 360 = 2 * 2 * 2 * 3 * 3 * 5
+#   cx test
+#   cx build --target x86_64-linux-musl       # target/x86_64-linux-musl/debug/factor
+#   file target/x86_64-linux-musl/debug/factor   # ... statically linked
+[package]
+name = "factor"
+version = "0.1.0"
+language = "c"
+standard = 17
+
+[target.x86_64-linux-musl]
+cc = "musl-gcc"

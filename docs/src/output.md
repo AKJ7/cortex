@@ -24,8 +24,8 @@ pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
 ## `--message-format json`
 
-`build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info` and
-`outdated` take `--message-format json`. cx then writes one JSON object per line to stdout,
+`build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info`,
+`outdated` and `skills list` take `--message-format json`. cx then writes one JSON object per line to stdout,
 for editors, IDEs and CI. Status lines and the build's own output stay on
 stderr, so `cx build --message-format json | jq` works.
 
@@ -34,6 +34,7 @@ stderr, so `cx build --message-format json | jq` works.
 {"reason":"compiler-message","format_version":1,"package":"app","level":"warning","file":"/home/me/app/src/main.cpp","line":3,"column":9,"message":"unused variable 'x' [-Wunused-variable]"}
 {"reason":"artifact","format_version":1,"package":"app","kind":"bin","name":"app","path":"/home/me/app/target/debug/app"}
 {"reason":"build-finished","format_version":1,"success":true}
+{"reason":"exit","format_version":1,"code":0,"kind":"success"}
 ```
 
 | `reason` | When | Fields |
@@ -44,13 +45,17 @@ stderr, so `cx build --message-format json | jq` works.
 | `build-finished` | at the end of a build | `success` |
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
 | `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |
-| `package-info` | `cx info` | `name`, `version`, `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `yanked`; oldest first) |
+| `package-info` | `cx info` | `name`, `version`, `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `languages` (GPU languages: `cuda`, `hip`), `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `yanked`; oldest first) |
 | `outdated-dependency` | `cx outdated`, per registry dependency | `member` (workspaces only), `name`, `kind`, `locked`, `compatible`, `latest` (each `null` if there is none) |
 | `test-started` | `cx test`, when ctest starts a test | `name` (`<member>/<stem>` in a workspace with several members; with a `[test] framework`, a case: `<program>/<case>`) |
 | `test-finished` | `cx test`, when one ends | `name`, `outcome` (`passed`, `failed`, `timeout`, `not-run` (ctest couldn't start it), `skipped`), `duration` (seconds) |
 | `test-listed` | `cx test --list`, per selected test | `name` |
 | `bench-result` | `cx bench`, per benchmark of a bench whose framework cx reads | `bench`, `name`, `nanoseconds` (per operation), `spread` (`null` without repetitions); with `--baseline` also `baseline`, `baseline_nanoseconds`, `change` (a fraction: `0.158` is 15.8% slower), `verdict` (`faster`, `slower`, `within-noise`, `unchanged`, `new`, `missing`) |
 | `coverage` | `cx test --coverage`, `cx run --coverage` | `lines`, `functions`, `branches`: each `covered` and `total`, for the package's own code |
+| `firmware-size` | after building a [firmware target](embedded.md), per program | `package`, `name`, `path`, `text`, `data`, `bss` (bytes) |
+| `usage` | `cx info --usage` | `name`, `version`, `text` (the [usage notes](agents.md#usage-notes); `null` if the package has none) |
+| `skill` | `cx skills list`, per skill | `name`, `description`, `files` |
+| `exit` | always the last line | `code` (cx's exit code), `kind`: `success`, an [error kind](reference/commands.md#exit-codes) (`usage`, `invalid-manifest`, `resolution-failed`, `network`, `build-failed`, `tests-failed`, `lockfile-changed`, `audit-findings`, `other`), or `other` for a program's own code (`cx run`) |
 | `timing-info` | `cx build --timings=json`, per package that ran build steps, before `build-finished` | `package`, `version` (if known), `units` (steps), `duration` (their sum), `start`, `end` (seconds since the build started) |
 
 - **Stability:** every message has `"format_version": 1`. Within a format

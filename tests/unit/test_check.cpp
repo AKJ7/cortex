@@ -9,6 +9,9 @@
 
 #include "cx/buildsys/check.hpp"
 
+#include <string>
+#include <vector>
+
 using namespace cx;
 
 TEST_CASE("check: reading compile_commands.json") {
@@ -73,4 +76,17 @@ TEST_CASE("check: depfiles") {
     CHECK_EQ(check::parse_depfile("C:/b/a.o: C:/s/a.cpp C:/s/b.h\n"),
              (std::vector<std::string>{"C:/s/a.cpp", "C:/s/b.h"}));
     CHECK(check::parse_depfile("").empty());
+}
+
+TEST_CASE("check: nvcc compiles to a throwaway object, Clang's CUDA checks the syntax") {
+    const auto nvcc = check::syntax_only(
+        {"/usr/local/cuda/bin/nvcc", "-x", "cu", "-c", "k.cu", "-o", "CMakeFiles/k.o", "-MD", "-MT", "x", "-MF", "y.d"},
+        "stamps/k.d");
+    CHECK_EQ(nvcc, (std::vector<std::string>{"/usr/local/cuda/bin/nvcc", "-MD", "-MF", "stamps/k.d", "-o",
+                                             "stamps/k.d.o", "-x", "cu", "-c", "k.cu"}));
+    CHECK(check::is_nvcc("C:/CUDA/bin/NVCC.EXE"));
+    CHECK(!check::is_nvcc("/usr/bin/clang++"));
+    const auto clang = check::syntax_only({"/usr/bin/clang++", "-x", "cuda", "-c", "k.cu", "-o", "k.o"}, "k.d");
+    CHECK_EQ(clang, (std::vector<std::string>{"/usr/bin/clang++", "-fsyntax-only", "-MD", "-MF", "k.d", "-x", "cuda",
+                                              "-c", "k.cu"}));
 }

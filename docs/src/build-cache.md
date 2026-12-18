@@ -50,6 +50,9 @@ code:
 - the compilers (path, id and version), the build type and its flags,
   sanitizers, LTO, the sysroot, the toolchain file's contents, and the
   target platform
+- for [CUDA and HIP](gpu.md) code: the GPU compiler, the toolkit's version
+  and the architectures (packages built for `"native"` architectures and
+  [SYCL](gpu.md#sycl) packages are never cached)
 
 Correctness comes first: when any part is unknown, cx builds from source. A
 miss costs a compile; a wrong hit would be much worse. For the same reason, the

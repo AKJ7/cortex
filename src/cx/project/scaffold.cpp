@@ -49,7 +49,7 @@ name = {}
 version = "0.1.0"
 {}language = "{}"
 standard = {}
-cx-version = "{}"
+{}cx-version = "{}"
 
 [dependencies]
 # fmt = {{ git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }}
@@ -57,11 +57,70 @@ cx-version = "{}"
 # zlib = {{ system = "ZLIB" }}
 )",
                        toml::quote(o.name), authors, to_string(o.language), standard,
-                       cx_version_text(running_cx_version()));
+                       o.modules ? "import-std = true\n" : "", cx_version_text(running_cx_version()));
+}
+
+/// `--modules`: a module interface in `src/` (the library) and `import std;` everywhere.
+Files module_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
+    const auto id = to_identifier(o.name);
+    Files files;
+    if (o.library) {
+        files.emplace_back(dir / "src" / (id + ".cppm"), std::format(R"(export module {0};
+
+import std;
+
+export namespace {0} {{
+
+int add(int a, int b) {{
+    return a + b;
+}}
+
+}} // namespace {0}
+)",
+                                                                     id));
+        files.emplace_back(dir / "tests" / ("test_" + id + ".cpp"), std::format(R"(import std;
+import {0};
+
+int main() {{
+    if ({0}::add(2, 2) != 4) {{
+        std::println(std::cerr, "add(2, 2) != 4"); // stderr is a macro, which modules don't export
+        return 1;
+    }}
+    return 0;
+}}
+)",
+                                                                                id));
+        return files;
+    }
+    files.emplace_back(dir / "src" / (id + ".cppm"), std::format(R"(export module {0};
+
+import std;
+
+export namespace {0} {{
+
+std::string greeting() {{
+    return "Hello, world!";
+}}
+
+}} // namespace {0}
+)",
+                                                                 id));
+    files.emplace_back(dir / "src" / "main.cpp", std::format(R"(import std;
+import {0};
+
+int main() {{
+    std::println("{{}}", {0}::greeting());
+}}
+)",
+                                                             id));
+    return files;
 }
 
 Files cxx_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
     const auto id = to_identifier(o.name);
+    if (o.modules) {
+        return module_files(dir, o);
+    }
     if (!o.library) {
         return {{dir / "src" / "main.cpp", R"(#include <print>
 
@@ -194,6 +253,10 @@ Result<void> scaffold(const std::filesystem::path& dir, const ScaffoldOptions& o
         return fail("`{}` already exists in `{}`", kManifestName, dir.string());
     }
     const int standard = options.standard.value_or(options.language == Language::Cxx ? 23 : 17);
+    if (options.modules && (options.language != Language::Cxx || standard < 23)) {
+        return fail("`--modules` creates a C++ package with `import std;`, which needs C++23 or newer{}",
+                    options.language == Language::Cxx ? std::format(" (not `--std {}`)", standard) : " (not `--c`)");
+    }
 
     return fs::create_directories(dir)
         .and_then([&] {

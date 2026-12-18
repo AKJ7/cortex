@@ -29,6 +29,17 @@ run/test. The first line of the error usually says which:
 | ctest output with `Failed` | tests | the test's own output (`--output-on-failure` is on) |
 | editor can't find dependency headers | editor | run `cx build` once (it links `compile_commands.json` into the root); a warning that the file `wasn't written by cx` means an old one is in the way |
 
+The exit code says the same: `2` usage, `3` cx.toml/config, `4` resolution,
+`5` network, `6` build, `7` tests, `8` `--locked` would change cx.lock, `9`
+audit, `1` other (`cx run` passes the program's code through).
+
+GPU builds: `has CUDA sources (.cu), but no CUDA compiler was found` means
+no `nvcc` in PATH and no `CUDACXX`; install the toolkit (the next build
+finds it) or build without the feature that enables the `.cu` files.
+`doesn't accept -fsycl` means `[build.sycl]` needs a SYCL compiler
+(`CXX=icpx`). nvcc rejects
+host-only flags in `[build] flags`: pass them as `-Xcompiler=<flag>`.
+
 ## Step 2: get more information
 
 - **`-v`** (`cx -v build`) prints every command cx runs and the full CMake
@@ -56,9 +67,13 @@ run/test. The first line of the error usually says which:
 
 The report reads like a proof; the last line is your requirement that can't be
 met. Fixes, best first: widen your requirement if your code allows it; choose
-another version of the conflicting package (`cx add other@^0.9`); override
-with a `path`/`git` dependency in the root `cx.toml`; `cx update <name>` if the
-lock pins something that no longer fits. "no versions of X[feature]" means no
+another version of the conflicting package (`cx add other@^0.9`); a
+`[resolver.overrides]` entry when a dependency's requirement is too strict
+(`spdlog = "^2"`), or `[resolver.constraints]` to rule out a bad transitive
+version; override the source with a `path`/`git` dependency in the root
+`cx.toml`; `cx update <name>` if the lock pins something that no longer fits.
+A line such as `` `[resolver.constraints] zlib` in cx.toml allows only ... ``
+names the root's own table as the cause. "no versions of X[feature]" means no
 version defines that feature. "is not in the registry" means a wrong name or
 registry (`cx config get registries.default`).
 
@@ -81,7 +96,10 @@ registry (`cx config get registries.default`).
 | `toolchain.min-version` | the compiler found is older; set `toolchain.cxx` or `CXX` |
 | sanitizer can't be used | install the runtime (e.g. `libasan`), or drop it from the profile |
 | `C++20 modules, which need the Ninja generator` | install Ninja (or let cx manage it: `cx tools install ninja`), then `cx clean` |
-| `import-std = true needs ...` | CMake's `import std` is experimental; see `CX_CMAKE_IMPORT_STD_GATE` in the book, or don't use `import std` |
+| `` `import std` needs Clang 18 or newer ...`` | use a compiler that ships the `std` module's sources: `[toolchain] compiler = "clang@22"`, GCC 15+, or `CXX` |
+| `can't use the Ninja backend: ...` | `build.backend = "ninja"` can't build that graph; set it to `"auto"` (CMake for those builds) or `"cmake"` |
+| `doesn't say it works without a hosted C or C++ library` | a freestanding build's dependency needs `freestanding = true` in its `[package]` |
+| `has no signature` / `doesn't match cx's toolchain keys` | a managed GCC or sysroot archive isn't signed by the cx project; never install it by hand |
 | generator tool `was not found` | install the tool named in `[[generate]]`, or fix its path |
 | vendored file `was modified` | don't patch `vendor/`; use a `path` override, or re-run `cx vendor` |
 | inside a workspace: `doesn't list it` | add the package to `workspace.members` (or `exclude`) |

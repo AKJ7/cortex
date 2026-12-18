@@ -17,7 +17,7 @@
 | `CX_TOKEN_ARTIFACT_STORE` | token for uploading to the artifact store |
 | `CX_CACHE_AUTO_GC` | an age like `90d`: clean up the cache automatically (wins over `cache.auto-gc`) |
 | `CX_INSTALL_ROOT` | where `cx install` installs (default: `~/.local`) |
-| `CX_CMAKE_IMPORT_STD_GATE` | passed on as CMake's `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` (see [C++20 modules](../modules.md)) |
+| `CX_BUILD_BACKEND` | `cmake`, `ninja` or `auto`: how cx builds (wins over `build.backend`; see [Build backends](../toolchains.md#build-backends)) |
 | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `auto`, `system`, `managed`, or a program (win over `tools.<name>`; see [External tools](../external-tools.md)) |
 | `VCPKG_ROOT` | the vcpkg checkout whose `vcpkg` cx runs for [vcpkg dependencies](../dependencies.md#vcpkg), before `vcpkg` in PATH |
 | `VCPKG_DEFAULT_TRIPLET`, `VCPKG_DEFAULT_HOST_TRIPLET` | the vcpkg triplet to install ports for (the host one for build-dependencies of a cross build); default: from the platform |
@@ -26,6 +26,7 @@
 | `CX_VENDOR` | build from this vendor directory (wins over `source.vendor`) |
 | `CX_AUDIT_DB` | advisory database for `cx audit` (wins over `audit.database`) |
 | `CX_OFFLINE` | any value except `0` works like `--offline`; `0` overrides `net.offline = true` |
+| `CX_DENY_WARNINGS` | any value except `0`, `false`, `no` and `off` works like `--deny-warnings`: the package's warnings are errors (see [Warnings and lints](../profiles.md#warnings-and-lints)) |
 | `CX`, `CX_TERM_COLOR`, `CX_VERBOSE`, `CX_QUIET` | set by cx for [external commands](../extending.md#what-the-program-gets): the running cx, the color choice, `-v` and `-q` (cx itself doesn't read them) |
 | `CX_SELF_UPDATE_URL` | where `cx self update` and the install scripts find releases (default: `https://github.com/AKJ7/cortex/releases`); a mirror, or a local directory, with GitHub's layout: `latest/download/<file>` and `download/v<version>/<file>` |
 | `CX_SELF_UPDATE_KEYS` | the public keys (`ed25519:...`, comma-separated) that must sign a release's `cx-release.toml`, instead of cx's built-in release keys (for releases you re-sign yourself) |

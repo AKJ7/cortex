@@ -59,9 +59,12 @@ $ cx toolchain remove clang@22.1.8
   which cx checks before downloading. On macOS, the SDK still comes from
   Xcode's Command Line Tools; on Windows, the libraries and Windows SDK from
   Visual Studio, so build from a developer prompt.
-- **GCC:** a known family, but cx has no GCC builds to offer yet (GCC
-  publishes no binaries). `compiler = "gcc@14"` says so; install GCC yourself
-  and keep `compiler = "system"`, with `CC`/`CXX` or `cc`/`cxx`.
+- **GCC:** GCC publishes no binaries, so the cx project builds its own
+  (native compilers, cross compilers and musl sysroots, see
+  [Managed cross toolchains](#managed-cross-toolchains)) and signs them.
+  No such release is pinned yet: until one is, `compiler = "gcc@15"` says
+  so, and you install GCC yourself and keep `compiler = "system"`, with
+  `CC`/`CXX` or `cc`/`cxx`.
 - **MSVC:** never downloaded (its license forbids it). `compiler = "msvc"`
   checks with `vswhere` that Visual Studio with the C++ tools is installed,
   and outside a developer prompt builds with CMake's Visual Studio generator
@@ -71,9 +74,15 @@ $ cx toolchain remove clang@22.1.8
   10 GB, almost all of it LLVM's own developer tools. cx keeps the compilers,
   `lld`, the `llvm-*` binutils, the sanitizers' symbolizer, the coverage
   tools, `clang-format`, `clang-tidy`, `clangd`, `clang-scan-deps`, Clang's
-  headers and runtimes, and libc++, about 1.5 GB. The download is checked
-  against the pinned SHA-256 before anything is unpacked, and the compiler
-  must run (`clang++ --version`) before it counts as installed.
+  headers and runtimes, and libc++ with its module sources (for
+  [`import std`](modules.md#import-std)), about 1.5 GB. The download is
+  checked against the pinned SHA-256 before anything is unpacked, and the
+  compiler must run (`clang++ --version`) before it counts as installed.
+- **Signatures:** the toolchains the cx project builds itself (GCC, sysroots)
+  must also carry an Ed25519 signature by one of the keys built into cx,
+  checked before unpacking, like a release of cx. An unsigned or wrongly
+  signed archive is never installed. Upstream LLVM releases are checked
+  against their pinned SHA-256 only.
 - **Precedence:** as for the other fields: `CC`/`CXX` win, then the
   configuration files, then `cx.toml`. A file that sets `compiler` replaces
   the `cc`/`cxx` of the files below it; one that sets only `cc` replaces only
@@ -125,17 +134,94 @@ $ cx test  --target aarch64-linux-gnu     # ctest runs the tests through the run
   instead of `target/<profile>/`, so native and cross builds don't overwrite
   each other. `cx clean --target <triple>` removes only that target's output.
 - **Unknown targets:** `--target x` without a `[target.x]` section is an error
-  that lists the known targets.
+  that lists the known targets (except the
+  [managed cross targets](#managed-cross-toolchains)).
+- **Static programs:** `static = true` in `[target.<triple>]` links
+  executables with `-static`. It is the default for musl targets
+  (`*-linux-musl`); `static = false` turns it off.
 - **Where to put it:** `[target.*]` works in `cx.toml` and in the
   configuration files; fields in the configuration files win.
 - **`cx.lock`** doesn't depend on the target. Dependencies that only exist for
   some platforms aren't supported yet.
 
-Managed compilers are for the host; cx doesn't download sysroots or
-cross toolchains (for WebAssembly, Android and iOS, see the presets below). A `[target.*]` without `cc`/`cxx` still uses the managed
-compiler, which suits Clang, a cross compiler by design, given a sysroot.
+A `[target.*]` without `cc`/`cxx` still uses the managed compiler, which
+suits Clang, a cross compiler by design, given a sysroot.
 
-## Target presets: WebAssembly, Android and iOS
+## Managed cross toolchains
+
+For a few Linux targets, cx downloads the cross toolchain itself, so
+cross-compiling needs no distribution packages and no `[target.*]` section:
+
+```toml
+[toolchain]
+compiler = "gcc@15"
+```
+
+```console
+$ cx build --target x86_64-linux-musl          # a static program that runs on any x86-64 Linux
+$ cx build --target aarch64-linux-gnu
+$ cx toolchain install gcc@15 --target aarch64-linux-gnu
+$ cx toolchain install --sysroot x86_64-linux-musl   # for Clang
+```
+
+- **Targets:** `x86_64-linux-musl` and `aarch64-linux-musl` (GCC or Clang),
+  `x86_64-linux-gnu`, `aarch64-linux-gnu`, `armv7-linux-gnueabihf` and
+  `riscv64-linux-gnu` (GCC).
+- **GCC:** a cross GCC release for the target, in
+  `<cache>/toolchains/gcc-<version>-<target>-<platform>/`, with programs
+  named `bin/<target>-gcc`.
+- **Clang (musl targets):** the managed Clang with the target's musl sysroot
+  (`<cache>/toolchains/sysroot-<target>-<version>-any/`), `--target=<triple>`
+  and LLVM's `lld`.
+- **musl programs are static** unless `static = false`;
+  `examples/31-static-musl` builds one with `musl-gcc`.
+- **Only without compilers of your own:** a `[target.<triple>]` section with
+  `cc`, `cxx` or `cmake-toolchain-file` uses those instead. Without a
+  managed `compiler`, a managed target is an error that says what to set.
+- **Releases** are built by the cx project from source (in a container with
+  an old glibc, so they run on old systems), signed, and pinned like the LLVM
+  releases. None is pinned yet; `cx toolchain list` shows what this cx can
+  download.
+
+## Build backends
+
+cx generates CMake, and CMake generates the Ninja build. For a graph of cx
+packages only, cx can write the Ninja build itself and skip CMake's configure
+step, which takes seconds on a first build:
+
+```toml
+# cx.toml, .cx/config.toml or ~/.config/cx/config.toml (or CX_BUILD_BACKEND)
+[build]
+backend = "auto"     # "cmake" (the default), "ninja" or "auto"
+```
+
+- **`cmake`** always uses CMake, as before.
+- **`ninja`** writes `target/<profile>/cx-ninja/build.ninja` and runs Ninja,
+  and fails with the first reason a build can't use it, so CI can require it.
+- **`auto`** uses the Ninja backend when it can and CMake otherwise; `-v`
+  says which one builds, and why CMake does.
+- **The same build:** targets, outputs in `target/<profile>/`, features,
+  profiles (opt-level, debug info, defines, flags, sanitizers, LTO,
+  reproducible output), warnings, export headers, shared libraries,
+  `compile_commands.json`, `cx check`, `cx test` (ctest still runs the tests,
+  from the list cx writes), `cx install`, C++20 modules and
+  [`import std`](modules.md#import-std). The compile commands are the ones the
+  CMake backend makes CMake write, flag for flag.
+- **What it can't build** (`auto` uses CMake for these): plain CMake, system,
+  pkg-config, vcpkg, Conan, xmake, configure and SCons dependencies;
+  `build.cmake`; `[[generate]]`; build-dependencies; test cases
+  (`[test] framework`); precompiled headers and unity builds; the coverage
+  and fuzz profiles; the artifact cache and store; `cx install --lib`; CMake
+  toolchain files and `cmake-defines`; firmware settings; MSVC; Windows.
+- **Compilers:** GCC and Clang, found as CMake would (`CC`/`CXX`, the
+  toolchain, else `cc`/`c++` in PATH), and Ninja from PATH or cx's managed
+  one.
+- **Example:** `examples/29-ninja-backend` sets `backend = "auto"`.
+- **Modules** are found by reading the sources' `module` and `import`
+  declarations whenever cx writes the build, so an `import` inside `#if` is
+  read as if the condition held. Header units aren't supported.
+
+## Target presets: WebAssembly, Android, iOS and bare metal
 
 For the common platforms, cx writes the `[target.*]` section for you, from
 the SDK it finds on your machine:
@@ -155,9 +241,14 @@ $ cx test --target wasm32-unknown-emscripten      # runs the tests under Node.js
 | `aarch64-linux-android`, `x86_64-linux-android` | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | cx's own, through `adb` |
 | `aarch64-apple-ios` | `xcrun` (Xcode) | none: devices need code signing |
 | `aarch64-apple-ios-sim` | `xcrun` (Xcode) | `xcrun simctl spawn booted` |
+| `thumbv6m-none-eabi`, `thumbv7m-none-eabi`, `thumbv7em-none-eabi(hf)`, `thumbv8m.main-none-eabi(hf)` | `arm-none-eabi-gcc` in PATH | QEMU (`qemu-system-arm`) with semihosting |
+| `riscv32imac-unknown-none-elf`, `riscv64gc-unknown-none-elf` | `riscv64-unknown-elf-gcc` in PATH | QEMU (`qemu-system-riscv32`/`64`) with semihosting |
+| `xtensa-esp32-none-elf` | `xtensa-esp32-elf-gcc` (ESP-IDF) in PATH | none: set your flashing tool |
+
+The bare-metal presets are described in [Bare-metal targets](embedded.md).
 
 - **A starting point, not a hidden mode:** `cx target add` writes the keys a
-  user would write by hand (`cmake-toolchain-file`, `runner`,
+  user would write by hand (`cmake-toolchain-file` or `cc`/`cxx`, `runner`,
   `cmake-defines`) into the project's `.cx/config.toml`, with a comment
   naming the SDK. Edit them as you like; `cx target add` never replaces an
   existing `[target.<triple>]`.

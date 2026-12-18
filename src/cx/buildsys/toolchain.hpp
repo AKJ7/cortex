@@ -33,6 +33,8 @@ struct Toolchain {
     std::optional<std::filesystem::path> toolchain_file;
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::string> runner;          // prefix for running target programs
+    /** Link executables statically: `[target.<triple>] static`, on by default for musl targets. */
+    bool static_link = false;
     /** `[target.<triple>] cmake-defines`: passed as `-D<KEY>=<VALUE>`. */
     std::map<std::string, std::string> cmake_defines;
     /** The effective `toolchain.compiler` ("system" when none is set). */
@@ -51,6 +53,20 @@ struct Toolchain {
     [[nodiscard]] std::filesystem::path output_dir(const std::filesystem::path& target_dir,
                                                    std::string_view profile) const;
 };
+
+/**
+ * @brief The C++ compiler CMake would pick when nothing names one, found in PATH.
+ *
+ * @return `c++`, `g++` or `clang++` (Windows: `cl`, `clang-cl`, `g++`, `clang++`), the first that exists
+ */
+std::optional<std::filesystem::path> default_cxx_compiler();
+
+/**
+ * @brief The C compiler CMake would pick when nothing names one, found in PATH.
+ *
+ * @return `cc`, `gcc` or `clang` (Windows: `cl`, `clang-cl`, `gcc`, `clang`), the first that exists
+ */
+std::optional<std::filesystem::path> default_c_compiler();
 
 /**
  * @brief Resolves the toolchain for a build.

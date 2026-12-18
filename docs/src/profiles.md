@@ -121,6 +121,87 @@ machine reproduces the bytes only with the same toolchain
 ([managed compilers](toolchains.md) help). macOS code signatures and LTO
 across compiler versions aren't covered.
 
+## Warnings and lints
+
+The package's own code (in a workspace, the members') is compiled with
+warnings; dependencies never are, and their headers are included as system
+headers. Without `[lints]`, that's cx's default set: `-Wall -Wextra
+-Wpedantic` on GCC and Clang, `/W4` on MSVC. `[build] warnings = false` turns
+it off. `[lints]` chooses the warnings once for every compiler:
+
+```toml
+[lints]
+level = "strict"            # "none", "default", "strict" or "pedantic"
+deny-warnings = false       # every warning is an error
+conversion = "deny"         # one lint: "allow", "warn" or "deny"
+shadow = "warn"
+unused-parameter = "allow"
+
+[lints.gcc]                 # also [lints.clang] and [lints.msvc]
+flags = ["-Wno-maybe-uninitialized"]
+```
+
+- **Levels:** `default` is exactly the set above, so adding `[lints]` changes
+  nothing until you change it. `strict` adds `conversion`, `sign-conversion`,
+  `shadow`, `implicit-fallthrough`, `non-virtual-dtor` and
+  `overloaded-virtual`. `pedantic` also adds `old-style-cast`, `cast-qual`,
+  `cast-align`, `double-promotion`, `null-dereference`, `undef`,
+  `missing-declarations`, `duplicated-cond`, `logical-op` and `useless-cast`.
+  `none` has no warning flags at all.
+- **Lints by name** come after the level, so they win: `allow` turns one off
+  (`-Wno-<lint>`, MSVC `/wd<n>`), `warn` on (`-W<lint>`, `/w1<n>`), and
+  `deny` makes it an error (`-Werror=<lint>`, `/we<n>`). A compiler without an
+  equivalent skips it, and C++-only lints never reach C sources. An unknown
+  name is a warning that lists the known ones:
+
+  | Lint | GCC | Clang | MSVC |
+  | --- | --- | --- | --- |
+  | `conversion` | `-Wconversion` | `-Wconversion` | C4244, C4267 |
+  | `sign-conversion` | `-Wsign-conversion` | `-Wsign-conversion` | C4245, C4365 |
+  | `sign-compare` | `-Wsign-compare` | `-Wsign-compare` | C4018, C4389 |
+  | `shadow` | `-Wshadow` | `-Wshadow` | C4456 to C4459 |
+  | `unused-variable` | `-Wunused-variable` | `-Wunused-variable` | C4101, C4189 |
+  | `unused-parameter` | `-Wunused-parameter` | `-Wunused-parameter` | C4100 |
+  | `unused-function` | `-Wunused-function` | `-Wunused-function` | C4505 |
+  | `unused-but-set-variable` | yes | yes | |
+  | `implicit-fallthrough` | yes | yes | C5262 |
+  | `switch-enum` | yes | yes | C4061 |
+  | `deprecated-declarations` | yes | yes | C4996 |
+  | `uninitialized` | yes | yes | C4700 |
+  | `maybe-uninitialized` | yes | | |
+  | `return-type` | yes | yes | C4715 |
+  | `unreachable-code` | | yes | C4702 |
+  | `non-virtual-dtor` (C++) | yes | yes | C4265 |
+  | `overloaded-virtual` (C++) | yes | yes | |
+  | `old-style-cast` (C++) | yes | yes | |
+  | `useless-cast` (C++) | yes | | |
+  | `missing-declarations` | `-Wmissing-declarations` | `-Wmissing-prototypes` | |
+  | `undef` | yes | yes | C4668 |
+  | `float-equal`, `format`, `pedantic`, `cast-qual`, `cast-align`, `double-promotion`, `null-dereference`, `missing-field-initializers` | yes | yes | |
+  | `duplicated-cond`, `logical-op` | yes | | |
+
+- **Compiler-specific flags** in `[lints.gcc]`, `[lints.clang]` and
+  `[lints.msvc]` are passed as written, after everything else, to both C and
+  C++ sources.
+- **Warnings as errors:** `deny-warnings = true` in cx.toml, or for one run
+  `cx build --deny-warnings` (also on `check`, `run` and `test`) or
+  `CX_DENY_WARNINGS=1`, which is what CI usually wants. It is CMake's
+  `COMPILE_WARNING_AS_ERROR` (`-Werror`, `/WX`); turning it on or off only
+  reconfigures, and dependencies aren't rebuilt. cx's own warnings (unknown
+  keys and the like) stay warnings.
+- **Workspaces:** `[workspace.lints]` in the root, and `[lints] workspace =
+  true` in each member that uses it (nothing else in that table). A member
+  may set its own `[lints]` instead. `cx package` writes the inherited lints
+  out, so the archive builds on its own.
+- **`build.warnings`:** `false` is `level = "none"`. Setting it as well as
+  `[lints]` is an error that says to keep `[lints]`.
+
+`cx check` and `cx lint` see the same flags, through `compile_commands.json`.
+[`examples/32-lints`](https://github.com/AKJ7/cortex/tree/master/examples/32-lints)
+is a workspace with `[workspace.lints]` and a member with its own `[lints]`.
+Lints need GCC, Clang or MSVC; other compilers keep only the default set's
+flags (or none).
+
 ## How profiles fail
 
 - **An unknown profile:** `cx build --profile x` fails and lists the profiles

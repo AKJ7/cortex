@@ -7,9 +7,10 @@
  */
 #include "cx/buildsys/cmake_gen.hpp"
 
+#include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/foreign.hpp"
+#include "cx/buildsys/lints.hpp"
 #include "cx/buildsys/pkg_config.hpp"
-#include "cx/buildsys/visibility.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
@@ -508,7 +509,8 @@ function(cx_profile_settings target)
       target_link_options("${target}" PRIVATE /DEBUG)
     endif()
   elseif(CX_DEBUG_INFO STREQUAL "OFF" AND NOT MSVC)
-    target_compile_options("${target}" PRIVATE -g0)
+    # Not for CUDA sources: nvcc doesn't know -g0.
+    target_compile_options("${target}" PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-g0>)
   endif()
   if(CX_PROFILE_DEFINES)
     target_compile_definitions("${target}" PRIVATE ${CX_PROFILE_DEFINES})
@@ -524,7 +526,7 @@ function(cx_profile_settings target)
   endif()
   # A reproducible build warns about __DATE__ and __TIME__ in the root's code.
   if(CX_REPRODUCIBLE AND NOT MSVC)
-    target_compile_options("${target}" PRIVATE -Wdate-time)
+    target_compile_options("${target}" PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wdate-time>)
   endif()
   # `cx build --timings=trace`: Clang writes <object>.json next to each object.
   if(CX_TIME_TRACE)
@@ -537,6 +539,32 @@ function(cx_profile_settings target)
       set_target_properties("${target}" PROPERTIES UNITY_BUILD_BATCH_SIZE "${CX_UNITY_BATCH_SIZE}")
     endif()
   endif()
+endfunction()
+
+# Firmware settings of a member's program: the linker script, and with `image` the
+# `binary-formats` images objcopy writes next to it (`<program>.bin`, `<program>.hex`).
+function(cx_firmware_settings target image)
+  if(CX_LINKER_SCRIPT)
+    target_link_options("${target}" PRIVATE "-T${CX_LINKER_SCRIPT}")
+    set_property(TARGET "${target}" APPEND PROPERTY LINK_DEPENDS "${CX_LINKER_SCRIPT}")
+  endif()
+  if(NOT image OR NOT CX_BINARY_FORMATS)
+    return()
+  endif()
+  if(NOT CMAKE_OBJCOPY)
+    message(FATAL_ERROR "cx: `binary-formats` needs objcopy, which wasn't found next to the compiler.")
+  endif()
+  foreach(_cx_format IN LISTS CX_BINARY_FORMATS)
+    if(_cx_format STREQUAL "bin")
+      set(_cx_objcopy_format binary)
+    else()
+      set(_cx_objcopy_format ihex)
+    endif()
+    add_custom_command(TARGET "${target}" POST_BUILD
+      COMMAND "${CMAKE_OBJCOPY}" -O ${_cx_objcopy_format} "$<TARGET_FILE:${target}>"
+              "$<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_BASE_NAME:${target}>.${_cx_format}"
+      VERBATIM)
+  endforeach()
 endfunction()
 
 )cmake";
@@ -559,6 +587,22 @@ if(CX_MIN_COMPILER_VERSION)
                         "${CX_MIN_COMPILER_VERSION} or newer. Choose another one with `toolchain.cxx` "
                         "(or `toolchain.cc`), or with the CXX/CC environment variables.")
   endif()
+endif()
+
+# --- firmware: freestanding code for every package (`[target.<...>.build] freestanding`); the
+# programs' start-up code comes from the package or its board support package, not the C runtime.
+if(CX_FREESTANDING)
+  if(MSVC)
+    message(FATAL_ERROR "cx: `freestanding = true` needs GCC or Clang.")
+  endif()
+  add_compile_options(-ffreestanding "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>"
+                      "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+  add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-nostartfiles>")
+endif()
+
+# --- toolchain: static executables (`[target.<triple>] static`, the default for musl targets)
+if(CX_STATIC)
+  add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-static>")
 endif()
 
 # --- profile: sanitizers and LTO apply to every package
@@ -721,6 +765,38 @@ set(_cx_artifact_dirs "")
 
 )cmake";
 
+// `import std`: cx finds the standard library's module sources before configuring
+// (std_module.hpp), so CMake's experimental support is never needed. With Clang the
+// module comes prebuilt from `<cache>/std-modules/`; otherwise CMake builds it here from
+// the sources cx found, as an ordinary module library.
+constexpr std::string_view kStdModule = R"cmake(# --- import std: the standard library module cx prepared
+if(CX_STD_MODULE STREQUAL "cached")
+  add_library(cx_std INTERFACE IMPORTED GLOBAL)
+  foreach(_cx_bmi IN LISTS CX_STD_BMIS)
+    set_property(TARGET cx_std APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-fmodule-file=${_cx_bmi}")
+  endforeach()
+  set_property(TARGET cx_std PROPERTY INTERFACE_LINK_LIBRARIES ${CX_STD_OBJECTS})
+  set_property(TARGET cx_std PROPERTY INTERFACE_COMPILE_FEATURES "cxx_std_${CX_STD_STANDARD}")
+elseif(CX_STD_MODULE STREQUAL "sources")
+  add_library(cx_std STATIC EXCLUDE_FROM_ALL)
+  target_sources(cx_std PUBLIC FILE_SET cx_std_modules TYPE CXX_MODULES BASE_DIRS ${CX_STD_BASE_DIRS}
+                 FILES ${CX_STD_SOURCES})
+  if(CX_STD_INCLUDE_DIRS)
+    target_include_directories(cx_std SYSTEM PRIVATE ${CX_STD_INCLUDE_DIRS})
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(cx_std PRIVATE -Wno-reserved-module-identifier -Wno-include-angled-in-module-purview)
+  endif()
+  set_target_properties(cx_std PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_features(cx_std PUBLIC "cxx_std_${CX_STD_STANDARD}")
+  add_dependencies(cx_check_prepare cx_std)
+else()
+  message(FATAL_ERROR "cx: this project uses `import std`, whose module cx prepares before configuring; build "
+                      "it with cx (CX_STD_MODULE is not set).")
+endif()
+
+)cmake";
+
 class Generator {
 public:
     Generator(const Resolution& resolution, std::map<std::string, PackageLayout> layouts, bool host = false,
@@ -771,6 +847,9 @@ public:
             // configure and SCons projects get the C compiler CMake finds (most are C).
             use_c = use_c || pkg.is_foreign_build();
         }
+        // CUDA's host compiler (and Clang compiling CUDA) is the C++ compiler.
+        find_gpu_packages();
+        use_cxx = use_cxx || !cuda_packages_.empty() || !hip_packages_.empty();
 
         line("# Generated by cx from {}. Do not edit: changes are overwritten on every build.",
              res_.root.manifest_path().generic_string());
@@ -782,12 +861,13 @@ public:
                                 std::ranges::any_of(res_.packages, [](const ResolvedPackage& p) {
                                     return p.manifest && p.manifest->import_std;
                                 });
-        line("cmake_minimum_required(VERSION {})", import_std ? "3.30" : modules ? "3.28" : "3.25");
+        // cx prepares the standard library module itself, so `import std` needs only what modules need.
+        line("cmake_minimum_required(VERSION {})", modules || import_std ? "3.28" : "3.25");
         // Added to the user's project, whose `<project>_SOURCE_DIR` (a cache entry) must stay its own.
         line("project({} VERSION {} LANGUAGES{}{})", provider_ ? q("cx_dependencies") : q(res_.root.name),
              cmake_version(res_.root.version), use_c || (provider_ && !use_cxx) ? " C" : "", use_cxx ? " CXX" : "");
         line("");
-        if (modules) {
+        if (modules || import_std) {
             line("# C++20 modules need a generator that understands them.");
             line("if(NOT CMAKE_GENERATOR MATCHES \"Ninja|Visual Studio\")");
             line("  message(FATAL_ERROR \"cx: this project uses C++20 modules, which need the Ninja generator (or \"");
@@ -808,17 +888,6 @@ public:
             line("      \"newer, or MSVC 19.34 or newer (not AppleClang). Set CXX to one of them.\")");
             line("  endif()");
             line("endif()");
-        }
-        if (import_std) {
-            // CMAKE_CXX_COMPILER_IMPORT_STD lists the standards `import std` works with
-            // for this CMake and compiler (empty while CMake treats it as experimental).
-            line("if(NOT \"23\" IN_LIST CMAKE_CXX_COMPILER_IMPORT_STD)");
-            line("  message(FATAL_ERROR \"cx: `import-std = true` needs a CMake and compiler that support `import \"");
-            line("    \"std` (CMake ${{CMAKE_VERSION}} with ${{CMAKE_CXX_COMPILER_ID}} ${{CMAKE_CXX_COMPILER_VERSION}} \"");
-            line("    \"doesn't, or treats it as experimental). To use CMake's experimental support anyway, set \"");
-            line("    \"CX_CMAKE_IMPORT_STD_GATE to the CMAKE_EXPERIMENTAL_CXX_IMPORT_STD value of your CMake version.\")");
-            line("endif()");
-            line("set(CMAKE_CXX_MODULE_STD ON)");
         }
         line("set(CMAKE_EXPORT_COMPILE_COMMANDS ON)");
         line("set(CMAKE_CXX_EXTENSIONS OFF)");
@@ -871,6 +940,10 @@ public:
         if (!host_ && uses_test_cases()) {
             out_ += kTestCaseHelpers;
         }
+        if (import_std) {
+            out_ += kStdModule;
+        }
+        emit_gpu_prelude();
 
         for (const auto& pkg : res_.packages) {
             if (!emitted_here(pkg)) {
@@ -938,8 +1011,244 @@ private:
     std::set<std::string> tools_;        // build-dependencies, whose binaries generators run
     std::set<std::string> host_closure_; // the tools and everything they need
     std::set<std::string> bin_vars_;     // `{bin:...}` variables already defined
+    /** The emitted packages with CUDA (HIP) sources that are built, for enabling the language. */
+    std::vector<std::string> cuda_packages_;
+    std::vector<std::string> hip_packages_;
+    /** The emitted packages compiled as SYCL code (`[build.sycl]`, with its features on). */
+    std::set<std::string> sycl_packages_;
 
     [[nodiscard]] bool is_member(std::string_view name) const { return std::ranges::contains(members_, name); }
+
+    /** The packages whose CUDA or HIP sources this build compiles (after the features dropped some). */
+    void find_gpu_packages() {
+        const auto add_sycl = [&](const std::string& name, const Manifest& m,
+                                  const std::vector<std::string>& features) {
+            if ((host_ && !host_closure_.contains(name)) || !m.build.sycl) {
+                return;
+            }
+            if (std::ranges::all_of(m.build.sycl->required_features,
+                                    [&](const std::string& f) { return std::ranges::contains(features, f); })) {
+                sycl_packages_.insert(name);
+            }
+        };
+        if (!res_.root.is_workspace_resolution() && !host_ && !provider_) {
+            add_sycl(res_.root.name, res_.root, res_.root_features);
+        }
+        for (const auto& pkg : res_.packages) {
+            if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
+                add_sycl(pkg.name, *pkg.manifest, pkg.features);
+            }
+        }
+        for (const auto& [name, layout] : layouts_) {
+            if (host_ && !host_closure_.contains(name)) {
+                continue;
+            }
+            if (layout.uses_cuda) {
+                cuda_packages_.push_back(name);
+            }
+            if (layout.uses_hip) {
+                hip_packages_.push_back(name);
+            }
+        }
+    }
+
+    /** "`a`" or "`a`, `b`": package names for the generated messages. */
+    static std::string name_list(const std::vector<std::string>& names) {
+        std::string out;
+        for (const auto& name : names) {
+            out += (out.empty() ? "`" : ", `") + name + "`";
+        }
+        return out;
+    }
+
+    /**
+     * Enables CUDA and HIP when a package has such sources: the root's architectures and
+     * CUDA compiler, nvcc's host compiler (the C++ compiler, so it follows [toolchain]), a
+     * clear error without a toolkit, and the runtime libraries' packages.
+     */
+    void emit_gpu_prelude() {
+        if (!sycl_packages_.empty()) {
+            // Linked too: a clang++ may compile -fsycl but lack the device linker (spirv-link).
+            line("# --- SYCL ([build.sycl]): the C++ compiler must compile and link with -fsycl");
+            line("include(CheckCXXSourceCompiles)");
+            line("set(CMAKE_REQUIRED_FLAGS \"{}\")", sycl_flags());
+            line("set(CMAKE_REQUIRED_LINK_OPTIONS {})", sycl_flags());
+            line("check_cxx_source_compiles(\"int main() {{ return 0; }}\" CX_CXX_BUILDS_SYCL)");
+            line("unset(CMAKE_REQUIRED_FLAGS)");
+            line("unset(CMAKE_REQUIRED_LINK_OPTIONS)");
+            line("if(NOT CX_CXX_BUILDS_SYCL)");
+            line("  message(FATAL_ERROR \"cx: {} {} SYCL code ([build.sycl]), but the C++ compiler \"",
+                 name_list({sycl_packages_.begin(), sycl_packages_.end()}), sycl_packages_.size() == 1 ? "is" : "are");
+            line("    \"${{CMAKE_CXX_COMPILER}} doesn't accept -fsycl (a test program didn't compile and link with "
+                 "it). \"");
+            line("    \"Use a SYCL compiler: Intel's icpx (CXX=icpx, \"");
+            line("    \"from oneAPI's setvars.sh) or a SYCL-enabled clang++.\")");
+            line("endif()");
+            line("");
+        }
+        if (cuda_packages_.empty() && hip_packages_.empty()) {
+            return;
+        }
+        line("# --- GPU languages (the root's [build.cuda] and [build.hip])");
+        line("include(CheckLanguage)");
+        line("set(_cx_gpu_identity \"\")");
+        if (!cuda_packages_.empty()) {
+            const auto& cuda = res_.root.build.cuda;
+            if (cuda && !cuda->architectures.empty()) {
+                line("set(CMAKE_CUDA_ARCHITECTURES {})", join_list(cuda->architectures));
+            }
+            line("set(CMAKE_CUDA_EXTENSIONS OFF)");
+            if (cuda && cuda->compiler == "clang") {
+                line("if(NOT CMAKE_CXX_COMPILER_ID MATCHES \"Clang\")");
+                line("  message(FATAL_ERROR \"cx: `build.cuda.compiler = \\\"clang\\\"` compiles CUDA with the C++ \"");
+                line("    \"compiler, but that is ${{CMAKE_CXX_COMPILER_ID}} (${{CMAKE_CXX_COMPILER}}). Use Clang (CXX "
+                     "or \"");
+                line("    \"`toolchain.compiler`), or remove `compiler` to use nvcc.\")");
+                line("endif()");
+                line("set(CMAKE_CUDA_COMPILER \"${{CMAKE_CXX_COMPILER}}\")");
+            } else {
+                line("if(NOT DEFINED CMAKE_CUDA_HOST_COMPILER AND NOT DEFINED ENV{{CUDAHOSTCXX}})");
+                line("  set(CMAKE_CUDA_HOST_COMPILER \"${{CMAKE_CXX_COMPILER}}\")");
+                line("endif()");
+                // A toolkit installed since the last configure is found without `cx clean`.
+                line("if(NOT CMAKE_CUDA_COMPILER)");
+                line("  unset(CMAKE_CUDA_COMPILER CACHE)");
+                line("endif()");
+                line("check_language(CUDA)");
+                line("if(NOT CMAKE_CUDA_COMPILER)");
+                line("  message(FATAL_ERROR \"cx: {} {} CUDA sources (.cu), but no CUDA compiler was found. Install \"",
+                     name_list(cuda_packages_), cuda_packages_.size() == 1 ? "has" : "have");
+                line("    \"the CUDA toolkit and put its nvcc in PATH, or set the CUDACXX environment variable to it "
+                     "\"");
+                line("    \"(e.g. /usr/local/cuda/bin/nvcc); CUDAToolkit_ROOT points find_package(CUDAToolkit) at \"");
+                line("    \"another toolkit.\")");
+                line("endif()");
+            }
+            line("enable_language(CUDA)");
+            line("find_package(CUDAToolkit REQUIRED)");
+            // What compiled GPU code depends on besides cx's identity, for the artifact cache's
+            // keys: the compiler, the toolkit, and the architectures as CMake resolved them.
+            line("string(APPEND _cx_gpu_identity \"cuda ${{CMAKE_CUDA_COMPILER_ID}} ${{CMAKE_CUDA_COMPILER_VERSION}} "
+                 "${{CUDAToolkit_VERSION}} ${{CMAKE_CUDA_ARCHITECTURES}}|\")");
+        }
+        if (!hip_packages_.empty()) {
+            const auto& hip = res_.root.build.hip;
+            if (hip && !hip->architectures.empty()) {
+                line("set(CMAKE_HIP_ARCHITECTURES {})", join_list(hip->architectures));
+            }
+            line("set(CMAKE_HIP_EXTENSIONS OFF)");
+            line("if(DEFINED ENV{{ROCM_PATH}})");
+            line("  list(APPEND CMAKE_PREFIX_PATH \"$ENV{{ROCM_PATH}}\")");
+            line("else()");
+            line("  list(APPEND CMAKE_PREFIX_PATH /opt/rocm)");
+            line("endif()");
+            line("if(NOT CMAKE_HIP_COMPILER)");
+            line("  unset(CMAKE_HIP_COMPILER CACHE)");
+            line("endif()");
+            line("check_language(HIP)");
+            line("if(NOT CMAKE_HIP_COMPILER)");
+            line("  message(FATAL_ERROR \"cx: {} {} HIP sources (.hip), but no HIP compiler was found. Install ROCm \"",
+                 name_list(hip_packages_), hip_packages_.size() == 1 ? "has" : "have");
+            line(
+                "    \"and set the ROCM_PATH environment variable to it (default: /opt/rocm), or set HIPCXX to its \"");
+            line("    \"clang++.\")");
+            line("endif()");
+            line("enable_language(HIP)");
+            line("find_package(hip REQUIRED CONFIG)");
+            line("string(APPEND _cx_gpu_identity \"hip ${{CMAKE_HIP_COMPILER_ID}} ${{CMAKE_HIP_COMPILER_VERSION}} "
+                 "${{hip_VERSION}} ${{CMAKE_HIP_ARCHITECTURES}}|\")");
+        }
+        line("");
+    }
+
+    /** Unquoted CMake arguments: architecture names are letters, digits and `-` (checked in manifest.cpp). */
+    static std::string join_list(const std::vector<std::string>& items) {
+        std::string out;
+        for (const auto& item : items) {
+            out += (out.empty() ? "" : " ") + item;
+        }
+        return out;
+    }
+
+    /** The GPU languages among `sources`. */
+    static std::set<GpuLanguage> gpu_languages_of(const std::vector<std::filesystem::path>& sources) {
+        std::set<GpuLanguage> out;
+        for (const auto& source : sources) {
+            if (const auto language = gpu_language(source)) {
+                out.insert(*language);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * A target's GPU settings: the standard (the package's `[build.cuda]`/`[build.hip]`,
+     * else `package.standard`; CUDA at most 20, the newest nvcc knows), separable
+     * compilation, and the runtime library, linked `scope` (PUBLIC for libraries).
+     */
+    void emit_gpu_target(const std::string& target, const Manifest& m, const std::set<GpuLanguage>& languages,
+                         std::string_view scope) {
+        emit_gpu_compile(target, m, languages);
+        emit_gpu_runtime(target, languages, scope);
+    }
+
+    /** How a target's GPU sources are compiled: the standard and separable compilation. */
+    void emit_gpu_compile(const std::string& target, const Manifest& m, const std::set<GpuLanguage>& languages) {
+        const int package_standard = m.language == Language::Cxx ? m.standard : 17;
+        if (languages.contains(GpuLanguage::Cuda)) {
+            const auto& cuda = m.build.cuda;
+            const int standard = cuda && cuda->standard ? *cuda->standard : std::min(package_standard, 20);
+            line("target_compile_features({} PRIVATE cuda_std_{})", target, standard);
+            if (cuda && cuda->separable_compilation) {
+                // Device code is linked into the library itself, so an archive from the
+                // artifact cache needs no device link step either.
+                line("set_target_properties({} PROPERTIES CUDA_SEPARABLE_COMPILATION ON CUDA_RESOLVE_DEVICE_SYMBOLS "
+                     "ON)",
+                     target);
+            }
+        }
+        if (languages.contains(GpuLanguage::Hip)) {
+            const auto& hip = m.build.hip;
+            line("target_compile_features({} PRIVATE hip_std_{})", target,
+                 hip && hip->standard ? *hip->standard : package_standard);
+        }
+    }
+
+    /**
+     * `-fsycl` (and the root's `-fsycl-targets`) for a SYCL package's target, compiling and
+     * linking: PUBLIC (INTERFACE) on libraries, since code that includes their headers is SYCL
+     * code too, and the program's link must create the device images.
+     */
+    /// `-fsycl`, plus the root's `-fsycl-targets`, space-separated.
+    [[nodiscard]] std::string sycl_flags() const {
+        std::string flags = "-fsycl";
+        if (const auto& sycl = res_.root.build.sycl; sycl && !sycl->targets.empty()) {
+            flags += " -fsycl-targets=";
+            for (std::size_t i = 0; i < sycl->targets.size(); ++i) {
+                flags += (i == 0 ? "" : ",") + sycl->targets[i];
+            }
+        }
+        return flags;
+    }
+
+    void emit_sycl(const std::string& package, const std::string& target, std::string_view scope) {
+        if (!sycl_packages_.contains(package)) {
+            return;
+        }
+        const auto flags = sycl_flags();
+        line("target_compile_options({} {} {})", target, scope, flags);
+        line("target_link_options({} {} {})", target, scope, flags);
+    }
+
+    /** The GPU runtime a target with GPU sources links, `scope` (PUBLIC for libraries). */
+    void emit_gpu_runtime(const std::string& target, const std::set<GpuLanguage>& languages, std::string_view scope) {
+        if (languages.contains(GpuLanguage::Cuda)) {
+            line("target_link_libraries({} {} CUDA::cudart_static)", target, scope);
+        }
+        if (languages.contains(GpuLanguage::Hip)) {
+            line("target_link_libraries({} {} hip::host)", target, scope);
+        }
+    }
 
     /** Whether a member has a test program with a `framework`. */
     [[nodiscard]] bool uses_test_cases() const {
@@ -983,6 +1292,32 @@ private:
             if (auto layout = layouts_.find(pkg.name);
                 layout != layouts_.end() && !layout->second.module_units.empty()) {
                 identities_.emplace(pkg.name, std::nullopt); // module interfaces are compiled by each consumer
+                continue;
+            }
+            // GPU code also depends on the root's architectures and compiler (CMake adds the
+            // toolkit and the resolved architectures to the key). "native" means a different
+            // GPU on every machine, and a wrong hit is worse than a miss: never cached.
+            if (auto layout = layouts_.find(pkg.name);
+                layout != layouts_.end() && (layout->second.uses_cuda || layout->second.uses_hip)) {
+                const auto& cuda = res_.root.build.cuda;
+                if (layout->second.uses_cuda && cuda && std::ranges::contains(cuda->architectures, "native")) {
+                    identities_.emplace(pkg.name, std::nullopt);
+                    continue;
+                }
+                for (const auto& [language, settings] :
+                     {std::pair{"cuda", &res_.root.build.cuda}, std::pair{"hip", &res_.root.build.hip}}) {
+                    if (*settings) {
+                        text += std::format("{} {}", language, (*settings)->compiler.value_or(""));
+                        for (const auto& arch : (*settings)->architectures) {
+                            text += " " + arch;
+                        }
+                        text += "\n";
+                    }
+                }
+            }
+            // SYCL device images depend on the compiler's SYCL runtime and targets; not cached.
+            if (pkg.manifest && pkg.manifest->build.sycl) {
+                identities_.emplace(pkg.name, std::nullopt);
                 continue;
             }
             if (pkg.manifest && pkg.manifest->has_build_scripts()) {
@@ -1029,7 +1364,7 @@ private:
         return {};
     }
 
-    /// scan_all() recorded a layout for the root and every native package.
+    /// build_model::scan_layouts() recorded a layout for the root and every native package.
     [[nodiscard]] const PackageLayout& layout_of(const std::string& name) const { return layouts_.find(name)->second; }
 
     template <typename... Args>
@@ -1194,8 +1529,10 @@ private:
         return {};
     }
 
+    /// With `gpu` (the target compiles CUDA or HIP), the warning flags are only for C and C++
+    /// sources: nvcc rejects them.
     void emit_settings(const std::string& target, std::string_view scope, std::string_view public_scope,
-                       const Manifest& m, bool is_root) {
+                       const Manifest& m, bool is_root, bool gpu = false) {
         const auto& b = m.build;
         if (!b.defines.empty()) {
             line("target_compile_definitions({} {}{})", target, scope, join_quoted(b.defines));
@@ -1216,11 +1553,74 @@ private:
         if (!b.link_flags.empty()) {
             line("target_link_options({} {}{})", target, public_scope, join_quoted(b.link_flags));
         }
-        if (is_root && b.warnings && scope != "INTERFACE") {
+        if (is_root && scope != "INTERFACE") {
+            emit_lints(target, effective_lints(m), gpu);
+        }
+    }
+
+    /// The members' warnings (`[lints]`, buildsys/lints.hpp). The default set keeps its
+    /// compiler-independent form; anything else is per compiler and language, so C++-only lints
+    /// never reach C sources. `CX_DENY_WARNINGS` (`--deny-warnings`) is a cache variable, so
+    /// toggling it only reconfigures.
+    void emit_lints(const std::string& target, const LintsSpec& spec, bool gpu) {
+        if (lints::is_default_set(spec)) {
             line("if(MSVC)");
-            line("  target_compile_options({} PRIVATE /W4)", target);
+            line("  target_compile_options({} PRIVATE {})", target, gpu ? "$<$<COMPILE_LANGUAGE:C,CXX>:/W4>" : "/W4");
             line("else()");
-            line("  target_compile_options({} PRIVATE -Wall -Wextra -Wpedantic)", target);
+            line("  target_compile_options({} PRIVATE {})", target,
+                 gpu ? "\"$<$<COMPILE_LANGUAGE:C,CXX>:-Wall;-Wextra;-Wpedantic>\"" : "-Wall -Wextra -Wpedantic");
+            line("endif()");
+        } else {
+            // A generator expression's value can't contain `>`, `,` or `;` as written.
+            const auto genex = [](std::string_view condition, const std::vector<std::string>& flags) {
+                if (flags.empty()) {
+                    return std::string{};
+                }
+                std::string items;
+                for (const auto& flag : flags) {
+                    std::string escaped;
+                    for (const char c : flag) {
+                        escaped += c == '>'   ? "$<ANGLE-R>"
+                                   : c == ',' ? "$<COMMA>"
+                                   : c == ';' ? "$<SEMICOLON>"
+                                              : std::string(1, c);
+                    }
+                    items += (items.empty() ? "" : ";") + escaped;
+                }
+                std::string quoted = " \"$<" + std::string{condition} + ":";
+                for (const char c : items) {
+                    if (c == '"' || c == '\\') {
+                        quoted += '\\';
+                    }
+                    quoted += c;
+                }
+                return quoted + ">\"";
+            };
+            using lints::Compiler;
+            const auto msvc = genex("$<COMPILE_LANGUAGE:C>", lints::flags(spec, Compiler::Msvc, false)) +
+                              genex("$<COMPILE_LANGUAGE:CXX>", lints::flags(spec, Compiler::Msvc, true));
+            const auto others =
+                genex("$<COMPILE_LANG_AND_ID:C,GNU>", lints::flags(spec, Compiler::Gcc, false)) +
+                genex("$<COMPILE_LANG_AND_ID:CXX,GNU>", lints::flags(spec, Compiler::Gcc, true)) +
+                genex("$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>", lints::flags(spec, Compiler::Clang, false)) +
+                genex("$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>", lints::flags(spec, Compiler::Clang, true));
+            if (!msvc.empty() || !others.empty()) {
+                line("if(MSVC)");
+                if (!msvc.empty()) {
+                    line("  target_compile_options({} PRIVATE{})", target, msvc);
+                }
+                line("else()");
+                if (!others.empty()) {
+                    line("  target_compile_options({} PRIVATE{})", target, others);
+                }
+                line("endif()");
+            }
+        }
+        if (spec.deny_warnings) {
+            line("set_target_properties({} PROPERTIES COMPILE_WARNING_AS_ERROR ON)", target);
+        } else {
+            line("if(CX_DENY_WARNINGS)");
+            line("  set_target_properties({} PROPERTIES COMPILE_WARNING_AS_ERROR ON)", target);
             line("endif()");
         }
     }
@@ -1239,9 +1639,6 @@ private:
                  }
                  return files;
              }()));
-        if (m.import_std) {
-            line("set_target_properties({} PROPERTIES CXX_MODULE_STD ON)", lib);
-        }
         // Module units never take part in unity builds or precompiled headers.
         line("set_source_files_properties({} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)",
              join_quoted([&] {
@@ -1256,48 +1653,12 @@ private:
         line("add_dependencies({} {})", kCheckTarget, lib);
     }
 
-    /// The dependencies of a package's library that are part of its interface:
-    /// `public = true`, or, when `public` isn't stated, one whose headers the package's
-    /// public headers include. Members are told to say so in cx.toml.
+    /// The dependencies of a package's library that are part of its interface (build_model.hpp).
+    /// Members are told to say so in cx.toml.
     Result<std::set<std::string>> public_dependencies(const std::string& name, const Manifest& m,
                                                       const PackageLayout& layout,
                                                       const std::vector<std::string>& deps) {
-        std::set<std::string> out;
-        std::optional<std::vector<visibility::Include>> includes;
-        for (const auto& dep_name : deps) {
-            const auto declared = std::ranges::find(m.dependencies, dep_name, &Dependency::name);
-            if (declared != m.dependencies.end() && declared->is_public) {
-                if (*declared->is_public) {
-                    out.insert(dep_name);
-                }
-                continue;
-            }
-            const auto* dep = res_.find(dep_name);
-            if (dep == nullptr || !layout.has_include_dir) {
-                continue;
-            }
-            if (!includes) {
-                auto scanned = visibility::public_includes(m.root / "include");
-                if (!scanned) {
-                    return forward_error(scanned);
-                }
-                includes = std::move(*scanned);
-            }
-            const auto headers = visibility::headers_of(*dep);
-            const auto used = std::ranges::find_if(
-                *includes, [&](const visibility::Include& inc) { return visibility::belongs_to(inc.path, headers); });
-            if (used == includes->end()) {
-                continue;
-            }
-            out.insert(dep_name);
-            if (is_member(name)) {
-                term::warn(std::format("`include/{}` includes `<{}>` from `{}`, so `{}` is linked as a public "
-                                       "dependency; say so in `{}`: `{} = {{ ..., public = true }}`",
-                                       used->header, used->path, dep_name, dep_name, m.manifest_path().string(),
-                                       dep_name));
-            }
-        }
-        return out;
+        return build_model::public_dependencies(res_, m, layout, deps, is_member(name));
     }
 
     /// One library target of a package: STATIC (the default, and always for
@@ -1342,17 +1703,23 @@ private:
         if (layout.has_src_dir) {
             line("target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
         }
+        if (m.import_std) {
+            line("target_link_libraries({} PUBLIC cx_std)", lib);
+        }
+        const auto gpu = gpu_languages_of(layout.library_sources);
+        emit_gpu_target(lib, m, gpu, "PUBLIC");
+        emit_sycl(name, lib, "PUBLIC");
         return public_dependencies(name, m, layout, deps)
             .and_then([&](const std::set<std::string>& public_deps) {
                 return emit_links(lib, "PUBLIC", deps, "PRIVATE", public_deps);
             })
             .transform([&] {
-            emit_settings(lib, "PRIVATE", "PUBLIC", m, is_member);
-            if (is_member) {
-                line("cx_profile_settings({})", lib);
-                emit_precompiled_headers(lib, m);
-            }
-        });
+                emit_settings(lib, "PRIVATE", "PUBLIC", m, is_member, !gpu.empty());
+                if (is_member) {
+                    line("cx_profile_settings({})", lib);
+                    emit_precompiled_headers(lib, m);
+                }
+            });
     }
 
     /// `[build] precompiled-headers`, for the package's language only: a C++
@@ -1393,6 +1760,10 @@ private:
                 line("target_include_directories({}{} INTERFACE {})", lib, is_member ? "" : " SYSTEM",
                      build_interface(m.root / "include"));
             }
+            if (m.import_std) {
+                line("target_link_libraries({} INTERFACE cx_std)", lib);
+            }
+            emit_sycl(name, lib, "INTERFACE");
             return emit_links(lib, "INTERFACE", deps).transform([&] {
                 emit_settings(lib, "INTERFACE", "INTERFACE", m, is_member);
                 emit_features(name, lib, "INTERFACE", features);
@@ -1437,7 +1808,10 @@ private:
         const auto id = to_identifier(name);
         const auto header = std::format("{}/export.{}", name, m.language == Language::C ? "h" : "hpp");
         const auto dir = std::format("${{_cx_artifact_{}}}", id);
-        line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}\")", id, identity);
+        // A package that imports std also depends on the standard library module's identity.
+        const auto gpu = gpu_languages_of(layout.library_sources);
+        line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}{}{}\")", id, identity,
+             m.import_std ? ";${CX_STD_IDENTITY}" : "", gpu.empty() ? "" : ";${_cx_gpu_identity}");
         line("set(_cx_artifact_{} \"${{CX_ARTIFACT_CACHE}}/{}-${{_cx_key_{}}}\")", id, name, id);
         line("list(APPEND _cx_artifact_dirs \"{}\")", dir);
         line("if(_cx_use_artifacts AND EXISTS \"{}/cx-artifact.ok\")", dir);
@@ -1456,6 +1830,7 @@ private:
         }
         line("  )");
         line("  set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ON)", lib, q(id));
+        emit_gpu_compile(lib, m, gpu);
         if (layout.has_src_dir) {
             line("  target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
         }
@@ -1490,6 +1865,10 @@ private:
         line("add_library({}::{} ALIAS {})", name, name, lib);
         line("target_compile_definitions({} ${{_cx_scope}} {}_STATIC_DEFINE)", lib, upper(id));
         line("target_compile_features({} ${{_cx_scope}} {})", lib, compile_feature(m.language, m.standard));
+        if (m.import_std) {
+            line("target_link_libraries({} ${{_cx_scope}} cx_std)", lib);
+        }
+        emit_gpu_runtime(lib, gpu, "${_cx_scope}");
         if (layout.has_include_dir) {
             line("target_include_directories({} SYSTEM ${{_cx_scope}} {})", lib, build_interface(m.root / "include"));
         }
@@ -1763,6 +2142,9 @@ private:
             }
         }
         line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+        if (m.import_std) {
+            line("target_link_libraries({} PRIVATE cx_std)", target);
+        }
         if (layout.has_src_dir) {
             line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
         }
@@ -1784,9 +2166,13 @@ private:
         if (t.kind != Target::Kind::Bin) {
             linked = std::move(linked).and_then([&] { return emit_links(target, "PRIVATE", dev_deps); });
         }
+        const auto gpu = gpu_languages_of(t.sources);
+        emit_gpu_target(target, m, gpu, "PRIVATE");
+        emit_sycl(name, target, "PRIVATE");
         return std::move(linked).transform([&] {
-            emit_settings(target, "PRIVATE", "PRIVATE", m, true);
+            emit_settings(target, "PRIVATE", "PRIVATE", m, true, !gpu.empty());
             line("cx_profile_settings({})", target);
+            line("cx_firmware_settings({} {})", target, t.kind == Target::Kind::Bin ? "TRUE" : "FALSE");
             if (!m.build.precompiled_headers.empty()) {
                 // The static library's PCH serves its programs too, so they get the library's
                 // -fPIC (not -fPIE, which Clang rejects). A shared library's flags differ.
@@ -1862,6 +2248,10 @@ private:
                         "or newer",
                         name, layout.module_units.front().filename().string(), m.standard);
         }
+        if (sycl_packages_.contains(name) && m.language != Language::Cxx) {
+            return fail("package `{}` sets [build.sycl], but it is a C package; SYCL is C++ (`language = \"c++\"`)",
+                        name);
+        }
         if (m.import_std && (m.language != Language::Cxx || m.standard < 23)) {
             return fail("package `{}` sets `import-std = true`, which needs `package.standard = 23` or newer", name);
         }
@@ -1918,6 +2308,9 @@ private:
                  "\"$<1:${{CMAKE_BINARY_DIR}}/{}/{}>\")",
                  target, q(t->name), kToolsDir, name);
             line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+            if (m.import_std) {
+                line("target_link_libraries({} PRIVATE cx_std)", target);
+            }
             if (layout.has_src_dir) {
                 line("target_include_directories({} PRIVATE {})", target, q(m.root / "src"));
             }
@@ -2146,26 +2539,6 @@ private:
     }
 };
 
-/// Scans the layout of the members and every native dependency.
-Result<std::map<std::string, PackageLayout>> scan_all(const Resolution& resolution, bool with_root = true) {
-    std::map<std::string, PackageLayout> layouts;
-    const auto add = [&](const std::string& name, const Manifest& manifest) -> Result<void> {
-        return scan_layout(manifest).transform([&](PackageLayout layout) {
-            add_generated_sources(layout, manifest, generated_dir(resolution.root.target_dir(), name));
-            layouts.emplace(name, std::move(layout));
-        });
-    };
-    // A workspace's synthetic root has no sources of its own.
-    auto result = resolution.root.is_workspace_resolution() || !with_root ? Result<void>{}
-                                                                          : add(resolution.root.name, resolution.root);
-    for (const auto& pkg : resolution.packages) {
-        if (pkg.kind == ResolvedPackage::Kind::Native && pkg.manifest) {
-            result = std::move(result).and_then([&] { return add(pkg.name, *pkg.manifest); });
-        }
-    }
-    return std::move(result).transform([&] { return std::move(layouts); });
-}
-
 } // namespace
 
 std::string feature_macro(std::string_view package, std::string_view feature) {
@@ -2204,19 +2577,19 @@ std::string executable_target(std::string_view package, const Target& t, bool qu
 }
 
 Result<std::string> generate_cmake(const Resolution& resolution) {
-    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts)}.run();
     });
 }
 
 Result<std::string> generate_host_cmake(const Resolution& resolution) {
-    return scan_all(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts), true}.run();
     });
 }
 
 Result<std::string> generate_provider_cmake(const Resolution& resolution) {
-    return scan_all(resolution, false).and_then([&](std::map<std::string, PackageLayout> layouts) {
+    return build_model::scan_layouts(resolution, false).and_then([&](std::map<std::string, PackageLayout> layouts) {
         return Generator{resolution, std::move(layouts), false, true}.run();
     });
 }

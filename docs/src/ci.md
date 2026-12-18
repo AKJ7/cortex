@@ -44,7 +44,7 @@ The action:
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `version` | `latest` | an exact cx version such as `1.3.0`, or `latest` |
+| `version` | `latest` | an exact cx version such as `1.4.0`, or `latest` |
 | `cache` | `true` | cache cx's downloads |
 | `artifact-cache` | `false` | also cache compiled dependencies ([`build.artifact-cache`](build-cache.md)) |
 | `toolchains` | `false` | also cache [managed compilers](toolchains.md) (large) |
@@ -68,6 +68,11 @@ profile, if at all; cx's own cache is what saves downloads.
 **Compiler caches:** `build.compiler-cache = "auto"` (the default) uses
 sccache or ccache when the runner has one; set them up with their own
 actions.
+
+**Warnings as errors:** set `CX_DENY_WARNINGS=1` in the job's `env` (or pass
+`--deny-warnings`) so that CI fails on a warning while local builds only show
+it. Only the package's own code is affected, never its dependencies; see
+[Warnings and lints](profiles.md#warnings-and-lints).
 
 ## Other CI systems
 

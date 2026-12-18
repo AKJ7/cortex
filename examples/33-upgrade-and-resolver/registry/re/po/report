@@ -1,0 +1,12 @@
+[[version]]
+version = "1.0.0"
+description = "Reports distances; says units ^1 but works with 2.x"
+license = "MIT"
+build = "cx"
+checksum = "sha256:75215097c785661dcf5e7f7364c59b65cc4431c00a577bba9cdcc8e5670f9b46"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+
+[version.dependencies]
+units = "^1.0.0"

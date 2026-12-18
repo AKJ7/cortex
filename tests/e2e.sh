@@ -552,6 +552,109 @@ else
 fi
 cd "$WORK"
 
+step "CUDA sources behind a feature (built only where nvcc is)"
+cd "$WORK"
+"$CX" -q new gpuapp --vcs none
+cd gpuapp
+cat >> cx.toml <<'EOF'
+
+[features]
+cuda = []
+
+[build.cuda]
+required-features = ["cuda"]
+EOF
+mkdir -p include/gpuapp
+echo 'int gpu_sum(int n);' > include/gpuapp/gpu.hpp
+cat > src/gpu.cu <<'EOF'
+#include <gpuapp/gpu.hpp>
+__global__ void sum_kernel(int n, int* out) { atomicAdd(out, n); }
+int gpu_sum(int n) {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+        return -1; // no GPU: the caller falls back to the CPU
+    }
+    int* out = nullptr;
+    cudaMallocManaged(&out, sizeof(int));
+    *out = 0;
+    sum_kernel<<<1, 1>>>(n, out);
+    cudaDeviceSynchronize();
+    const int result = *out;
+    cudaFree(out);
+    return result;
+}
+EOF
+cat > src/main.cpp <<'EOF'
+#include <cstdio>
+#ifdef CX_FEATURE_GPUAPP_CUDA
+#include <gpuapp/gpu.hpp>
+#endif
+int main() {
+    int sum = -1;
+#ifdef CX_FEATURE_GPUAPP_CUDA
+    sum = gpu_sum(6);
+#endif
+    if (sum < 0) {
+        sum = 6; // the CPU path
+    }
+    std::printf("sum %d\n", sum);
+}
+EOF
+# Without the feature, the CUDA source is left out and no toolkit is needed.
+expect_eq "$("$CX" -q run 2>/dev/null)" "sum 6"
+if command -v nvcc >/dev/null; then
+    expect_eq "$("$CX" -q run --features cuda 2>/dev/null)" "sum 6"
+    grep -q 'gpu.cu' target/debug/build/compile_commands.json || fail "gpu.cu was not compiled"
+else
+    if [[ -z "${CUDACXX:-}" ]]; then
+        if out="$("$CX" build --features cuda 2>&1)"; then fail "a CUDA build without nvcc succeeded"; fi
+        expect_contains "$out" "\`gpuapp\` has CUDA sources (.cu), but no CUDA compiler was found"
+    fi
+    echo "(skipped building CUDA: nvcc is not installed)"
+fi
+cd "$WORK"
+
+step "cx mcp: build and test through the Model Context Protocol"
+cd "$WORK"
+"$CX" -q new mcpapp --vcs none
+cd mcpapp
+mkdir -p tests
+echo 'int main() { return 1; }' > tests/fails.cpp
+mcp_out="$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"build","arguments":{"release":true}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test"}}' | "$CX" mcp)"
+expect_eq "$(printf '%s\n' "$mcp_out" | wc -l | tr -d ' ')" 4
+expect_contains "$mcp_out" '"serverInfo":{"name":"cx"'
+expect_contains "$mcp_out" '"name":"metadata"'
+expect_contains "$mcp_out" '[cx exited with code 0 (success)]"}],"isError":false'
+expect_contains "$mcp_out" '[cx exited with code 7 (tests-failed)]"}],"isError":true'
+[[ -x target/release/mcpapp || -f target/release/mcpapp.exe ]] || fail "the build tool did not build"
+cd "$WORK"
+
+step "SYCL code behind a feature"
+"$CX" -q new syclapp --vcs none
+cd syclapp
+cat >> cx.toml <<'EOF'
+
+[features]
+sycl = []
+
+[build.sycl]
+required-features = ["sycl"]
+EOF
+expect_contains "$("$CX" generate --features sycl >/dev/null 2>&1; cat target/cx/CMakeLists.txt)" \
+    "target_link_options(cx_syclapp_bin PRIVATE -fsycl)"
+"$CX" -q build >/dev/null 2>&1 || fail "the build without the sycl feature failed"
+if out="$("$CX" build --features sycl 2>&1)"; then
+    echo "(a SYCL compiler is installed: built with -fsycl)"
+else
+    expect_contains "$out" "doesn't accept -fsycl"
+fi
+cd "$WORK"
+
 step "toolchains: compilers, a toolchain file with a runner, and min-version"
 cd "$WORK"
 "$CX" -q new tcapp --vcs none
@@ -728,10 +831,18 @@ printf 'import geom;\n#include <cstdio>\nint main() { std::printf("%%d\\n", geom
 # build must fail with a clear message instead.
 if out="$("$CX" -q run 2>&1)"; then
     expect_contains "$out" "42"
-    # `import std` needs CMake's support; without it the error says what to do.
+    # `import std` never needs CMake's experimental gate: cx finds the module's sources
+    # itself. A compiler that can't build it gets an error naming the ones that can.
     edit 's/^standard = 23/standard = 23\nimport-std = true/' cx.toml
-    if [[ -z "${CX_CMAKE_IMPORT_STD_GATE:-}" ]] && ! out="$("$CX" build 2>&1)"; then
-        expect_contains "$out" "import-std = true"
+    printf 'import std;\nimport geom;\nint main() { std::println("{}", geom::area(6, 7)); }\n' > src/main.cpp
+    if out="$("$CX" -q run 2>&1)"; then
+        expect_contains "$out" "42"
+    else
+        case "$out" in
+            *"\`import std\` needs Clang 18 or newer"*) echo "(import std: the compiler can't build the module)" ;;
+            *"which lists the standard library's module sources"*) echo "(import std: no module sources)" ;;
+            *) fail "an import std build failed without saying why: $out" ;;
+        esac
     fi
 else
     # Without Ninja, or with a compiler CMake can't scan for modules (AppleClang, Clang without
@@ -743,6 +854,168 @@ else
         *) fail "a modules build failed without saying why: $out" ;;
     esac
 fi
+cd "$WORK"
+
+step "import std: cx new --modules, one cached module per compiler and standard (needs Clang and Ninja)"
+# Clang reads a prebuilt standard library module, so cx builds it once in <cache>/std-modules/
+# and every project with the same compiler, standard and flags reuses it. GCC (through CMake)
+# builds it in each build tree instead, so only Clang shows the cache here.
+(
+    cd "$WORK"
+    if ! command -v ninja >/dev/null || ! command -v clang++ >/dev/null; then
+        echo "(skipped: needs Ninja and clang++)"
+        exit 0
+    fi
+    export CXX=clang++ CC=clang
+    rm -rf stdmods stdmods2 && "$CX" -q new stdmods --modules --vcs none 2>/dev/null
+    grep -q '^import-std = true' stdmods/cx.toml || fail "cx new --modules doesn't set import-std"
+    grep -q '^import std;' stdmods/src/main.cpp || fail "cx new --modules doesn't use import std"
+    if ! out="$(cd stdmods && "$CX" run 2>&1)"; then
+        case "$out" in
+            *"\`import std\` needs Clang 18 or newer"*|*"module sources"*|*"clang-scan-deps"*)
+                echo "(skipped: this clang++ can't build the std module)"
+                exit 0
+                ;;
+        esac
+        fail "cx new --modules didn't build: $out"
+    fi
+    expect_contains "$out" "Hello, world!"
+    expect_contains "$out" "Compiling std module"
+    expect_contains "$("$CX" cache info 2>&1)" "std-modules"
+    # A second project with the same compiler and standard compiles no std module.
+    "$CX" -q new stdmods2 --modules --vcs none 2>/dev/null
+    out="$(cd stdmods2 && "$CX" run -v 2>&1)" || fail "the second import std project failed: $out"
+    expect_contains "$out" "Hello, world!"
+    [[ "$out" != *"Compiling std module"* ]] || fail "the cached std module was compiled again"
+    [[ "$out" != *"std.cc"* && "$out" != *"std.cppm"* ]] || fail "a std module source was compiled: $out"
+    # Another standard is another module.
+    edit 's/^standard = 23/standard = 26/' stdmods2/cx.toml
+    out="$(cd stdmods2 && "$CX" run 2>&1)" || fail "import std with C++26 failed: $out"
+    expect_contains "$out" "C++26"
+    expect_eq "$(find "$CX_HOME/std-modules" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" "2"
+    # --std below 23 can't import std.
+    if out="$("$CX" new stdold --modules --std 20 --vcs none 2>&1)"; then fail "--modules --std 20 was accepted"; fi
+    expect_contains "$out" "needs C++23 or newer"
+)
+cd "$WORK"
+
+step "build backends: build.backend = \"ninja\" builds without CMake's configure; \"auto\" falls back"
+(
+    cd "$WORK"
+    if ! command -v ninja >/dev/null || [[ -n "$WINDOWS" ]]; then
+        echo "(skipped: needs Ninja, on Linux or macOS)"
+        exit 0
+    fi
+    rm -rf nb && "$CX" -q new --lib nb --vcs none
+    printf '#include <nb/nb.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", nb::add(20, 22)); }\n' \
+        > nb/src/main.cpp
+    cd nb
+    printf '\n[features]\ndefault = ["fast"]\nfast = []\n' >> cx.toml
+    out="$(CX_BUILD_BACKEND=ninja "$CX" run 2>&1)" || fail "the Ninja backend failed: $out"
+    expect_contains "$out" "42"
+    [[ -f target/debug/cx-ninja/build.ninja ]] || fail "no build.ninja in target/debug/cx-ninja"
+    [[ ! -e target/debug/build ]] || fail "the Ninja backend ran CMake's configure"
+    [[ -L compile_commands.json || -f compile_commands.json ]] || fail "no compile_commands.json in the project"
+    CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "cx test with the Ninja backend failed"
+    expect_eq "$(CX_BUILD_BACKEND=ninja "$CX" -q test --list 2>/dev/null)" "test_nb"
+    # The same flags as the CMake backend for every source (order aside).
+    "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
+    CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
+    "$PYTHON" -I - target/debug/build target/debug/cx-ninja <<'PY' || fail "the backends compile differently"
+import json, os, shlex, sys
+def flags(build):
+    out = {}
+    for e in json.load(open(os.path.join(build, "compile_commands.json"))):
+        args = e.get("arguments") or shlex.split(e["command"])
+        keep, skip = [], False
+        for a in args[1:]:
+            if skip:
+                skip = False
+                continue
+            if a in ("-o", "-MF", "-MT"):
+                skip = True
+                continue
+            if a in ("-c", "-MD", e["file"]):
+                continue
+            keep.append(a.replace(os.path.abspath(build), "<build>"))
+        out[os.path.normpath(e["file"])] = sorted(keep)
+    return out
+cmake, ninja = flags(sys.argv[1]), flags(sys.argv[2])
+bad = [f for f in cmake if f in ninja and cmake[f] != ninja[f]]
+for f in bad:
+    print(f, "cmake:", sorted(set(cmake[f]) - set(ninja[f])), "ninja:", sorted(set(ninja[f]) - set(cmake[f])))
+sys.exit(1 if bad or not cmake else 0)
+PY
+    # A system dependency: "ninja" says why it can't, "auto" builds with CMake.
+    edit 's/^\[dependencies\]$/[dependencies]\nnbsys = { system = "NbNoSuchPackage" }/' cx.toml
+    if out="$(CX_BUILD_BACKEND=ninja "$CX" build 2>&1)"; then fail "the Ninja backend accepted a system dependency"; fi
+    expect_contains "$out" "dependency \`nbsys\` is a system dependency"
+    out="$(CX_BUILD_BACKEND=auto "$CX" build -v 2>&1)" || true
+    expect_contains "$out" "building with CMake"
+    mkdir -p .cx && printf '[build]\nbackend = "fast"\n' > .cx/config.toml
+    if out="$("$CX" build 2>&1)"; then fail "an unknown backend was accepted"; fi
+    expect_contains "$out" "build.backend"
+    rm -rf .cx
+    cd "$WORK"
+    # The examples that are cx packages only build and pass their tests with the Ninja backend.
+    rm -rf nb-examples && cp -R "$EXAMPLES" nb-examples && cd nb-examples && rm -rf ./*/target ./*/cx.lock
+    export CX_BUILD_BACKEND=ninja
+    expect_eq "$(cd 01-hello && "$CX" -q run -- Ada 2>/dev/null)" "Hello, Ada!"
+    (cd 02-library && "$CX" -q test >/dev/null 2>&1) || fail "02-library: cx test failed with the Ninja backend"
+    expect_eq "$(cd 03-c-project && "$CX" -q run -- 3 4 + 2 '*' 2>/dev/null)" "14"
+    (cd 04-workspace && "$CX" -q test >/dev/null 2>&1) || fail "04-workspace: cx test failed with the Ninja backend"
+    expect_eq "$(cd 05-features && "$CX" -q run --features shout 2>/dev/null)" "HELLO, WORLD!"
+    expect_eq "$(cd 09-shared-library && "$CX" -q run 2>/dev/null)" "|(3, 4)| = 5"
+    (cd 09-shared-library && "$CX" -q test >/dev/null 2>&1) || fail "09-shared-library: cx test failed"
+    if out="$(cd 11-modules && "$CX" -q run 2>&1)"; then
+        expect_contains "$out" "area 42, perimeter 26"
+    else
+        echo "(11-modules: this compiler can't build modules: $out)"
+    fi
+    # cx install copies the program and its shared library.
+    (cd 09-shared-library && "$CX" -q install --root "$WORK/nb-install" >/dev/null 2>&1) || fail "cx install failed"
+    expect_eq "$("$WORK/nb-install/bin/vecmath")" "|(3, 4)| = 5"
+    [[ -f "$WORK/nb-install/lib/libvecmath.so" || -f "$WORK/nb-install/lib/libvecmath.dylib" ]] ||
+        fail "the shared library wasn't installed"
+    # "auto" uses CMake where the Ninja backend can't build (precompiled headers here).
+    expect_eq "$(cd 08-profiles && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null)" "profiles: assertions on"
+)
+cd "$WORK"
+
+step "lints: [lints] levels, --deny-warnings and CX_DENY_WARNINGS"
+(
+    cd "$WORK"
+    rm -rf lints && "$CX" -q new lints --vcs none
+    cd lints
+    printf 'int main() {\n    int unused = 1;\n    return 0;\n}\n' > src/main.cpp
+    out="$("$CX" build -v 2>&1)" || fail "a warning failed the build: $out"
+    expect_contains "$out" "unused"
+    if out="$("$CX" build --deny-warnings 2>&1)"; then fail "--deny-warnings built a package with a warning"; fi
+    if out="$(CX_DENY_WARNINGS=1 "$CX" build 2>&1)"; then fail "CX_DENY_WARNINGS=1 built a package with a warning"; fi
+    # Without the option it builds again: the setting is a cache variable, not a new tree.
+    "$CX" -q build 2>/dev/null || fail "the build failed after --deny-warnings was dropped"
+    printf '\n[lints]\nlevel = "strict"\nunused-variable = "allow"\nno-such-lint = "warn"\n' >> cx.toml
+    out="$("$CX" build --deny-warnings 2>&1)" || fail "unused-variable = \"allow\" didn't silence it: $out"
+    expect_contains "$out" "unknown lint \`no-such-lint\`"
+    grep -q -- "-Wshadow" target/debug/build/compile_commands.json || fail "level = \"strict\" didn't add -Wshadow"
+    # deny-warnings in cx.toml, and build.warnings next to [lints].
+    edit 's/^level = "strict"$/level = "strict"\ndeny-warnings = true/' cx.toml
+    edit 's/^unused-variable = "allow"$/unused-variable = "warn"/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "lints.deny-warnings built a package with a warning"; fi
+    printf '\n[build]\nwarnings = false\n' >> cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "build.warnings and [lints] were both accepted"; fi
+    expect_contains "$out" "sets both \`build.warnings\` and \`[lints]\`"
+    if command -v ninja >/dev/null && [[ -z "$WINDOWS" ]]; then
+        # The Ninja backend gets the same flags.
+        edit 's/^warnings = false$//' cx.toml
+        edit 's/^deny-warnings = true$//' cx.toml
+        if out="$(CX_BUILD_BACKEND=ninja "$CX" build --deny-warnings 2>&1)"; then
+            fail "the Ninja backend ignored --deny-warnings"
+        fi
+        CX_BUILD_BACKEND=ninja "$CX" -q build 2>/dev/null || fail "the Ninja backend failed on a warning"
+        grep -q -- "-Wshadow" target/debug/cx-ninja/compile_commands.json || fail "the Ninja backend has no -Wshadow"
+    fi
+)
 cd "$WORK"
 
 # --- registry -----------------------------------------------------------------
@@ -866,6 +1139,177 @@ step "registry: unknown packages"
 if out="$("$CX" add no-such-package 2>&1)"; then fail "adding a missing package succeeded"; fi
 expect_contains "$out" "there are no versions of no-such-package"
 expect_contains "$out" "is not in the registry"
+
+step "upgrade: raising requirements in cx.toml, and restoring them when they don't resolve"
+(
+    # An index of its own, so later steps don't see these versions.
+    cp -r "$INDEX" "$WORK/upindex"
+    INDEX="$WORK/upindex"
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    make_uplib() {
+        local dir="$WORK/src/uplib-$1"
+        mkdir -p "$dir/include/uplib"
+        printf '[package]\nname = "uplib"\nversion = "%s"\n' "$1" > "$dir/cx.toml"
+        printf 'inline const char* uplib_version() { return "%s"; }\n' "$1" > "$dir/include/uplib/uplib.hpp"
+        echo "$dir"
+    }
+    publish uplib 1.0.0 cx "$(make_uplib 1.0.0)"
+    cd "$WORK"
+    rm -rf upapp && "$CX" -q new upapp --vcs none
+    cd upapp
+    "$CX" -q add uplib@^1.0
+    "$CX" -q add mathx@=1.0.0
+    edit 's/^uplib = "\^1.0"$/uplib = "^1.0" # keep this comment/' cx.toml
+    for v in 1.1.0 2.0.0; do publish uplib "$v" cx "$(make_uplib "$v")"; done
+    before="$(cat cx.toml)"
+    out="$("$CX" upgrade --dry-run 2>&1)" || fail "cx upgrade --dry-run failed: $out"
+    expect_contains "$out" "Upgrading uplib ^1.0 -> ^1.1.0"
+    expect_contains "$out" "1 incompatible upgrade not applied (uplib ^1.0 -> ^2.0.0); use --incompatible"
+    expect_eq "$(cat cx.toml)" "$before"
+    expect_eq "$("$CX" update --upgrade --dry-run 2>&1)" "$out"
+    if out="$("$CX" update --dry-run 2>&1)"; then fail "--dry-run without --upgrade succeeded"; fi
+    expect_contains "$out" "only applies with \`--upgrade\`"
+    if out="$("$CX" upgrade --locked 2>&1)"; then fail "cx upgrade --locked succeeded"; fi
+    expect_contains "$out" "can't run with \`--locked\`"
+    if out="$("$CX" update --upgrade --precise 1.1.0 uplib 2>&1)"; then fail "--upgrade took --precise"; fi
+    expect_contains "$out" "\`--upgrade\` can't be combined with \`--precise\`"
+    # `cx update --upgrade` is `cx upgrade`.
+    "$CX" -q update --upgrade 2>/dev/null || fail "cx update --upgrade failed"
+    expect_contains "$(cat cx.toml)" 'uplib = "^1.1.0" # keep this comment'
+    # The pinned requirement stays unless named.
+    expect_contains "$(cat cx.toml)" 'mathx = "=1.0.0"'
+    expect_contains "$(cat cx.lock)" $'name = "uplib"\nversion = "1.1.0"'
+    # A dependent that needs ^1 makes --incompatible fail: cx.toml is put back byte for byte.
+    mkdir -p "$WORK/src/upuser"
+    printf 'cmake_minimum_required(VERSION 3.20)\nproject(upuser LANGUAGES CXX)\nadd_library(upuser INTERFACE)\n' \
+        > "$WORK/src/upuser/CMakeLists.txt"
+    publish upuser 1.0.0 cmake "$WORK/src/upuser" "uplib=^1.0.0"
+    "$CX" -q add upuser
+    before="$(cat cx.toml)"
+    if out="$("$CX" upgrade --incompatible 2>&1)"; then fail "a conflicting upgrade succeeded"; fi
+    expect_contains "$out" "version solving failed"
+    expect_eq "$(cat cx.toml)" "$before"
+    "$CX" -q remove upuser
+    "$CX" -q update --upgrade --incompatible uplib 2>/dev/null || fail "cx update --upgrade --incompatible failed"
+    expect_contains "$(cat cx.toml)" 'uplib = "^2.0.0" # keep this comment'
+    expect_contains "$(cat cx.lock)" $'name = "uplib"\nversion = "2.0.0"'
+    expect_contains "$(cat cx.toml)" 'mathx = "=1.0.0"'
+    "$CX" -q upgrade mathx --incompatible 2>/dev/null || fail "upgrading a named pin failed"
+    expect_contains "$(cat cx.toml)" 'mathx = "=2.0.0"'
+    if out="$("$CX" upgrade no-such-dep 2>&1)"; then fail "upgrading an undeclared name succeeded"; fi
+    expect_contains "$out" "is not a registry dependency"
+)
+cd "$WORK"
+
+step "resolver: constraints, overrides and cx update --precise"
+(
+    cd "$WORK"
+    rm -rf consapp && "$CX" -q new consapp --vcs none
+    cd consapp
+    # greet needs mathx ^1.0.0: the newest is 1.2.0.
+    "$CX" -q add greet
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    # --precise steps back one version, changing nothing else.
+    "$CX" -q update mathx --precise 1.0.0 || fail "cx update --precise failed"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.0.0"'
+    if out="$("$CX" update mathx --precise 2.0.0 2>&1)"; then fail "--precise outside the requirements succeeded"; fi
+    expect_contains "$out" "\`cx update mathx --precise 2.0.0\` allows only mathx 2.0.0"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.0.0"'
+    if out="$("$CX" update mathx newapi --precise 1.0.0 2>&1)"; then fail "--precise took two packages"; fi
+    # A constraint raises the transitive dependency without making it the root's: --locked notices.
+    printf '\n[resolver.constraints]\nmathx = ">=1.1.0"\nnewapi = "^1"\n' >> cx.toml
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted a lockfile the constraint rules out"; fi
+    "$CX" -q lock || fail "cx lock failed with a constraint"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    [[ "$(cat cx.lock)" != *'name = "newapi"'* ]] || fail "a constraint pulled newapi in"
+    [[ "$("$CX" tree --depth 1 2>/dev/null)" != *"mathx"* ]] || fail "mathx became a direct dependency"
+    edit 's/^mathx = ">=1.1.0"$/mathx = ">=1.3.0"/' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a constraint without versions resolved"; fi
+    expect_contains "$out" "\`[resolver.constraints] mathx\` in cx.toml allows only mathx >=1.3.0"
+    edit 's/^mathx = ">=1.3.0"$/mathx = ">=1.1.0"/' cx.toml
+    # newapi needs mathx ^2.0.0, greet ^1.0.0: an override settles it for every dependent.
+    if out="$("$CX" add newapi 2>&1)"; then fail "the conflicting add succeeded"; fi
+    printf '\n[resolver.overrides]\nmathx = "^2"\n' >> cx.toml
+    "$CX" -q add newapi 2>/dev/null || fail "the override didn't settle the conflict"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "2.0.0"'
+    expect_contains "$("$CX" tree 2>/dev/null)" "(overridden: ^2)"
+    expect_contains "$("$CX" tree --invert mathx 2>/dev/null)" "(overridden: ^2)"
+)
+cd "$WORK"
+
+step "exit codes say what failed"
+# The exit code of a command, without stopping the script.
+code_of() { "$@" >/dev/null 2>&1 && echo 0 || echo $?; }
+cd "$WORK"
+"$CX" -q new codes --vcs none
+cd codes
+cp cx.toml cx.toml.good
+expect_eq "$(code_of "$CX" build --no-such-flag)" 2
+expect_eq "$(code_of "$CX" no-such-command)" 2
+expect_eq "$(code_of "$CX" help --format yaml)" 2
+echo 'broken = ' >> cx.toml
+expect_eq "$(code_of "$CX" build)" 3
+cp cx.toml.good cx.toml
+echo 'mathx = "^99"' >> cx.toml
+expect_eq "$(code_of "$CX" build)" 4
+# A git dependency never fetched (an empty cache), with --offline. (The test registry is a local
+# directory, which --offline may read.)
+cp cx.toml.good cx.toml
+echo "greeter = { git = \"${FILE_URL}$WORK/gitdep\", tag = \"v1\" }" >> cx.toml
+expect_eq "$(CX_HOME="$WORK/cold-home" code_of "$CX" --offline build)" 5
+rm -rf "$WORK/cold-home"
+cp cx.toml.good cx.toml
+echo 'mathx = "^1"' >> cx.toml
+"$CX" -q build >/dev/null 2>&1 || fail "the build with mathx failed"
+cp src/main.cpp main.cpp.good
+echo 'int main() { return not_declared; }' > src/main.cpp
+expect_eq "$(code_of "$CX" build)" 6
+# The last JSON message says the same.
+json_out="$("$CX" build --message-format json 2>/dev/null || true)"
+expect_eq "$(printf '%s\n' "$json_out" | tail -n 1)" \
+    '{"reason":"exit","format_version":1,"code":6,"kind":"build-failed"}'
+cp main.cpp.good src/main.cpp
+mkdir -p tests
+echo 'int main() { return 1; }' > tests/fails.cpp
+expect_eq "$(code_of "$CX" test)" 7
+expect_contains "$("$CX" test 2>&1 || true)" "error: 1 test failed; run one again with \`cx test --exact fails\`"
+rm tests/fails.cpp
+edit 's/mathx = "\^1"/mathx = "=1.0.0"/' cx.toml
+expect_eq "$(code_of "$CX" build --locked)" 8
+expect_contains "$("$CX" build --message-format json 2>/dev/null | tail -n 1)" '"code":0,"kind":"success"'
+
+step "cx help --format json|markdown, and cx skills"
+"$CX" help --format json > help.json
+python3 - help.json <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+names = {c["name"] for c in doc["commands"]}
+for name in ("build", "test", "add", "skills", "help"):
+    assert name in names, name
+assert {"code": 6, "kind": "build-failed"} in doc["exit_codes"], doc["exit_codes"]
+PY
+expect_contains "$("$CX" help build --format markdown)" '# `cx build`'
+expect_contains "$("$CX" help cache gc --format markdown)" '| `--max-age <AGE>` |'
+expect_contains "$("$CX" skills list)" "cx-project"
+"$CX" -q skills install
+[[ -f .claude/skills/cx-project/SKILL.md ]] || fail "cx skills install wrote no cx-project skill"
+"$CX" -q skills install --dir "$WORK/agent-skills" --skill cx-ci
+[[ -f "$WORK/agent-skills/cx-ci/SKILL.md" && ! -e "$WORK/agent-skills/cx-project" ]] || fail "--skill installed the wrong skills"
+cd "$WORK/regapp"
+
+step "registry: cx info --usage reads the package's usage notes"
+notes_dir="$WORK/src/notes-1.0.0"
+mkdir -p "$notes_dir/include"
+printf '[package]\nname = "notes"\nversion = "1.0.0"\n' > "$notes_dir/cx.toml"
+echo 'inline int notes() { return 1; }' > "$notes_dir/include/notes.hpp"
+printf '# notes\n\nNotes.\n\n## Usage\n\nCall `notes()`.\n\n## License\n\nMIT\n' > "$notes_dir/README.md"
+publish notes 1.0.0 cx "$notes_dir"
+expect_eq "$("$CX" info notes --usage 2>/dev/null)" $'## Usage\n\nCall `notes()`.'
+cp -r "$notes_dir" "$WORK/src/notes-1.1.0" && notes_dir="$WORK/src/notes-1.1.0"
+printf '[package]\nname = "notes"\nversion = "1.1.0"\nusage = "AGENTS.md"\n' > "$notes_dir/cx.toml"
+echo "Prefer notes() over reading the header." > "$notes_dir/AGENTS.md"
+publish notes 1.1.0 cx "$notes_dir"
+expect_eq "$("$CX" info notes@1.1.0 --usage 2>/dev/null)" "Prefer notes() over reading the header."
 
 step "registry: checksums are verified"
 publish mathx 1.3.0 cx "$(make_mathx 1.3.0 1.3.0)"
@@ -1315,6 +1759,60 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_contains "$(run_in 26-inspection-and-metadata "$CX" asm src/logfmt.cpp logfmt::escape --release)" \
         "logfmt::escape"
     # 27 downloads Conan, xmake and their packages, so it isn't run here.
+    # 28: import std, where the compiler can build the std module (and Ninja can scan modules).
+    if out="$(cd 28-import-std && "$CX" -q run -- 3 4 5 2>&1)"; then
+        expect_contains "$out" "perimeter 12, area 6"
+        run_in 28-import-std "$CX" -q test >/dev/null || fail "28-import-std: cx test failed"
+    else
+        case "$out" in
+            *"\`import std\` needs Clang 18 or newer"* | *"module sources"* | *"need the Ninja generator"* | \
+                *"clang-scan-deps"* | *"C++20 modules, which CMake can't build with"*) ;;
+            *) fail "28-import-std failed without saying why: $out" ;;
+        esac
+    fi
+    # 29: "auto" builds with Ninja where it's installed, else with CMake; the same results.
+    expect_eq "$(echo "the cat and the hat and the bat" | run_in 29-ninja-backend "$CX" -q run -- 2)" "the: 3, and: 2"
+    expect_eq "$(run_in 29-ninja-backend "$CX" -q run --features ignore-case -- 1 <<<"The the THE")" "the: 3"
+    run_in 29-ninja-backend "$CX" -q test >/dev/null || fail "29-ninja-backend: cx test failed"
+    if command -v ninja >/dev/null && [[ -z "$WINDOWS" ]]; then
+        [[ -f 29-ninja-backend/target/debug/cx-ninja/build.ninja ]] || fail "29-ninja-backend didn't use Ninja"
+    fi
+    # 30: firmware, built for the host (the Cortex-M build needs arm-none-eabi-gcc).
+    expect_eq "$(run_in 30-firmware "$CX" -q run)" "blinked 6 times"
+    # 31: the host build; the musl one where musl-gcc is installed.
+    expect_eq "$(run_in 31-static-musl "$CX" -q run -- 360)" "360 = 2 * 2 * 2 * 3 * 3 * 5"
+    run_in 31-static-musl "$CX" -q test >/dev/null || fail "31-static-musl: cx test failed"
+    if command -v musl-gcc >/dev/null && [[ "$(uname -m)" == "x86_64" ]]; then
+        run_in 31-static-musl "$CX" -q build --target x86_64-linux-musl >/dev/null || fail "31-static-musl: musl build failed"
+        expect_eq "$(31-static-musl/target/x86_64-linux-musl/debug/factor 97)" "97 = 97"
+    fi
+    # [workspace.lints], a member's own [lints] and --deny-warnings: the examples' code has no warnings.
+    run_in 32-lints "$CX" -q test --deny-warnings >/dev/null || fail "32-lints: cx test --deny-warnings failed"
+    expect_eq "$(run_in 32-lints "$CX" -q run -p summary -- 1 2 3 4)" "mean 2.5, range 3"
+    if [[ -z "$WINDOWS" ]]; then
+        grep -q -- "-Wold-style-cast" 32-lints/target/debug/build/compile_commands.json ||
+            fail "32-lints: summary's pedantic level didn't apply"
+    fi
+    # Constraints, overrides, --precise and cx upgrade, with the registry in the example.
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.1.0: 2500 m ##"
+    grep -q 'source = "registry+https://registry.example.com/demo"' 33-upgrade-and-resolver/cx.lock ||
+        fail "33-upgrade-and-resolver: cx.lock doesn't name the registry"
+    expect_contains "$(run_in 33-upgrade-and-resolver "$CX" tree)" "units v2.0.1 (overridden: ^2)"
+    # chart asks for units ^2.0.0 itself, so its edge isn't marked.
+    [[ "$(run_in 33-upgrade-and-resolver "$CX" tree | grep -A1 chart)" != *"overridden"* ]] ||
+        fail "33-upgrade-and-resolver: an edge the override doesn't change is marked"
+    out="$(cd 33-upgrade-and-resolver && "$CX" update units --precise 2.0.0 2>&1)" &&
+        fail "33-upgrade-and-resolver: --precise 2.0.0 succeeded"
+    expect_contains "$out" "\`[resolver.constraints] units\` in cx.toml allows only units >=2.0.1"
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker --precise 1.0.0 || fail "33: --precise 1.0.0 failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
+    out="$(cd 33-upgrade-and-resolver && "$CX" upgrade --dry-run 2>&1)"
+    expect_contains "$out" "Upgrading ticker ^1.0 -> ^1.1.0"
+    expect_contains "$out" "(ticker ^1.0 -> ^2.0.0); use --incompatible"
+    run_in 33-upgrade-and-resolver "$CX" -q upgrade --incompatible || fail "33: cx upgrade --incompatible failed"
+    grep -q '^ticker = { version = "\^2.0.0", registry = "demo" }$' 33-upgrade-and-resolver/cx.toml ||
+        fail "33: ticker wasn't upgraded"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 2.0.0: 2500 m ##"
 )
 cd "$WORK"
 
@@ -2477,6 +2975,91 @@ with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99
     expect_contains "$out" "cx can download Clang 99.1.0"
     "$CX" toolchain remove clang@99 2>&1 | grep -q "Removed clang v99.1.0" || fail "cx toolchain remove failed"
     expect_contains "$("$CX" toolchain list 2>/dev/null)" "cx toolchain install clang@99.1.0"
+)
+cd "$WORK"
+
+step "managed GCC: signed releases, a musl cross compiler, and static programs"
+# Fake releases built by "the cx project": a GCC and an x86_64-linux-musl cross GCC whose programs
+# run the system's GCC, signed with a test key that CX_TEST_COMPILERS trusts.
+(
+    cd "$WORK"
+    if [[ -n "$WINDOWS" ]] || [[ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]] || ! command -v gcc >/dev/null; then
+        echo "(skipped: the fake releases wrap the system GCC on Linux x86-64)"
+        exit 0
+    fi
+    unset CC CXX
+    rm -rf fake-gcc gcc-served && mkdir -p fake-gcc/gcc-99.2.0/bin fake-gcc/musl-99.2.0/bin gcc-served
+    real_gcc="$(command -v gcc)" real_gxx="$(command -v g++)"
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/gcc-99.2.0/bin/gcc
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/gcc-99.2.0/bin/g++
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-gcc
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-g++
+    chmod +x fake-gcc/*/bin/*
+    "$PYTHON" -I -c 'import sys, tarfile
+for name in sys.argv[2:]:
+    with tarfile.open(f"{sys.argv[1]}/{name}.tar.xz", "w:xz") as t: t.add(f"fake-gcc/{name}", arcname=name)' \
+        gcc-served gcc-99.2.0 musl-99.2.0
+    "$CX" -q index keygen --out "$WORK/toolchain.key" > "$WORK/toolchain.pub"
+    sign() { # <statement file>: the one-line signature of its contents
+        "$CX" -q index sign --key "$WORK/toolchain.key" "$1" && cat "$1.sig"
+    }
+    native_sum="$(sha256 gcc-served/gcc-99.2.0.tar.xz)" musl_sum="$(sha256 gcc-served/musl-99.2.0.tar.xz)"
+    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = \nsha256 = %s\n' \
+        "$native_sum" > "$WORK/native.statement"
+    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = x86_64-linux-musl\nsha256 = %s\n' \
+        "$musl_sum" > "$WORK/musl.statement"
+    write_table() { # <native signature> <musl signature>
+        printf 'keys = ["%s"]\n' "$(cat "$WORK/toolchain.pub")"
+        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
+            "$WORK/gcc-served/gcc-99.2.0.tar.xz" "$native_sum" "$1"
+        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\ntarget = "x86_64-linux-musl"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
+            "$WORK/gcc-served/musl-99.2.0.tar.xz" "$musl_sum" "$2"
+    }
+    write_table "$(sign "$WORK/native.statement")" "$(sign "$WORK/musl.statement")" > gcc-compilers.toml
+    has_interpreter() { # <ELF program>: whether it has a PT_INTERP header, i.e. is linked dynamically
+        "$PYTHON" -I -c 'import struct, sys
+d = open(sys.argv[1], "rb").read()
+phoff, = struct.unpack_from("<Q", d, 0x20)
+phentsize, phnum = struct.unpack_from("<HH", d, 0x36)
+sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for i in range(phnum)) else 1)' "$1"
+    }
+    export CX_TEST_COMPILERS="$WORK/gcc-compilers.toml"
+    export CX_HOME="$WORK/gcc-home"
+    if ! "$CX" toolchain list 2>/dev/null | grep -q "99.2.0"; then
+        echo "(skipped: a release build of cx ignores CX_TEST_COMPILERS)"
+        exit 0
+    fi
+    rm -rf gccapp && "$CX" -q new gccapp --vcs none && cd gccapp
+    # <cstdio>, not the template's <print>: the fake release runs the system's GCC, which may
+    # predate <print> (Ubuntu 24.04's is GCC 13).
+    printf '#include <cstdio>\nint main() { std::puts("Hello, world!"); }\n' > src/main.cpp
+    printf '\n[toolchain]\ncompiler = "gcc@99"\n' >> cx.toml
+    # A signature that doesn't match: nothing is installed.
+    write_table "$(sign "$WORK/musl.statement")" "$(sign "$WORK/musl.statement")" > "$WORK/bad-gcc.toml"
+    if out="$(CX_TEST_COMPILERS="$WORK/bad-gcc.toml" "$CX" build 2>&1)"; then fail "a bad signature was accepted"; fi
+    expect_contains "$out" "doesn't match cx's toolchain keys"
+    [[ ! -e "$CX_HOME/toolchains/gcc-99.2.0-linux-x86_64" ]] || fail "a release with a bad signature was installed"
+    out="$("$CX" run 2>&1)" || fail "the build with a managed GCC failed: $out"
+    expect_contains "$out" "Installed gcc v99.2.0"
+    expect_contains "$out" "Hello, world!"
+    # The musl target downloads its cross compiler and links statically by default.
+    out="$("$CX" build --target x86_64-linux-musl 2>&1)" || fail "the musl build failed: $out"
+    expect_contains "$out" "Installed gcc v99.2.0 (x86_64-linux-musl)"
+    if "$real_gcc" -static -x c - -o "$WORK/static-probe" <<<'int main(void) { return 0; }' 2>/dev/null; then
+        if has_interpreter target/x86_64-linux-musl/debug/gccapp; then
+            fail "the musl program isn't static"
+        fi
+        expect_eq "$(./target/x86_64-linux-musl/debug/gccapp)" "Hello, world!"
+    fi
+    # `static = false` links dynamically.
+    printf '\n[target.x86_64-linux-musl]\nstatic = false\n' >> cx.toml
+    "$CX" -q build --target x86_64-linux-musl >/dev/null 2>&1 || fail "the dynamic musl build failed"
+    has_interpreter target/x86_64-linux-musl/debug/gccapp || fail "static = false still linked statically"
+    expect_contains "$("$CX" toolchain list 2>/dev/null)" "(x86_64-linux-musl)"
+    # Without a managed compiler, a managed target says what to set.
+    printf '[package]\nname = "gccapp"\nversion = "0.1.0"\n' > cx.toml
+    if out="$("$CX" build --target aarch64-linux-musl 2>&1)"; then fail "an unmanaged musl target was accepted"; fi
+    expect_contains "$out" 'compiler = "gcc@15"'
 )
 cd "$WORK"
 
@@ -3903,6 +4486,70 @@ step "dependency hygiene: --unused-deps and feature combinations"
     out="$("$CX" check --feature-powerset --depth 2 2>&1)" || fail "skip-feature-sets didn't skip: $out"
     if out="$("$CX" check --each-feature --features json 2>&1)"; then fail "--features was accepted with --each-feature"; fi
 )
+
+step "firmware: freestanding programs with a linker script, images and sizes; bare-metal presets"
+(
+    cd "$WORK"
+    # The presets find GNU cross compilers in PATH, and say which one to install.
+    rm -rf fwpre && "$CX" -q new fwpre --vcs none && cd fwpre
+    if ! command -v arm-none-eabi-gcc >/dev/null; then
+        if out="$("$CX" target add thumbv7m-none-eabi 2>&1)"; then fail "a preset without its compiler was added"; fi
+        expect_contains "$out" "arm-none-eabi-gcc"
+    fi
+    expect_contains "$("$CX" target list 2>&1)" "thumbv7em-none-eabihf"
+    cd "$WORK"
+    # A freestanding program for an x86-64 "board" without an OS, which this machine can run:
+    # its own _start, its own linker script, raw images next to the ELF file.
+    if [[ -z "$WINDOWS" && "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] && command -v gcc >/dev/null &&
+        command -v objcopy >/dev/null; then
+        rm -rf fwhost && mkdir -p fwhost/src && cd fwhost
+        printf '%s\n' '[package]' 'name = "fwhost"' 'version = "0.1.0"' '' '[build]' \
+            'flags = ["-fno-stack-protector"]' 'link-flags = ["-static", "-nostdlib", "-no-pie"]' '' \
+            '[target.x86_64-unknown-none-elf]' 'cc = "gcc"' 'cxx = "g++"' \
+            'cmake-defines = { CMAKE_SYSTEM_NAME = "Generic", CMAKE_TRY_COMPILE_TARGET_TYPE = "STATIC_LIBRARY" }' '' \
+            "[target.'cfg(target_os = \"none\")'.build]" 'freestanding = true' 'linker-script = "memory.x"' \
+            'binary-formats = ["elf", "bin", "hex"]' > cx.toml
+        printf '%s\n' 'ENTRY(_start)' 'SECTIONS' '{' '    . = 0x400000 + SIZEOF_HEADERS;' \
+            '    .text : { *(.text .text.*) }' '    .rodata : { *(.rodata .rodata.*) }' '    . = ALIGN(0x1000);' \
+            '    .data : { *(.data .data.*) }' '    .bss : { *(.bss .bss.*) *(COMMON) }' '}' > memory.x
+        printf '%s\n' 'namespace {' 'int counter = 3;' 'int zeroed[16];' '} // namespace' '' \
+            'extern "C" [[noreturn]] void _start() {' '    zeroed[0] = counter;' \
+            '    const long code = zeroed[0] == 3 ? 0 : 1;' \
+            '    asm volatile("mov $60, %%eax\n\tmov %0, %%rdi\n\tsyscall" : : "r"(code) : "rax", "rdi");' \
+            '    __builtin_unreachable();' '}' > src/main.cpp
+        out="$("$CX" build --target x86_64-unknown-none-elf --message-format json 2>&1)" ||
+            fail "the freestanding build failed: $out"
+        expect_contains "$out" "Size fwhost: text "
+        expect_contains "$out" '"reason":"firmware-size"'
+        for f in fwhost fwhost.bin fwhost.hex; do
+            [[ -s "target/x86_64-unknown-none-elf/debug/$f" ]] || fail "no $f"
+        done
+        ./target/x86_64-unknown-none-elf/debug/fwhost || fail "the freestanding program failed"
+        grep -q -- "-ffreestanding" target/x86_64-unknown-none-elf/debug/build/compile_commands.json ||
+            fail "freestanding code isn't compiled with -ffreestanding"
+        # A dependency must say it can be built freestanding.
+        "$CX" -q new --lib fwdep --vcs none && "$CX" -q add fwdep --path fwdep >/dev/null 2>&1
+        if out="$("$CX" build --target x86_64-unknown-none-elf 2>&1)"; then fail "a hosted dependency was accepted"; fi
+        expect_contains "$out" "\`fwdep\` doesn't say it works without a hosted C or C++ library"
+        cd "$WORK"
+    else
+        echo "(skipped the freestanding x86-64 program: needs Linux x86-64 with GCC and objcopy)"
+    fi
+    # The Cortex-M template builds for the host, and on QEMU when the Arm toolchain is here.
+    rm -rf blinky && "$CX" -q new blinky --template embedded-cortex-m --vcs none
+    grep -q 'linker-script = "memory.x"' blinky/cx.toml || fail "the template has no linker script"
+    (cd blinky && "$CX" -q build >/dev/null 2>&1) || fail "the Cortex-M template doesn't build for the host"
+    if command -v arm-none-eabi-gcc >/dev/null && command -v qemu-system-arm >/dev/null; then
+        cd blinky
+        "$CX" -q target add thumbv7m-none-eabi >/dev/null 2>&1 || fail "cx target add thumbv7m-none-eabi failed"
+        out="$("$CX" run --target thumbv7m-none-eabi 2>&1)" || fail "blinky didn't run on QEMU: $out"
+        [[ -s target/thumbv7m-none-eabi/debug/blinky.bin ]] || fail "no blinky.bin"
+        cd "$WORK"
+    else
+        echo "(skipped blinky on QEMU: needs arm-none-eabi-gcc and qemu-system-arm)"
+    fi
+)
+cd "$WORK"
 
 step "plain CMake projects: cx cmake-provider and cx init --cmake-preset"
 (

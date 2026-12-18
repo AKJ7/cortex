@@ -1,8 +1,9 @@
 # Commands {#reference-commands}
 
 Run `cx help <command>` or `cx <command> --help` for the same information in
-the terminal. Commands with subcommands (`cache`, `config`, `fuzz`, `index`,
-`owner`, `self`, `tools` and `toolchain`) list them, and each subcommand has its
+the terminal, or `cx help --format json` / `--format markdown` for the
+reference of the installed cx (see [cx help](#cx-help)). Commands with subcommands (`cache`, `config`, `fuzz`, `index`,
+`owner`, `self`, `skills`, `tools` and `toolchain`) list them, and each subcommand has its
 own help: `cx cache gc --help` or `cx help cache gc`. The command's options
 (such as `--registry` for `cx owner`) go before or after the subcommand's name.
 
@@ -21,6 +22,26 @@ own help: `cx cache gc --help` or `cx help cache gc`. The command's options
 A name that isn't a built-in command runs an alias from `[alias]`, else a
 `cx-<name>` program (see [Aliases and external commands](../extending.md));
 `cx help <name>` explains an alias or runs `cx-<name> --help`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | success |
+| `1` | any other error |
+| `2` | usage error: an unknown command or option, a bad argument |
+| `3` | an invalid `cx.toml` or configuration file, or no `cx.toml` at all |
+| `4` | the dependencies could not be resolved |
+| `5` | a network or registry error, including what `--offline` can't find in the cache |
+| `6` | the build failed (configuring, compiling or linking; `cx check`'s errors too) |
+| `7` | tests failed |
+| `8` | `--locked` would change `cx.lock` (or `cx-conan.lock`, `cx-xmake.lock`) |
+| `9` | `cx audit` found advisories or policy violations |
+
+`cx run`, `cx bench`, `cx fuzz` and [external commands](../extending.md)
+exit with the program's own code. With `--message-format json`, the last
+line is an [`exit` message](../output.md) with the code and its name. See
+[Coding agents](../agents.md#exit-codes).
 
 ## Feature and workspace options
 
@@ -57,13 +78,14 @@ directory (default: `.`) and never overwrites files.
 | `--lib` / `--bin` | create a library / a binary (the default) |
 | `--c` | create a C package instead of C++ |
 | `--std <N>` | language standard (default: C++23 / C17) |
+| `--modules` | C++ modules and `import std;` instead of headers: a module interface in `src/`, `import-std = true` (C++23 or newer). Warns when the compiler found can't `import std`. See [C++20 modules](../modules.md#import-std) |
 | `--name <NAME>` | package name (default: the directory name) |
 | `--vcs <VCS>` | `git` (default) or `none` |
 | `--author-from <SOURCE>` | where `package.authors` comes from: `auto` (default: git's author, if git knows one), `git` (an error if it doesn't) or `none` |
 | `--from <FILE>` | `init` only: draft cx.toml from an existing `CMakeLists.txt` or `vcpkg.json`; repeat it to read both. See [Importing an existing project](../importing.md) |
 | `--dry-run` | with `--from`: print the cx.toml instead of writing it |
 | `--cmake-preset` | `init` only, in a CMake project: keep its `CMakeLists.txt` and get cx.toml's dependencies from cx. Writes a cx.toml with `build = "cmake"` (if there is none), `cx-provider.cmake` and a `cx` preset in `CMakePresets.json`. See [Keeping your CMakeLists.txt](../importing.md#keeping-your-cmakeliststxt) |
-| `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory) or a name from `[templates]`. See [Project templates](../getting-started.md#project-templates) |
+| `--template <SOURCE>` | `new` only: start from a template, a directory, a git URL (`?dir=` for a subdirectory), a name from `[templates]` or one of cx's (`embedded-cortex-m`, see [Bare-metal targets](../embedded.md)). See [Project templates](../getting-started.md#project-templates) |
 | `--define <KEY=VALUE>`, `-D` | with `--template`: a placeholder's value (repeatable) |
 | `--tag`, `--branch`, `--rev` | with a git `--template`: the ref to use |
 
@@ -82,6 +104,7 @@ Compiles the package and its dependencies.
 | `--target <TRIPLE>` | cross-compile with `[target.<TRIPLE>]` (see [Toolchains](../toolchains.md)); output goes to `target/<TRIPLE>/<profile>/`. Also on `check`, `run`, `test`, `bench`, `lint`, `tree`, `why`, `metadata`, `sbom` and `clean` |
 | `-j`, `--jobs <N>` | parallel jobs (default: `build.jobs` from the configuration, else the number of CPUs) |
 | `--locked` | fail if `cx.lock` needs to change |
+| `--deny-warnings` | treat the package's warnings as errors (also `CX_DENY_WARNINGS=1`); see [Warnings and lints](../profiles.md#warnings-and-lints). Also on `check`, `run` and `test` |
 | `--bins` | build the binaries (they're always built) |
 | `--tests` | also build the test programs |
 | `--examples` | also build the examples |
@@ -105,8 +128,8 @@ single-file program with its embedded manifest; see
 [Single-file programs](../scripts.md). Otherwise:
 
 Builds the package and runs one of its binaries with `ARGS`. Accepts
-`--release`, `--profile`, `--jobs` and `--locked`. The exit code is the
-program's.
+`--release`, `--profile`, `--jobs`, `--locked` and `--deny-warnings`. The exit
+code is the program's.
 
 | Option | Meaning |
 | --- | --- |
@@ -136,8 +159,8 @@ cx test [OPTIONS] [FILTER] [-- <ARGS>...]
 Builds and runs the test programs in `tests/` through `ctest`, then prints a
 summary: `Finished 12 passed, 1 failed (core/parser), 1 timed out (net/http)`.
 By default it stops at the first failed program (the rest count as "not
-run"). Accepts `--release`, `--profile`, `--target`, `--jobs` and `--locked`.
-`ARGS` go to `ctest`, for everything cx doesn't wrap.
+run"). Accepts `--release`, `--profile`, `--target`, `--jobs`, `--locked` and
+`--deny-warnings`. `ARGS` go to `ctest`, for everything cx doesn't wrap.
 
 `FILTER` picks the tests whose name contains it. In a workspace with several
 members, tests are called `<member>/<stem>`; inside a member's directory (or
@@ -163,6 +186,9 @@ case, and `--test <program>` runs every case of the program.
 | `--report <KIND>` | with `--coverage`: `summary` (default), `html` (`target/coverage/report/`), `lcov` (`target/coverage/lcov.info`) or `cobertura` (`target/coverage/cobertura.xml`) |
 | `--output <PATH>` | with `--report`: where to write it |
 | `--include-deps` | with `--coverage`: measure the dependencies too |
+
+Failed tests end with `error: 2 tests failed; run one again with ...` and
+exit code 7, whatever ctest's own code was.
 
 ```console
 $ cx test parser                  # tests whose name contains "parser"
@@ -341,12 +367,38 @@ cx update [OPTIONS] [PACKAGES]...
 Resolves again, ignoring the locked versions of `PACKAGES` (default: all of
 them), and writes `cx.lock`. It also forgets the pinned versions of
 [Conan and xmake](../dependencies.md#conan) packages (`cx-conan.lock`,
-`cx-xmake.lock`), which the next build pins again.
+`cx-xmake.lock`), which the next build pins again. Options may come before or
+after the package names.
 
 | Option | Meaning |
 | --- | --- |
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
+| `--precise <VERSION>` | lock the one package named at exactly `VERSION`, keeping everything else (see [Updating](../lockfile.md#updating)) |
+| `--upgrade` | raise the requirements in `cx.toml` first: the same as [`cx upgrade`](#cx-upgrade) with the same `PACKAGES` (not with `--precise`, `--resolution` or `--script`) |
+| `--incompatible`, `--dry-run` | with `--upgrade`: as on `cx upgrade` |
 | `--script <FILE>` | resolve this [single-file program](../scripts.md), and write `<FILE>.lock` next to it |
+| `-p`, `--package <NAME>`, `--workspace` | in a workspace: as on other commands |
+
+## cx upgrade
+
+```
+cx upgrade [OPTIONS] [PACKAGES]...
+```
+
+Raises the registry requirements in `cx.toml` to the newest compatible
+releases (`fmt = "^10.1"` to `"^10.2.1"`), keeping each operator and the rest
+of the file, then resolves again and writes `cx.lock`. If resolving fails,
+every `cx.toml` is restored. `PACKAGES` limits it to those dependencies;
+pinned (`=1.2.3`) and bounded (`>=1, <2`) requirements change only when
+named. `cx update --upgrade` is the same command. See
+[Upgrading requirements](../dependencies.md#upgrading-requirements).
+
+| Option | Meaning |
+| --- | --- |
+| `--incompatible` | also move to releases the requirement doesn't allow (`^1` to `^2.0.0`) |
+| `--dry-run` | show what would change, and change nothing |
+| `-p`, `--package <NAME>`, `--workspace` | in a workspace: one member's requirements (and the workspace dependencies it uses), or all |
+| `--locked` | an error: `cx upgrade` changes cx.toml and cx.lock |
 
 ## cx lock
 
@@ -408,7 +460,12 @@ version, `@^1` the newest matching one.
 | Option | Meaning |
 | --- | --- |
 | `--registry <NAME>` | the registry to look in (default: the default registry) |
-| `--message-format json` | one `package-info` message |
+| `--usage` | print the package's [usage notes](../agents.md#usage-notes) instead (downloads the archive): the file `package.usage` names, else its README's `## Usage` section |
+| `--message-format json` | one `package-info` message (with `--usage`: one `usage` message) |
+
+A package with CUDA or HIP sources shows `gpu: cuda` (or `hip`): building it
+needs that toolkit, unless its GPU code is behind a feature (see
+[GPU code](../gpu.md)).
 
 ## cx outdated
 
@@ -536,7 +593,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched` or `conan` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched`, `conan` or `std-modules` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -546,8 +603,9 @@ cx check [OPTIONS]
 ```
 
 Compiles the package's sources for errors only (`-fsyntax-only`, MSVC `/Zs`),
-without generating code or linking. Accepts the options of `cx build`
-(`--release`, `--profile`, `--target`, `--jobs`, `--locked`, features, `-p`).
+without generating code or linking. CUDA files compiled by nvcc, which has no
+syntax-only mode, are compiled to a throwaway object instead. Accepts the options of `cx build`
+(`--release`, `--profile`, `--target`, `--jobs`, `--locked`, `--deny-warnings`, features, `-p`).
 `--all-targets` also checks tests, examples and benches. `--unused-deps`,
 `--each-feature` and `--feature-powerset [--depth <N>]` work as on `cx
 build`. See [cx check](../dev-tools.md#cx-check).
@@ -881,7 +939,8 @@ coverage tools and the debuggers.
 
 ```
 cx toolchain list
-cx toolchain install [COMPILER]
+cx toolchain install [COMPILER] [--target <TRIPLE>]
+cx toolchain install --sysroot <TRIPLE>
 cx toolchain remove <COMPILER>
 ```
 
@@ -893,7 +952,10 @@ the releases `toolchain.compiler` names.
 - **`install`** downloads, checks and unpacks the newest pinned release
   matching `COMPILER` (`clang@22`, `clang@22.1.8`, `clang`), or the
   project's `toolchain.compiler`, into `<cache>/toolchains/`, unless it's
-  there already. Use it before working offline or with `--locked`.
+  there already. Use it before working offline or with `--locked`. With
+  `--target <TRIPLE>`, the [cross compiler](../toolchains.md#managed-cross-toolchains)
+  for that target (GCC); with `--sysroot <TRIPLE>`, the target's sysroot
+  (for Clang) instead of a compiler.
 - **`remove`** deletes every installed release matching `COMPILER`.
 
 ## cx target
@@ -903,15 +965,16 @@ cx target list
 cx target add <TRIPLE> [--api <LEVEL>]
 ```
 
-[Target presets](../toolchains.md#target-presets-webassembly-android-and-ios)
-for WebAssembly, Android and iOS.
+[Target presets](../toolchains.md#target-presets-webassembly-android-ios-and-bare-metal)
+for WebAssembly, Android, iOS and [bare-metal targets](../embedded.md).
 
 - **`list`** prints each preset, whether its SDK was found (and where), and
   its runner, on stdout. It never downloads anything.
-- **`add`** writes the preset's `[target.<TRIPLE>]` (`cmake-toolchain-file`,
-  `runner`, `cmake-defines`) to the project's `.cx/config.toml`. It fails if
-  the SDK isn't found (naming the variable to set) or the target is already
-  configured.
+- **`add`** writes the preset's `[target.<TRIPLE>]` (`cmake-toolchain-file`
+  or `cc`/`cxx`, `runner`, `cmake-defines`) to the project's
+  `.cx/config.toml`. It fails if the SDK or cross compiler isn't found
+  (naming the variable to set or the toolchain to install) or the target is
+  already configured.
 
 | Option | Meaning |
 | --- | --- |
@@ -940,6 +1003,64 @@ Updates cx itself, like `uv self update`. See
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | `update`: show what would be installed, and change nothing |
+
+## cx mcp
+
+```
+cx mcp
+```
+
+A [Model Context Protocol](https://modelcontextprotocol.io) server on
+standard input and output, for coding agents: JSON-RPC messages, one per
+line. Its tools are cx commands (`build`, `check`, `test`, `run`, `fmt`,
+`add`, `remove`, `metadata`, `tree`, `why`, `info`, `search`, `help`), run
+in the directory `cx mcp` was started in. Each result is the command's
+output followed by `[cx exited with code N (kind)]`, an error when `N` isn't
+0. It stops when its input ends. See
+[Coding agents](../agents.md#mcp-server).
+
+## cx skills
+
+```
+cx skills list
+cx skills install [--skill <NAME>]... [--global | --dir <DIR>]
+```
+
+The [agent skills](../agents.md#agent-skills) for Claude Code that are
+compiled into this cx, so they always describe the installed version.
+
+- **`list`** prints each skill's name and description (`--message-format
+  json`: one `skill` message each, with `name`, `description`, `files`).
+- **`install`** writes them into the project's `.claude/skills/` (the
+  workspace root's; the current directory's outside a project). Each skill
+  is a directory `cx-<topic>/` with a `SKILL.md`; files that are already
+  current are left alone, and nothing else in the directory is touched.
+
+| Option | Meaning |
+| --- | --- |
+| `--skill <NAME>` | `install`: only this skill (repeatable) |
+| `--global` | `install`: into `~/.claude/skills/`, for every project |
+| `--dir <DIR>` | `install`: into this skills directory |
+
+## cx help
+
+```
+cx help [COMMAND [SUBCOMMAND]] [--format text|json|markdown]
+```
+
+Without `--format` (or with `text`), the same as `cx <command> --help`; with
+no command, cx's overview. The other formats describe this cx exactly, from
+the same command table as `--help` and the completion scripts:
+
+- **`json`:** one document. Without a command: `format_version`,
+  `program`, `version`, `global_options`, `commands` and `exit_codes`
+  (`code`, `kind`). Each command has `name`, `summary`, `usage`,
+  `arguments` (`name`, `help`, `required`, `choices`), `trailing_arguments`
+  (when it takes arguments after `--`), `options` (`long`, `short`,
+  `value`, `help`, `repeatable`, `optional_value`, `choices`) and
+  `subcommands`. With a command, just that command's object.
+- **`markdown`:** the reference of every command, or of one (`cx help build
+  --format markdown`), with a table of arguments and of options each.
 
 ## cx completions
 

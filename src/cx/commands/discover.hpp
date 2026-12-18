@@ -11,6 +11,7 @@
 #include "cx/resolve/semver.hpp"
 #include "cx/support/error.hpp"
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +39,32 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
 json::Value info_message(const std::string& name, const std::vector<registry::IndexVersion>& versions,
                          const registry::IndexVersion& shown, const std::string& source_url,
                          const std::string& registry_url);
+
+/**
+ * @brief The `Usage` section of a Markdown README: its text below a `## Usage` heading.
+ *
+ * The section ends at the next heading of the same level or higher. Headings inside fenced
+ * code blocks don't count. Any heading level works (`# Usage` too); the name is matched
+ * without case.
+ *
+ * @param markdown The README's text
+ * @return The section with its heading, or nullopt when there is none
+ */
+std::optional<std::string> usage_section(std::string_view markdown);
+
+/**
+ * @brief A package's usage notes for coding agents, as `cx info --usage` prints them.
+ *
+ * `package.usage` names a file; without it, the `## Usage` section of the package's README
+ * (`README.md`, `README`, any case) counts.
+ *
+ * @param dir The package's directory (an unpacked archive)
+ * @param usage `package.usage` of its cx.toml, if it has one
+ * @return The notes, nullopt when the package has none, or an error when `package.usage`
+ *         names a file that isn't there
+ */
+Result<std::optional<std::string>> usage_notes(const std::filesystem::path& dir,
+                                               const std::optional<std::string>& usage);
 
 /// The newest version a cx.toml change could select: not yanked, and no pre-release
 /// unless `prerelease` (a pre-release is already in use), as the solver would choose.

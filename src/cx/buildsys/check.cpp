@@ -352,6 +352,11 @@ bool is_msvc(std::string_view compiler) {
     return name == "cl" || name == "cl.exe" || name == "clang-cl" || name == "clang-cl.exe";
 }
 
+bool is_nvcc(std::string_view compiler) {
+    const auto name = lower(path{std::string{compiler}}.filename().string());
+    return name == "nvcc" || name == "nvcc.exe";
+}
+
 std::vector<std::string> without_outputs(const std::vector<std::string>& arguments) {
     if (arguments.empty()) {
         return arguments;
@@ -396,6 +401,9 @@ std::vector<std::string> syntax_only(std::vector<std::string> arguments, const p
     auto out = without_outputs(arguments);
     if (is_msvc(arguments.front())) {
         out.insert(out.begin() + 1, "/Zs");
+    } else if (is_nvcc(arguments.front())) {
+        // nvcc can't stop after parsing: the object goes where it is thrown away.
+        out.insert(out.begin() + 1, {"-MD", "-MF", depfile.string(), "-o", depfile.string() + ".o"});
     } else {
         out.insert(out.begin() + 1, {"-fsyntax-only", "-MD", "-MF", depfile.string()});
     }

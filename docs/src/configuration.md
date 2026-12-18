@@ -35,6 +35,7 @@ jobs = 8          # like --jobs
 compiler-cache = "auto"   # sccache/ccache, see Build caches
 artifact-cache = false    # reuse built dependencies, see Build caches
 compile-commands = "root" # where editors find compile_commands.json, see Editors
+backend = "auto"          # "cmake" (default), "ninja" or "auto", see Toolchains
 
 [term]
 color = "auto"    # like --color: "auto", "always" or "never"
@@ -73,6 +74,7 @@ keys = ["ed25519:…"]
 | `term.color` | `"auto"`, `"always"`, `"never"` | `NO_COLOR` and friends (see [Environment variables](reference/environment.md)) | `"auto"` |
 | `build.compiler-cache` | `"auto"`, `"sccache"`, `"ccache"`, `"none"` or a program | `CX_COMPILER_CACHE` | `"auto"` ([Build caches](build-cache.md)) |
 | `build.compile-commands` | `"root"`, `"none"` or a directory | `CX_BUILD_COMPILE_COMMANDS` | `"root"` ([Editors](dev-tools.md#editors)) |
+| `build.backend` | `"cmake"`, `"ninja"` or `"auto"`; wins over cx.toml's | `CX_BUILD_BACKEND` | cx.toml's, else `"cmake"` ([Build backends](toolchains.md#build-backends)) |
 | `build.artifact-cache` | boolean | `CX_ARTIFACT_CACHE` | `false` ([Build caches](build-cache.md)) |
 | `build.artifact-store` | URL or directory | `CX_ARTIFACT_STORE` | none ([Build caches](build-cache.md#a-shared-artifact-store)) |
 | `build.artifact-store-write` | boolean | `CX_ARTIFACT_STORE_WRITE` | `false` |

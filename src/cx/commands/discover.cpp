@@ -5,10 +5,12 @@
 #include "cx/formats/toml.hpp"
 #include "cx/resolve/lockfile.hpp"
 #include "cx/resolve/version_set.hpp"
+#include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <format>
 #include <map>
@@ -148,6 +150,10 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     if (!shown.targets.empty()) {
         out += std::format("{}{}\n", label("targets:"), list(shown.targets));
     }
+    if (!shown.languages.empty()) {
+        // A toolkit (CUDA, ROCm) is needed to build it, unless its GPU code sits behind a feature.
+        out += std::format("{}{}\n", label("gpu:"), list(shown.languages));
+    }
     out += std::format("{}{}\n", label("source:"), source_url);
     out += std::format("{}{}\n", label("registry:"), registry_url);
     out += std::format("{}{} = {}\n", label("add with:"), toml::format_key(name),
@@ -210,6 +216,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("build", shown.cx_package ? "cx" : "cmake");
     out.set("build_script", shown.build_script);
     out.set("targets", json::strings(shown.targets));
+    out.set("languages", json::strings(shown.languages));
     out.set("source", source_url);
     out.set("registry", registry_url);
     json::Value features{json::Object{}};
@@ -239,6 +246,89 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     }
     out.set("versions", std::move(all));
     return out;
+}
+
+std::optional<std::string> usage_section(std::string_view markdown) {
+    // The level of an ATX heading line (`## Usage`), 0 for any other line.
+    const auto heading_level = [](std::string_view line) -> std::size_t {
+        const auto hashes = line.find_first_not_of('#');
+        if (hashes == 0 || hashes == std::string_view::npos || hashes > 6 || line[hashes] != ' ') {
+            return 0;
+        }
+        return hashes;
+    };
+    const auto is_usage = [](std::string_view title) {
+        while (!title.empty() && (title.back() == ' ' || title.back() == '#' || title.back() == '\r')) {
+            title.remove_suffix(1);
+        }
+        return title.size() == 5 && std::ranges::equal(title, std::string_view{"usage"}, [](char a, char b) {
+                   return std::tolower(static_cast<unsigned char>(a)) == b;
+               });
+    };
+    std::string out;
+    std::size_t level = 0; // of the Usage heading, once found
+    bool fenced = false;
+    std::size_t pos = 0;
+    while (pos < markdown.size()) {
+        const auto end = markdown.find('\n', pos);
+        const auto line = markdown.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos);
+        pos = end == std::string_view::npos ? markdown.size() : end + 1;
+        const auto lead = line.find_first_not_of(' ');
+        const auto body = lead == std::string_view::npos ? std::string_view{} : line.substr(lead);
+        if (body.starts_with("```") || body.starts_with("~~~")) {
+            fenced = !fenced;
+        }
+        const auto this_level = fenced || body.starts_with("```") || body.starts_with("~~~") ? 0 : heading_level(line);
+        if (level == 0) {
+            if (this_level > 0 && is_usage(line.substr(this_level + 1))) {
+                level = this_level;
+                out += line;
+                out += '\n';
+            }
+            continue;
+        }
+        if (this_level > 0 && this_level <= level) {
+            break;
+        }
+        out += line;
+        out += '\n';
+    }
+    if (level == 0) {
+        return std::nullopt;
+    }
+    while (out.ends_with("\n\n")) {
+        out.pop_back();
+    }
+    return out;
+}
+
+Result<std::optional<std::string>> usage_notes(const std::filesystem::path& dir,
+                                               const std::optional<std::string>& usage) {
+    if (usage) {
+        const auto file = dir / *usage;
+        if (!fs::is_regular_file(file)) {
+            return fail("the package's `package.usage` names `{}`, which isn't in the package", *usage);
+        }
+        return fs::read_file(file).transform([](std::string text) { return std::optional{std::move(text)}; });
+    }
+    auto files = fs::list_files(dir, false);
+    if (!files) {
+        return forward_error(files);
+    }
+    std::ranges::sort(*files);
+    for (const auto& file : *files) {
+        auto name = file.filename().string();
+        std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (name != "readme.md" && name != "readme") {
+            continue;
+        }
+        auto text = fs::read_file(file);
+        if (!text) {
+            return forward_error(text);
+        }
+        return usage_section(*text);
+    }
+    return std::optional<std::string>{};
 }
 
 std::optional<Version> newest(const std::vector<registry::IndexVersion>& versions, bool prerelease) {

@@ -63,6 +63,8 @@ TEST_CASE("timings: outputs belong to packages") {
     // The longest prefix wins: `cx_app_core` is another package than `cx_app`.
     CHECK_EQ(timings::attribute("CMakeFiles/cx_app_core.dir/src/a.cpp.o", a), std::string{"app-core"});
     CHECK_EQ(timings::attribute("CMakeFiles/cx_test_smoke.dir/tests/smoke.cpp.o", a), std::string{"app"});
+    // The Ninja backend writes objects to obj/<target>.dir/.
+    CHECK_EQ(timings::attribute("obj/cx_app_core.dir/src/a.cpp.o", a), std::string{"app-core"});
     CHECK_EQ(timings::attribute("_deps/zlib/CMakeFiles/zlibstatic.dir/inflate.c.o", a), std::string{"zlib"});
     CHECK_EQ(timings::attribute("libcx_fmt.a", a), std::string{"fmt"});
     CHECK_EQ(timings::attribute("../debug/tool", a), std::string{"app"});

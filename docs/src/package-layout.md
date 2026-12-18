@@ -10,6 +10,7 @@ src/bin/<name>.cpp        one more binary per file
 src/bin/<name>/main.cpp   one binary per directory, built from every source in it
 src/**.cpp                everything else: library sources
 src/**.cppm, src/**.ixx   C++20 module interface units of the library (see C++20 modules)
+src/**.cu, src/**.hip     CUDA and HIP sources, wherever C++ sources may be (see GPU code)
 examples/<name>.cpp       examples (also examples/<name>/main.cpp)
 benches/<name>.cpp        benchmarks (also benches/<name>/main.cpp)
 fuzz/<name>.cpp           libFuzzer targets (also fuzz/<name>/main.cpp); fuzz/corpus/ holds their inputs
@@ -27,6 +28,8 @@ tests/<name>/main.cpp     one test program per directory, built from every sourc
     link it.
 - **Header-only libraries:** a package with `include/` but no library sources
   is header-only.
+- **GPU sources:** `.cu` (CUDA) and `.hip` (HIP) files count like `.cpp`
+  files, and are compiled by the GPU toolkit; see [GPU code](gpu.md).
 - **Examples and benchmarks:** each top-level file in `examples/` or
   `benches/` is one program, and so is each subdirectory with a `main.cpp`.
   Other subdirectories can hold shared helpers. They are only built when you

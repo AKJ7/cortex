@@ -3,12 +3,15 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Target presets: WebAssembly, Android and iOS settings for
+ * @brief Target presets: WebAssembly, Android, iOS and bare-metal settings for
  *        `[target.<triple>]`, from the SDKs found on this machine, and the Android runner.
  *
  * A preset is a starting point: `cx target add` writes the same keys a user would write by
- * hand (`cmake-toolchain-file`, `runner`, `cmake-defines`) into `.cx/config.toml`, where they
- * can be edited. SDKs and runners are only found, never downloaded.
+ * hand (`cmake-toolchain-file`, `cc`, `cxx`, `runner`, `cmake-defines`) into `.cx/config.toml`,
+ * where they can be edited. SDKs, compilers and runners are only found, never downloaded.
+ * Bare-metal presets (Cortex-M, RISC-V, ESP32) use the GNU cross compilers in PATH, CMake's
+ * `Generic` system with static-library compiler checks, the CPU's flags, and QEMU with
+ * semihosting as the runner where QEMU has a matching machine.
  */
 #pragma once
 
@@ -77,6 +80,9 @@ struct Options {
 /** @brief The settings a preset writes for a target. */
 struct Settings {
     std::optional<std::filesystem::path> toolchain_file;
+    /** The compilers (bare-metal presets). */
+    std::optional<std::filesystem::path> cc = std::nullopt;
+    std::optional<std::filesystem::path> cxx = std::nullopt;
     std::vector<std::string> runner;
     std::map<std::string, std::string> cmake_defines;
     /** Where the SDK is, for messages. */

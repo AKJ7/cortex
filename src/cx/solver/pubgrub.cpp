@@ -80,6 +80,7 @@ private:
 
     std::map<PackageId, std::vector<Version>> version_cache_;
     std::set<std::pair<PackageId, std::string>> expanded_; // versions whose dependencies were added
+    std::set<PackageId> constrained_;                      // packages whose constraints were added
 
     // --- incompatibilities ------------------------------------------------
 
@@ -98,6 +99,22 @@ private:
         incompat.terms = normalize_terms(std::move(incompat.terms));
         const auto id = store(std::move(incompat));
         index(id);
+        // A package's constraints join the first time it appears, before anything is derived
+        // about it, so propagation sees them whenever the package becomes required.
+        std::vector<PackageId> fresh;
+        for (const auto& term : incompats_[id].terms) {
+            if (constrained_.insert(term.package).second) {
+                fresh.push_back(term.package);
+            }
+        }
+        for (const auto package : fresh) {
+            for (const auto& constraint : provider_.constraints(package)) {
+                if (!constraint.allowed.is_full()) {
+                    add({{Term{package, true, constraint.allowed.complement()}},
+                         Incompatibility::Constrained{constraint.origin}});
+                }
+            }
+        }
         return id;
     }
 
@@ -321,7 +338,8 @@ private:
         const auto same = [&](std::size_t i) {
             auto reqs = provider_.dependencies(package, all[i]);
             return reqs && std::ranges::any_of(*reqs, [&](const Requirement& r) {
-                       return r.package == dep.package && r.versions == dep.versions && r.when == dep.when;
+                       return r.package == dep.package && r.versions == dep.versions && r.when == dep.when &&
+                              r.origin == dep.origin;
                    });
         };
         std::size_t newest = pos; // index of the newest version with the same requirement
@@ -371,11 +389,11 @@ private:
                 // {package ∈ range, when selected, dep ∉ versions}: never forces `when` in.
                 added.push_back(add({{Term{package, true, range}, Term{*dep.when, true, VersionSet::full()},
                                       Term{dep.package, false, dep.versions}},
-                                     Incompatibility::FromDependency{}}));
+                                     Incompatibility::FromDependency{dep.origin}}));
                 continue;
             }
             added.push_back(add({{Term{package, true, range}, Term{dep.package, false, dep.versions}},
-                                 Incompatibility::FromDependency{}}));
+                                 Incompatibility::FromDependency{dep.origin}}));
         }
         return added;
     }

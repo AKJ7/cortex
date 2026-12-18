@@ -156,6 +156,7 @@ build-script = false            # true: building it runs [[generate]] or build.c
 language = "c++"                # with standard: what its cx.toml asks for (cx packages)
 standard = 20
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
+languages = ["cuda"]            # GPU languages of its sources ("cuda", "hip"): it needs that toolkit
 
 [version.dependencies]
 some-dep = "^1.0"

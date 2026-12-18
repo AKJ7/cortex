@@ -1,0 +1,628 @@
+/**
+ * @file std_module.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `import std`: probing compilers, finding the module sources, and building the cached BMIs.
+ */
+#include "cx/buildsys/std_module.hpp"
+
+#include "cx/buildsys/cache.hpp"
+#include "cx/formats/json.hpp"
+#include "cx/formats/sha256.hpp"
+#include "cx/support/fs.hpp"
+#include "cx/support/process.hpp"
+#include "cx/support/term.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <print>
+#include <random>
+#include <ranges>
+#include <system_error>
+#include <utility>
+
+namespace cx::std_module {
+namespace {
+
+using std::filesystem::path;
+
+constexpr std::string_view kMarker = ".cx-std-module.toml";
+
+/// The value of `#define NAME VALUE` in `-dM` output, if NAME is defined.
+std::optional<std::string> macro(std::string_view macros, std::string_view name) {
+    const auto prefix = std::format("#define {} ", name);
+    for (auto part : macros | std::views::split('\n')) {
+        std::string_view line{part.begin(), part.end()};
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        if (line.starts_with(prefix)) {
+            return std::string{line.substr(prefix.size())};
+        }
+        if (line == std::format("#define {}", name)) {
+            return std::string{};
+        }
+    }
+    return std::nullopt;
+}
+
+int number(const std::optional<std::string>& text) {
+    int value = 0;
+    if (text) {
+        const auto* end = text->data() + text->size();
+        (void)std::from_chars(text->data(), end, value);
+    }
+    return value;
+}
+
+/// The leading `major.minor...` of a version, as numbers.
+std::vector<int> parts(std::string_view version) {
+    std::vector<int> out;
+    for (auto part : version | std::views::split('.')) {
+        out.push_back(number(std::string{part.begin(), part.end()}));
+    }
+    return out;
+}
+
+bool at_least(std::string_view version, std::vector<int> want) {
+    auto have = parts(version);
+    have.resize(std::max(have.size(), want.size()), 0);
+    want.resize(have.size(), 0);
+    return have >= want;
+}
+
+bool is_msvc_driver(const path& program) {
+    auto stem = program.stem().string();
+    std::ranges::transform(stem, stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return stem == "cl";
+}
+
+std::string random_suffix() {
+    std::random_device rd;
+    return fs::hex((std::uint64_t{rd()} << 32) | rd());
+}
+
+/// Seconds since the epoch of a file's last change (0 when it can't be read).
+std::int64_t mtime(const path& file) {
+    std::error_code ec;
+    const auto real = std::filesystem::canonical(file, ec);
+    const auto time = std::filesystem::last_write_time(ec ? file : real, ec);
+    return ec ? 0 : fs::unix_seconds(time);
+}
+
+std::string bmi_extension(Kind kind) {
+    switch (kind) {
+    case Kind::Gcc: return ".gcm";
+    case Kind::Msvc: return ".ifc";
+    case Kind::Clang:
+    case Kind::AppleClang:
+    case Kind::Other: return ".pcm";
+    }
+    return ".pcm";
+}
+
+std::string object_extension(Kind kind) { return kind == Kind::Msvc ? ".obj" : ".o"; }
+
+/// `-stdlib=...`, the only flag that changes where the module sources are.
+std::vector<std::string> library_flags(const std::vector<std::string>& flags) {
+    std::vector<std::string> out;
+    for (const auto& f : flags) {
+        if (f.starts_with("-stdlib=")) {
+            out.push_back(f);
+        }
+    }
+    return out;
+}
+
+/// What `<cxx> -print-file-name=<name>` says: a path, or the bare name when it isn't found.
+std::optional<path> print_file_name(const Compiler& compiler, const std::vector<std::string>& flags,
+                                    std::string_view name) {
+    std::vector<std::string> argv{compiler.program.string()};
+    for (const auto& f : library_flags(flags)) {
+        argv.push_back(f);
+    }
+    argv.push_back(std::format("-print-file-name={}", name));
+    auto out = process::run(argv, {.capture_stdout = true, .silence_stderr = true});
+    if (!out || !out->ok()) {
+        return std::nullopt;
+    }
+    auto text = out->stdout_text;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+        text.pop_back();
+    }
+    if (text.empty() || text == name || !fs::is_regular_file(path{text})) {
+        return std::nullopt;
+    }
+    return path{text}.lexically_normal();
+}
+
+Result<std::vector<Module>> read_modules_json(const path& file) {
+    return fs::read_file(file).and_then([&](const std::string& text) { return parse_modules_json(text, file); });
+}
+
+/// MSVC: `<VCToolsInstallDir>/modules/std.ixx`, from the environment or the compiler's path
+/// (`<VCToolsInstallDir>/bin/Host<arch>/<arch>/cl.exe`).
+Result<std::vector<Module>> msvc_sources(const Compiler& compiler) {
+    std::vector<path> roots;
+    if (const char* dir = std::getenv("VCToolsInstallDir"); dir != nullptr && *dir != '\0') {
+        roots.emplace_back(dir);
+    }
+    roots.push_back(compiler.program.parent_path().parent_path().parent_path().parent_path());
+    for (const auto& root : roots) {
+        const auto std_ixx = root / "modules" / "std.ixx";
+        if (fs::is_regular_file(std_ixx)) {
+            std::vector<Module> out{{.name = "std", .source = std_ixx}};
+            if (const auto compat = root / "modules" / "std.compat.ixx"; fs::is_regular_file(compat)) {
+                out.push_back({.name = "std.compat", .source = compat});
+            }
+            return out;
+        }
+    }
+    return fail("MSVC's `modules/std.ixx` was not found next to `{}`; install the \"C++ Modules for v143 build "
+                "tools\" component of Visual Studio, or run cx from a developer prompt",
+                compiler.program.string());
+}
+
+/// The standard flag of a compiler for a C++ standard.
+std::string standard_flag(Kind kind, int standard) {
+    if (kind == Kind::Msvc) {
+        return "/std:c++latest";
+    }
+    return std::format("-std=c++{}", standard);
+}
+
+} // namespace
+
+std::string_view name(Library library) {
+    switch (library) {
+    case Library::Libstdcxx: return "libstdc++";
+    case Library::Libcxx: return "libc++";
+    case Library::MsvcStl: return "the MSVC STL";
+    case Library::Unknown: return "an unknown standard library";
+    }
+    return "";
+}
+
+std::string Compiler::describe() const {
+    std::string_view family;
+    switch (kind) {
+    case Kind::Gcc: family = "GCC"; break;
+    case Kind::Clang: family = "Clang"; break;
+    case Kind::AppleClang: family = "Apple Clang"; break;
+    case Kind::Msvc: family = "MSVC"; break;
+    case Kind::Other: family = "an unknown compiler"; break;
+    }
+    auto text = version.empty() ? std::string{family} : std::format("{} {}", family, version);
+    if (library != Library::Unknown && kind != Kind::Msvc) {
+        text += std::format(" with {}", name(library));
+        if (library == Library::Libstdcxx && library_release > 0) {
+            text += std::format(" {}", library_release);
+        }
+    }
+    return text;
+}
+
+Compiler parse_predefines(std::string_view macros) {
+    Compiler out;
+    if (macro(macros, "__clang__")) {
+        out.kind = macro(macros, "__apple_build_version__") ? Kind::AppleClang : Kind::Clang;
+        out.version =
+            std::format("{}.{}.{}", number(macro(macros, "__clang_major__")), number(macro(macros, "__clang_minor__")),
+                        number(macro(macros, "__clang_patchlevel__")));
+    } else if (macro(macros, "__GNUC__")) {
+        out.kind = Kind::Gcc;
+        out.version =
+            std::format("{}.{}.{}", number(macro(macros, "__GNUC__")), number(macro(macros, "__GNUC_MINOR__")),
+                        number(macro(macros, "__GNUC_PATCHLEVEL__")));
+    } else if (const auto full = macro(macros, "_MSC_FULL_VER")) {
+        out.kind = Kind::Msvc;
+        // 194435207 -> 19.44.35207
+        if (full->size() >= 5) {
+            out.version = std::format("{}.{}.{}", full->substr(0, 2), full->substr(2, 2), full->substr(4));
+        }
+    }
+    if (macro(macros, "_LIBCPP_VERSION")) {
+        out.library = Library::Libcxx;
+    } else if (macro(macros, "__GLIBCXX__")) {
+        out.library = Library::Libstdcxx;
+        out.library_release = number(macro(macros, "_GLIBCXX_RELEASE"));
+    } else if (macro(macros, "_MSVC_STL_VERSION") || out.kind == Kind::Msvc) {
+        out.library = Library::MsvcStl;
+    }
+    return out;
+}
+
+Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags) {
+    static std::mutex mutex;
+    static std::map<std::string, Compiler> seen;
+    auto key = cxx.string();
+    for (const auto& f : library_flags(flags)) {
+        key += '\n' + f;
+    }
+    {
+        const std::lock_guard lock{mutex};
+        if (const auto it = seen.find(key); it != seen.end()) {
+            return it->second;
+        }
+    }
+    Result<std::string> macros = std::string{};
+    if (is_msvc_driver(cxx)) {
+        // cl has no -dM: preprocess a file that names the macros.
+        auto root = cache_root();
+        if (!root) {
+            return forward_error(root);
+        }
+        const auto file = *root / std::format(".probe-{}.cpp", random_suffix());
+        macros = fs::create_directories(*root)
+                     .and_then([&] {
+                         return fs::write_file(file, "#include <version>\n#define CX_Q(x) #x\n#define CX_S(x) CX_Q(x)\n"
+                                                     "cx_msc_full_ver = CX_S(_MSC_FULL_VER)\n");
+                     })
+                     .and_then([&] {
+                         return process::run_checked({cxx.string(), "/nologo", "/EP", file.string()},
+                                                     {.capture_stdout = true, .silence_stderr = true});
+                     })
+                     .transform([](const process::Output& out) {
+                         const auto at = out.stdout_text.find("cx_msc_full_ver = \"");
+                         if (at == std::string::npos) {
+                             return std::string{};
+                         }
+                         const auto start = at + 19;
+                         const auto end = out.stdout_text.find('"', start);
+                         return std::format("#define _MSC_FULL_VER {}\n#define _MSVC_STL_VERSION 1\n",
+                                            out.stdout_text.substr(start, end - start));
+                     });
+        (void)fs::remove_file(file);
+    } else {
+        std::vector<std::string> argv{cxx.string()};
+        for (const auto& f : library_flags(flags)) {
+            argv.push_back(f);
+        }
+        argv.insert(argv.end(), {"-x", "c++", "-dM", "-E", "-"});
+        macros =
+            process::run_checked(
+                argv, {.capture_stdout = true, .silence_stderr = true, .input = std::string{"#include <version>\n"}})
+                .transform([](const process::Output& out) { return out.stdout_text; });
+    }
+    if (!macros) {
+        return fail("could not ask the C++ compiler `{}` what it is: {}", cxx.string(), macros.error().message());
+    }
+    auto compiler = parse_predefines(*macros);
+    compiler.program = cxx;
+    const std::lock_guard lock{mutex};
+    seen.emplace(key, compiler);
+    return compiler;
+}
+
+Result<void> check_supported(const Compiler& c) {
+    bool ok = false;
+    switch (c.kind) {
+    case Kind::Clang:
+        ok = c.library == Library::Libcxx      ? at_least(c.version, {18})
+             : c.library == Library::Libstdcxx ? at_least(c.version, {19}) && c.library_release >= 15
+                                               : false;
+        break;
+    case Kind::Gcc: ok = at_least(c.version, {15}) && c.library == Library::Libstdcxx; break;
+    case Kind::Msvc: ok = at_least(c.version, {19, 35}); break;
+    case Kind::AppleClang:
+    case Kind::Other: ok = false; break;
+    }
+    if (ok) {
+        return {};
+    }
+    return fail("`import std` needs Clang 18 or newer with libc++, Clang 19 or newer or GCC 15 or newer with "
+                "libstdc++ 15 or newer, or MSVC 19.35 (Visual Studio 17.5) or newer, but the C++ compiler is {} "
+                "(`{}`); choose one with `[toolchain] compiler = \"clang@22\"` (and `-stdlib=libc++` in "
+                "`[build] flags` where the system's libstdc++ is older than 15), `toolchain.cxx` or CXX",
+                c.describe(), c.program.string());
+}
+
+Result<std::vector<Module>> parse_modules_json(std::string_view text, const path& file) {
+    auto doc = json::parse(text);
+    if (!doc) {
+        return fail("`{}` is not valid JSON: {}", file.string(), doc.error().message());
+    }
+    const auto* modules = doc->find("modules");
+    if (modules == nullptr || modules->as_array() == nullptr) {
+        return fail("`{}` has no `modules` list", file.string());
+    }
+    const auto base = file.parent_path();
+    std::vector<Module> out;
+    for (const auto& entry : *modules->as_array()) {
+        const auto* logical = entry.find("logical-name");
+        const auto* source = entry.find("source-path");
+        if (logical == nullptr || source == nullptr || logical->as_string() == nullptr ||
+            source->as_string() == nullptr) {
+            continue;
+        }
+        const path given{*source->as_string()};
+        Module m{.name = *logical->as_string(),
+                 .source = (given.is_absolute() ? given : base / given).lexically_normal()};
+        if (const auto* local = entry.find("local-arguments")) {
+            if (const auto* dirs = local->find("system-include-directories"); dirs != nullptr && dirs->as_array()) {
+                for (const auto& d : *dirs->as_array()) {
+                    if (const auto* s = d.as_string()) {
+                        const path dir{*s};
+                        m.include_dirs.push_back((dir.is_absolute() ? dir : base / dir).lexically_normal());
+                    }
+                }
+            }
+        }
+        out.push_back(std::move(m));
+    }
+    std::ranges::stable_sort(out, [](const Module& a, const Module& b) { return a.name == "std" && b.name != "std"; });
+    if (out.empty() || out.front().name != "std") {
+        return fail("`{}` lists no `std` module", file.string());
+    }
+    return out;
+}
+
+Result<std::vector<Module>> find_sources(const Compiler& compiler, const std::vector<std::string>& flags) {
+    if (compiler.kind == Kind::Msvc) {
+        return msvc_sources(compiler);
+    }
+    const auto json_name = compiler.library == Library::Libcxx ? "libc++.modules.json" : "libstdc++.modules.json";
+    const auto file = print_file_name(compiler, flags, json_name);
+    if (!file) {
+        return fail("{} (`{}`) has no `{}`, which lists the standard library's module sources; {}", compiler.describe(),
+                    compiler.program.string(), json_name,
+                    compiler.library == Library::Libcxx
+                        ? "install libc++'s module files (on Debian and Ubuntu: the libc++-<version>-dev package)"
+                        : "install GCC 15 or newer (its libstdc++ ships them)");
+    }
+    return read_modules_json(*file).and_then([&](std::vector<Module> modules) -> Result<std::vector<Module>> {
+        for (const auto& m : modules) {
+            if (!fs::is_regular_file(m.source)) {
+                return fail("`{}` names `{}` for module `{}`, which doesn't exist", file->string(), m.source.string(),
+                            m.name);
+            }
+        }
+        return modules;
+    });
+}
+
+std::vector<std::string> identity_flags(const std::vector<std::string>& flags) {
+    static constexpr std::array<std::string_view, 21> kPrefixes{"-fsanitize",
+                                                                "-fno-sanitize",
+                                                                "-fexceptions",
+                                                                "-fno-exceptions",
+                                                                "-frtti",
+                                                                "-fno-rtti",
+                                                                "-stdlib=",
+                                                                "--target=",
+                                                                "--sysroot",
+                                                                "-isysroot",
+                                                                "-m",
+                                                                "-D_GLIBCXX",
+                                                                "-U_GLIBCXX",
+                                                                "-D_LIBCPP",
+                                                                "-U_LIBCPP",
+                                                                "-ffreestanding",
+                                                                "-fno-char8_t",
+                                                                "-funsigned-char",
+                                                                "-fshort-wchar",
+                                                                "/EH",
+                                                                "-fno-threadsafe-statics"};
+    static constexpr std::array<std::string_view, 6> kMsvcRuntimes{"/MD", "/MDd", "/MT", "/MTd", "-MD", "-MT"};
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < flags.size(); ++i) {
+        const auto& f = flags[i];
+        // `-MD`/`-MF` are dependency files to GCC and Clang, not machine flags.
+        const bool depfile = f == "-MD" || f == "-MMD" || f == "-MF" || f == "-MT" || f == "-MQ";
+        if (std::ranges::contains(kMsvcRuntimes, f) && f.starts_with('/')) {
+            out.push_back(f);
+            continue;
+        }
+        if (depfile) {
+            if (f != "-MD" && f != "-MMD") {
+                ++i; // its file name
+            }
+            continue;
+        }
+        // Flags whose value is the next argument.
+        if (f == "-target" || f == "--sysroot" || f == "-isysroot") {
+            out.push_back(f);
+            if (i + 1 < flags.size()) {
+                out.push_back(flags[++i]);
+            }
+            continue;
+        }
+        if (std::ranges::any_of(kPrefixes, [&](std::string_view p) { return f.starts_with(p); })) {
+            out.push_back(f);
+        }
+    }
+    return out;
+}
+
+std::string identity(const Request& request, const std::vector<Module>& modules) {
+    const auto& c = request.compiler;
+    std::error_code ec;
+    const auto program = std::filesystem::weakly_canonical(c.program, ec);
+    std::string text =
+        std::format("cx std-module 1\n{}\n{}\n{}\n{} {}\nc++{}\n", (ec ? c.program : program).generic_string(),
+                    mtime(c.program), c.describe(), name(c.library), c.library_release, request.standard);
+    for (const auto& f : identity_flags(request.flags)) {
+        text += "flag " + f + "\n";
+    }
+    for (const auto& m : modules) {
+        text += std::format("module {} {} {}\n", m.name, m.source.generic_string(), mtime(m.source));
+    }
+    return sha256_hex(text).substr(0, 16);
+}
+
+std::vector<std::string> compile_command(const Request& request, const Module& module, const path& bmi,
+                                         const path& object, const std::vector<std::pair<std::string, path>>& earlier) {
+    const auto& c = request.compiler;
+    std::vector<std::string> argv{c.program.string(), standard_flag(c.kind, request.standard)};
+    const auto relevant = identity_flags(request.flags);
+    if (c.kind == Kind::Msvc) {
+        argv.insert(argv.end(), {"/nologo", "/EHsc", "/c"});
+        argv.insert(argv.end(), relevant.begin(), relevant.end());
+        for (const auto& [name, file] : earlier) {
+            argv.insert(argv.end(), {"/reference", std::format("{}={}", name, file.string())});
+        }
+        argv.insert(argv.end(),
+                    {module.source.string(), "/ifcOutput", bmi.string(), std::format("/Fo{}", object.string())});
+        return argv;
+    }
+    argv.emplace_back("-fPIC");
+    argv.insert(argv.end(), relevant.begin(), relevant.end());
+    for (const auto& dir : module.include_dirs) {
+        argv.insert(argv.end(), {"-isystem", dir.string()});
+    }
+    if (c.kind == Kind::Gcc) {
+        // The mapper names this module's BMI and the earlier ones (see ensure()).
+        argv.insert(argv.end(), {"-fmodules-ts", std::format("-fmodule-mapper={}.map", object.string()), "-x", "c++",
+                                 "-c", module.source.string(), "-o", object.string()});
+        return argv;
+    }
+    // libc++'s sources use reserved module names and include headers in the module purview.
+    argv.insert(argv.end(), {"-Wno-reserved-module-identifier", "-Wno-include-angled-in-module-purview"});
+    for (const auto& [name, file] : earlier) {
+        argv.push_back(std::format("-fmodule-file={}={}", name, file.string()));
+    }
+    argv.insert(argv.end(), {"-x", "c++-module", module.source.string(),
+                             std::format("-fmodule-output={}", bmi.string()), "-c", "-o", object.string()});
+    return argv;
+}
+
+std::string gcc_mapper(const std::vector<std::pair<std::string, path>>& bmis) {
+    std::string out;
+    for (const auto& [name, file] : bmis) {
+        out += std::format("{} {}\n", name, file.generic_string());
+    }
+    return out;
+}
+
+Result<path> cache_root() {
+    return fs::cache_dir().transform([](const path& cache) { return cache / "std-modules"; });
+}
+
+Result<Built> ensure(const Request& request, const std::vector<Module>& modules) {
+    auto root = cache_root();
+    if (!root) {
+        return forward_error(root);
+    }
+    Built built;
+    built.identity = identity(request, modules);
+    built.dir = *root / built.identity;
+    const auto kind = request.compiler.kind;
+    for (const auto& m : modules) {
+        built.bmis.emplace_back(m.name, built.dir / (m.name + bmi_extension(kind)));
+        built.objects.push_back(built.dir / (m.name + object_extension(kind)));
+    }
+    if (fs::exists(built.dir / kMarker)) {
+        cache::touch(built.dir); // for `cx cache gc`
+        return built;
+    }
+    if (auto made = fs::create_directories(built.dir); !made) {
+        return forward_error(made);
+    }
+    term::status("Compiling", "std module ({}, C++{})", request.compiler.describe(), request.standard);
+    // Each file is written under a temporary name and renamed: another cx may build the same
+    // identity, and a later module's BMI records where the earlier ones are.
+    std::vector<std::pair<std::string, path>> done;
+    for (std::size_t i = 0; i < modules.size(); ++i) {
+        const auto suffix = "." + random_suffix();
+        const auto bmi = built.bmis[i].second;
+        const auto object = built.objects[i];
+        const path tmp_bmi = bmi.string() + suffix;
+        const path tmp_object = object.string() + suffix;
+        if (kind == Kind::Gcc) {
+            auto mapped = done;
+            mapped.emplace_back(modules[i].name, tmp_bmi);
+            if (auto written = fs::write_file(tmp_object.string() + ".map", gcc_mapper(mapped)); !written) {
+                return forward_error(written);
+            }
+        }
+        const auto argv = compile_command(request, modules[i], tmp_bmi, tmp_object, done);
+        if (term::verbose()) {
+            term::status("Running", "`{}`", process::to_display(argv));
+        }
+        auto ran = process::run(argv, {.cwd = built.dir, .capture_stdout = true});
+        (void)fs::remove_file(tmp_object.string() + ".map");
+        if (!ran || !ran->ok()) {
+            (void)fs::remove_file(tmp_bmi);
+            (void)fs::remove_file(tmp_object);
+            if (ran) {
+                std::print(stderr, "{}", ran->stdout_text);
+            }
+            return fail("could not compile the standard library module `{}` from `{}` with {}{}", modules[i].name,
+                        modules[i].source.string(), request.compiler.describe(),
+                        ran ? std::format(" (exit code {})", ran->exit_code) : ": " + ran.error().message());
+        }
+        std::error_code ec;
+        std::filesystem::rename(tmp_bmi, bmi, ec);
+        if (!ec) {
+            std::filesystem::rename(tmp_object, object, ec);
+        }
+        if (ec) {
+            return fail("could not move the `{}` module into `{}`: {}", modules[i].name, built.dir.string(),
+                        ec.message());
+        }
+        done.emplace_back(modules[i].name, bmi);
+    }
+    std::string marker = std::format("# Written by cx: the standard library modules of one compiler, standard and "
+                                     "flags.\ncompiler = \"{}\"\nstandard = {}\n",
+                                     request.compiler.describe(), request.standard);
+    for (const auto& f : identity_flags(request.flags)) {
+        marker += std::format("# flag: {}\n", f);
+    }
+    if (auto written = fs::write_file(built.dir / kMarker, marker); !written) {
+        return forward_error(written);
+    }
+    cache::touch(built.dir);
+    built.fresh = true;
+    return built;
+}
+
+bool cmake_uses_cache(const Compiler& compiler, bool cross) { return compiler.kind == Kind::Clang && !cross; }
+
+std::vector<std::string> cmake_args(const Request& request, const std::vector<Module>& modules,
+                                    const std::optional<Built>& built) {
+    const auto list = [](const auto& items, auto&& text) {
+        std::string out;
+        for (const auto& item : items) {
+            out += (out.empty() ? "" : ";") + text(item);
+        }
+        return out;
+    };
+    std::vector<std::string> out{std::format("-DCX_STD_STANDARD={}", request.standard),
+                                 std::format("-DCX_STD_IDENTITY={}", identity(request, modules))};
+    if (built) {
+        out.emplace_back("-DCX_STD_MODULE=cached");
+        out.push_back("-DCX_STD_BMIS=" + list(built->bmis, [](const std::pair<std::string, path>& b) {
+                          return std::format("{}={}", b.first, b.second.generic_string());
+                      }));
+        out.push_back("-DCX_STD_OBJECTS=" + list(built->objects, [](const path& p) { return p.generic_string(); }));
+        return out;
+    }
+    std::vector<path> base_dirs;
+    std::vector<path> include_dirs;
+    for (const auto& m : modules) {
+        if (!std::ranges::contains(base_dirs, m.source.parent_path())) {
+            base_dirs.push_back(m.source.parent_path());
+        }
+        for (const auto& d : m.include_dirs) {
+            if (!std::ranges::contains(include_dirs, d)) {
+                include_dirs.push_back(d);
+            }
+        }
+    }
+    out.emplace_back("-DCX_STD_MODULE=sources");
+    out.push_back("-DCX_STD_SOURCES=" + list(modules, [](const Module& m) { return m.source.generic_string(); }));
+    out.push_back("-DCX_STD_BASE_DIRS=" + list(base_dirs, [](const path& p) { return p.generic_string(); }));
+    out.push_back("-DCX_STD_INCLUDE_DIRS=" + list(include_dirs, [](const path& p) { return p.generic_string(); }));
+    return out;
+}
+
+} // namespace cx::std_module

@@ -223,7 +223,7 @@ Result<Response> finish(Transfer& t, CURLcode code) {
         while (!detail.empty() && (detail.back() == '\n' || detail.back() == '\r' || detail.back() == ' ')) {
             detail.pop_back();
         }
-        return fail("could not fetch `{}`: {}", t.url, detail);
+        return fail_kind(ErrorKind::Network, "could not fetch `{}`: {}", t.url, detail);
     }
     curl_easy_getinfo(t.easy.get(), CURLINFO_RESPONSE_CODE, &t.response.status);
     return std::move(t.response);
@@ -311,11 +311,11 @@ std::string redact(std::string text, std::string_view secret) {
 
 Result<Response> get(const Request& request) {
     if (offline()) {
-        return fail("cannot fetch `{}`: cx is in offline mode", request.url);
+        return fail_kind(ErrorKind::Network, "cannot fetch `{}`: cx is in offline mode", request.url);
     }
     auto result = retry(request, perform_once(request));
     if (!result && request.token) {
-        return std::unexpected(Error{redact(result.error().message(), *request.token)});
+        return std::unexpected(Error{redact(result.error().message(), *request.token), result.error().kind()});
     }
     return result;
 }
@@ -394,7 +394,8 @@ std::vector<Result<Response>> get_all(const std::vector<Request>& requests, std:
             results[i] = retry(requests[i], std::move(results[i]));
         }
         if (!results[i] && requests[i].token) {
-            results[i] = std::unexpected(Error{redact(results[i].error().message(), *requests[i].token)});
+            results[i] = std::unexpected(
+                Error{redact(results[i].error().message(), *requests[i].token), results[i].error().kind()});
         }
     }
     return results;
@@ -402,7 +403,7 @@ std::vector<Result<Response>> get_all(const std::vector<Request>& requests, std:
 
 Result<Downloaded> download(const Request& request, const std::filesystem::path& file, const Progress& progress) {
     if (offline()) {
-        return fail("cannot fetch `{}`: cx is in offline mode", request.url);
+        return fail_kind(ErrorKind::Network, "cannot fetch `{}`: cx is in offline mode", request.url);
     }
     const auto once = [&]() -> Result<Downloaded> {
         std::ofstream out{file, std::ios::binary | std::ios::trunc};
@@ -444,7 +445,7 @@ Result<Downloaded> download(const Request& request, const std::filesystem::path&
         result = once();
     }
     if (!result && request.token) {
-        return std::unexpected(Error{redact(result.error().message(), *request.token)});
+        return std::unexpected(Error{redact(result.error().message(), *request.token), result.error().kind()});
     }
     return result;
 }

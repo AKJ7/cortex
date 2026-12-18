@@ -16,15 +16,21 @@ project" or "why does this build fail?" in a cx project gets cx-native answers
 
 ## Installing
 
-Copy the skill directories where Claude Code looks for skills:
+The skills are compiled into cx, so the ones `cx skills install` writes always
+describe the installed version:
 
 ```sh
-# for every project on this machine
-mkdir -p ~/.claude/skills && cp -r skills/cx-* ~/.claude/skills/
+# only for one project: .claude/skills/ (commit it so the whole team gets them)
+cx skills install
 
-# or only for one project (commit them so the whole team gets them)
-mkdir -p .claude/skills && cp -r /path/to/cortex/skills/cx-* .claude/skills/
+# for every project on this machine: ~/.claude/skills/
+cx skills install --global
 ```
+
+Run it again after updating cx. Copying the directories by hand works too
+(`cp -r skills/cx-* ~/.claude/skills/`), for a cx built from this checkout.
+This file isn't installed; every `skills/<name>/` directory is (see
+`cmake/EmbedSkills.cmake`).
 
 Claude Code picks them up in the next session and uses one when a request
 matches its description. Each skill is a directory with a `SKILL.md` (and

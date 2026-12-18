@@ -13,6 +13,9 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace cx {
 namespace {
@@ -24,7 +27,41 @@ constexpr std::array kCxxSourceExtensions{".cpp", ".cc", ".cxx", ".c++"};
 
 bool is_c_source(const path& p) { return std::ranges::contains(kCSourceExtensions, p.extension().string()); }
 bool is_cxx_source(const path& p) { return std::ranges::contains(kCxxSourceExtensions, p.extension().string()); }
-bool is_source(const path& p) { return is_c_source(p) || is_cxx_source(p); }
+
+std::optional<GpuLanguage> gpu_language_of(const path& p) {
+    const auto ext = p.extension().string();
+    if (ext == ".cu") {
+        return GpuLanguage::Cuda;
+    }
+    if (ext == ".hip") {
+        return GpuLanguage::Hip;
+    }
+    return std::nullopt;
+}
+
+bool is_source(const path& p) { return is_c_source(p) || is_cxx_source(p) || gpu_language_of(p).has_value(); }
+
+/** `[build.cuda]` or `[build.hip]` of a package, for a GPU language. */
+const std::optional<GpuSettings>& gpu_settings(const Manifest& m, GpuLanguage language) {
+    return language == GpuLanguage::Cuda ? m.build.cuda : m.build.hip;
+}
+
+/** Programs with GPU sources only exist with the GPU section's `required-features`. */
+void require_gpu_features(PackageLayout& layout, const Manifest& m) {
+    for (auto& t : layout.targets) {
+        for (const auto& source : t.sources) {
+            const auto language = gpu_language_of(source);
+            if (!language || !gpu_settings(m, *language)) {
+                continue;
+            }
+            for (const auto& feature : gpu_settings(m, *language)->required_features) {
+                if (!std::ranges::contains(t.required_features, feature)) {
+                    t.required_features.push_back(feature);
+                }
+            }
+        }
+    }
+}
 
 constexpr std::array kModuleExtensions{".cppm", ".ixx", ".mpp", ".cxxm", ".c++m"};
 bool is_module_unit(const path& p) { return std::ranges::contains(kModuleExtensions, p.extension().string()); }
@@ -32,6 +69,9 @@ bool is_module_unit(const path& p) { return std::ranges::contains(kModuleExtensi
 void note_language(PackageLayout& layout, const path& source) {
     layout.uses_c = layout.uses_c || is_c_source(source);
     layout.uses_cxx = layout.uses_cxx || is_cxx_source(source);
+    const auto gpu = gpu_language_of(source);
+    layout.uses_cuda = layout.uses_cuda || gpu == GpuLanguage::Cuda;
+    layout.uses_hip = layout.uses_hip || gpu == GpuLanguage::Hip;
 }
 
 /// Number of components in a relative path.
@@ -322,6 +362,7 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
     if (!result) {
         return forward_error(result);
     }
+    require_gpu_features(layout, m);
     std::ranges::sort(layout.targets, [](const Target& a, const Target& b) {
         return std::pair{a.kind, a.name} < std::pair{b.kind, b.name};
     });
@@ -345,6 +386,33 @@ void add_generated_sources(PackageLayout& layout, const Manifest& manifest, cons
 }
 
 bool is_source_file(const path& file) { return is_source(file); }
+
+std::optional<GpuLanguage> gpu_language(const path& file) { return gpu_language_of(file); }
+
+std::vector<std::string> gpu_languages(const PackageLayout& layout) {
+    std::vector<std::string> out;
+    if (layout.uses_cuda) {
+        out.emplace_back("cuda");
+    }
+    if (layout.uses_hip) {
+        out.emplace_back("hip");
+    }
+    return out;
+}
+
+void drop_disabled_gpu_sources(PackageLayout& layout, const Manifest& manifest,
+                               const std::vector<std::string>& features) {
+    for (const auto language : {GpuLanguage::Cuda, GpuLanguage::Hip}) {
+        const auto& settings = gpu_settings(manifest, language);
+        if (!settings || std::ranges::all_of(settings->required_features, [&](const std::string& f) {
+                return std::ranges::contains(features, f);
+            })) {
+            continue;
+        }
+        std::erase_if(layout.library_sources, [&](const path& p) { return gpu_language_of(p) == language; });
+        (language == GpuLanguage::Cuda ? layout.uses_cuda : layout.uses_hip) = false;
+    }
+}
 
 std::string_view executable_suffix() {
 #ifdef _WIN32

@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: AKJ7/cortex/setup-cx@v1   # installs cx, caches its downloads, annotates diagnostics
         with:
-          version: 1.3.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
+          version: 1.4.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
@@ -48,6 +48,9 @@ Why each flag matters:
   `cx.lock`. `cx lock --check` is the same check without building.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
+- **`CX_DENY_WARNINGS=1`** (in the job's `env`, or `--deny-warnings`) makes
+  the package's own warnings errors in CI only, on every compiler; don't put
+  `-Werror` in a profile's `flags`. `[lints]` in cx.toml picks which warnings.
 - **`cx test --no-fail-fast`** runs every test and names all failures in the
   final `Finished ...` line (the default stops at the first). `--timeout`
   (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,
@@ -186,6 +189,14 @@ index files a hard error.
 
 `cx metadata` gives the resolved graph and the `compile_commands.json` path
 for other tools.
+
+Exit codes say what failed, so a step can react without parsing stderr:
+`2` usage, `3` invalid cx.toml/config, `4` resolution, `5` network/registry
+(also `--offline` misses), `6` build failed, `7` tests failed, `8` `--locked`
+would change cx.lock, `9` audit findings, `1` anything else. With
+`--message-format json` the last line is `{"reason":"exit","code":N,"kind":"..."}`.
+`cx help --format json` describes every command and option of the installed
+cx, and `cx mcp` serves build, check, test, metadata and more as MCP tools.
 
 ## Cross-compilation
 

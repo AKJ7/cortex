@@ -1,0 +1,34 @@
+# Choosing versions from the root: constraints, overrides, `cx upgrade` and `--precise`.
+# The registry (in registry/, see .cx/config.toml) has units 1.0.0, 1.1.0, 2.0.0 and 2.0.1,
+# ticker 1.0.0, 1.1.0 and 2.0.0, report 1.0.0 (needs units ^1.0.0) and chart 1.0.0 (needs units ^2.0.0).
+#
+#   cx run                                   # units 2.0.1, ticker 1.1.0: 2500 m ##
+#   cx tree                                  # units under report: (overridden: ^2)
+#   cx tree --invert units                   # who depends on units, and which edge is overridden
+#   cx update units --precise 2.0.0          # fails: the constraint below allows only >=2.0.1
+#   cx update ticker --precise 1.0.0         # steps ticker back one release, cx.toml untouched
+#   cx upgrade --dry-run                     # ticker ^1.0 -> ^1.1.0; ^2.0.0 is held back
+#   cx upgrade --incompatible                # ticker's version = "^2.0.0" in this file, then cx.lock
+#   cx update --upgrade --incompatible       # the same, as with `uv lock --upgrade`
+#
+# Remove [resolver.overrides] and resolution fails: report and chart can't agree on units.
+[package]
+name = "upgrade_and_resolver"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+# From the registry `demo` (see .cx/config.toml); their own dependencies come from it too.
+[dependencies]
+report = { version = "^1", registry = "demo" }
+chart = { version = "^1", registry = "demo" }
+ticker = { version = "^1.0", registry = "demo" }
+
+# report says units ^1.0.0 but works with 2.x: every dependent now asks for ^2.
+[resolver.overrides]
+units = "^2"
+
+# units 2.0.0 has a bug fixed in 2.0.1. A constraint rules it out wherever units is used,
+# without making units a dependency of this package.
+[resolver.constraints]
+units = ">=2.0.1"

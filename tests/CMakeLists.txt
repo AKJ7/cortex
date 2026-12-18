@@ -1,5 +1,6 @@
 add_executable(cx_unit_tests
     unit/main.cpp
+    unit/test_agent.cpp
     unit/test_archive.cpp
     unit/test_args.cpp
     unit/test_artifact_store.cpp
@@ -20,19 +21,24 @@ add_executable(cx_unit_tests
     unit/test_diff.cpp
     unit/test_doc.cpp
     unit/test_external.cpp
+    unit/test_firmware.cpp
     unit/test_foreign.cpp
+    unit/test_gpu.cpp
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
+    unit/test_lints.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
+    unit/test_mcp.cpp
     unit/test_mirror.cpp
     unit/test_number.cpp
     unit/test_pkg_config.cpp
     unit/test_policy.cpp
     unit/test_process.cpp
+    unit/test_ninja_gen.cpp
     unit/test_output.cpp
     unit/test_owners.cpp
     unit/test_profile.cpp
@@ -45,6 +51,7 @@ add_executable(cx_unit_tests
     unit/test_reproducible.cpp
     unit/test_script.cpp
     unit/test_server.cpp
+    unit/test_std_module.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp
     unit/test_timings.cpp
@@ -55,6 +62,7 @@ add_executable(cx_unit_tests
     unit/test_toolchain.cpp
     unit/test_tools.cpp
     unit/test_tree.cpp
+    unit/test_upgrade.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_watch.cpp

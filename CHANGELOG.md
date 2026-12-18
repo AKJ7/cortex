@@ -7,6 +7,130 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
+### Added
+
+- **`import std` without CMake's experimental gate.** cx finds the standard
+  library's module sources itself (libc++'s and libstdc++'s
+  `*.modules.json`, MSVC's `std.ixx`), so `import-std = true` works with any
+  CMake that builds modules. Clang's `std` module is built once per
+  compiler, standard and BMI-relevant flags into `<cache>/std-modules/` and
+  shared by every project (cache kind `std-modules`); GCC and MSVC build it
+  in the build tree. Unsupported compilers get an error naming the ones that
+  work. `cx new --modules` starts a project with a module and `import std;`.
+  ([C++20 modules](docs/src/modules.md#import-std))
+- **A Ninja backend.** `build.backend = "ninja"` (or `"auto"`, or
+  `CX_BUILD_BACKEND`) builds a graph of cx packages by writing `build.ninja`
+  directly, without CMake's configure step: the same targets, outputs,
+  features, profiles, compile commands, `cx test`, `cx check` and
+  `cx install`, with C++20 modules found from the sources and `import std`
+  from the cached module. `"ninja"` names what it can't build; `"auto"`
+  falls back to CMake. ([Build backends](docs/src/toolchains.md#build-backends))
+- **Managed GCC, cross compilers and musl targets.** GCC releases, cross
+  compilers (`cx toolchain install gcc@15 --target aarch64-linux-gnu`) and
+  musl sysroots for Clang are supported as managed toolchains, checked
+  against their SHA-256 and an Ed25519 signature before unpacking. `cx build
+  --target x86_64-linux-musl` uses them without a `[target.*]` section, and
+  musl programs link statically (`[target.<triple>] static`). No GCC release
+  is pinned yet. ([Managed cross toolchains](docs/src/toolchains.md#managed-cross-toolchains))
+- **Bare-metal targets.** `[target.'cfg(target_os = "none")'.build]` with
+  `freestanding`, `linker-script` (also `{pkg:<dependency>}/memory.x`) and
+  `binary-formats` (`bin`, `hex` images); `package.freestanding` for
+  dependencies a freestanding build may use; text/data/bss sizes after the
+  build and a `firmware-size` JSON message; `cx target add` presets for
+  Cortex-M, RISC-V and ESP32 with QEMU runners; and the
+  `embedded-cortex-m` template for `cx new`. ([Bare-metal targets](docs/src/embedded.md))
+
+- **CUDA and HIP sources.** `.cu` and `.hip` files are sources like `.cpp`
+  ones: cx enables the language, finds the toolkit (with an error that says
+  what to set when it can't), links the runtime, and passes the C++ compiler
+  as nvcc's host compiler. `[build.cuda]` and `[build.hip]` set the
+  `architectures` (the root's), the `standard`, `separable-compilation` and
+  `compiler = "clang"`; `required-features` keeps GPU code optional, so the
+  CPU code builds without a toolkit. Index entries carry
+  `languages = ["cuda"]`, `cx info` shows it, and `cx add` warns when no
+  toolkit is found. GPU dependencies come from the artifact cache, keyed by
+  the toolkit and the architectures; `cx check` checks `.cu` files too, and
+  an installed toolkit or another `compiler` needs no `cx clean`.
+  ([GPU code](docs/src/gpu.md))
+- **SYCL.** `[build.sycl]` compiles and links a package with `-fsycl` (and
+  the root's `targets` as `-fsycl-targets`), optionally behind
+  `required-features`, with a clear error for compilers without SYCL.
+  ([SYCL](docs/src/gpu.md#sycl))
+- **`cx mcp`**: a Model Context Protocol server on stdio, whose tools
+  (`build`, `check`, `test`, `run`, `fmt`, `add`, `remove`, `metadata`,
+  `tree`, `why`, `info`, `search`, `help`) run cx and return its output with
+  the exit code and its kind. ([Coding agents](docs/src/agents.md#mcp-server))
+- **Exit codes that say what failed.** `2` usage, `3` invalid cx.toml or
+  configuration, `4` resolution, `5` network or registry, `6` build, `7`
+  tests, `8` `--locked` would change cx.lock, `9` audit findings, `1`
+  anything else; with `--message-format json`, a final `exit` message with
+  the code and its kind. ([Coding agents](docs/src/agents.md#exit-codes))
+- **`cx help --format json|markdown`**: the reference of every command,
+  option and exit code of the installed cx, or of one command, from the same
+  table as `--help`. ([Coding agents](docs/src/agents.md))
+- **`cx skills list|install`**: the Claude Code skills of `skills/` are
+  compiled into cx, so `cx skills install` writes the ones that describe the
+  installed version into `.claude/skills/` (or `~/.claude/skills/` with
+  `--global`). ([Coding agents](docs/src/agents.md#agent-skills))
+- **Usage notes for agents.** `cx info <name> --usage` prints the file
+  `package.usage` names (packaged by `cx package`), else the `## Usage`
+  section of the package's README. ([Coding agents](docs/src/agents.md#usage-notes))
+- **`[lints]`: warnings in cx.toml, on every compiler.** A `level`
+  (`none`, `default`, `strict`, `pedantic`), portable lints by name
+  (`conversion = "deny"`, `shadow = "warn"`, `unused-parameter = "allow"`)
+  mapped to GCC, Clang and MSVC flags, and `[lints.<compiler>] flags`.
+  `default` is exactly the old warning set. `deny-warnings = true`,
+  `--deny-warnings` (on `build`, `check`, `run` and `test`) or
+  `CX_DENY_WARNINGS=1` make the package's warnings errors, through CMake's
+  `COMPILE_WARNING_AS_ERROR`. Workspaces share `[workspace.lints]` with
+  `[lints] workspace = true`. ([Warnings and lints](docs/src/profiles.md#warnings-and-lints))
+- **`cx upgrade`** raises registry requirements in cx.toml to the newest
+  compatible releases (`^10.1` to `^10.2.1`), or with `--incompatible` across
+  major versions, keeping each operator and the file's comments, then updates
+  cx.lock; cx.toml is restored if that doesn't resolve. `--dry-run` shows the
+  changes. `cx update --upgrade` (with the same options) is the same.
+  ([Upgrading requirements](docs/src/dependencies.md#upgrading-requirements))
+- **`[resolver.constraints]` and `[resolver.overrides]`.** A constraint
+  narrows a package's versions wherever it's used without making it a
+  dependency; an override replaces every dependent's requirement on it.
+  Failure reports name them, and `cx tree`/`cx why` mark overridden edges.
+  ([Constraints and overrides](docs/src/dependencies.md#constraints-and-overrides))
+- **`cx update <name> --precise <version>`** locks one package at exactly
+  that version and keeps everything else. ([Updating](docs/src/lockfile.md#updating))
+- **Examples** 28–33: `import std`, the Ninja backend, firmware with a board
+  support package, a static musl program, `[lints]` in a workspace, and
+  constraints, overrides, `--precise` and `cx upgrade` against a registry kept
+  in the example. ([examples](examples/README.md))
+
+### Changed
+
+- **`cx update` takes options after the package names** (`cx update zlib
+  --precise 1.3.1`), as `cx upgrade` does; only `--` ends the options.
+- **Exit codes.** Scripts that check for a non-zero exit code keep working,
+  but most errors no longer exit with `1` (see above), and a failed
+  `cx test` exits with `7` instead of ctest's own `8`, adding
+  `error: N tests failed`.
+
+### Removed
+
+- **`CX_CMAKE_IMPORT_STD_GATE`**: `import std` no longer uses CMake's
+  experimental support.
+
+### Fixed
+
+- **`[build.sycl]` with a clang++ that can't link SYCL.** The `-fsycl` check
+  now compiles and links a test program with the package's flags, so a
+  compiler without the device linker (`spirv-link`) gets cx's error instead of
+  a link failure.
+- **The Ninja backend on Apple Silicon** passes `-arch arm64`, as CMake does,
+  so both backends compile with the same flags.
+- **The `embedded-cortex-m` template and example 30 on Apple Silicon.** Their
+  start-up code is only compiled for freestanding builds, so the host build
+  (`cx run` without `--target`) no longer tries to compile a Cortex-M vector
+  table on an arm64 Mac.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
@@ -747,7 +871,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0

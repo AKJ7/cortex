@@ -25,9 +25,10 @@ language = "c++"          # "c" or "c++"; default "c++"
 standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)
 description = "..."       # required by `cx publish`
 license = "MIT"           # required by `cx publish`
+usage = "AGENTS.md"       # usage notes for coding agents (`cx info --usage`); default: README's ## Usage
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # as in uv; name and/or email
 default-run = "tool"      # the binary `cx run` runs when there are several
-import-std = false        # `import std;` (C++23; needs CMake support, see the modules notes below)
+import-std = false        # `import std;` (C++23; cx builds the module, see the modules notes below)
 include = ["data/**"]     # extra files for `cx package`
 exclude = ["tests/big/**"] # files `cx package` leaves out
 ```
@@ -95,6 +96,20 @@ link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m", "pthread"]
 include-dirs = ["third_party"]       # relative to the package
 warnings = true                      # -Wall -Wextra -Wpedantic (/W4 on MSVC), this package only
+
+[build.cuda]                         # .cu sources
+architectures = ["80", "90"]         # root only; also "native", "all", "all-major"; default: the compiler's
+standard = 20                        # default: package.standard, at most 20
+separable-compilation = false        # relocatable device code
+compiler = "nvcc"                    # or "clang" (root only)
+required-features = ["cuda"]         # build the .cu files only with these features
+
+[build.hip]                          # .hip sources: architectures (gfx names), standard, required-features
+architectures = ["gfx90a"]
+
+[build.sycl]                         # SYCL code: -fsycl on the package's targets (needs icpx or a SYCL clang++)
+targets = ["spir64"]                 # -fsycl-targets; root only
+required-features = ["sycl"]
 ```
 
 ## targets
@@ -180,9 +195,38 @@ Outputs go to `target/cx/gen/<package>/`, which is on the include path. A
 ## Modules
 
 `.cppm`, `.ixx`, `.mpp`, `.cxxm`, `.c++m` in `src/` are module units of the
-library (C++20+, Ninja generator). `import-std = true` needs a CMake where
-`import std` isn't experimental; otherwise cx explains how to pass CMake's
-experimental gate through `CX_CMAKE_IMPORT_STD_GATE`.
+library (C++20+, Ninja generator). `import-std = true` (C++23+) works with any
+CMake ≥ 3.28: cx builds the `std` module itself, with Clang 18+ (libc++),
+Clang 19+ or GCC 15+ (libstdc++ 15+), or MSVC 19.35+, and caches Clang's in
+`<cache>/std-modules/`. `cx new <name> --modules` starts such a project.
+
+## Build backends
+
+`[build] backend = "ninja"` (or `"auto"`, or `CX_BUILD_BACKEND`) builds a graph
+of cx packages without CMake's configure step, into `target/<profile>/cx-ninja/`.
+`"ninja"` fails naming what it can't build (system, CMake, vcpkg, Conan, xmake
+dependencies, `build.cmake`, `[[generate]]`, PCH, coverage, ...); `"auto"`
+falls back to CMake (`-v` says why).
+
+## Firmware
+
+```toml
+[package]
+freestanding = true                    # usable by freestanding builds
+
+[target.'cfg(target_os = "none")'.build]
+freestanding = true                    # -ffreestanding, no exceptions/RTTI, -nostartfiles
+linker-script = "memory.x"             # or "{pkg:<dependency>}/memory.x"
+binary-formats = ["elf", "bin", "hex"]
+
+[target.x86_64-linux-musl]
+static = true                          # the default for musl targets
+```
+
+`cx target add thumbv7m-none-eabi` (also thumbv6m/v7em(hf)/v8m.main(hf),
+riscv32imac/riscv64gc-unknown-none-elf, xtensa-esp32-none-elf) writes the cross
+compilers, CPU flags and a QEMU runner. `cx new blinky --template
+embedded-cortex-m` starts a Cortex-M program.
 
 ## workspaces
 

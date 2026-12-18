@@ -1,0 +1,7 @@
+# The registry `demo` lives at an address that doesn't exist; everything comes from its
+# mirror, the directory `registry/` next to this file (made with `cx publish --index registry`).
+# cx.lock still names the registry, so it's the same on every machine. A named registry,
+# so that CX_REGISTRY (the default registry) doesn't change what this example uses.
+[registries.demo]
+index = "https://registry.example.com/demo"
+mirror = "registry"

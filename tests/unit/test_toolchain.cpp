@@ -14,6 +14,7 @@
 #include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <random>
@@ -338,4 +339,105 @@ TEST_CASE("compilers: a release that isn't installed") {
     // for this platform, says so).
     auto locked = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::CachedOnly);
     CHECK(!locked);
+}
+
+TEST_CASE("compilers: cross compilers, sysroots and their signatures") {
+    auto table = compilers::parse_table(R"(
+keys = ["ed25519:AAAA"]
+[[release]]
+family = "gcc"
+version = "15.2.0"
+platform = "linux-x86_64"
+target = "aarch64-linux-gnu"
+url = "http://127.0.0.1/gcc-cross.tar.xz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+signature = "ed25519:sig"
+
+[[release]]
+kind = "sysroot"
+version = "1.2.5"
+target = "x86_64-linux-musl"
+url = "http://127.0.0.1/musl.tar.xz"
+sha256 = "1111111111111111111111111111111111111111111111111111111111111111"
+)");
+    REQUIRE_OK(table);
+    REQUIRE(table->size() == 2u);
+    const auto& cross = (*table)[0];
+    const auto& sysroot = (*table)[1];
+    CHECK_EQ(cross.target, std::string{"aarch64-linux-gnu"});
+    CHECK_EQ(cross.signature, std::string{"ed25519:sig"});
+    CHECK(sysroot.sysroot);
+    CHECK_EQ(sysroot.platform, std::string{"any"}); // a sysroot is the same on every host
+    CHECK_ERR(compilers::parse_table("[[release]]\nkind = \"sysroot\"\nversion = \"1\"\nurl = \"u\"\nsha256 = \"" +
+                                     std::string(64, '0') + "\"\n")); // no target
+
+    // GCC and sysroots are built by the cx project, so they are signed; LLVM's releases aren't.
+    CHECK(compilers::needs_signature(cross));
+    CHECK(compilers::needs_signature(sysroot));
+    compilers::Release llvm;
+    llvm.family = compilers::Family::Clang;
+    CHECK(!compilers::needs_signature(llvm));
+    const auto statement = compilers::toolchain_statement(cross);
+    CHECK(statement.contains("kind = gcc\n"));
+    CHECK(statement.contains("target = aarch64-linux-gnu\n"));
+    CHECK(statement.contains("sha256 = " + std::string(64, '0')));
+
+    const auto spec = *compilers::parse_spec("gcc@15");
+    // A cross compiler is chosen only for its target, never as the native compiler.
+    CHECK_ERR(compilers::choose(spec, {}, *table, "linux-x86_64"));
+    auto chosen = compilers::choose(spec, {}, *table, "linux-x86_64", "aarch64-linux-gnu");
+    REQUIRE_OK(chosen);
+    REQUIRE(chosen->download.has_value());
+    CHECK_EQ(chosen->download->target, std::string{"aarch64-linux-gnu"});
+    const auto none = compilers::choose(spec, {}, *table, "linux-x86_64", "riscv64-linux-gnu");
+    REQUIRE(!none);
+    CHECK(none.error().message().contains("targeting `riscv64-linux-gnu`"));
+    auto musl = compilers::choose_sysroot("x86_64-linux-musl", {}, *table);
+    REQUIRE_OK(musl);
+    REQUIRE(musl->download.has_value());
+    CHECK_EQ(musl->download->version, std::string{"1.2.5"});
+    CHECK_ERR(compilers::choose_sysroot("aarch64-linux-musl", {}, *table));
+
+    // A cross compiler's programs carry its target.
+    const compilers::Installed installed{
+        .family = compilers::Family::Gcc, .version = "15.2.0", .dir = "/t", .target = "aarch64-linux-gnu"};
+    CHECK_EQ(compilers::c_compiler(installed).filename().string(),
+             std::string{provision::host_platform().value_or("").starts_with("windows") ? "aarch64-linux-gnu-gcc.exe"
+                                                                                        : "aarch64-linux-gnu-gcc"});
+}
+
+TEST_CASE("toolchain: managed targets and static musl programs") {
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    const auto musl = compilers::managed_target("x86_64-linux-musl");
+    REQUIRE(musl.has_value());
+    CHECK(musl->musl);
+    CHECK_EQ(musl->processor, std::string{"x86_64"});
+    CHECK(compilers::managed_target("aarch64-linux-gnu").has_value());
+    CHECK(!compilers::managed_target("thumbv7em-none-eabihf").has_value());
+
+    TempDir dir;
+    const auto m = load(dir, std::format("[target.x86_64-linux-musl]\ncc = \"{0}\"\ncxx = \"{0}\"\n"
+                                         "[target.aarch64-linux-gnu]\ncc = \"{0}\"\ncxx = \"{0}\"\n",
+                                         kProgram));
+    REQUIRE_OK(m);
+    const auto statically = resolve_toolchain(*m, config::Config{}, "x86_64-linux-musl");
+    REQUIRE_OK(statically);
+    CHECK(statically->static_link);
+    CHECK(std::ranges::contains(statically->cmake_args(), std::string{"-DCX_STATIC=ON"}));
+    const auto gnu = resolve_toolchain(*m, config::Config{}, "aarch64-linux-gnu");
+    REQUIRE_OK(gnu);
+    CHECK(!gnu->static_link);
+    // `static = false` wins, from the configuration too.
+    const auto dynamic =
+        resolve_toolchain(*m, config_of("[target.x86_64-linux-musl]\nstatic = false\n"), "x86_64-linux-musl");
+    REQUIRE_OK(dynamic);
+    CHECK(!dynamic->static_link);
+
+    // Without a section, a managed target needs a managed compiler.
+    const auto plain = load(dir, "");
+    REQUIRE_OK(plain);
+    const auto unmanaged = resolve_toolchain(*plain, config::Config{}, "x86_64-linux-musl");
+    REQUIRE(!unmanaged);
+    CHECK(unmanaged.error().message().contains("compiler = \"gcc@15\""));
 }

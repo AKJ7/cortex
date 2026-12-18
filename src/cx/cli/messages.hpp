@@ -33,4 +33,14 @@ json::Value package(const ResolvedPackage& pkg, const Resolution& resolution);
 /// {"reason":"resolved","packages":[...]}
 json::Value resolved(const Resolution& resolution);
 
+/**
+ * @brief The last message of a run: `{"reason":"exit","code":N,"kind":"..."}`.
+ *
+ * @param code cx's exit code
+ * @param kind What it means: an error kind's name (`kind_name()`), "success" for 0, or "other"
+ *        for a program's own code that cx passes on (`cx run`)
+ * @return The message
+ */
+json::Value exited(int code, std::string_view kind);
+
 } // namespace cx::messages

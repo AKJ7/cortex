@@ -47,6 +47,7 @@ src/main.cpp              the binary named after the package
 src/bin/<name>.cpp        more binaries (or src/bin/<name>/main.cpp + helpers)
 src/**.cpp                everything else: library sources
 src/**.cppm               C++20 module units of the library (needs Ninja)
+src/**.cu, src/**.hip     CUDA / HIP sources (needs the toolkit; see below)
 examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
 benches/<name>.cpp        benchmarks: cx bench
 fuzz/<name>.cpp           libFuzzer targets (LLVMFuzzerTestOneInput): cx fuzz run <name>; seeds in fuzz/corpus/<name>/
@@ -103,7 +104,12 @@ fmt = "^11"
 defines = ["MY_FLAG=1"]
 flags = ["-fno-exceptions"]
 link-libraries = ["m"]
-warnings = true         # -Wall -Wextra -Wpedantic for this package only
+warnings = true         # -Wall -Wextra -Wpedantic for this package only (not with [lints])
+
+[lints]                 # portable warnings instead: one table for GCC, Clang and MSVC
+level = "strict"        # "none", "default", "strict", "pedantic"
+shadow = "deny"         # a lint: "allow", "warn" or "deny"
+deny-warnings = false   # or `--deny-warnings` / CX_DENY_WARNINGS=1 for one run (CI)
 
 [lib]
 kind = "shared"         # "static" (default), "shared" or "both"
@@ -169,7 +175,29 @@ For every key, read `references/manifest.md`.
   the official LLVM release into its cache on first build. `cx toolchain
   list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
   Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
-  downloads (use `"system"`, the default).
+  pinned downloads yet (use `"system"`, the default). With a managed
+  compiler, `--target x86_64-linux-musl` (static programs), `aarch64-linux-gnu`
+  and the other managed targets need no `[target.*]` section
+  (`cx toolchain install gcc@15 --target <triple>`).
+- **Bare metal and the Ninja backend:** `cx target add thumbv7m-none-eabi`
+  (Cortex-M, RISC-V, ESP32 presets) and `[target.'cfg(target_os = "none")'.build]`;
+  `[build] backend = "auto"` skips CMake's configure for cx-only graphs. See
+  `references/manifest.md`.
+- **GPU code:** `.cu` (CUDA) and `.hip` (HIP) files are sources like `.cpp`;
+  cx enables the language, finds the toolkit (`nvcc` in PATH or `CUDACXX`;
+  ROCm in `ROCM_PATH`) and links the runtime. Keep them optional so the CPU
+  code builds without a toolkit:
+  ```toml
+  [features]
+  cuda = []
+  [build.cuda]
+  architectures = ["80", "90"]      # root only; default: the compiler's
+  required-features = ["cuda"]      # .cu files only with --features cuda
+  ```
+  C++ code checks `CX_FEATURE_<PACKAGE>_CUDA`. nvcc's default standard is at
+  most C++20 (`standard = 20`); `compiler = "clang"` compiles CUDA with Clang.
+  SYCL is plain `.cpp` with `[build.sycl] targets = [...]` (`-fsycl`, needs
+  `CXX=icpx` or a SYCL clang++).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
   (outputs go to `{out}`), or a `build.cmake` script for anything else. See
   `references/manifest.md`.

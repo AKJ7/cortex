@@ -197,6 +197,30 @@ std::string external_source_id(const Dependency& dep);
  */
 std::optional<Version> exact_external_version(const Dependency& dep);
 
+/**
+ * @brief `[lints]` (or `[workspace.lints]`): the warnings the members' own code is compiled with.
+ *
+ * Dependencies never get them. A package without `[lints]` has the `default` level, or `none`
+ * with `build.warnings = false`.
+ */
+struct LintsSpec {
+    /** `level`: a set of warnings, from none to every portable lint. */
+    enum class Level { None, Default, Strict, Pedantic };
+    /** What one portable lint is set to. */
+    enum class Setting { Allow, Warn, Deny };
+    Level level = Level::Default;
+    /** `deny-warnings`: every warning is an error (`COMPILE_WARNING_AS_ERROR`). */
+    bool deny_warnings = false;
+    /** The portable lints set explicitly, by name (`conversion = "deny"`). */
+    std::map<std::string, Setting> lints = {};
+    /** `[lints.gcc] flags`, `[lints.clang] flags` and `[lints.msvc] flags`: passed as written. */
+    std::vector<std::string> gcc_flags = {};
+    std::vector<std::string> clang_flags = {};
+    std::vector<std::string> msvc_flags = {};
+
+    bool operator==(const LintsSpec&) const = default;
+};
+
 /// `[workspace]` in a workspace's root cx.toml.
 struct WorkspaceSpec {
     std::vector<std::string> members; // directories or globs, relative to the root
@@ -205,6 +229,8 @@ struct WorkspaceSpec {
     std::vector<Dependency> dependencies;
     /** `[workspace.metadata]`: tables for other tools, never interpreted by cx. */
     std::optional<toml::Table> metadata = std::nullopt;
+    /** `[workspace.lints]`: what `[lints] workspace = true` in a member refers to. */
+    std::optional<LintsSpec> lints = std::nullopt;
 };
 
 /**
@@ -215,6 +241,37 @@ struct MetadataCx {
     std::vector<std::string> used_dependencies = {};
     /** Feature sets `--each-feature`/`--feature-powerset` skip, each sorted. */
     std::vector<std::vector<std::string>> skip_feature_sets = {};
+};
+
+/**
+ * @brief `[build.cuda]` or `[build.hip]`: how a package's GPU sources (`.cu`, `.hip`) are compiled.
+ *
+ * `architectures` and `compiler` only count in the root's (workspace root's) cx.toml: every
+ * package's GPU code is compiled for the same devices with the same compiler.
+ */
+struct GpuSettings {
+    /** `architectures`: `CMAKE_<LANG>_ARCHITECTURES`; empty: the compiler's default. */
+    std::vector<std::string> architectures = {};
+    /** `standard`: the C++ standard of the GPU sources; nullopt: `package.standard` (CUDA: at most 20). */
+    std::optional<int> standard = std::nullopt;
+    /** `separable-compilation` (CUDA): relocatable device code, so kernels may call device code of other files. */
+    bool separable_compilation = false;
+    /** `compiler` (CUDA): "nvcc" (nullopt: the default) or "clang", the C++ compiler compiling CUDA itself. */
+    std::optional<std::string> compiler = std::nullopt;
+    /** `required-features`: the GPU sources are only built, and the toolkit only needed, with these features. */
+    std::vector<std::string> required_features = {};
+};
+
+/**
+ * @brief `[build.sycl]`: the package's C++ is SYCL code, compiled and linked with `-fsycl`.
+ *
+ * `targets` only counts in the root's (workspace root's) cx.toml.
+ */
+struct SyclSettings {
+    /** `targets`: `-fsycl-targets` (e.g. "spir64", "nvptx64-nvidia-cuda"); empty: the compiler's default. */
+    std::vector<std::string> targets = {};
+    /** `required-features`: `-fsycl` only with these features, so the package builds with any compiler without them. */
+    std::vector<std::string> required_features = {};
 };
 
 struct BuildSettings {
@@ -228,6 +285,14 @@ struct BuildSettings {
     std::vector<std::string> precompiled_headers = {};
     /** Unity builds by default (`[build] unity`); a profile's `unity` wins. */
     bool unity = false;
+    /** `build.backend`: "cmake", "ninja" or "auto" (nullopt: the configuration's, else "cmake"). */
+    std::optional<std::string> backend = std::nullopt;
+    /** `[build.cuda]`: settings of the `.cu` sources. */
+    std::optional<GpuSettings> cuda = std::nullopt;
+    /** `[build.hip]`: settings of the `.hip` sources. */
+    std::optional<GpuSettings> hip = std::nullopt;
+    /** `[build.sycl]`: the package is SYCL code. */
+    std::optional<SyclSettings> sycl = std::nullopt;
 };
 
 /// A `[[bin]]`, `[[example]]`, `[[bench]]` or `[[fuzz]]` entry: a target the layout conventions
@@ -272,9 +337,30 @@ struct PlatformSpec {
     std::optional<std::string> cxx;
     /** `cmake-defines`: `-D<KEY>=<VALUE>` for configuring, e.g. `ANDROID_ABI`. */
     std::optional<std::map<std::string, std::string>> cmake_defines = std::nullopt;
+    /** `static`: link executables statically (default: on for musl targets). */
+    std::optional<bool> static_link = std::nullopt;
 };
 
 /// `[resolver]` in the root manifest.
+/**
+ * @brief `[target.<cfg-or-triple>.build]`: firmware settings for the targets the key applies to.
+ */
+struct TargetBuildSpec {
+    /** The key as written: `cfg(target_os = "none")` or a triple. */
+    std::string key;
+    std::optional<bool> freestanding = std::nullopt;
+    /** As written: relative to the package root, or `{pkg:<name>}/<path>`. */
+    std::optional<std::string> linker_script = std::nullopt;
+    std::optional<std::vector<std::string>> binary_formats = std::nullopt;
+};
+
+/** @brief A requirement in `[resolver.constraints]` or `[resolver.overrides]`. */
+struct ResolverRequirement {
+    /** As written, e.g. ">=1.3.1". */
+    std::string requirement;
+    VersionSet versions;
+};
+
 struct ResolverSpec {
     /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
     enum class Policy { Fallback, Deny, Allow };
@@ -288,6 +374,13 @@ struct ResolverSpec {
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
+    /**
+     * `[resolver.constraints]`: narrows a package's versions wherever it is used, without ever
+     * making it a dependency. Only the root's (workspace root's) count.
+     */
+    std::map<std::string, ResolverRequirement> constraints = {};
+    /** `[resolver.overrides]`: replaces what every dependent asks for. Only the root's count. */
+    std::map<std::string, ResolverRequirement> overrides = {};
 };
 
 /// `[test]`: settings for `cx test`. Like profiles, only the root's
@@ -406,6 +499,8 @@ struct Manifest {
     std::optional<std::string> description;
     std::vector<Author> authors;
     std::optional<std::string> license;
+    /** `package.usage`: a file (relative to the package) with usage notes for coding agents, packaged. */
+    std::optional<std::string> usage;
     /// Globs that adjust which files `cx package` puts in the archive.
     std::vector<std::string> include;
     std::vector<std::string> exclude;
@@ -432,6 +527,8 @@ struct Manifest {
     /// "dep:optional-dep", "dep/feature" or the name of an optional dependency.
     std::map<std::string, std::vector<std::string>> features;
     BuildSettings build;
+    /** `[lints]` as written (or inherited with `workspace = true`); nullopt: none. See effective_lints(). */
+    std::optional<LintsSpec> lints = std::nullopt;
     LibraryKind library_kind = LibraryKind::Static;
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
@@ -444,6 +541,10 @@ struct Manifest {
     std::map<std::string, ProfileSpec> profiles;
     ToolchainSpec toolchain;
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
+    /** `[target.<key>.build]`, in key order. */
+    std::vector<TargetBuildSpec> target_builds = {};
+    /** `package.freestanding`: the package builds without a hosted C or C++ library. */
+    bool freestanding = false;
     std::vector<GeneratorSpec> generators;          // [[generate]]
     ResolverSpec resolver;                          // [resolver]
     /** `[patch.<name>]`: only the root's (the workspace root's) count, like its profiles. */
@@ -516,6 +617,15 @@ Result<void> check_cx_version(std::string_view package, const Version& required,
  * @return The version, and the key that needs it ("" when nothing newer than 1.0 is used)
  */
 std::pair<Version, std::string> needed_cx_version(const Manifest& manifest);
+
+/**
+ * @brief The warnings a package's own code gets: its `[lints]`, else the default level (`none`
+ *        with `build.warnings = false`).
+ *
+ * @param manifest The package
+ * @return The lints that apply
+ */
+LintsSpec effective_lints(const Manifest& manifest);
 
 /// Parses `<dir>/cx.toml`.
 Result<Manifest> load_manifest(const std::filesystem::path& dir);

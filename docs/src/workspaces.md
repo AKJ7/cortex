@@ -71,6 +71,24 @@ Anything else (a version, `git`, `path`, ...) is an error: the source comes
 from the workspace. `cx package` writes the full declaration into the
 archive's `cx.toml`, since the workspace isn't part of the package.
 
+`[workspace.lints]` works the same way for [warnings](profiles.md#warnings-and-lints):
+a member that says `[lints] workspace = true` (and nothing else in that table)
+gets the workspace's lints; one with its own `[lints]` keeps those.
+
+```toml
+# the workspace root's cx.toml
+[workspace.lints]
+level = "strict"
+
+# a member's cx.toml
+[lints]
+workspace = true
+```
+
+`[resolver.constraints]` and `[resolver.overrides]` (see
+[Constraints and overrides](dependencies.md#constraints-and-overrides)) count
+only in the workspace root, for every member.
+
 ## Which members a command works on
 
 | Where you run it | What it works on |

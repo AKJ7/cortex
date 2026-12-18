@@ -75,11 +75,15 @@ bool is_compile(std::string_view output) {
     return false;
 }
 
-/** @brief `x/CMakeFiles/<target>.dir/...` -> `<target>`. */
+/** @brief `x/CMakeFiles/<target>.dir/...` (the Ninja backend: `obj/<target>.dir/...`) -> `<target>`. */
 std::optional<std::string> target_of(std::string_view output) {
     // The first one: the object's path below it repeats the source's, which may contain anything.
-    constexpr std::string_view kDir = "CMakeFiles/";
-    const auto at = output.find(kDir);
+    std::string_view kDir = "CMakeFiles/";
+    auto at = output.find(kDir);
+    if (at == std::string_view::npos && output.starts_with("obj/")) {
+        kDir = "obj/";
+        at = 0;
+    }
     if (at == std::string_view::npos) {
         return std::nullopt;
     }

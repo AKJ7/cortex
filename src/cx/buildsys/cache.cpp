@@ -153,13 +153,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Scripts: return "scripts";
     case Kind::Patched: return "patched";
     case Kind::Conan: return "conan";
+    case Kind::StdModules: return "std-modules";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
-    return {Kind::Registry,   Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,
-            Kind::Toolchains, Kind::Install, Kind::Scripts, Kind::Patched, Kind::Conan};
+    return {Kind::Registry, Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,     Kind::Toolchains,
+            Kind::Install,  Kind::Scripts, Kind::Patched, Kind::Conan,     Kind::StdModules};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -169,7 +170,7 @@ Result<Kind> parse_kind(std::string_view text) {
         }
     }
     return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
-                "scripts, patched or conan)",
+                "scripts, patched, conan or std-modules)",
                 text);
 }
 
@@ -266,6 +267,12 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     for (const auto& p : children(cache / "patched")) {
         add(Kind::Patched, p);
     }
+    // `import std`: the standard library module, one per compiler, standard and flags.
+    for (const auto& p : children(cache / "std-modules")) {
+        if (!p.filename().string().starts_with('.')) {
+            add(Kind::StdModules, p);
+        }
+    }
     // Conan's home, one entry: Conan manages what's inside.
     if (fs::is_directory(cache / "conan")) {
         add(Kind::Conan, cache / "conan");
@@ -297,8 +304,8 @@ Keep keep_for(const Lockfile& lock) {
 std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOptions& options, const Keep& keep) {
     auto kinds = options.kinds;
     if (kinds.empty()) {
-        kinds = {Kind::Registry,   Kind::Git,     Kind::Artifacts, Kind::Tools,
-                 Kind::Toolchains, Kind::Install, Kind::Scripts,   Kind::Patched};
+        kinds = {Kind::Registry, Kind::Git,     Kind::Artifacts, Kind::Tools,     Kind::Toolchains,
+                 Kind::Install,  Kind::Scripts, Kind::Patched,   Kind::StdModules};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {

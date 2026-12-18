@@ -12,8 +12,10 @@ standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 
 description = "..."       # optional
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # optional, see below
 license = "MIT"           # optional (required by `cx publish`)
+usage = "AGENTS.md"       # optional: usage notes for coding agents, packaged (see Coding agents)
 default-run = "tool"      # optional: the binary `cx run` runs when there are several
-import-std = false        # optional: `import std;` (C++23, see C++20 modules)
+import-std = false        # optional: `import std;` (C++23; cx builds the module, see C++20 modules)
+freestanding = false      # optional: works without a hosted C/C++ library (see Bare-metal targets)
 cx-version = "1.2"        # optional: the oldest cx that can build this package (see below)
 include = ["data/**"]     # optional: extra files for `cx package`
 exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
@@ -45,9 +47,33 @@ flags = ["-fno-exceptions"]     # compiler flags
 link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m"]          # extra libraries to link
 include-dirs = ["third_party"]  # extra include directories, relative to the package
-warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only
+warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only; `false`: no warnings (not with [lints])
 precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
 unity = false                   # unity builds by default; a profile's `unity` wins
+backend = "cmake"               # "cmake" (default), "ninja" or "auto"; the configuration wins (see Toolchains)
+
+[build.cuda]                    # .cu sources (see GPU code)
+architectures = ["80", "90"]    # the root's count; default: the compiler's
+standard = 20                   # default: package.standard, at most 20
+separable-compilation = false
+compiler = "nvcc"               # or "clang"; the root's counts
+required-features = ["cuda"]    # build the .cu sources only with these features
+
+[build.hip]                     # .hip sources: architectures, standard, required-features
+architectures = ["gfx90a"]
+
+[build.sycl]                    # the package is SYCL code: -fsycl (see GPU code)
+targets = ["spir64"]            # -fsycl-targets; the root's count
+required-features = ["sycl"]
+
+[lints]                         # the package's warnings, on every compiler; see Profiles
+level = "strict"                # "none", "default" (cx's usual set), "strict" or "pedantic"
+deny-warnings = false           # warnings are errors (also `--deny-warnings`, CX_DENY_WARNINGS=1)
+conversion = "deny"             # a portable lint: "allow", "warn" or "deny"
+unused-parameter = "allow"
+
+[lints.gcc]                     # also [lints.clang] and [lints.msvc]: flags passed as written
+flags = ["-Wno-maybe-uninitialized"]
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
@@ -70,6 +96,12 @@ cmake-toolchain-file = "cmake/aarch64.cmake"
 sysroot = "/opt/sysroots/aarch64"   # also `cc`/`cxx`; see Toolchains
 runner = "qemu-aarch64"
 cmake-defines = { CMAKE_SYSTEM_PROCESSOR = "aarch64" }   # more -D values for CMake
+static = false                  # link programs statically (default: true for *-linux-musl)
+
+[target.'cfg(target_os = "none")'.build]   # firmware settings; see Bare-metal targets
+freestanding = true             # -ffreestanding, no exceptions/RTTI, no C runtime start files
+linker-script = "memory.x"      # or "{pkg:<dependency>}/memory.x"
+binary-formats = ["elf", "bin", "hex"]
 
 [target.'cfg(windows)'.dependencies]   # only on matching platforms; see Dependencies
 wil = "^1.0"
@@ -90,6 +122,12 @@ sanitizers = ["address", "undefined"]
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
 incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback", "deny" or "allow"
+
+[resolver.constraints]          # narrows a package's versions wherever it's used; never adds it
+zlib = ">=1.3.1"
+
+[resolver.overrides]            # replaces what every dependent asks for
+spdlog = "^2"
 
 [test]                          # see `cx test`
 timeout = 120                   # seconds per test, a program or a case (default: no limit)
@@ -125,11 +163,15 @@ exclude = ["apps/experimental"]
 
 [workspace.dependencies]          # used by members as `name = { workspace = true }`
 fmt = "^11.1"
+
+[workspace.lints]                 # used by members as `[lints] workspace = true`
+level = "strict"
 ```
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
 `[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]`,
-`[test]`, `[patch.*]` and `[policy]` are allowed. Like profiles, only the
+`[test]`, `[patch.*]` and `[policy]` are allowed (`[lints]` goes in
+`[workspace.lints]`). Like profiles, only the
 workspace root's `[test]`, `[patch.*]` and `[policy]` count; the exception is
 `[test] framework` (and `[test.programs.*]`), which each member sets for its own
 tests, and which a virtual workspace can't have.
@@ -158,6 +200,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `toolchain.compiler`, `test.timeout` | 1.1 |
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
+| `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
 
 ## Metadata for other tools
 

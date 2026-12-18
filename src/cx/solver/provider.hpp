@@ -28,6 +28,21 @@ struct Requirement {
     /// If set, the requirement only applies when this package is selected too
     /// (`dep?/feature`): "if `when` is selected, `package` must be in `versions`".
     std::optional<PackageId> when = std::nullopt;
+    /** Set when `versions` isn't what the dependent asks for: what replaced it, for failure reports. */
+    std::string origin = {};
+};
+
+/**
+ * @brief A restriction on a package's versions from outside the graph (`[resolver.constraints]`,
+ *        `cx update --precise`).
+ *
+ * Versions outside `allowed` are never chosen, but the constraint never makes the package a
+ * dependency of anything.
+ */
+struct Constraint {
+    VersionSet allowed;
+    /** What set it, for failure reports: "`[resolver.constraints] zlib` in cx.toml". */
+    std::string origin;
 };
 
 /// Where the solver gets package data from. Tests use an in-memory implementation;
@@ -58,6 +73,14 @@ public:
         return std::nullopt;
     }
 
+    /**
+     * @brief The constraints on a package's versions, asked once per package when it first
+     *        appears in the graph.
+     *
+     * @param package The package
+     * @return Its constraints; none by default
+     */
+    [[nodiscard]] virtual std::vector<Constraint> constraints(PackageId /*package*/) const { return {}; }
     /// Try the lowest allowed version instead of the newest (`--resolution=lowest`).
     [[nodiscard]] virtual bool prefer_lowest() const { return false; }
 

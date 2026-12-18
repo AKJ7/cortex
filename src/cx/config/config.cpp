@@ -114,7 +114,7 @@ constexpr std::string_view kKnownKeys =
     "`tools.gdb`, `tools.lldb`, `tools.devenv`, `tools.conan`, `tools.xmake`, `conan.profile`, `conan.remotes`, "
     "`conan.home`, "
     "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
-    "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`";
+    "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`, `build.backend`";
 
 /// The words of an alias: a string split on whitespace, or a list of strings as they are.
 /// Empty when the value is neither (a list item that isn't a string becomes "").
@@ -225,6 +225,13 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
         if (!value.is_string() || value.as_string().empty()) {
             return fail("`build.compile-commands` must be \"root\", \"none\" or a directory relative to the project "
                         "root");
+        }
+        return {};
+    }
+    if (key == "build.backend") {
+        if (!value.is_string() ||
+            (value.as_string() != "cmake" && value.as_string() != "ninja" && value.as_string() != "auto")) {
+            return fail("`build.backend` must be \"cmake\", \"ninja\" or \"auto\"");
         }
         return {};
     }
@@ -460,6 +467,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                     take(merged.cc, parsed->cc);
                     take(merged.cxx, parsed->cxx);
                     take(merged.cmake_defines, parsed->cmake_defines);
+                    take(merged.static_link, parsed->static_link);
                 }
             }
             if (const auto* registry = top.table("registry")) {
@@ -576,7 +584,8 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                     {"artifact-store-write", Kind::Bool},
                                     {"artifact-keys", Kind::StringArray},
                                     {"artifact-signing-key", Kind::String},
-                                    {"compile-commands", Kind::String}});
+                                    {"compile-commands", Kind::String},
+                                    {"backend", Kind::String}});
                 })
                 .and_then([&] { return section(top, "term", {{"color", Kind::String}}); })
                 .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); });
@@ -774,6 +783,17 @@ std::string Config::compiler_cache() const {
     return entry != nullptr ? entry->value.as_string() : std::string{"auto"};
 }
 
+std::optional<std::pair<std::string, std::string>> Config::build_backend() const {
+    if (auto value = env("CX_BUILD_BACKEND")) {
+        return std::pair{*value, std::string{"`CX_BUILD_BACKEND`"}};
+    }
+    const auto* entry = find("build.backend");
+    if (entry == nullptr) {
+        return std::nullopt;
+    }
+    return std::pair{entry->value.as_string(), std::format("`build.backend` in {}", entry->origin)};
+}
+
 std::string Config::compile_commands() const {
     if (auto value = env("CX_BUILD_COMPILE_COMMANDS")) {
         return *value;
@@ -959,43 +979,46 @@ Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> cred
 }
 
 Result<Config> load(const path& cwd) {
-    return user_dir().and_then([&](const path& dir) -> Result<Config> {
-        std::vector<Layer> layers;
-        const auto user_file = dir / "config.toml";
-        auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
-        if (!user) {
-            return forward_error(user);
-        }
-        if (*user) {
-            layers.push_back(std::move(**user));
-        }
-        if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
-            auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
-                                      project_file->parent_path().parent_path());
-            if (!project) {
-                return forward_error(project);
+    return user_dir()
+        .and_then([&](const path& dir) -> Result<Config> {
+            std::vector<Layer> layers;
+            const auto user_file = dir / "config.toml";
+            auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
+            if (!user) {
+                return forward_error(user);
             }
-            if (*project) {
-                layers.push_back(std::move(**project));
+            if (*user) {
+                layers.push_back(std::move(**user));
             }
-        }
-        std::optional<Layer> credentials;
-        const auto credentials_file = dir / "credentials.toml";
-        if (fs::is_regular_file(credentials_file)) {
-            if (!private_enough(credentials_file)) {
-                term::warn(std::format("`{0}` can be read by other users, so cx does not use it; run `chmod 600 {0}`",
-                                       credentials_file.string()));
-            } else {
-                auto parsed =
-                    read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
-                if (!parsed) {
-                    return forward_error(parsed);
+            if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
+                auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
+                                          project_file->parent_path().parent_path());
+                if (!project) {
+                    return forward_error(project);
                 }
-                credentials = std::move(*parsed);
+                if (*project) {
+                    layers.push_back(std::move(**project));
+                }
             }
-        }
-        return merge(layers, std::move(credentials));
-    });
+            std::optional<Layer> credentials;
+            const auto credentials_file = dir / "credentials.toml";
+            if (fs::is_regular_file(credentials_file)) {
+                if (!private_enough(credentials_file)) {
+                    term::warn(
+                        std::format("`{0}` can be read by other users, so cx does not use it; run `chmod 600 {0}`",
+                                    credentials_file.string()));
+                } else {
+                    auto parsed =
+                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
+                    if (!parsed) {
+                        return forward_error(parsed);
+                    }
+                    credentials = std::move(*parsed);
+                }
+            }
+            return merge(layers, std::move(credentials));
+        })
+        .transform_error(with_kind(ErrorKind::Manifest));
 }
 
 const Config& current() { return global(); }

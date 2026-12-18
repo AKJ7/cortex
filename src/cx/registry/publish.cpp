@@ -7,10 +7,12 @@
  */
 #include "cx/registry/publish.hpp"
 
+#include "cx/buildsys/lints.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
+#include "cx/project/layout.hpp"
 #include "cx/project/manifest_edit.hpp"
 #include "cx/registry/owners.hpp"
 #include "cx/registry/search.hpp"
@@ -125,6 +127,10 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
         }
         // Build scripts, and what generators read and run.
         target_paths.emplace_back("build.cmake");
+        // The usage notes `cx info --usage` shows.
+        if (m.usage) {
+            target_paths.push_back(*m.usage);
+        }
         for (const auto& g : m.generators) {
             target_paths.insert(target_paths.end(), g.inputs.begin(), g.inputs.end());
             if (g.command.front().find('/') != std::string::npos && !path{g.command.front()}.is_absolute()) {
@@ -261,9 +267,9 @@ Result<std::string> inline_dependency(const Dependency& dep) {
 namespace {
 
 /// cx.toml as it goes into the archive: `workspace = true` replaced by the declaration.
-/// The manifest text without its `[patch]` tables: they only count in the root,
-/// and their diff files needn't be in the package.
-std::string without_patch_tables(std::string_view text) {
+/// The manifest text without the tables named `name` (`[patch]`: they only count in the root,
+/// and their diff files needn't be in the package).
+std::string without_tables(std::string_view text, std::string_view name) {
     std::string out;
     bool skipping = false;
     while (!text.empty()) {
@@ -277,7 +283,7 @@ std::string without_patch_tables(std::string_view text) {
             const auto first = inner.find_first_not_of(" \t");
             inner = first == std::string_view::npos ? std::string_view{} : inner.substr(first);
             const auto key_end = inner.find_first_of(" \t.");
-            skipping = !line.substr(start).starts_with("[[") && inner.substr(0, key_end) == "patch";
+            skipping = !line.substr(start).starts_with("[[") && inner.substr(0, key_end) == name;
         }
         if (!skipping) {
             out += line;
@@ -288,7 +294,20 @@ std::string without_patch_tables(std::string_view text) {
 
 Result<std::string> packaged_manifest(const Manifest& m, std::string text) {
     if (!m.patches.empty()) {
-        text = without_patch_tables(text);
+        text = without_tables(text, "patch");
+    }
+    // `[lints] workspace = true` means nothing outside the workspace: write the lints out.
+    if (m.lints) {
+        if (auto doc = toml::parse(text); doc) {
+            const auto* table = toml::find(*doc, "lints");
+            if (table != nullptr && table->is_table() && toml::find(table->as_table(), "workspace") != nullptr) {
+                text = without_tables(text, "lints");
+                if (!text.empty() && !text.ends_with('\n')) {
+                    text += '\n';
+                }
+                text += "\n" + lints::to_toml(*m.lints);
+            }
+        }
     }
     for (const auto& [section, deps] : {std::pair{0, &m.dependencies}, std::pair{1, &m.dev_dependencies},
                                         std::pair{2, &m.build_dependencies}}) {
@@ -323,6 +342,11 @@ Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) 
         term::warn(std::format("`{}` patches {} with `[patch]`, which only applies when it is the root: its users "
                                "build the unpatched dependencies",
                                m.name, names));
+    }
+    if (!m.resolver.constraints.empty() || !m.resolver.overrides.empty()) {
+        term::note(std::format("`{}` has `[resolver.constraints]` or `[resolver.overrides]`, which only apply when it "
+                               "is the root: its users resolve without them",
+                               m.name));
     }
     return package_files(m).and_then([&](const std::vector<std::string>& files) -> Result<PackageArchive> {
         const auto prefix = std::format("{}-{}", m.name, m.version);
@@ -391,6 +415,11 @@ Result<IndexVersion> make_index_entry(
     entry.language = std::string{to_string(m.language)};
     entry.standard = m.standard;
     entry.features = m.features;
+    // GPU languages from the sources (the server sees the same files in the archive). A layout
+    // that doesn't scan fails the package's verification build anyway.
+    if (auto layout = scan_layout(m)) {
+        entry.languages = gpu_languages(*layout);
+    }
     entry.description = m.description;
     entry.license = m.license;
     // Without `package.cx-version`, the newest key the manifest uses says.
