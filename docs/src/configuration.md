@@ -182,6 +182,7 @@ global-credential-providers = ["cx:keychain", "cx:token"]
 | `cx:token` | `credentials.toml` (the default) |
 | `cx:keychain` | the macOS keychain, the Windows Credential Manager, or the Secret Service on Linux (needs `secret-tool` from libsecret) |
 | `cx:token-from-stdout <COMMAND...>` | printed by the command, e.g. a secret manager's CLI; read-only |
+| `cx:trusted-publishing` | none stored: `cx publish` from CI trades the job's identity for a short-lived token ([trusted publishing](publishing.md#trusted-publishing-from-ci)); on by default in GitHub Actions jobs with `id-token: write` |
 | `<COMMAND...>` | a helper program speaking the protocol below |
 
 A provider is a string (split at spaces) or a list of arguments. A

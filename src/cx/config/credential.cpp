@@ -17,6 +17,7 @@ using std::filesystem::path;
 constexpr std::string_view kToken = "cx:token";
 constexpr std::string_view kKeychain = "cx:keychain";
 constexpr std::string_view kFromStdout = "cx:token-from-stdout";
+constexpr std::string_view kTrusted = "cx:trusted-publishing";
 
 Result<path> credentials_file() {
     return config::user_dir().transform([](const path& dir) { return dir / "credentials.toml"; });
@@ -69,9 +70,9 @@ Result<void> check(const Provider& provider, std::string_view where) {
     }
     const auto& first = provider.front();
     if (first.starts_with("cx:")) {
-        if (first != kToken && first != kKeychain && first != kFromStdout) {
-            return fail("`{}`: unknown built-in credential provider `{}` (expected `cx:token`, `cx:keychain` or "
-                        "`cx:token-from-stdout`)",
+        if (first != kToken && first != kKeychain && first != kFromStdout && first != kTrusted) {
+            return fail("`{}`: unknown built-in credential provider `{}` (expected `cx:token`, `cx:keychain`, "
+                        "`cx:token-from-stdout` or `cx:trusted-publishing`)",
                         where, first);
         }
         if (first == kFromStdout && provider.size() < 2) {
@@ -123,6 +124,10 @@ Result<std::optional<std::string>> get(const Provider& provider, const Request& 
     if (first == kKeychain) {
         return keychain::get(request.registry);
     }
+    if (first == kTrusted) {
+        // Only `cx publish` exchanges a CI identity for a token (trusted_publishing.hpp); nothing else gets one.
+        return std::optional<std::string>{};
+    }
     if (first == kFromStdout) {
         const Provider command{provider.begin() + 1, provider.end()};
         return process::run(command, {.capture_stdout = true})
@@ -153,6 +158,11 @@ Result<void> store(const Provider& provider, const Request& request, std::string
     if (first == kKeychain) {
         return keychain::store(request.registry, token);
     }
+    if (first == kTrusted) {
+        return fail("registry `{}` uses trusted publishing, whose tokens are never stored; for `cx login`, put "
+                    "another provider first in its `credential-provider` list",
+                    request.registry);
+    }
     if (first == kFromStdout) {
         return fail("registry `{}` reads its token from `{}`, which can't store one; store it there yourself",
                     request.registry, describe(Provider(provider.begin() + 1, provider.end())));
@@ -177,6 +187,9 @@ Result<bool> erase(const Provider& provider, const Request& request) {
     }
     if (first == kKeychain) {
         return keychain::erase(request.registry);
+    }
+    if (first == kTrusted) {
+        return false;
     }
     if (first == kFromStdout) {
         return fail("registry `{}` reads its token from `{}`, which can't remove it; remove it there yourself",

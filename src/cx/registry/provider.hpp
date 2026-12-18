@@ -40,7 +40,15 @@ namespace cx::registry {
 /// on --features; materialize() then activates only the requested ones.
 class Provider final : public solver::DependencyProvider {
 public:
-    Provider(const Manifest& root, Lockfile lock, ResolveOptions options);
+    /**
+     * @brief A provider for one resolution.
+     *
+     * @param root The root manifest (a workspace's synthetic root)
+     * @param lock The lockfile whose versions are preferred (empty for `cx update`)
+     * @param options The resolution's options
+     * @param previous cx.lock as it is on disk, even for `cx update`: a cooldown never takes back its versions
+     */
+    Provider(const Manifest& root, Lockfile lock, ResolveOptions options, Lockfile previous = {});
 
     Result<std::vector<Version>> versions(solver::PackageId package) override;
     Result<std::vector<solver::Requirement>> dependencies(solver::PackageId package, const Version& version) override;
@@ -50,6 +58,13 @@ public:
     [[nodiscard]] std::string name(solver::PackageId package) const override;
     [[nodiscard]] std::optional<std::string> note(solver::PackageId package) const override;
     [[nodiscard]] std::vector<solver::Constraint> constraints(solver::PackageId package) const override;
+
+    /**
+     * @brief The packages with versions `exclude-newer` couldn't judge, because their index entries have no date.
+     *
+     * @return Their names, sorted; empty without `exclude-newer`
+     */
+    [[nodiscard]] std::vector<std::string> undated() const;
 
     /// Activates the requested features, fetches the sources of the active packages and
     /// builds the Resolution and its lockfile (which covers every selected package).
@@ -88,6 +103,10 @@ private:
         bool missing_from_registry = false;    // the index has no entry for it
         bool standard_filtered = false;        // `deny` left out versions that need a newer standard
         bool cx_version_filtered = false;      // `deny` left out versions that need a newer cx
+        /** Why the newest version `exclude-newer` or `cooldown` left out was left out, for reports. */
+        std::optional<std::string> date_excluded = std::nullopt;
+        /** `exclude-newer` saw versions without a publication date. */
+        bool undated = false;
 
         // Git and path packages have exactly one candidate.
         bool located = false;
@@ -104,6 +123,8 @@ private:
     const Manifest& root_;
     Lockfile lock_;
     ResolveOptions options_;
+    Lockfile previous_;
+    DateFilter dates_;
     std::vector<Package> packages_;        // index = PackageId; [0] is the root
     std::map<std::string, Index> indexes_; // by URL
     /** The root's Conan and xmake dependencies with an exact version, by name. */

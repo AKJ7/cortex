@@ -57,6 +57,23 @@ the script after updating cx, so new commands and options are in it. External
 `cx-<name>` commands and `[alias]` names are completed too, but not their
 arguments.
 
+## Man pages
+
+`cx completions man <dir>` writes a man page for cx and one for every command
+and subcommand (`cx.1`, `cx-build.1`, `cx-cache-gc.1`, ...) into a directory:
+
+```sh
+cx completions man ~/.local/share/man/man1
+man cx-build
+```
+
+The pages come from the same command table as `--help`: the synopsis, each
+argument and option with its values, and the related pages. For the longer
+explanations they point to this book. The release archives for Linux and
+macOS carry them in `share/man/man1/`, and `install.sh` puts them into
+`~/.local/share/man/man1` (`CX_INSTALL_MAN_DIR` picks another directory,
+`none` skips them). Regenerate them after updating cx.
+
 ## Updating cx
 
 ```sh

@@ -10,6 +10,7 @@
 #include "cx/formats/json.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/resolve/lockfile.hpp"
+#include "cx/support/time.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -85,23 +86,8 @@ std::optional<std::string> github_path(std::string_view url) {
     return std::nullopt;
 }
 
-/// "1970-01-01T00:00:00Z" for a Unix time (UTC, proleptic Gregorian calendar).
-std::string iso_time(std::int64_t epoch) {
-    const std::int64_t days = (epoch >= 0 ? epoch : epoch - 86399) / 86400;
-    const std::int64_t secs = epoch - days * 86400;
-    // Howard Hinnant's civil_from_days.
-    const std::int64_t z = days + 719468;
-    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    const std::int64_t doe = z - era * 146097;
-    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    const std::int64_t mp = (5 * doy + 2) / 153;
-    const std::int64_t day = doy - (153 * mp + 2) / 5 + 1;
-    const std::int64_t month = mp < 10 ? mp + 3 : mp - 9;
-    const std::int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-    return std::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, day, secs / 3600, secs % 3600 / 60,
-                       secs % 60);
-}
+/// "1970-01-01T00:00:00Z" for a Unix time (UTC).
+std::string iso_time(std::int64_t epoch) { return time::format_rfc3339(epoch); }
 
 /// A UUID (version 8: custom) from the lockfile and the root, so the same lockfile
 /// gives the same serial number.

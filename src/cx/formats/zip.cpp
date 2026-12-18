@@ -1,7 +1,9 @@
 #include "cx/formats/zip.hpp"
 
 #include "cx/formats/archive.hpp"
+#include "cx/formats/deflate.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/time.hpp"
 
 #include <algorithm>
 #include <array>
@@ -506,6 +508,112 @@ Result<void> extract(std::string_view archive, const std::filesystem::path& dest
         }
     }
     return {};
+}
+
+namespace {
+
+void put16(std::string& out, std::uint32_t value) {
+    out += static_cast<char>(value & 0xffU);
+    out += static_cast<char>((value >> 8) & 0xffU);
+}
+
+void put32(std::string& out, std::uint32_t value) {
+    put16(out, value & 0xffffU);
+    put16(out, value >> 16);
+}
+
+/** The MS-DOS time and date of a Unix time (two-second steps; 1980 is the earliest). */
+std::pair<std::uint32_t, std::uint32_t> dos_time(std::int64_t mtime) {
+    constexpr std::int64_t k1980 = 315532800;
+    const auto text = time::format_rfc3339(std::max(mtime, k1980)); // "YYYY-MM-DDTHH:MM:SSZ"
+    const auto number = [&](std::size_t at, std::size_t width) {
+        std::uint32_t value = 0;
+        for (std::size_t i = at; i < at + width; ++i) {
+            value = value * 10 + static_cast<std::uint32_t>(text[i] - '0');
+        }
+        return value;
+    };
+    const auto year = std::min<std::uint32_t>(number(0, 4), 2107);
+    const auto date = ((year - 1980) << 9) | (number(5, 2) << 5) | number(8, 2);
+    const auto clock = (number(11, 2) << 11) | (number(14, 2) << 5) | (number(17, 2) / 2);
+    return {clock, date};
+}
+
+} // namespace
+
+Result<std::string> write(std::vector<File> files, std::int64_t mtime) {
+    std::ranges::sort(files, {}, &File::path);
+    const auto [clock, date] = dos_time(mtime);
+    constexpr std::uint64_t kLimit = 0xffffffffU;
+    std::string out;
+    std::string central;
+    for (const auto& file : files) {
+        if (file.path.empty() || file.path.starts_with('/') || file.path.find('\\') != std::string::npos ||
+            file.path.size() > 0xffffU) {
+            return fail("`{}` can't be stored in a zip archive", file.path);
+        }
+        if (file.content.size() >= kLimit || out.size() >= kLimit) {
+            return fail("`{}` doesn't fit in a zip archive without ZIP64 (4 GiB)", file.path);
+        }
+        auto data = deflate::compress(file.content);
+        std::uint32_t method = 8;
+        if (data.size() >= file.content.size()) {
+            data = file.content;
+            method = 0;
+        }
+        const auto crc = archive::crc32(file.content);
+        const auto offset = static_cast<std::uint32_t>(out.size());
+        const auto size = static_cast<std::uint32_t>(file.content.size());
+        const auto compressed = static_cast<std::uint32_t>(data.size());
+        const auto name_size = static_cast<std::uint32_t>(file.path.size());
+        // Local file header.
+        put32(out, 0x04034b50U);
+        put16(out, 20);     // version needed: 2.0
+        put16(out, 0x0800); // flags: UTF-8 names
+        put16(out, method);
+        put16(out, clock);
+        put16(out, date);
+        put32(out, crc);
+        put32(out, compressed);
+        put32(out, size);
+        put16(out, name_size);
+        put16(out, 0); // no extra field
+        out += file.path;
+        out += data;
+        // Its central directory entry.
+        put32(central, kCentralSignature);
+        put16(central, (3U << 8) | 20U); // made by Unix, so the mode below counts
+        put16(central, 20);
+        put16(central, 0x0800);
+        put16(central, method);
+        put16(central, clock);
+        put16(central, date);
+        put32(central, crc);
+        put32(central, compressed);
+        put32(central, size);
+        put16(central, name_size);
+        put16(central, 0);                                                    // extra field
+        put16(central, 0);                                                    // comment
+        put16(central, 0);                                                    // disk
+        put16(central, 0);                                                    // internal attributes
+        put32(central, (0100000U | (file.executable ? 0755U : 0644U)) << 16); // regular file and its mode
+        put32(central, offset);
+        central += file.path;
+    }
+    if (out.size() + central.size() >= kLimit || files.size() > 0xffffU) {
+        return fail("the files don't fit in a zip archive without ZIP64 (4 GiB, 65535 entries)");
+    }
+    const auto central_offset = static_cast<std::uint32_t>(out.size());
+    out += central;
+    put32(out, kEndSignature);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, static_cast<std::uint32_t>(files.size()));
+    put16(out, static_cast<std::uint32_t>(files.size()));
+    put32(out, static_cast<std::uint32_t>(central.size()));
+    put32(out, central_offset);
+    put16(out, 0); // comment
+    return out;
 }
 
 } // namespace cx::zip

@@ -125,6 +125,19 @@ TEST_CASE("agent: every command has help text, and is in the JSON reference") {
     }
 }
 
+TEST_CASE("agent: the Markdown reference names values and repetition once") {
+    const args::Command command{
+        "demo",
+        "Do a demo",
+        {},
+        {{"kind", 0, "KIND", "Only this kind: git or tools (repeatable)", true, false, {"git", "tools"}},
+         {"color", 0, "WHEN", "Colors: auto or never", false, false, {"auto", "always", "never"}}},
+        std::nullopt};
+    const auto text = args::help_markdown(command, 2);
+    CHECK(text.contains("| `--kind <KIND>` | Only this kind: git or tools (repeatable) |\n"));
+    CHECK(text.contains("| `--color <WHEN>` | Colors: auto or never (one of `auto`, `always`, `never`) |\n"));
+}
+
 TEST_CASE("agent: the Markdown reference of one command") {
     const args::Command command{"demo",
                                 "Do a demo",

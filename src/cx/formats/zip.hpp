@@ -47,6 +47,28 @@ Result<std::vector<Entry>> entries(std::string_view archive);
 /// An entry's contents, decompressed and checked against its CRC-32.
 Result<std::string> read(std::string_view archive, const Entry& entry);
 
+/** @brief A file to write into a zip archive. */
+struct File {
+    /** Inside the archive, with `/` separators. */
+    std::string path;
+    std::string content;
+    bool executable = false;
+};
+
+/**
+ * @brief A reproducible zip archive of `files`, sorted by path.
+ *
+ * Entries are deflated with cx's own encoder (stored when that isn't smaller), carry Unix
+ * modes (0755 or 0644) and one modification time, and the archive has no extra fields or
+ * comments, so the same files always give the same bytes. No ZIP64: each file and the
+ * archive must stay below 4 GiB.
+ *
+ * @param files The files
+ * @param mtime Every entry's modification time, in Unix seconds (before 1980 counts as 1980-01-01)
+ * @return The archive, or an error for an invalid path or a too large archive
+ */
+Result<std::string> write(std::vector<File> files, std::int64_t mtime = 0);
+
 /// Unpacks every entry below `dest`, keeping Unix executable bits. Fails for entries
 /// whose names would leave `dest` (absolute paths, `..`) and for symbolic links.
 Result<void> extract(std::string_view archive, const std::filesystem::path& dest);

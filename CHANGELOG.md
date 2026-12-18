@@ -7,6 +7,50 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Resolving as of a date.** `[resolver] exclude-newer = "2026-11-01"` and
+  `cooldown = "7d"` leave out versions published after a time or less than a
+  while ago; `cx update --exclude-newer` and `--cooldown` set them for one
+  run. Index entries record `published` (`cx publish` writes it for static
+  indexes, `cx-registry` sets it on upload). Locked versions always win, so a
+  cooldown never downgrades; failure reports say which version was excluded
+  and why, and `cx outdated` shows a `Held back` column.
+  ([Resolving as of a date](docs/src/dependencies.md#resolving-as-of-a-date))
+- **`cx dist`.** Release archives of a package's programs in `target/dist/`:
+  one per platform (`.tar.gz`, `.zip` for Windows targets, reproducible with
+  `SOURCE_DATE_EPOCH`), `dist-manifest.toml` in the layout of cx's own
+  `cx-release.toml`, `SHA256SUMS`, an optional signature (`--sign`), a
+  CycloneDX SBOM and `install.sh`/`install.ps1`, configured in `[dist]`.
+  `--all-targets` builds every `[dist] targets` entry cx has a toolchain for;
+  `--manifest-only` describes archives collected from several machines.
+  Programs sit at each archive's top; `[dist] strip` strips them and
+  `[dist] manifest` renames the manifest. cx's own releases are now made
+  with `cx dist` (same archive layout as before, so `cx self update` from
+  older versions keeps working).
+  ([Distributing programs](docs/src/distributing.md))
+- **`cx x` and prebuilt binaries.** `cx x tool@1 -- args` runs a registry
+  package's program without installing it, building it once in
+  `<cache>/runs/` (cache kind `runs`). Index entries may list prebuilt
+  archives (`[[version.binary]]`, published with `cx publish --binaries
+  target/dist`, stored by the registry); `cx install` and `cx x` use the one
+  for this machine when no features or profile are asked for, and `--build`
+  compiles anyway. ([Running a tool without installing it](docs/src/installing.md#running-a-tool-without-installing-it))
+- **Trusted publishing.** `cx-registry trust add <ROOT> <PACKAGE> --github
+  OWNER/REPO --workflow FILE` lets a GitHub Actions workflow publish without
+  a stored token: `cx publish` trades the job's OIDC identity token (with
+  `id-token: write`) for a publish token that lasts 15 minutes and is never
+  written to disk. The server checks the token's RS256 signature, issuer,
+  audience, expiry, repository, workflow and environment. New credential
+  provider `cx:trusted-publishing`; not yet on a Windows `cx-registry`.
+  ([Trusted publishing from CI](docs/src/publishing.md#trusted-publishing-from-ci))
+- **Man pages.** `cx completions man <DIR>` writes `cx.1` and a page for
+  every command and subcommand (`cx-build.1`, `cx-cache-gc.1`, ...),
+  generated from the command table like `--help` and the completion
+  scripts. Release archives for Linux and macOS carry them in
+  `share/man/man1/`, and `install.sh` installs them
+  (`CX_INSTALL_MAN_DIR`). ([Man pages](docs/src/installation.md#man-pages))
+
 ## [1.4.0] - 2026-12-18
 
 ### Added

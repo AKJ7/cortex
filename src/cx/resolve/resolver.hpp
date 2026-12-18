@@ -11,6 +11,7 @@
 #include "cx/resolve/lockfile.hpp"
 #include "cx/resolve/semver.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -100,6 +101,46 @@ struct ResolveOptions {
     std::vector<LockedPackage> lock_alternatives = {};
     /** `cx update NAME --precise VERSION`: this package at exactly this version (a constraint, never an edge). */
     std::optional<std::pair<std::string, Version>> precise = std::nullopt;
+    /** `--exclude-newer`: replaces the root's `resolver.exclude-newer` for this run. */
+    std::optional<ResolverTime> exclude_newer = std::nullopt;
+    /** `--cooldown`: replaces the root's `resolver.cooldown` for this run (`0` turns it off). */
+    std::optional<ResolverTime> cooldown = std::nullopt;
+    /** "Now" for the cooldown, in Unix seconds; nullopt: time::now(). */
+    std::optional<std::int64_t> now = std::nullopt;
+};
+
+/**
+ * @brief Which versions `exclude-newer` and `cooldown` leave out, from the root's `[resolver]` and the options.
+ */
+struct DateFilter {
+    std::optional<ResolverTime> exclude_newer;
+    std::optional<ResolverTime> cooldown;
+    std::int64_t now = 0;
+
+    /**
+     * @brief The filter of a resolution: the options' settings, else the root's.
+     *
+     * @param root The root manifest (the workspace's synthetic root)
+     * @param options The resolution's options
+     * @return The filter
+     */
+    static DateFilter of(const Manifest& root, const ResolveOptions& options);
+
+    /** @brief Whether the filter can leave anything out. */
+    [[nodiscard]] bool active() const { return exclude_newer.has_value() || (cooldown && cooldown->seconds > 0); }
+
+    /**
+     * @brief Why a version published at `published` is left out.
+     *
+     * Versions without a date are never left out. `exempt_cooldown` is for versions that cx.lock
+     * already has: a cooldown only delays upgrades, it never takes back what was chosen.
+     *
+     * @param published When the version was published, if the index says
+     * @param exempt_cooldown Ignore the cooldown
+     * @return The reason ("published 2026-11-30T12:00:00Z, cooldown 7d"), or nullopt when it is a candidate
+     */
+    [[nodiscard]] std::optional<std::string> excludes(std::optional<std::int64_t> published,
+                                                      bool exempt_cooldown = false) const;
 };
 
 /// Solves versions for the full dependency graph of `root` (PubGrub), fetches the

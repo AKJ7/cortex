@@ -77,12 +77,16 @@ struct OutdatedRow {
     std::optional<std::string> locked;
     std::optional<std::string> compatible; // what `cx update` would pick
     std::optional<std::string> latest;     // the newest in the registry (may need a cx.toml change)
+    /** The newest version `exclude-newer` or `cooldown` leaves out, when it is newer than the compatible one. */
+    std::optional<std::string> held_back = std::nullopt;
 
     /// Whether `cx update` or a cx.toml change would give a newer version.
-    [[nodiscard]] bool outdated() const { return locked != compatible || compatible != latest; }
+    [[nodiscard]] bool outdated() const {
+        return locked != compatible || compatible != latest || held_back.has_value();
+    }
 };
 
-/// The `cx outdated` table (a `Member` column only when one is set).
+/// The `cx outdated` table (a `Member` column only when one is set, `Held back` only when a row has one).
 std::string format_outdated(const std::vector<OutdatedRow>& rows);
 json::Value outdated_message(const OutdatedRow& row);
 

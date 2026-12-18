@@ -6,6 +6,8 @@
 //   cx:token                       credentials.toml (the default)
 //   cx:keychain                    the OS credential store (keychain.hpp)
 //   cx:token-from-stdout <CMD...>  runs CMD; its output is the token (read-only)
+//   cx:trusted-publishing          `cx publish` from CI trades the CI's OIDC identity for a short-lived
+//                                  token (trusted_publishing.hpp); it gives no token to anything else
 //   <CMD...>                       a helper speaking the protocol below
 //
 // A helper is run with one request on stdin, as `key=value` lines:

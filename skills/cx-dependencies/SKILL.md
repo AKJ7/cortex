@@ -147,6 +147,21 @@ name them (`` `[resolver.constraints] zlib` in cx.toml allows only ... ``),
 and `cx tree` marks overridden edges `(overridden: ^2)`. Overrides change
 versions only; a different source is `[patch]`'s job.
 
+## Resolving as of a date (root only)
+
+```toml
+[resolver]
+exclude-newer = "2026-11-01"   # ignore versions published after this (RFC 3339 or a date)
+cooldown = "7d"                # ignore versions younger than this (s, m, h, d, w)
+```
+
+`cx update --exclude-newer 2026-11-01` answers "what did this resolve to
+then?" (bisecting a dependency regression); `cx update fmt --cooldown 0`
+takes a fresh release now. A cooldown never downgrades what `cx.lock` has.
+Versions without a `published` date count as old enough. Reports say
+`` `fmt` 11.1.0 is excluded (published ..., cooldown 7d) ``, and `cx
+outdated` shows a `Held back` column. `SOURCE_DATE_EPOCH` pins "now".
+
 ## When resolution fails
 
 cx explains the conflict PubGrub-style, for example:

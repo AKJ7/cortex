@@ -29,10 +29,19 @@ Result<std::filesystem::path> default_root();
 Result<std::vector<Record>> read_records(const std::filesystem::path& root);
 Result<void> write_records(const std::filesystem::path& root, std::vector<Record> records);
 
-/// Runs `cmake --install` for `components` and returns the installed files,
-/// relative to `root`.
+/**
+ * @brief Runs `cmake --install` for `components` (or copies the Ninja backend's list).
+ *
+ * @param build_dir The build tree
+ * @param root The prefix
+ * @param components The install components, e.g. `bin`
+ * @param config The build type, for multi-config generators
+ * @param strip Strip the installed programs (`cmake --install --strip`; the Ninja backend's copies aren't)
+ * @return The installed files, relative to `root`
+ */
 Result<std::vector<std::string>> run(const std::filesystem::path& build_dir, const std::filesystem::path& root,
-                                     const std::vector<std::string>& components, std::string_view config);
+                                     const std::vector<std::string>& components, std::string_view config,
+                                     bool strip = false);
 
 /// Removes files (relative to `root`) and then directories they leave empty.
 Result<std::size_t> remove_files(const std::filesystem::path& root, const std::vector<std::string>& files);

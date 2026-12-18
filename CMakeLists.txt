@@ -77,6 +77,7 @@ add_library(cx_core STATIC
     src/cx/cli/args.cpp
     src/cx/cli/cli.cpp
     src/cx/cli/completions.cpp
+    src/cx/cli/manpages.cpp
     src/cx/cli/external.cpp
     src/cx/cli/mcp.cpp
     src/cx/cli/messages.cpp
@@ -84,6 +85,7 @@ add_library(cx_core STATIC
     src/cx/commands/bench.cpp
     src/cx/commands/coverage.cpp
     src/cx/commands/discover.cpp
+    src/cx/commands/dist.cpp
     src/cx/commands/hygiene.cpp
     src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp
@@ -108,6 +110,7 @@ add_library(cx_core STATIC
     src/cx/formats/deflate.cpp
     src/cx/formats/diff.cpp
     src/cx/formats/json.cpp
+    src/cx/formats/jwt.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
     src/cx/formats/spdx.cpp
@@ -125,12 +128,14 @@ add_library(cx_core STATIC
     src/cx/project/template.cpp
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
+    src/cx/registry/binary.cpp
     src/cx/registry/index.cpp
     src/cx/registry/owners.cpp
     src/cx/registry/provider.cpp
     src/cx/registry/publish.cpp
     src/cx/registry/search.cpp
     src/cx/registry/server.cpp
+    src/cx/registry/trusted_publishing.cpp
     src/cx/resolve/lockfile.cpp
     src/cx/resolve/resolver.cpp
     src/cx/resolve/semver.cpp
@@ -145,6 +150,7 @@ add_library(cx_core STATIC
     src/cx/support/process_posix.cpp
     src/cx/support/process_win.cpp
     src/cx/support/term.cpp
+    src/cx/support/time.cpp
 )
 target_include_directories(cx_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -162,7 +168,7 @@ add_custom_command(
 target_sources(cx_core PRIVATE "${_cx_skills_data}")
 target_compile_definitions(cx_core PUBLIC "CX_VERSION=\"${PROJECT_VERSION}\"")
 target_compile_features(cx_core PUBLIC cxx_std_23)
-target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher)
+target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto)
 
 if(MSVC)
     # /utf-8: the sources are UTF-8 (e.g. the box-drawing characters of `cx tree`).

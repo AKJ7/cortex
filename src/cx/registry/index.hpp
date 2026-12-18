@@ -15,6 +15,7 @@
 #include "cx/resolve/semver.hpp"
 #include "cx/support/error.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -39,6 +40,18 @@ struct IndexDependency {
     bool build = false;
 };
 
+/** @brief `[[version.binary]]`: a prebuilt archive of a version's programs for one platform. */
+struct IndexBinary {
+    /** `provision::host_platform()`'s name (`linux-x86_64`), or a target triple. */
+    std::string platform;
+    /** Where the archive is: absolute, or relative to the index (`binaries/<name>/<version>/<file>`). */
+    std::string url;
+    /** "sha256:<hex>" of the archive. */
+    std::string checksum;
+    /** The programs in it, without `.exe`. */
+    std::vector<std::string> bins = {};
+};
+
 struct IndexVersion {
     Version version;
     std::string upstream_version; // the project's own version string, for display
@@ -52,6 +65,11 @@ struct IndexVersion {
     std::optional<int> standard = std::nullopt;
     /** `languages`: GPU languages the package's sources use ("cuda", "hip"), so users learn they need a toolkit. */
     std::vector<std::string> languages = {};
+    /**
+     * `published`: when the version was published (Unix seconds; RFC 3339 in the file). Unset in older
+     * entries and seed indexes.
+     */
+    std::optional<std::int64_t> published = std::nullopt;
     /** `cx-version`: the oldest cx that can build this version, as written ("1.2"). */
     std::optional<std::string> cx_version = std::nullopt;
     std::vector<std::string> targets; // CMake targets to link (plain CMake projects)
@@ -69,6 +87,8 @@ struct IndexVersion {
     std::optional<std::string> strip_prefix = std::nullopt;
     /// `options`: CMake options of a plain CMake package, set before the dependent's own.
     std::map<std::string, std::string> options = {};
+    /** `[[version.binary]]`: prebuilt archives of its programs, one per platform. */
+    std::vector<IndexBinary> binaries = {};
     /// `[version.overlay]`: files laid over the unpacked sources (relative path ->
     /// "sha256:<hex>"), served from `overlays/<name>/<version>/<path>` in the index.
     std::map<std::string, std::string> overlay = {};
@@ -151,6 +171,15 @@ public:
      * @return The location
      */
     [[nodiscard]] std::string archive_location(const std::string& name, const IndexVersion& version) const;
+    /**
+     * @brief Where a prebuilt binary archive is read from: an http(s) URL, a file:// URL or a path.
+     *
+     * A relative `url` is resolved against the index (or its mirror, which serves the registry's files).
+     *
+     * @param binary The `[[version.binary]]` entry
+     * @return The location
+     */
+    [[nodiscard]] std::string binary_location(const IndexBinary& binary) const;
     /** The mirror the index is downloaded from, if any. */
     [[nodiscard]] const std::optional<std::string>& mirror() const { return mirror_; }
     /// A request for `url`, with the token when `url` is on the index's host. Fails when

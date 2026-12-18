@@ -46,7 +46,7 @@ stderr, so `cx build --message-format json | jq` works.
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
 | `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |
 | `package-info` | `cx info` | `name`, `version`, `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `languages` (GPU languages: `cuda`, `hip`), `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `yanked`; oldest first) |
-| `outdated-dependency` | `cx outdated`, per registry dependency | `member` (workspaces only), `name`, `kind`, `locked`, `compatible`, `latest` (each `null` if there is none) |
+| `outdated-dependency` | `cx outdated`, per registry dependency | `member` (workspaces only), `name`, `kind`, `locked`, `compatible`, `latest` (each `null` if there is none), `held_back` (only when `exclude-newer` or `cooldown` leaves out a newer version) |
 | `test-started` | `cx test`, when ctest starts a test | `name` (`<member>/<stem>` in a workspace with several members; with a `[test] framework`, a case: `<program>/<case>`) |
 | `test-finished` | `cx test`, when one ends | `name`, `outcome` (`passed`, `failed`, `timeout`, `not-run` (ctest couldn't start it), `skipped`), `duration` (seconds) |
 | `test-listed` | `cx test --list`, per selected test | `name` |

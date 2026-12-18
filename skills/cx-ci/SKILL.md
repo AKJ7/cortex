@@ -207,4 +207,9 @@ install the cross compiler and qemu-user on the runner, then
 ## Releases
 
 On a tag: `cx publish --dry-run` in PRs, `cx publish` (with `CX_TOKEN`) on
-tags; or `cx install --root dist/` to collect binaries for an archive.
+tags. For programs, `cx dist` writes `target/dist/`: one archive per
+platform (`--target <triple>` on each runner, or `--all-targets`), then, in a
+job that collects every runner's archives into `target/dist/`, `cx dist
+--manifest-only [--sign key]` writes `dist-manifest.toml`, `SHA256SUMS` and
+the `[dist] installers`; upload `target/dist/*` to the GitHub release. Set
+`SOURCE_DATE_EPOCH` so the archives are reproducible.

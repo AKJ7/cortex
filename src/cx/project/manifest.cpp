@@ -16,6 +16,7 @@
 #include "cx/project/profile.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
+#include "cx/support/time.hpp"
 #include "cx/support/version.hpp"
 
 #include <algorithm>
@@ -1065,7 +1066,9 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
                                 {"incompatible-cx-versions", Kind::String},
                                 {"max-standard", Kind::Any},
                                 {"constraints", Kind::Table},
-                                {"overrides", Kind::Table}})
+                                {"overrides", Kind::Table},
+                                {"exclude-newer", Kind::String},
+                                {"cooldown", Kind::String}})
         .and_then([&](const TableView& r) -> Result<void> {
             auto constraints = requirements(r.table("constraints"), "constraints");
             if (!constraints) {
@@ -1087,6 +1090,20 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
                 return forward_error(cx_versions);
             }
             manifest.resolver.incompatible_cx_versions = *cx_versions;
+            if (const auto newer = r.string("exclude-newer")) {
+                auto seconds = time::parse_rfc3339(*newer);
+                if (!seconds) {
+                    return fail("`resolver.exclude-newer`: {}", seconds.error().message());
+                }
+                manifest.resolver.exclude_newer = ResolverTime{.seconds = *seconds, .text = *newer};
+            }
+            if (const auto cooldown = r.string("cooldown")) {
+                auto seconds = time::parse_duration(*cooldown);
+                if (!seconds) {
+                    return fail("`resolver.cooldown`: {}", seconds.error().message());
+                }
+                manifest.resolver.cooldown = ResolverTime{.seconds = *seconds, .text = *cooldown};
+            }
             if (const auto* max = r.get("max-standard")) {
                 auto parsed = parse_standard(*max, manifest.language);
                 if (!parsed) {
@@ -1157,6 +1174,59 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
 }
 
 /// `[policy]`, with its `[[policy.exception]]` array.
+Result<void> parse_dist(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "dist",
+                               {{"targets", Kind::StringArray},
+                                {"include", Kind::StringArray},
+                                {"installers", Kind::StringArray},
+                                {"sbom", Kind::Bool},
+                                {"profile", Kind::String},
+                                {"url", Kind::String},
+                                {"manifest", Kind::String},
+                                {"strip", Kind::Bool}})
+        .and_then([&](const TableView& d) -> Result<void> {
+            DistSpec dist{.targets = d.strings("targets"),
+                          .include = d.strings("include"),
+                          .installers = d.strings("installers"),
+                          .sbom = d.boolean("sbom").value_or(false),
+                          .profile = d.string("profile"),
+                          .url = d.string("url"),
+                          .manifest = d.string("manifest"),
+                          .strip = d.boolean("strip").value_or(false)};
+            if (dist.manifest &&
+                (!dist.manifest->ends_with(".toml") || dist.manifest->find_first_of("/\\") != std::string::npos ||
+                 dist.manifest->starts_with('.'))) {
+                return fail("`dist.manifest` must be a file name ending in `.toml`, such as \"release.toml\", not `{}`",
+                            *dist.manifest);
+            }
+            for (const auto& installer : dist.installers) {
+                if (installer != "shell" && installer != "powershell") {
+                    return fail("`dist.installers`: unknown installer `{}`; use \"shell\" (install.sh) or "
+                                "\"powershell\" (install.ps1)",
+                                installer);
+                }
+            }
+            if (!dist.installers.empty() && !dist.url) {
+                return fail("`dist.installers` needs `dist.url`, where the release files are served, e.g. `url = "
+                            "\"https://github.com/<owner>/<repo>/releases\"`");
+            }
+            if (dist.url && !dist.url->starts_with("https://") && !dist.url->starts_with("http://") &&
+                !dist.url->starts_with("file://")) {
+                return fail("`dist.url` must be an https://, http:// or file:// URL, not `{}`", *dist.url);
+            }
+            for (const auto& target : dist.targets) {
+                if (target.empty() || target.find_first_of(" /\\") != std::string::npos) {
+                    return fail("`dist.targets`: `{}` is not a target triple", target);
+                }
+            }
+            manifest.dist = std::move(dist);
+            return {};
+        });
+}
+
 Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1940,7 +2010,7 @@ Result<void> parse_metadata_cx(Manifest& manifest) {
 
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
-                                 "bin", "example", "bench", "fuzz", "generate", "lints"}) {
+                                 "bin", "example", "bench", "fuzz", "generate", "lints", "dist"}) {
         if (top.get(key) != nullptr && key == "lints") {
             return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
                         "[lints]; rename it to [workspace.lints] and add `lints.workspace = true` to the members",
@@ -2008,6 +2078,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"patch", Kind::Table},
                                    {"policy", Kind::Table},
                                    {"lints", Kind::Table},
+                                   {"dist", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -2062,6 +2133,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
                 .and_then([&] { return parse_policy(top.table("policy"), manifest); })
+                .and_then([&] { return parse_dist(top.table("dist"), manifest); })
                 .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
@@ -2383,6 +2455,9 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"resolver.constraints", {1, 4, 0, {}, {}}, !m.resolver.constraints.empty()},
         Entry{"resolver.overrides", {1, 4, 0, {}, {}}, !m.resolver.overrides.empty()},
         Entry{"workspace.lints", {1, 4, 0, {}, {}}, m.workspace && m.workspace->lints.has_value()},
+        Entry{"resolver.exclude-newer", {1, 5, 0, {}, {}}, m.resolver.exclude_newer.has_value()},
+        Entry{"resolver.cooldown", {1, 5, 0, {}, {}}, m.resolver.cooldown.has_value()},
+        Entry{"[dist]", {1, 5, 0, {}, {}}, m.dist.has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {

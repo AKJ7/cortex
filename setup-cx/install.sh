@@ -139,7 +139,7 @@ if [[ -n "${SETUP_CX_KEYS:-}" ]]; then
 fi
 
 # The [[asset]] for this platform (cx-release.toml is written one key per line by
-# .github/scripts/release-manifest.sh).
+# `cx dist --manifest-only` in release.yml).
 asset="$(awk -v p="$platform" '
     /^\[\[asset\]\]/ { if (match_ && file != "") exit; match_ = 0; file = ""; sum = "" }
     /^platform = / { match_ = ($3 == "\"" p "\"") }

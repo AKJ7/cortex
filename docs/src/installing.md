@@ -27,6 +27,47 @@ $ cx uninstall mytool
 - **Shared libraries:** a package whose library is `shared` installs it with
   its binaries, which find it in `<root>/lib`.
 
+## Running a tool without installing it
+
+`cx x` runs a registry package's program once, without putting anything on
+`PATH`, as `uvx` does:
+
+```console
+$ cx x protoc-gen-foo@2 -- --help         # build (or reuse) and run
+$ cx x --from mytools mytool -- args      # a program whose name differs from its package
+$ cx x --build fmt-tool                   # from source even when a prebuilt binary exists
+```
+
+- **The build** is a `release` build of the newest matching version (with
+  its `cx.lock`, when it ships one), made once in
+  `<cache>/runs/<name>-<version>-<hash>/`; later calls run it directly. The
+  index's cached copy answers which version that is, so a warm cache makes
+  no requests (`--refresh` reads the index again). `--profile` and the
+  feature options make a separate build.
+- **The program:** the one named after the package (with `--from`, the one
+  named), or the package's only one. Its exit code is `cx x`'s.
+- **Cache:** the `runs` kind of [`cx cache`](build-cache.md#cleaning-up-the-cache);
+  `cx cache gc` removes entries unused for 90 days.
+
+## Prebuilt binaries
+
+A registry can offer prebuilt archives of a version's programs, built by
+the publisher with [`cx dist`](distributing.md) and published with
+`cx publish --binaries target/dist`. `cx install NAME` and `cx x NAME` then
+download one instead of compiling:
+
+- **When:** the index has a binary for this machine (its platform, such as
+  `linux-x86_64`, else a target triple that runs on it; on Linux a static
+  `musl` one first), and nothing but the defaults was asked for: no
+  features, `--profile`, `--debug` or `--lib`. `--build` always builds
+  from source.
+- **Trust:** the archive's SHA-256 is in the index entry, so with a
+  [signed index](security.md#signed-indexes) it is as trusted as the source archive. That
+  the binary matches the source is the publisher's word; [reproducible
+  builds](profiles.md#reproducible-builds) make it checkable.
+- **Installed files** are the programs, in `<root>/bin`, recorded like
+  any other install.
+
 ## Using a cx library from plain CMake
 
 ```console

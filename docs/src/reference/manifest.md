@@ -122,6 +122,8 @@ sanitizers = ["address", "undefined"]
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
 incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback", "deny" or "allow"
+exclude-newer = "2026-11-01"    # ignore versions published after this; see Resolving as of a date
+cooldown = "7d"                 # ignore versions published less than this long ago
 
 [resolver.constraints]          # narrows a package's versions wherever it's used; never adds it
 zlib = ">=1.3.1"
@@ -150,6 +152,16 @@ dev = true                      # also check dev- and build-dependencies (defaul
 package = "readline"
 license = "GPL-3.0-or-later"    # or `source = "<glob>"`; neither: any license and source
 reason = "only used by the dev REPL example"
+
+[dist]                          # release archives of the programs, see Distributing programs
+targets = ["x86_64-unknown-linux-musl"]   # what `cx dist --all-targets` builds (default: the host)
+include = ["README.md", "LICENSE*"]       # files copied into every archive
+installers = ["shell", "powershell"]      # install.sh, install.ps1 (need `url`)
+url = "https://github.com/me/mytool/releases"   # where releases are served, GitHub's layout
+sbom = true                     # a CycloneDX SBOM next to the archives
+profile = "release"             # the default
+strip = true                    # strip the programs (default: false)
+manifest = "release.toml"       # the manifest's file name (default: dist-manifest.toml)
 ```
 
 `standard` also accepts strings such as `"c++20"` or `"c17"`.
@@ -201,6 +213,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
 | `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
+| `resolver.exclude-newer`, `resolver.cooldown` | 1.5 |
 
 ## Metadata for other tools
 

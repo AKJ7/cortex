@@ -361,6 +361,14 @@ struct ResolverRequirement {
     VersionSet versions;
 };
 
+/** @brief A time or duration from `[resolver]` or the command line: its value, and its text for messages. */
+struct ResolverTime {
+    /** Unix seconds (`exclude-newer`) or seconds (`cooldown`). */
+    std::int64_t seconds = 0;
+    /** As written: "2026-11-01", "7d". */
+    std::string text;
+};
+
 struct ResolverSpec {
     /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
     enum class Policy { Fallback, Deny, Allow };
@@ -381,6 +389,30 @@ struct ResolverSpec {
     std::map<std::string, ResolverRequirement> constraints = {};
     /** `[resolver.overrides]`: replaces what every dependent asks for. Only the root's count. */
     std::map<std::string, ResolverRequirement> overrides = {};
+    /** `exclude-newer`: versions published after this time aren't candidates. Only the root's counts. */
+    std::optional<ResolverTime> exclude_newer = std::nullopt;
+    /** `cooldown`: versions published less than this long ago aren't candidates. Only the root's counts. */
+    std::optional<ResolverTime> cooldown = std::nullopt;
+};
+
+/** @brief `[dist]`: what `cx dist` builds and writes into `target/dist/`. */
+struct DistSpec {
+    /** Target triples `cx dist --all-targets` builds (the host only when empty). */
+    std::vector<std::string> targets = {};
+    /** Files or globs (relative to the package) copied into every archive, next to `bin/`. */
+    std::vector<std::string> include = {};
+    /** Install scripts to write: "shell" (`install.sh`) and "powershell" (`install.ps1`). */
+    std::vector<std::string> installers = {};
+    /** Write a CycloneDX SBOM next to the archives. */
+    bool sbom = false;
+    /** The profile to build (default: `release`). */
+    std::optional<std::string> profile = std::nullopt;
+    /** Where releases are served, in GitHub's layout (`<url>/latest/download/...`); needed by the installers. */
+    std::optional<std::string> url = std::nullopt;
+    /** The manifest's file name (default `dist-manifest.toml`). */
+    std::optional<std::string> manifest = std::nullopt;
+    /** Strip the programs (`cmake --install --strip`). */
+    bool strip = false;
 };
 
 /// `[test]`: settings for `cx test`. Like profiles, only the root's
@@ -552,6 +584,8 @@ struct Manifest {
     TestSpec test;                                  // [test]
     /** `[policy]`: only the root's (the workspace root's) counts. */
     std::optional<PolicySpec> policy = std::nullopt;
+    /** `[dist]`: release archives of the package's programs (`cx dist`). */
+    std::optional<DistSpec> dist = std::nullopt;
     /** `[package.metadata]`: tables for other tools, never interpreted (apart from `cx`). */
     std::optional<toml::Table> metadata = std::nullopt;
     /** `[package.metadata.cx]`, parsed. */

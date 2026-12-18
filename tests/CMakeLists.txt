@@ -19,6 +19,8 @@ add_executable(cx_unit_tests
     unit/test_config.cpp
     unit/test_coverage.cpp
     unit/test_diff.cpp
+    unit/test_dist.cpp
+    unit/test_exclude_newer.cpp
     unit/test_doc.cpp
     unit/test_external.cpp
     unit/test_firmware.cpp
@@ -32,11 +34,13 @@ add_executable(cx_unit_tests
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
+    unit/test_manpages.cpp
     unit/test_mcp.cpp
     unit/test_mirror.cpp
     unit/test_number.cpp
     unit/test_pkg_config.cpp
     unit/test_policy.cpp
+    unit/test_prebuilt.cpp
     unit/test_process.cpp
     unit/test_ninja_gen.cpp
     unit/test_output.cpp
@@ -60,6 +64,7 @@ add_executable(cx_unit_tests
     unit/test_template.cpp
     unit/test_test_runner.cpp
     unit/test_toolchain.cpp
+    unit/test_trusted_publishing.cpp
     unit/test_tools.cpp
     unit/test_tree.cpp
     unit/test_upgrade.cpp

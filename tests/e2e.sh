@@ -767,6 +767,113 @@ if out="$("$CX" uninstall nope --root "$PREFIX" 2>&1)"; then fail "uninstalling 
 expect_contains "$out" "installed: gittool, installme"
 cd "$WORK"
 
+step "cx dist: release archives, their manifest and checksums, and an install script"
+(
+    cd "$WORK"
+    rm -rf distapp && "$CX" -q new distapp --vcs none
+    cd distapp
+    echo "distapp's readme" > README.md
+    printf '\n[dist]\ninclude = ["README.md", "generated/*"]\ninstallers = ["shell", "powershell"]\nurl = "%s"\nsbom = true\nstrip = true\n' \
+        "${FILE_URL}$WORK/distreleases" >> cx.toml
+    export SOURCE_DATE_EPOCH=1700000000
+    "$CX" -q dist || fail "cx dist failed"
+    ext=tar.gz
+    [[ -n "$WINDOWS" ]] && ext=zip
+    archive="$(cd target/dist && ls distapp-0.1.0-*."$ext")"
+    [[ -n "$archive" ]] || fail "cx dist wrote no archive: $(ls target/dist)"
+    for file in dist-manifest.toml SHA256SUMS install.sh install.ps1 distapp-0.1.0.cdx.json; do
+        [[ -f "target/dist/$file" ]] || fail "cx dist wrote no $file"
+    done
+    expect_eq "$(cat target/dist/SHA256SUMS)" "$(sha256 "target/dist/$archive")  $archive"
+    expect_contains "$(cat target/dist/dist-manifest.toml)" "sha256 = \"$(sha256 "target/dist/$archive")\""
+    [[ ! -f target/dist/dist-manifest.toml.sig ]] || fail "an unsigned run left a signature"
+    # A second run gives the same bytes.
+    before="$(sha256 "target/dist/$archive")"
+    "$CX" -q dist || fail "the second cx dist failed"
+    expect_eq "$(sha256 "target/dist/$archive")" "$before"
+    if [[ -z "$WINDOWS" ]]; then
+        # The archive unpacks to a running program and the included files.
+        mkdir -p unpacked && tar -xzf "target/dist/$archive" -C unpacked
+        top="${archive%.tar.gz}"
+        expect_eq "$(unpacked/"$top"/distapp)" "Hello, world!"
+        expect_eq "$(cat unpacked/"$top"/README.md)" "distapp's readme"
+        # install.sh installs it from a release in GitHub's layout.
+        mkdir -p "$WORK/distreleases/latest/download" "$WORK/distreleases/download/v0.1.0"
+        cp target/dist/* "$WORK/distreleases/latest/download/"
+        cp target/dist/* "$WORK/distreleases/download/v0.1.0/"
+        DISTAPP_INSTALL_DIR="$WORK/distbin" sh target/dist/install.sh 2>/dev/null || fail "install.sh failed"
+        expect_eq "$("$WORK/distbin/distapp")" "Hello, world!"
+        # A tampered archive is refused.
+        printf 'x' >> "$WORK/distreleases/download/v0.1.0/$archive"
+        if out="$(DISTAPP_INSTALL_DIR="$WORK/distbin2" sh target/dist/install.sh 2>&1)"; then
+            fail "install.sh installed a tampered archive"
+        fi
+        expect_contains "$out" "but the release says sha256:"
+    fi
+    # --sign signs the manifest; --manifest-only describes the archives already there.
+    "$CX" -q index keygen --out "$WORK/dist.key" > /dev/null
+    "$CX" -q dist --manifest-only --sign "$WORK/dist.key" || fail "cx dist --manifest-only --sign failed"
+    [[ -s target/dist/dist-manifest.toml.sig ]] || fail "--sign wrote no signature"
+    printf 'other' > target/dist/distapp-0.1.0-x86_64-unknown-other.tar.gz
+    "$CX" -q dist --manifest-only || fail "cx dist --manifest-only failed"
+    expect_contains "$(cat target/dist/dist-manifest.toml)" 'platform = "x86_64-unknown-other"'
+    expect_contains "$(cat target/dist/SHA256SUMS)" "distapp-0.1.0-x86_64-unknown-other.tar.gz"
+    [[ ! -f target/dist/dist-manifest.toml.sig ]] || fail "the signature of the old manifest was kept"
+    if out="$("$CX" dist --manifest-only --target x 2>&1)"; then fail "--manifest-only took --target"; fi
+    # A package without programs has nothing to pack.
+    cd "$WORK" && rm -rf distlib && "$CX" -q new distlib --lib --vcs none && cd distlib
+    if out="$("$CX" dist 2>&1)"; then fail "cx dist packed a library"; fi
+    expect_contains "$out" "has no programs"
+)
+cd "$WORK"
+
+step "cx x and prebuilt binaries: run without installing, install without compiling"
+(
+    cd "$WORK"
+    rm -rf xreg xtool xroot xroot2
+    mkdir -p xreg && printf 'dl = "archives/{name}-{version}.tar.gz"\n' > xreg/config.toml
+    export CX_REGISTRY="${FILE_URL}$WORK/xreg"
+    "$CX" -q new xtool --vcs none
+    cd xtool
+    printf '#include <print>\nint main(int argc, char** argv) { std::println("xtool says {}", argc > 1 ? argv[1] : "-"); }\n' \
+        > src/main.cpp
+    edit 's/^\[package\]$/[package]\ndescription = "A tool"\nlicense = "MIT"/' cx.toml
+    "$CX" -q publish --index "$WORK/xreg" --no-verify --no-semver-check || fail "publishing xtool failed"
+    # Without binaries in the index, cx x builds once and reuses the build.
+    out="$(cd "$WORK" && "$CX" x xtool -- one 2>&1)" || fail "cx x failed: $out"
+    expect_contains "$out" "xtool says one"
+    expect_contains "$out" "Finished"
+    out="$(cd "$WORK" && "$CX" x xtool@0.1 -- two 2>&1)" || fail "the second cx x failed: $out"
+    expect_contains "$out" "xtool says two"
+    [[ "$out" != *"Finished"* ]] || fail "the second cx x built again: $out"
+    expect_contains "$("$CX" cache info 2>&1)" "runs"
+    if out="$("$CX" x --from xtool other 2>&1)"; then fail "cx x ran a program the package doesn't have"; fi
+    expect_contains "$out" "has no program \`other\`"
+    # 0.2.0 comes with the binaries cx dist wrote.
+    edit 's/^version = "0.1.0"$/version = "0.2.0"/' cx.toml
+    "$CX" -q dist || fail "cx dist failed"
+    "$CX" -q publish --index "$WORK/xreg" --binaries target/dist --no-verify --no-semver-check ||
+        fail "publishing with --binaries failed"
+    expect_contains "$(cat "$WORK/xreg/xt/oo/xtool")" "[[version.binary]]"
+    binary="$(cd "$WORK/xreg" && ls binaries/xtool/0.2.0/)"
+    [[ -n "$binary" ]] || fail "the binary archive wasn't copied into the index"
+    cd "$WORK"
+    out="$("$CX" install xtool --root "$WORK/xroot" 2>&1)" || fail "cx install of a prebuilt binary failed: $out"
+    expect_contains "$out" "prebuilt for"
+    [[ "$out" != *"Finished"* ]] || fail "cx install compiled although a prebuilt binary was offered: $out"
+    expect_eq "$("$WORK/xroot/bin/xtool" four)" "xtool says four"
+    out="$("$CX" x xtool -- five 2>&1)" || fail "cx x with a prebuilt binary failed: $out"
+    expect_contains "$out" "prebuilt for"
+    expect_contains "$out" "xtool says five"
+    # --build compiles anyway; a tampered binary is refused.
+    out="$("$CX" install xtool --build --root "$WORK/xroot2" 2>&1)" || fail "cx install --build failed: $out"
+    expect_contains "$out" "Finished"
+    printf 'x' >> "$WORK/xreg/binaries/xtool/0.2.0/$binary"
+    if out="$("$CX" install xtool --root "$WORK/xroot2" 2>&1)"; then fail "a tampered binary was installed"; fi
+    expect_contains "$out" "but the index says"
+)
+cd "$WORK"
+
 step "build scripts: [[generate]] and build.cmake"
 cd "$WORK"
 "$CX" -q new genapp --vcs none
@@ -1049,6 +1156,8 @@ publish() {
     mkdir -p "$(dirname "$file")"
     {
         printf '[[version]]\nversion = "%s"\nbuild = "%s"\nchecksum = "sha256:%s"\n' "$version" "$build" "$sum"
+        # PUBLISHED=<RFC 3339 time>: when the version was published (the index's `published`).
+        if [[ -n "${PUBLISHED:-}" ]]; then printf 'published = "%s"\n' "$PUBLISHED"; fi
         if [[ $# -gt 0 ]]; then
             echo "[version.dependencies]"
             for dep in "$@"; do echo "${dep%%=*} = \"${dep#*=}\""; done
@@ -1234,6 +1343,53 @@ step "resolver: constraints, overrides and cx update --precise"
     expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "2.0.0"'
     expect_contains "$("$CX" tree 2>/dev/null)" "(overridden: ^2)"
     expect_contains "$("$CX" tree --invert mathx 2>/dev/null)" "(overridden: ^2)"
+)
+cd "$WORK"
+
+step "resolver: exclude-newer and a cooldown"
+(
+    cd "$WORK"
+    # datedlib 1.0.0 (January), 1.1.0 (June) and 1.2.0 (just now).
+    for release in "1.0.0 2026-01-01T00:00:00Z" "1.1.0 2026-06-01T00:00:00Z" "1.2.0 $(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
+        set -- $release
+        mkdir -p "$WORK/src/datedlib-$1/include/datedlib"
+        printf '[package]\nname = "datedlib"\nversion = "%s"\n' "$1" > "$WORK/src/datedlib-$1/cx.toml"
+        PUBLISHED="$2" publish datedlib "$1" cx "$WORK/src/datedlib-$1"
+    done
+    rm -rf datedapp && "$CX" -q new datedapp --vcs none
+    cd datedapp
+    printf 'datedlib = "^1"\nmathx = "^1"\n' >> cx.toml
+    printf '\n[resolver]\nexclude-newer = "2026-03-01"\n' >> cx.toml
+    out="$("$CX" lock 2>&1)" || fail "cx lock with exclude-newer failed: $out"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.0.0"'
+    # mathx's index entries have no dates: they count as old enough, and cx says so.
+    expect_contains "$out" "doesn't say when some versions of \`mathx\` were published"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    "$CX" -q update --exclude-newer 2026-07-01T00:00:00Z || fail "cx update --exclude-newer failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.1.0"'
+    if out="$("$CX" update --exclude-newer yesterday 2>&1)"; then fail "a bad --exclude-newer was accepted"; fi
+    expect_contains "$out" "RFC 3339"
+    # A week's cooldown keeps out the release from just now; cx outdated shows it held back.
+    edit 's/^exclude-newer = .*$/cooldown = "7d"/' cx.toml
+    "$CX" -q update || fail "cx update with a cooldown failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.1.0"'
+    out="$("$CX" outdated 2>/dev/null)"
+    expect_contains "$out" "Held back"
+    expect_contains "$(printf '%s\n' "$out" | grep '^datedlib')" "1.2.0"
+    # --cooldown 0 takes it now, and a later cx update with the cooldown never goes back.
+    "$CX" -q update datedlib --cooldown 0 || fail "cx update --cooldown 0 failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
+    "$CX" -q update || fail "cx update after --cooldown 0 failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
+    # Nothing old enough: the report says which version was excluded and why.
+    rm cx.lock
+    edit 's/^datedlib = "\^1"$/datedlib = "^1.2"/' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a requirement only a fresh release meets resolved under a cooldown"; fi
+    expect_contains "$out" "\`datedlib\` 1.2.0 is excluded (published"
+    expect_contains "$out" "cooldown 7d"
+    # SOURCE_DATE_EPOCH pins "now": a week later, the release is old enough.
+    SOURCE_DATE_EPOCH="$(( $(date +%s) + 8 * 86400 ))" "$CX" -q lock || fail "the cooldown ignored SOURCE_DATE_EPOCH"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
 )
 cd "$WORK"
 
@@ -2127,6 +2283,8 @@ step "publish: into a static index, then install from it"
     # The cx-version `cx new` wrote goes into the index entry.
     grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
         fail "the index entry has no cx-version"
+    grep -q '^published = "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z"$' "$PUBINDEX/pu/bm/pubmath" ||
+        fail "the index entry has no publication time"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
     expect_contains "$out" "already in the registry"
     cd "$WORK"
@@ -2407,6 +2565,7 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     [[ "$out" != *"$PUBLISH_TOKEN"* ]] || fail "the token appeared in verbose output"
     grep -q "published pubmath 2.0.0" "$WORK/registry.log" || fail "the server did not receive the package"
     [[ -f "$APIINDEX/pu/bm/pubmath.sig" ]] || fail "the server did not sign the index file"
+    grep -q '^published = "20' "$APIINDEX/pu/bm/pubmath" || fail "the server did not record the publication time"
     if out="$("$CX" publish --registry corp --no-verify 2>&1)"; then fail "a version was published twice"; fi
     expect_contains "$out" "already in the registry"
     # The publish token can't yank; the yank token can.
@@ -2436,6 +2595,63 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     expect_contains "$out" "signature"
 )
 stop_registry
+cd "$WORK"
+
+step "trusted publishing: a CI identity token instead of a stored token"
+# The identity token is a fixture signed with a test key (tests/fixtures/trusted-publishing/), for
+# octo-org/mylib's release.yml in environment `release`, audience cx-registry.test. cx-registry
+# checks RS256 with mbedTLS, which cx doesn't link on Windows.
+if [[ -z "$WINDOWS" ]]; then
+    FIXTURES="$(cd "$(dirname "${BASH_SOURCE[0]}")/fixtures/trusted-publishing" && pwd)"
+    TPINDEX="$WORK/tpindex"
+    "$CX_REGISTRY_BIN" init "$TPINDEX" 2>/dev/null
+    if out="$("$CX_REGISTRY_BIN" trust add "$TPINDEX" mylib --github octo-org/mylib --workflow release.yml 2>&1)"; then
+        fail "trust add without an audience succeeded"
+    fi
+    expect_contains "$out" "--audience"
+    "$CX_REGISTRY_BIN" trust add "$TPINDEX" mylib --github octo-org/mylib --workflow release.yml \
+        --environment release --audience cx-registry.test --jwks "$FIXTURES/jwks.json" 2>/dev/null
+    expect_contains "$("$CX_REGISTRY_BIN" trust list "$TPINDEX")" "mylib  octo-org/mylib release.yml environment=release"
+    mkdir -p "$WORK/oidc" && cp "$FIXTURES/oidc.json" "$WORK/oidc/token"
+    start_registry "$TPINDEX"
+    CX_TEST_TOKEN=ci-request-token start_server "$WORK/oidc"
+    (
+        export CX_REGISTRY_TP="http://127.0.0.1:$REGISTRY_PORT"
+        export ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:$PORT/token?api-version=2.0"
+        export ACTIONS_ID_TOKEN_REQUEST_TOKEN=ci-request-token
+        unset CX_TOKEN CX_TOKEN_TP
+        for name in mylib other; do
+            rm -rf "$WORK/$name" && "$CX" -q new --lib "$name" --vcs none
+            edit "s/^version = \"0.1.0\"/version = \"1.0.0\"\ndescription = \"d\"\nlicense = \"MIT\"/" "$WORK/$name/cx.toml"
+        done
+        # No stored token anywhere: the CI's identity is traded for one.
+        out="$(cd "$WORK/mylib" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)" ||
+            fail "trusted publishing failed: $out"
+        expect_contains "$out" "Authorized by trusted publishing"
+        expect_contains "$(cat "$TPINDEX/my/li/mylib")" 'version = "1.0.0"'
+        expect_contains "$(cat "$TPINDEX/.cx-registry/log.toml")" "github:octo-org/mylib release.yml (environment release)"
+        grep -q "AUTH /token?api-version=2.0&audience=127.0.0.1%3A$REGISTRY_PORT Bearer ci-request-token" "$WORK/server.log" ||
+            fail "the identity token wasn't requested for the registry: $(cat "$WORK/server.log")"
+        [[ "$(ls "$TPINDEX/.cx-registry")" != *token* ]] || fail "the exchanged token was stored"
+        # The exchanged token may publish only the packages that trust the identity.
+        if out="$(cd "$WORK/other" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)"; then
+            fail "a package that doesn't trust the identity was published"
+        fi
+        expect_contains "$out" "may not publish \`other\`"
+        # Without a trust entry, cx falls back to the credential providers, which have nothing here.
+        "$CX_REGISTRY_BIN" trust remove "$TPINDEX" mylib 2>/dev/null
+        edit 's/^version = "1.0.0"$/version = "1.0.1"/' "$WORK/mylib/cx.toml"
+        if out="$(cd "$WORK/mylib" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)"; then
+            fail "publishing without a trust entry succeeded"
+        fi
+        expect_contains "$out" "trusted publishing: the registry refused the identity token (HTTP 403)"
+        expect_contains "$out" "needs a token"
+    )
+    stop_server
+    stop_registry
+else
+    echo "(skipped: cx-registry on Windows can't check RS256 signatures yet)"
+fi
 cd "$WORK"
 
 step "credential providers: cx login and cx logout through a helper"
@@ -4087,7 +4303,36 @@ step "completions: scripts for bash, zsh, fish and PowerShell, and cx __complete
     expect_eq "$(tab cache "")" "info gc clean"
     expect_eq "$(tab cache gc --kind too)" "tools toolchains"
     expect_eq "$(tab help comp)" "completions"
-    expect_eq "$(tab completions "")" "bash zsh fish powershell"
+    expect_eq "$(tab completions "")" "bash zsh fish powershell man"
+)
+cd "$WORK"
+
+step "man pages: cx completions man writes a page per command and subcommand"
+(
+    cd "$WORK"
+    "$CX" -q completions man man1 || fail "cx completions man failed"
+    [[ -f man1/cx.1 ]] || fail "no cx.1"
+    for command in $("$CX" --help | sed -n '/^Commands:/,/^$/p' | awk 'NR > 1 && NF && $1 != "help" { print $1 }'); do
+        [[ -f "man1/cx-$command.1" ]] || fail "no man page for \`cx $command\`"
+    done
+    [[ -f man1/cx-cache-gc.1 ]] || fail "no man page for the subcommand \`cx cache gc\`"
+    expect_contains "$(cat man1/cx-build.1)" '\fB\-\-release\fR'
+    # Writing them again changes nothing.
+    before="$(ls -l --time-style=full-iso man1/cx-build.1 2>/dev/null || ls -lT man1/cx-build.1)"
+    "$CX" -q completions man man1
+    expect_eq "$(ls -l --time-style=full-iso man1/cx-build.1 2>/dev/null || ls -lT man1/cx-build.1)" "$before"
+    if out="$("$CX" completions man 2>&1)"; then fail "cx completions man without a directory succeeded"; fi
+    expect_contains "$out" "needs a directory"
+    if out="$("$CX" completions bash man1 2>&1)"; then fail "a completion script took a directory"; fi
+    if command -v man >/dev/null && [[ -z "$WINDOWS" ]] && man --warnings -l man1/cx.1 >/dev/null 2>&1; then
+        for page in man1/*.1; do
+            warnings="$(MANWIDTH=80 man --warnings -l "$page" 2>&1 >/dev/null)" || fail "man can't render $page"
+            [[ -z "$warnings" ]] || fail "man warns about $page: $warnings"
+        done
+        expect_contains "$(MANWIDTH=80 man -l man1/cx-build.1 2>/dev/null)" "--release"
+    else
+        echo "(rendering skipped: no man with -l)"
+    fi
 )
 cd "$WORK"
 

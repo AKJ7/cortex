@@ -173,7 +173,9 @@ $ cx clean --gc                    # in a project: stale target/ directories
   ([managed compilers](toolchains.md#managed-compilers)), `install`,
   `scripts` ([single-file programs](scripts.md)), `patched`
   ([patched dependencies](dependencies.md#patching-a-dependency)), `conan`
-  (Conan's home for [Conan dependencies](dependencies.md#conan), one entry).
+  (Conan's home for [Conan dependencies](dependencies.md#conan), one entry),
+  `std-modules` and `runs` (the builds and prebuilt binaries of
+  [`cx x`](installing.md#running-a-tool-without-installing-it)).
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

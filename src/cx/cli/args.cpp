@@ -355,8 +355,13 @@ std::string help_markdown(const Command& command, int level) {
         }
         return out;
     };
-    const auto values = [](const std::vector<std::string>& choices) {
+    // Many help texts already name their values or say "(repeatable)", as `--help` prints them: those
+    // aren't repeated (the man pages follow the same rule).
+    const auto values = [](std::string_view help, const std::vector<std::string>& choices) {
         std::string out;
+        if (std::ranges::all_of(choices, [&](const std::string& c) { return help.contains(c); })) {
+            return out;
+        }
         for (const auto& choice : choices) {
             out += std::format("{}`{}`", out.empty() ? " (one of " : ", ", choice);
         }
@@ -369,7 +374,7 @@ std::string help_markdown(const Command& command, int level) {
         out += "\n**Arguments:**\n\n| Argument | Description |\n| --- | --- |\n";
         for (const auto& p : command.positionals) {
             out += std::format("| `{}` | {}{} |\n", p.required ? "<" + p.name + ">" : "[" + p.name + "]", cell(p.help),
-                               cell(values(p.choices)));
+                               cell(values(p.help, p.choices)));
         }
         if (command.trailing_help) {
             out += std::format("| `[ARGS]...` | {} |\n", cell(*command.trailing_help));
@@ -382,8 +387,8 @@ std::string help_markdown(const Command& command, int level) {
         if (!o.value_name.empty()) {
             spec += o.optional_value ? " [<" + o.value_name + ">]" : " <" + o.value_name + ">";
         }
-        out += std::format("| `{}` | {}{}{} |\n", spec, cell(o.help), cell(values(o.choices)),
-                           o.repeatable ? " (repeatable)" : "");
+        out += std::format("| `{}` | {}{}{} |\n", spec, cell(o.help), cell(values(o.help, o.choices)),
+                           o.repeatable && !o.help.contains("(repeatable)") ? " (repeatable)" : "");
     }
     out += "| `-h, --help` | Print help |\n";
     if (!command.subcommands.empty()) {

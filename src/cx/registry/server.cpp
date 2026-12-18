@@ -9,7 +9,9 @@
 
 #include "cx/cli/args.hpp"
 #include "cx/config/config.hpp"
+#include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
+#include "cx/formats/json.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
@@ -19,6 +21,7 @@
 #include "cx/support/fs.hpp"
 #include "cx/support/net.hpp"
 #include "cx/support/term.hpp"
+#include "cx/support/time.hpp"
 #include "cx/support/version.hpp"
 
 #include <algorithm>
@@ -299,6 +302,12 @@ HttpResponse Registry::handle(const HttpRequest& request) {
         }
         return owners(request, parts[3]);
     }
+    if (request.target == "/api/v1/trusted-publishing/token") {
+        if (request.method != "POST") {
+            return {.status = 405, .headers = {{"Allow", "POST"}}, .body = {}};
+        }
+        return trusted_token(request);
+    }
     if (request.method == "GET" || request.method == "HEAD") {
         if (request.target == "/api/v1/search") {
             return search(request);
@@ -306,7 +315,7 @@ HttpResponse Registry::handle(const HttpRequest& request) {
         return get_file(request); // HEAD: serialize() leaves the body out
     }
     if (request.method != "PUT") {
-        return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, DELETE"}}, .body = {}};
+        return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, POST, DELETE"}}, .body = {}};
     }
     if (parts.size() < 5 || parts.size() > 6 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "packages") {
         return text(404, "not found; the API is PUT /api/v1/packages/<name>/<version>[/yank|/unyank] and "
@@ -384,9 +393,20 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
         term::warn(tokens.error().message());
         return std::unexpected(text(500, "the server's tokens file is invalid"));
     }
-    const auto token = std::ranges::find(*tokens, hash, &Token::sha256);
+    auto token = std::ranges::find(*tokens, hash, &Token::sha256);
     if (token == tokens->end()) {
-        return unauthorized("the token was not accepted");
+        // A token from trusted publishing, while it lasts.
+        const auto now = time::system_now();
+        std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
+        const auto issued = std::ranges::find(issued_, hash, &Issued::sha256);
+        if (issued == issued_.end()) {
+            return unauthorized("the token was not accepted");
+        }
+        tokens->push_back({.name = "trusted publishing: " + issued->identity,
+                           .sha256 = hash,
+                           .scopes = {"publish"},
+                           .packages = issued->packages});
+        token = tokens->end() - 1;
     }
     if (scope == "owners" && !token->user) {
         return std::unexpected(text(403, std::format("token `{}` belongs to no user; owners are changed with a user's "
@@ -403,6 +423,132 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
         return std::unexpected(text(403, std::format("token `{}` may not {} `{}`", token->name, action, package)));
     }
     return *token;
+}
+
+namespace {
+
+/** The bytes at a URL (http(s) or file://) or a path. */
+Result<std::string> read_location(const std::string& where) {
+    if (http::is_http_url(where)) {
+        return http::get({.url = where}).and_then([&](const http::Response& response) -> Result<std::string> {
+            if (!response.ok()) {
+                return fail("`{}` answered HTTP {}", where, response.status);
+            }
+            return response.body;
+        });
+    }
+    return fs::read_file(file_url_path(where).value_or(path{where}));
+}
+
+/** A new random token for trusted publishing. */
+std::string random_token() {
+    std::random_device device;
+    std::string out = "cxtp_";
+    for (int i = 0; i < 8; ++i) {
+        out += std::format("{:08x}", device());
+    }
+    return out;
+}
+
+} // namespace
+
+Result<std::vector<jwt::Key>> Registry::issuer_keys(const std::string& issuer, const trusted::Settings& settings,
+                                                    bool refresh) {
+    if (const auto cached = jwks_.find(issuer); cached != jwks_.end() && !refresh) {
+        return cached->second;
+    }
+    // The configured location, else the issuer's OpenID configuration says where its keys are.
+    Result<std::string> where = [&]() -> Result<std::string> {
+        if (const auto configured = settings.jwks.find(issuer); configured != settings.jwks.end()) {
+            return configured->second;
+        }
+        auto base = issuer;
+        while (base.ends_with('/')) {
+            base.pop_back();
+        }
+        return read_location(base + "/.well-known/openid-configuration")
+            .and_then([](const std::string& text) { return json::parse(text); })
+            .and_then([&](const json::Value& doc) -> Result<std::string> {
+                const auto* uri = doc.find("jwks_uri");
+                if (uri == nullptr || uri->as_string() == nullptr) {
+                    return fail("the OpenID configuration of `{}` has no `jwks_uri`", issuer);
+                }
+                return *uri->as_string();
+            });
+    }();
+    return where.and_then(read_location)
+        .and_then([](const std::string& text) { return jwt::parse_jwks(text); })
+        .transform([&](std::vector<jwt::Key> keys) {
+            jwks_.insert_or_assign(issuer, keys);
+            return keys;
+        })
+        .transform_error(context(std::format("could not read the signing keys of `{}`", issuer)));
+}
+
+HttpResponse Registry::trusted_token(const HttpRequest& request) {
+    if (!jwt::rs256_available()) {
+        return text(501, "this cx-registry can't check identity tokens (it is built without mbedTLS, as on Windows)");
+    }
+    const auto file = data_dir() / "trusted-publishing.toml";
+    if (!fs::exists(file)) {
+        return text(404, "trusted publishing is not set up on this registry (`cx-registry trust add`)");
+    }
+    auto settings =
+        fs::read_file(file).and_then([&](const std::string& t) { return trusted::parse(t, file.string()); });
+    if (!settings) {
+        term::warn(settings.error().message());
+        return text(500, "the server's trusted-publishing file is invalid");
+    }
+    auto body = json::parse(request.body);
+    const auto* sent = body ? body->find("token") : nullptr;
+    if (sent == nullptr || sent->as_string() == nullptr) {
+        return text(400, "expected a JSON object with the identity token: {\"token\": \"<JWT>\"}");
+    }
+    auto token = jwt::parse(*sent->as_string());
+    if (!token) {
+        return text(400, token.error().message());
+    }
+    const auto issuer = token->claim("iss").value_or("");
+    if (std::ranges::none_of(settings->entries, [&](const trusted::Entry& e) { return e.issuer == issuer; })) {
+        return text(403, std::format("no package trusts identities from `{}`", issuer));
+    }
+    auto keys = issuer_keys(issuer, *settings, false);
+    auto verified = keys.and_then([&](const std::vector<jwt::Key>& k) { return jwt::verify(*token, k); });
+    if (!verified && keys) {
+        // A key the cache doesn't know yet: the issuer may have rotated its keys.
+        keys = issuer_keys(issuer, *settings, true);
+        verified = keys.and_then([&](const std::vector<jwt::Key>& k) { return jwt::verify(*token, k); });
+    }
+    if (!keys) {
+        return text(502, keys.error().message());
+    }
+    if (!verified) {
+        return text(403, verified.error().message());
+    }
+    const auto now = time::system_now();
+    auto packages = trusted::match(*token, *settings, now);
+    if (!packages) {
+        return text(403, packages.error().message());
+    }
+    const auto secret = random_token();
+    const auto who = trusted::identity(*token);
+    std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
+    issued_.push_back({.sha256 = sha256_hex(secret),
+                       .packages = *packages,
+                       .expires = now + trusted::kTokenLifetime,
+                       .identity = who});
+    std::string names;
+    for (const auto& package : *packages) {
+        names += (names.empty() ? "" : ", ") + package;
+    }
+    std::println(stderr, "trusted publishing: a token for {} ({})", who, names);
+    return {.status = 200,
+            .headers = {{"Content-Type", "application/json"}},
+            .body = json::Value{json::Object{{"token", secret},
+                                             {"expires", time::format_rfc3339(now + trusted::kTokenLifetime)},
+                                             {"packages", json::strings(*packages)}}}
+                        .dump() +
+                    "\n"};
 }
 
 namespace {
@@ -584,17 +730,30 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     if (auto denied = check_owner(*token, name, !new_package)) {
         return *denied;
     }
-    // The body: u32 LE length, the index entry, u32 LE length, the archive.
+    // The body: u32 LE length, the index entry, u32 LE length, the archive, then for each prebuilt
+    // binary its path and its bytes, each also after a u32 LE length.
     const std::string_view body = request.body;
     if (body.size() < 8) {
         return text(400, "malformed upload: expected the index entry and the archive");
     }
-    const auto entry_size = get_le32(body, 0);
-    if (body.size() < 8 + std::size_t{entry_size} || get_le32(body, 4 + entry_size) != body.size() - 8 - entry_size) {
-        return text(400, "malformed upload: the lengths don't match the body");
+    std::vector<std::string_view> parts;
+    for (std::size_t at = 0; at < body.size();) {
+        if (body.size() - at < 4 || get_le32(body, at) > body.size() - at - 4) {
+            return text(400, "malformed upload: the lengths don't match the body");
+        }
+        const std::size_t size = get_le32(body, at);
+        parts.push_back(body.substr(at + 4, size));
+        at += 4 + size;
     }
-    const auto entry_text = body.substr(4, entry_size);
-    const auto archive = body.substr(8 + entry_size);
+    if (parts.size() < 2 || parts.size() % 2 != 0) {
+        return text(400, "malformed upload: expected the index entry, the archive and pairs of binary paths and bytes");
+    }
+    const auto entry_text = parts[0];
+    const auto archive = parts[1];
+    std::map<std::string, std::string_view> binaries; // path -> bytes
+    for (std::size_t i = 2; i + 1 < parts.size(); i += 2) {
+        binaries.emplace(std::string{parts[i]}, parts[i + 1]);
+    }
 
     auto uploaded = parse_index_file(entry_text, name, "the uploaded index entry");
     if (!uploaded || uploaded->size() != 1) {
@@ -658,13 +817,35 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
         return text(400, expected.error().message());
     }
     entry.yanked = false;
+    // The registry records when it accepted the upload; a date the client sent is not trusted.
+    entry.published = std::nullopt;
+    // Prebuilt binaries: each one listed is uploaded here, stored by the registry and matches its checksum.
+    for (const auto& binary : entry.binaries) {
+        if (auto checked = check_binary_url(binary, name, version.to_string()); !checked) {
+            return text(400, checked.error().message());
+        }
+        const auto uploaded_binary = binaries.find(binary.url);
+        if (uploaded_binary == binaries.end()) {
+            return text(400, std::format("the binary `{}` is listed but wasn't uploaded", binary.url));
+        }
+        if ("sha256:" + sha256_hex(uploaded_binary->second) != binary.checksum) {
+            return text(400, std::format("checksum mismatch for the binary `{}`", binary.url));
+        }
+    }
+    if (binaries.size() != entry.binaries.size()) {
+        return text(400, "the upload has binaries the index entry doesn't list");
+    }
+    expected->binaries = entry.binaries;
     if (serialize_index_version(*expected) != serialize_index_version(entry)) {
         return text(400, "the index entry doesn't match the package's cx.toml (its dependencies, features or "
                          "build scripts differ); publish with `cx publish`");
     }
 
-    const PackageArchive package{
-        .path = prefix + ".tar.gz", .bytes = std::string{archive}, .checksum = checksum, .files = 0};
+    expected->published = time::system_now();
+    PackageArchive package{.path = prefix + ".tar.gz", .bytes = std::string{archive}, .checksum = checksum, .files = 0};
+    for (const auto& [path, bytes] : binaries) {
+        package.binaries.push_back({.path = path, .bytes = std::string{bytes}});
+    }
     auto published =
         publish_static(index_, name, package, *expected).and_then([&] { return sign(index_file); }).and_then([&] {
             return refresh_search(name);
@@ -862,6 +1043,18 @@ std::vector<args::Command> commands() {
           {"ROOT", "The index directory", true},
           {"NAME", "The team (add, remove)", false}},
          {{"member", 0, "USER", "A member (add; repeatable, added to an existing team's)", true}},
+         std::nullopt},
+        {"trust",
+         "Say which CI identities may publish a package without a token: `trust add|list|remove`",
+         {{"ACTION", "add, list or remove", true},
+          {"ROOT", "The index directory", true},
+          {"PACKAGE", "The package (add, remove; list: only this one)", false}},
+         {{"github", 0, "OWNER/REPO", "The GitHub repository whose workflow may publish (add; remove: only its entry)"},
+          {"workflow", 0, "FILE", "The workflow file in .github/workflows/, e.g. release.yml (add)"},
+          {"environment", 0, "NAME", "The deployment environment the job must use (add)"},
+          {"audience", 0, "HOST", "The audience identity tokens must name: the host of the registry's `api` (add)"},
+          {"issuer", 0, "URL", "The OIDC issuer (default: GitHub Actions')"},
+          {"jwks", 0, "URL|FILE", "Read the issuer's keys from here instead of its OpenID configuration"}},
          std::nullopt},
         {"owner",
          "Show or change any package's owners, as the administrator: `owner list|add|remove`",
@@ -1156,6 +1349,83 @@ Result<int> cmd_team(const args::Matches& m) {
     });
 }
 
+Result<int> cmd_trust(const args::Matches& m) {
+    const auto action = *m.positional(0);
+    const path root{*m.positional(1)};
+    const auto package = m.positional(2);
+    const auto file = root / ".cx-registry" / "trusted-publishing.toml";
+    auto settings =
+        fs::exists(file)
+            ? fs::read_file(file).and_then([&](const std::string& t) { return trusted::parse(t, file.string()); })
+            : Result<trusted::Settings>{trusted::Settings{}};
+    if (!settings) {
+        return forward_error(settings);
+    }
+    if (action == "list") {
+        if (settings->audience) {
+            std::println("audience: {}", *settings->audience);
+        }
+        for (const auto& e : settings->entries) {
+            if (!package || e.package == *package) {
+                std::println("{}  {} {}{}{}", e.package, e.repository, e.workflow,
+                             e.environment ? " environment=" + *e.environment : std::string{},
+                             e.issuer == trusted::kGitHubIssuer ? std::string{} : " issuer=" + e.issuer);
+            }
+        }
+        return 0;
+    }
+    if (!package || (action != "add" && action != "remove")) {
+        return fail("usage: `cx-registry trust add|remove <ROOT> <PACKAGE> --github <OWNER/REPO> [--workflow <FILE>]` "
+                    "or `cx-registry trust list <ROOT> [PACKAGE]`");
+    }
+    if (!is_valid_package_name(*package)) {
+        return fail("invalid package name `{}`", *package);
+    }
+    const auto repository = m.value("github");
+    if (action == "remove") {
+        const auto before = settings->entries.size();
+        std::erase_if(settings->entries, [&](const trusted::Entry& e) {
+            return e.package == *package && (!repository || e.repository == *repository);
+        });
+        if (settings->entries.size() == before) {
+            return fail("no trust entry for `{}`{}", *package,
+                        repository ? std::format(" and `{}`", *repository) : std::string{});
+        }
+    } else {
+        const auto workflow = m.value("workflow");
+        if (!repository || !workflow || std::ranges::count(*repository, '/') != 1) {
+            return fail("`cx-registry trust add` needs `--github <OWNER/REPO>` and `--workflow <FILE>` (the "
+                        "workflow file in .github/workflows/, e.g. release.yml)");
+        }
+        if (const auto audience = m.value("audience")) {
+            settings->audience = *audience;
+        }
+        if (!settings->audience) {
+            return fail("trusted publishing needs the audience identity tokens are issued for: add "
+                        "`--audience <HOST>`, the host clients reach the registry's `api` at (e.g. "
+                        "cx.example.com)");
+        }
+        const auto issuer = m.value("issuer").value_or(std::string{trusted::kGitHubIssuer});
+        if (const auto jwks = m.value("jwks")) {
+            settings->jwks.insert_or_assign(issuer, *jwks);
+        }
+        std::erase_if(settings->entries, [&](const trusted::Entry& e) {
+            return e.package == *package && e.issuer == issuer && e.repository == *repository &&
+                   e.workflow == *workflow;
+        });
+        settings->entries.push_back({.package = *package,
+                                     .issuer = issuer,
+                                     .repository = *repository,
+                                     .workflow = *workflow,
+                                     .environment = m.value("environment")});
+    }
+    return fs::write_file(file, trusted::format(*settings)).transform([&] {
+        term::status(action == "add" ? "Trusted" : "Removed", "{} for `{}`",
+                     repository ? std::format("`{}`", *repository) : std::string{"every identity"}, *package);
+        return 0;
+    });
+}
+
 Result<int> cmd_owner(const args::Matches& m) {
     const auto action = *m.positional(0);
     const path root{*m.positional(1)};
@@ -1266,6 +1536,9 @@ Result<int> run(std::span<const std::string> args) {
         }
         if (command->name == "owner") {
             return cmd_owner(m);
+        }
+        if (command->name == "trust") {
+            return cmd_trust(m);
         }
         return cmd_token(m);
     });

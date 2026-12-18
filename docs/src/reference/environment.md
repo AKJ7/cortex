@@ -8,6 +8,7 @@
 | `CX_REGISTRY_MIRROR_<NAME>` | the same for the registry named `<name>` (so a registry can't be named `mirror` or `mirror-*` and also be configured by environment variable) |
 | `CX_TOKEN` | token for the default registry (wins over `credentials.toml`) |
 | `CX_TOKEN_<NAME>` | token for the registry named `<name>` |
+| `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | set by GitHub Actions (with `id-token: write`): `cx publish` trades the job's identity for a token ([trusted publishing](../publishing.md#trusted-publishing-from-ci)) unless a `CX_TOKEN` variable is set |
 | `CC`, `CXX` | the C and C++ compilers (win over `[toolchain]`, `compiler` included) |
 | `CX_COMPILER_CACHE` | the compiler launcher (wins over `build.compiler-cache`) |
 | `CX_BUILD_COMPILE_COMMANDS` | `root`, `none` or a directory: where cx links `compile_commands.json` for editors (wins over `build.compile-commands`; see [Editors](../dev-tools.md#editors)) |

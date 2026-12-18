@@ -37,7 +37,20 @@
 
 namespace cx::cache {
 
-enum class Kind { Registry, Index, Git, Artifacts, Tools, Toolchains, Install, Scripts, Patched, Conan, StdModules };
+enum class Kind {
+    Registry,
+    Index,
+    Git,
+    Artifacts,
+    Tools,
+    Toolchains,
+    Install,
+    Scripts,
+    Patched,
+    Conan,
+    StdModules,
+    Runs
+};
 
 std::string_view to_string(Kind kind);
 Result<Kind> parse_kind(std::string_view text);

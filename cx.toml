@@ -13,7 +13,7 @@ standard = 23
 [dependencies]
 # libcurl (with mbedTLS, or Schannel on Windows) and Monocypher, fetched and pinned
 # exactly as in the CMake build.
-third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher"] }
+third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher", "cx_crypto"] }
 
 [build]
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.
@@ -31,3 +31,11 @@ outputs = ["cx_skills_data.cpp"]
 # tests/unit/ speaks cx's test-case protocol (`--cx-list`), so `cx test` runs and
 # reports each TEST_CASE on its own: `cx test manifest`, `cx test --list`.
 framework = "cx"
+
+# `cx dist`: cx's own release archives, cx-<version>-<platform>, with cx and cx-registry at the
+# top (.github/workflows/release.yml). The release job writes completions/ and share/man/man1/
+# first (.github/scripts/dist.sh); `cx self update` and scripts/install.sh read cx-release.toml.
+[dist]
+include = ["LICENSE", "README.md", "completions/*", "share/man/man1/*.1"]
+manifest = "cx-release.toml"
+strip = true

@@ -88,3 +88,12 @@ target_include_directories(cx_monocypher SYSTEM PUBLIC
     "${monocypher_SOURCE_DIR}/src"
     "${monocypher_SOURCE_DIR}/src/optional")
 set_target_properties(cx_monocypher PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+
+# --- cx_crypto: mbedTLS's RSA for cx's own code (trusted publishing) ----------
+# An interface target, so cx.toml can name it on every platform: on Windows, where
+# mbedTLS isn't built, it is empty and CX_HAVE_MBEDTLS is unset.
+add_library(cx_crypto INTERFACE)
+if(NOT WIN32)
+    target_link_libraries(cx_crypto INTERFACE mbedcrypto)
+    target_compile_definitions(cx_crypto INTERFACE CX_HAVE_MBEDTLS=1)
+endif()

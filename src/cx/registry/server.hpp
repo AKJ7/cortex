@@ -15,6 +15,9 @@
  *   GET /api/v1/search?q=<text>&limit=<n>             search, answered as
  *                                                      a search.toml (see search.hpp)
  *   GET|PUT|DELETE /api/v1/packages/<name>/owners      package owners (see owners.hpp)
+ *   POST /api/v1/trusted-publishing/token             a CI identity token traded for a
+ *                                                      short-lived publish token
+ *                                                      (trusted_publishing.hpp)
  *
  * Uploads are checked before anything is written: the checksum, the archive's
  * cx.toml (name and version as in the URL) and an index entry that matches what
@@ -26,9 +29,11 @@
  */
 #pragma once
 
+#include "cx/formats/jwt.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/search.hpp"
+#include "cx/registry/trusted_publishing.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -118,6 +123,11 @@ private:
     HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
     /** GET, PUT (add) and DELETE (remove) of a package's owners. */
     HttpResponse owners(const HttpRequest& request, const std::string& name);
+    /** `POST /api/v1/trusted-publishing/token`: a CI identity token traded for a publish token. */
+    HttpResponse trusted_token(const HttpRequest& request);
+    /** An issuer's signing keys: cached, read again when `refresh` (a key the cache doesn't have). */
+    Result<std::vector<jwt::Key>> issuer_keys(const std::string& issuer, const trusted::Settings& settings,
+                                              bool refresh);
     /// The request's token if it may use `scope` on `package`, else the error response.
     std::expected<Token, HttpResponse> authorize(const HttpRequest& request, std::string_view scope,
                                                  const std::string& package);
@@ -128,9 +138,20 @@ private:
     [[nodiscard]] std::filesystem::path data_dir() const { return options_.root / ".cx-registry"; }
     Result<void> sign(const std::filesystem::path& file);
 
+    /** @brief A token issued by trusted publishing; it exists only in this process. */
+    struct Issued {
+        std::string sha256;
+        std::vector<std::string> packages;
+        std::int64_t expires = 0;
+        /** Who it was issued to, for the log. */
+        std::string identity;
+    };
+
     Options options_;
     Index index_;
     std::vector<SearchEntry> search_; // every package, for GET /api/v1/search
+    std::map<std::string, std::vector<jwt::Key>> jwks_ = {}; // by issuer
+    std::vector<Issued> issued_ = {};
 };
 
 /// Accepts connections on `host:port` and answers them with `registry` until the

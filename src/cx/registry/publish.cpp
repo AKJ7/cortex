@@ -8,6 +8,7 @@
 #include "cx/registry/publish.hpp"
 
 #include "cx/buildsys/lints.hpp"
+#include "cx/commands/self_update.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
 #include "cx/formats/sha256.hpp"
@@ -480,6 +481,11 @@ Result<void> publish_static(const Index& index, const std::string& name, const P
                     destination.string());
     }
     const auto index_file = root / index_path(name);
+    for (const auto& binary : archive.binaries) {
+        if (auto written = fs::write_file(root / binary.path, binary.bytes); !written) {
+            return forward_error(written);
+        }
+    }
     // The archive first: the index must never name an archive that isn't there.
     return fs::write_file(destination, archive.bytes)
         .and_then([&] { return fs::exists(index_file) ? fs::read_file(index_file) : Result<std::string>{""}; })
@@ -494,17 +500,74 @@ Result<void> publish_static(const Index& index, const std::string& name, const P
         .and_then([&] { return update_search_file(root, name); });
 }
 
+std::string upload_body(std::string_view entry_text, const PackageArchive& archive) {
+    std::string body;
+    put_le32(body, entry_text.size());
+    body += entry_text;
+    put_le32(body, archive.bytes.size());
+    body += archive.bytes;
+    // Then each binary: its path and its bytes.
+    for (const auto& binary : archive.binaries) {
+        put_le32(body, binary.path.size());
+        body += binary.path;
+        put_le32(body, binary.bytes.size());
+        body += binary.bytes;
+    }
+    return body;
+}
+
 Result<void> publish_api(const Index& index, const std::string& name, const PackageArchive& archive,
-                         const IndexVersion& entry) {
+                         const IndexVersion& entry, const std::optional<std::string>& token) {
     const auto entry_text = serialize_index_version(entry);
-    return index.api_request(std::format("{}/v1/packages/{}/{}", *index.api(), name, entry.version))
-        .and_then([&](http::Request request) {
-            request.content_type = "application/x-cx-package";
-            put_le32(request.body, entry_text.size());
-            request.body += entry_text;
-            put_le32(request.body, archive.bytes.size());
-            request.body += archive.bytes;
-            return send(index, std::move(request), "publishing");
+    const auto url = std::format("{}/v1/packages/{}/{}", *index.api(), name, entry.version);
+    // A token from trusted publishing replaces the registry's credential providers.
+    auto prepared = token ? Result<http::Request>{http::Request{.url = url, .token = *token}} : index.api_request(url);
+    return std::move(prepared).and_then([&](http::Request request) {
+        request.content_type = "application/x-cx-package";
+        request.body = upload_body(entry_text, archive);
+        return send(index, std::move(request), "publishing");
+    });
+}
+
+Result<void> check_binary_url(const IndexBinary& binary, std::string_view name, std::string_view version) {
+    const auto prefix = std::format("binaries/{}/{}/", name, version);
+    const std::string_view file = std::string_view{binary.url}.substr(std::min(prefix.size(), binary.url.size()));
+    if (!binary.url.starts_with(prefix) || file.empty() || file.find_first_of("/\\") != std::string_view::npos ||
+        file.starts_with('.')) {
+        return fail("the binary for `{}` must be stored by the registry, at `{}<file>`, not `{}`", binary.platform,
+                    prefix, binary.url);
+    }
+    return {};
+}
+
+Result<std::pair<std::vector<IndexBinary>, std::vector<BinaryArchive>>>
+dist_binaries(const std::filesystem::path& dir, std::string_view name, std::string_view version,
+              const std::vector<std::string>& bins, std::string_view manifest_name) {
+    using Out = std::pair<std::vector<IndexBinary>, std::vector<BinaryArchive>>;
+    const auto manifest = dir / manifest_name;
+    return fs::read_file(manifest)
+        .and_then([&](const std::string& text) { return self_update::parse_release(text, manifest.string()); })
+        .and_then([&](const self_update::Release& release) -> Result<Out> {
+            if (release.version.to_string() != version) {
+                return fail("`{}` is for version {}, but the package is {}; run `cx dist` again", manifest.string(),
+                            release.version, version);
+            }
+            Out out;
+            for (const auto& asset : release.assets) {
+                auto bytes = fs::read_file(dir / asset.file);
+                if (!bytes) {
+                    return forward_error(bytes);
+                }
+                if (sha256_hex(*bytes) != asset.sha256) {
+                    return fail("`{}` doesn't match its SHA-256 in `{}`; run `cx dist` again",
+                                (dir / asset.file).string(), manifest.string());
+                }
+                const auto path = std::format("binaries/{}/{}/{}", name, version, asset.file);
+                out.first.push_back(
+                    {.platform = asset.platform, .url = path, .checksum = "sha256:" + asset.sha256, .bins = bins});
+                out.second.push_back({.path = path, .bytes = std::move(*bytes)});
+            }
+            return out;
         });
 }
 
