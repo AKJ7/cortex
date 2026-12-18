@@ -3030,6 +3030,9 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
         exit 0
     fi
     rm -rf gccapp && "$CX" -q new gccapp --vcs none && cd gccapp
+    # <cstdio>, not the template's <print>: the fake release runs the system's GCC, which may
+    # predate <print> (Ubuntu 24.04's is GCC 13).
+    printf '#include <cstdio>\nint main() { std::puts("Hello, world!"); }\n' > src/main.cpp
     printf '\n[toolchain]\ncompiler = "gcc@99"\n' >> cx.toml
     # A signature that doesn't match: nothing is installed.
     write_table "$(sign "$WORK/musl.statement")" "$(sign "$WORK/musl.statement")" > "$WORK/bad-gcc.toml"

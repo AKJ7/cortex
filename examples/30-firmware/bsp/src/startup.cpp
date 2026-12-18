@@ -1,7 +1,7 @@
 // Start-up code for Cortex-M: the vector table, and the reset handler that prepares RAM,
 // runs static constructors and calls main(). Built for the host (`cx run` without
 // `--target`), the program starts as usual and this file is empty.
-#if defined(__ARM_ARCH) && !defined(__linux__)
+#if defined(__ARM_ARCH) && !__STDC_HOSTED__
 #include <cstdint>
 
 extern "C" {

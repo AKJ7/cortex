@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
 ### Added
 
 - **`import std` without CMake's experimental gate.** cx finds the standard
@@ -75,11 +77,6 @@ All notable changes to cx are listed here. The format follows
 - **Usage notes for agents.** `cx info <name> --usage` prints the file
   `package.usage` names (packaged by `cx package`), else the `## Usage`
   section of the package's README. ([Coding agents](docs/src/agents.md#usage-notes))
-- **Examples** 28–33: `import std`, the Ninja backend, firmware with a board
-  support package, a static musl program, `[lints]` in a workspace, and
-  constraints, overrides, `--precise` and `cx upgrade` against a registry kept
-  in the example. ([examples](examples/README.md))
-
 - **`[lints]`: warnings in cx.toml, on every compiler.** A `level`
   (`none`, `default`, `strict`, `pedantic`), portable lints by name
   (`conversion = "deny"`, `shadow = "warn"`, `unused-parameter = "allow"`)
@@ -93,7 +90,8 @@ All notable changes to cx are listed here. The format follows
   compatible releases (`^10.1` to `^10.2.1`), or with `--incompatible` across
   major versions, keeping each operator and the file's comments, then updates
   cx.lock; cx.toml is restored if that doesn't resolve. `--dry-run` shows the
-  changes. `cx update --upgrade` (with the same options) is the same. ([Upgrading requirements](docs/src/dependencies.md#upgrading-requirements))
+  changes. `cx update --upgrade` (with the same options) is the same.
+  ([Upgrading requirements](docs/src/dependencies.md#upgrading-requirements))
 - **`[resolver.constraints]` and `[resolver.overrides]`.** A constraint
   narrows a package's versions wherever it's used without making it a
   dependency; an override replaces every dependent's requirement on it.
@@ -101,16 +99,24 @@ All notable changes to cx are listed here. The format follows
   ([Constraints and overrides](docs/src/dependencies.md#constraints-and-overrides))
 - **`cx update <name> --precise <version>`** locks one package at exactly
   that version and keeps everything else. ([Updating](docs/src/lockfile.md#updating))
+- **Examples** 28–33: `import std`, the Ninja backend, firmware with a board
+  support package, a static musl program, `[lints]` in a workspace, and
+  constraints, overrides, `--precise` and `cx upgrade` against a registry kept
+  in the example. ([examples](examples/README.md))
 
 ### Changed
 
 - **`cx update` takes options after the package names** (`cx update zlib
   --precise 1.3.1`), as `cx upgrade` does; only `--` ends the options.
-
 - **Exit codes.** Scripts that check for a non-zero exit code keep working,
   but most errors no longer exit with `1` (see above), and a failed
   `cx test` exits with `7` instead of ctest's own `8`, adding
   `error: N tests failed`.
+
+### Removed
+
+- **`CX_CMAKE_IMPORT_STD_GATE`**: `import std` no longer uses CMake's
+  experimental support.
 
 ### Fixed
 
@@ -120,11 +126,10 @@ All notable changes to cx are listed here. The format follows
   a link failure.
 - **The Ninja backend on Apple Silicon** passes `-arch arm64`, as CMake does,
   so both backends compile with the same flags.
-
-### Removed
-
-- **`CX_CMAKE_IMPORT_STD_GATE`**: `import std` no longer uses CMake's
-  experimental support.
+- **The `embedded-cortex-m` template and example 30 on Apple Silicon.** Their
+  start-up code is only compiled for freestanding builds, so the host build
+  (`cx run` without `--target`) no longer tries to compile a Cortex-M vector
+  table on an arm64 Mac.
 
 ## [1.3.0] - 2026-12-13
 
@@ -866,7 +871,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AKJ7/cortex/compare/v1.0.0...v1.1.0
