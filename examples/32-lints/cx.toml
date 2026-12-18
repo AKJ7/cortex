@@ -1,0 +1,27 @@
+# Warnings chosen once in cx.toml, for GCC, Clang and MSVC alike:
+#   - [workspace.lints] is the policy of the workspace; `stats` uses it with
+#     `[lints] workspace = true`, `summary` sets a stricter level of its own.
+#   - A level picks a set of warnings, a lint by name turns one on ("warn"), off
+#     ("allow") or into an error ("deny"); [lints.<compiler>] adds flags as written.
+#   - Only the members' own code gets them, never their dependencies.
+#
+#   cx test                          # builds both members with their warnings
+#   cx run -p summary -- 1 2 3 4     # mean 2.5, range 3
+#   cx build --deny-warnings         # every warning is an error, for this run (CI: CX_DENY_WARNINGS=1)
+#   cx build -v                      # shows the flags: -Wconversion -Wshadow ... on GCC and Clang, /w14244 ... on MSVC
+#
+# Try `int unused = 0;` in stats/src/stats.cpp: a warning; with --deny-warnings, an error.
+[workspace]
+members = ["stats", "summary"]
+
+[workspace.dependencies]
+stats = { path = "stats" }
+
+[workspace.lints]
+level = "strict"            # default's -Wall -Wextra -Wpedantic (/W4), plus conversion, shadow, ...
+conversion = "deny"         # an implicit narrowing conversion fails the build, even without --deny-warnings
+float-equal = "warn"        # a lint no level turns on
+unused-parameter = "allow"  # off, although -Wextra (/W4) has it
+
+[workspace.lints.gcc]       # also [workspace.lints.clang] and [workspace.lints.msvc]
+flags = ["-Wduplicated-branches"]

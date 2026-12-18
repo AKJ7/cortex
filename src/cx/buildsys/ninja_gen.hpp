@@ -119,6 +119,8 @@ struct Settings {
     int std_standard = 0;
     /** macOS naming: `.dylib`, `@loader_path`. */
     bool apple = false;
+    /** `--deny-warnings` (`CX_DENY_WARNINGS`): the members' warnings are errors. */
+    bool deny_warnings = false;
 };
 
 /** @brief The files the Ninja backend writes into its build tree. */

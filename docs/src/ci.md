@@ -69,6 +69,11 @@ profile, if at all; cx's own cache is what saves downloads.
 sccache or ccache when the runner has one; set them up with their own
 actions.
 
+**Warnings as errors:** set `CX_DENY_WARNINGS=1` in the job's `env` (or pass
+`--deny-warnings`) so that CI fails on a warning while local builds only show
+it. Only the package's own code is affected, never its dependencies; see
+[Warnings and lints](profiles.md#warnings-and-lints).
+
 ## Other CI systems
 
 The same steps, by hand. Install cx with the install script (it checks the

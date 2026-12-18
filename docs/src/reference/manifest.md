@@ -47,7 +47,7 @@ flags = ["-fno-exceptions"]     # compiler flags
 link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m"]          # extra libraries to link
 include-dirs = ["third_party"]  # extra include directories, relative to the package
-warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only
+warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only; `false`: no warnings (not with [lints])
 precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
 unity = false                   # unity builds by default; a profile's `unity` wins
 backend = "cmake"               # "cmake" (default), "ninja" or "auto"; the configuration wins (see Toolchains)
@@ -65,6 +65,15 @@ architectures = ["gfx90a"]
 [build.sycl]                    # the package is SYCL code: -fsycl (see GPU code)
 targets = ["spir64"]            # -fsycl-targets; the root's count
 required-features = ["sycl"]
+
+[lints]                         # the package's warnings, on every compiler; see Profiles
+level = "strict"                # "none", "default" (cx's usual set), "strict" or "pedantic"
+deny-warnings = false           # warnings are errors (also `--deny-warnings`, CX_DENY_WARNINGS=1)
+conversion = "deny"             # a portable lint: "allow", "warn" or "deny"
+unused-parameter = "allow"
+
+[lints.gcc]                     # also [lints.clang] and [lints.msvc]: flags passed as written
+flags = ["-Wno-maybe-uninitialized"]
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
@@ -114,6 +123,12 @@ incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
 max-standard = 20               # default: package.standard
 incompatible-cx-versions = "fallback" # versions that need a newer cx: "fallback", "deny" or "allow"
 
+[resolver.constraints]          # narrows a package's versions wherever it's used; never adds it
+zlib = ">=1.3.1"
+
+[resolver.overrides]            # replaces what every dependent asks for
+spdlog = "^2"
+
 [test]                          # see `cx test`
 timeout = 120                   # seconds per test, a program or a case (default: no limit)
 framework = "gtest"             # each case is a test: "gtest", "catch2", "doctest", "cx" or "none" (default); see Test cases
@@ -148,11 +163,15 @@ exclude = ["apps/experimental"]
 
 [workspace.dependencies]          # used by members as `name = { workspace = true }`
 fmt = "^11.1"
+
+[workspace.lints]                 # used by members as `[lints] workspace = true`
+level = "strict"
 ```
 
 Without `[package]`, it is a virtual workspace: only `[workspace]`,
 `[profile.*]`, `[toolchain]`, `[target.*]` toolchains, `[resolver]`,
-`[test]`, `[patch.*]` and `[policy]` are allowed. Like profiles, only the
+`[test]`, `[patch.*]` and `[policy]` are allowed (`[lints]` goes in
+`[workspace.lints]`). Like profiles, only the
 workspace root's `[test]`, `[patch.*]` and `[policy]` count; the exception is
 `[test] framework` (and `[test.programs.*]`), which each member sets for its own
 tests, and which a virtual workspace can't have.

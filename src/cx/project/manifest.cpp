@@ -8,12 +8,14 @@
 #include "cx/project/manifest.hpp"
 
 #include "cx/buildsys/compilers.hpp"
+#include "cx/buildsys/lints.hpp"
 #include "cx/formats/spdx.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/project/profile.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/term.hpp"
 #include "cx/support/version.hpp"
 
 #include <algorithm>
@@ -455,7 +457,7 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
 
 /// The dependencies of the enclosing workspace, found when a `{ workspace = true }`
 /// dependency first needs them. Null when the manifest is not in a workspace.
-using WorkspaceLookup = std::function<Result<const std::vector<Dependency>*>()>;
+using WorkspaceLookup = std::function<Result<const WorkspaceSpec*>()>;
 
 /// `name = { workspace = true, ... }`: the workspace's declaration, plus what a member
 /// may add to it.
@@ -487,9 +489,10 @@ Result<Dependency> inherited_dependency(const std::string& name, const toml::Tab
             if (!workspace) {
                 return fail("`{}` sets `workspace = true`, but the package is not in a workspace", where);
             }
-            return workspace().and_then([&](const std::vector<Dependency>* deps) -> Result<Dependency> {
-                auto it = std::ranges::find(*deps, name, &Dependency::name);
-                if (it == deps->end()) {
+            return workspace().and_then([&](const WorkspaceSpec* spec) -> Result<Dependency> {
+                const auto& deps = spec->dependencies;
+                auto it = std::ranges::find(deps, name, &Dependency::name);
+                if (it == deps.end()) {
                     return fail("`{0}` sets `workspace = true`, but the workspace has no `{1}` in "
                                 "[workspace.dependencies]; add `{1} = \"<version>\"` there",
                                 where, name);
@@ -1035,11 +1038,45 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
         }
         return fail("unknown `resolver.{}` \"{}\" (expected \"fallback\", \"deny\" or \"allow\")", key, mode);
     };
+    // `name = "<requirement>"` tables.
+    const auto requirements = [](const toml::Table* list,
+                                 std::string_view key) -> Result<std::map<std::string, ResolverRequirement>> {
+        std::map<std::string, ResolverRequirement> out;
+        if (list == nullptr) {
+            return out;
+        }
+        for (const auto& [name, value] : *list) {
+            if (!is_valid_package_name(name)) {
+                return fail("`resolver.{}`: `{}` is not a package name", key, name);
+            }
+            if (!value.is_string()) {
+                return fail("`resolver.{}.{}` must be a version requirement such as \">=1.3.1\"", key, name);
+            }
+            auto versions = VersionSet::parse_requirement(value.as_string());
+            if (!versions) {
+                return fail("`resolver.{}.{}`: {}", key, name, versions.error().message());
+            }
+            out.emplace(name, ResolverRequirement{.requirement = value.as_string(), .versions = std::move(*versions)});
+        }
+        return out;
+    };
     return TableView::validate(*table, "resolver",
                                {{"incompatible-standards", Kind::String},
                                 {"incompatible-cx-versions", Kind::String},
-                                {"max-standard", Kind::Any}})
+                                {"max-standard", Kind::Any},
+                                {"constraints", Kind::Table},
+                                {"overrides", Kind::Table}})
         .and_then([&](const TableView& r) -> Result<void> {
+            auto constraints = requirements(r.table("constraints"), "constraints");
+            if (!constraints) {
+                return forward_error(constraints);
+            }
+            manifest.resolver.constraints = std::move(*constraints);
+            auto overrides = requirements(r.table("overrides"), "overrides");
+            if (!overrides) {
+                return forward_error(overrides);
+            }
+            manifest.resolver.overrides = std::move(*overrides);
             auto standards = policy(r, "incompatible-standards");
             if (!standards) {
                 return forward_error(standards);
@@ -1566,6 +1603,63 @@ Result<void> parse_toolchain_sections(const TableView& top, Manifest& manifest) 
     return {};
 }
 
+/// `[lints]` or `[workspace.lints]`: a level, `deny-warnings`, portable lints by name and
+/// `[lints.<compiler>] flags`. Unknown lint names warn, listing the known ones.
+Result<LintsSpec> parse_lints_table(const toml::Table& table, std::string_view where) {
+    LintsSpec spec;
+    for (const auto& [key, value] : table) {
+        const auto qualified = std::format("{}.{}", where, key);
+        if (key == "level") {
+            if (!value.is_string()) {
+                return fail("`{}` must be a string: \"none\", \"default\", \"strict\" or \"pedantic\"", qualified);
+            }
+            auto level = lints::parse_level(value.as_string());
+            if (!level) {
+                return forward_error(level);
+            }
+            spec.level = *level;
+        } else if (key == "deny-warnings") {
+            if (!value.is_bool()) {
+                return fail("`{}` must be `true` or `false`", qualified);
+            }
+            spec.deny_warnings = value.as_bool();
+        } else if (key == "gcc" || key == "clang" || key == "msvc") {
+            if (!value.is_table()) {
+                return fail("`{0}` must be a table, e.g.\n    [{0}]\n    flags = [\"...\"]", qualified);
+            }
+            auto view = TableView::validate(value.as_table(), qualified, {{"flags", Kind::StringArray}});
+            if (!view) {
+                return forward_error(view);
+            }
+            (key == "gcc"     ? spec.gcc_flags
+             : key == "clang" ? spec.clang_flags
+                              : spec.msvc_flags) = view->strings("flags");
+        } else if (key == "workspace") {
+            return fail("`{}` only exists in a member's `[lints]`, as `workspace = true`", qualified);
+        } else {
+            if (!value.is_string()) {
+                return fail("`{}` must be \"allow\", \"warn\" or \"deny\"", qualified);
+            }
+            auto setting = lints::parse_setting(key, value.as_string());
+            if (!setting) {
+                return forward_error(setting);
+            }
+            if (!lints::is_known(key)) {
+                std::string known;
+                for (const auto name : lints::known_names()) {
+                    known += std::format("{}{}", known.empty() ? "" : ", ", name);
+                }
+                term::warn(std::format("unknown lint `{}` in `[{}]` (ignored); the portable lints are: {}. Pass "
+                                       "other flags with `[{}.gcc]`, `[{}.clang]` or `[{}.msvc]` `flags`",
+                                       key, where, known, where, where, where));
+                continue;
+            }
+            spec.lints.insert_or_assign(key, *setting);
+        }
+    }
+    return spec;
+}
+
 Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::filesystem::path& root) {
     return TableView::validate(table, "workspace",
                                {
@@ -1573,8 +1667,17 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                                    {"exclude", Kind::StringArray},
                                    {"dependencies", Kind::Table},
                                    {"metadata", Kind::Table},
+                                   {"lints", Kind::Table},
                                })
         .and_then([&](const TableView& ws) {
+            std::optional<LintsSpec> lints;
+            if (const auto* lints_table = ws.table("lints")) {
+                auto parsed = parse_lints_table(*lints_table, "workspace.lints");
+                if (!parsed) {
+                    return Result<WorkspaceSpec>{std::unexpected(parsed.error())};
+                }
+                lints = std::move(*parsed);
+            }
             return parse_dependencies(ws.table("dependencies"), root, "workspace.dependencies")
                 .and_then([&](std::vector<Dependency> deps) -> Result<WorkspaceSpec> {
                     for (const auto& dep : deps) {
@@ -1590,6 +1693,7 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
                     if (const auto* metadata = ws.table("metadata")) {
                         spec.metadata = *metadata;
                     }
+                    spec.lints = lints;
                     return spec;
                 });
         });
@@ -1599,9 +1703,9 @@ Result<WorkspaceSpec> parse_workspace(const toml::Table& table, const std::files
 /// dependencies says `workspace = true`.
 WorkspaceLookup workspace_lookup(const Manifest& manifest) {
     auto cache = std::make_shared<std::optional<Result<WorkspaceSpec>>>();
-    return [&manifest, cache]() -> Result<const std::vector<Dependency>*> {
+    return [&manifest, cache]() -> Result<const WorkspaceSpec*> {
         if (manifest.workspace) {
-            return &manifest.workspace->dependencies;
+            return &*manifest.workspace;
         }
         if (!*cache) {
             const auto start = manifest.root.parent_path();
@@ -1620,8 +1724,40 @@ WorkspaceLookup workspace_lookup(const Manifest& manifest) {
         if (!**cache) {
             return std::unexpected((**cache).error());
         }
-        return &(**cache)->dependencies;
+        return &***cache;
     };
+}
+
+/// `[lints]` of a package: its own table, or `workspace = true` for `[workspace.lints]`. Setting
+/// `build.warnings` too would be two answers to one question.
+Result<void> parse_lints(const TableView& top, Manifest& manifest, const WorkspaceLookup& workspace) {
+    const auto* table = top.table("lints");
+    if (table == nullptr) {
+        return {};
+    }
+    if (const auto* build = top.table("build"); build != nullptr && toml::find(*build, "warnings") != nullptr) {
+        return fail("`{}` sets both `build.warnings` and `[lints]`; keep `[lints]` and remove `warnings` from "
+                    "[build] (`build.warnings = false` is `[lints] level = \"none\"`)",
+                    manifest.manifest_path().string());
+    }
+    if (const auto* inherit = toml::find(*table, "workspace")) {
+        if (!inherit->is_bool() || !inherit->as_bool()) {
+            return fail("`lints.workspace` can only be `true`; to not use `[workspace.lints]`, set the lints here");
+        }
+        if (table->size() != 1) {
+            return fail("`[lints]` sets `workspace = true`, so its lints come from [workspace.lints]; remove the "
+                        "other keys, or remove `workspace = true` and set them all here");
+        }
+        return workspace().and_then([&](const WorkspaceSpec* spec) -> Result<void> {
+            if (!spec->lints) {
+                return fail("`[lints]` sets `workspace = true`, but the workspace's cx.toml has no "
+                            "[workspace.lints]; add it there");
+            }
+            manifest.lints = spec->lints;
+            return {};
+        });
+    }
+    return parse_lints_table(*table, "lints").transform([&](LintsSpec spec) { manifest.lints = std::move(spec); });
 }
 
 /// `[patch.<name>]`.
@@ -1804,7 +1940,12 @@ Result<void> parse_metadata_cx(Manifest& manifest) {
 
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
-                                 "bin", "example", "bench", "fuzz", "generate"}) {
+                                 "bin", "example", "bench", "fuzz", "generate", "lints"}) {
+        if (top.get(key) != nullptr && key == "lints") {
+            return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
+                        "[lints]; rename it to [workspace.lints] and add `lints.workspace = true` to the members",
+                        manifest.manifest_path().string());
+        }
         if (top.get(key) != nullptr) {
             return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
                         "[{}]; move it to a member",
@@ -1866,6 +2007,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"test", Kind::Table},
                                    {"patch", Kind::Table},
                                    {"policy", Kind::Table},
+                                   {"lints", Kind::Table},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -1899,6 +2041,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 })
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] { return parse_build(top.table("build"), manifest.build); })
+                .and_then([&] { return parse_lints(top, manifest, workspace); })
                 .and_then([&]() -> Result<void> {
                     // `<header>` as written; anything else is a file of the package.
                     for (const auto& header : manifest.build.precompiled_headers) {
@@ -2236,6 +2379,10 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"target.<triple>.static",
               {1, 4, 0, {}, {}},
               std::ranges::any_of(m.platforms, [](const auto& p) { return p.second.static_link.has_value(); })},
+        Entry{"[lints]", {1, 4, 0, {}, {}}, m.lints.has_value()},
+        Entry{"resolver.constraints", {1, 4, 0, {}, {}}, !m.resolver.constraints.empty()},
+        Entry{"resolver.overrides", {1, 4, 0, {}, {}}, !m.resolver.overrides.empty()},
+        Entry{"workspace.lints", {1, 4, 0, {}, {}}, m.workspace && m.workspace->lints.has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -2244,6 +2391,13 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         }
     }
     return out;
+}
+
+LintsSpec effective_lints(const Manifest& manifest) {
+    if (manifest.lints) {
+        return *manifest.lints;
+    }
+    return LintsSpec{.level = manifest.build.warnings ? LintsSpec::Level::Default : LintsSpec::Level::None};
 }
 
 int standard_year(Language language, int standard) {

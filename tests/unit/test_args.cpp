@@ -47,6 +47,21 @@ TEST_CASE("args: trailing arguments") {
     CHECK_EQ(implicit->trailing().size(), 2u);
 }
 
+TEST_CASE("args: names between options") {
+    args::Command update{"update", "Update", {}, {{"precise", 0, "VERSION", "exact version"}}, "names"};
+    update.trailing_names = true;
+    const auto parse_update = [&](std::vector<std::string> argv) { return args::parse(update, argv); };
+    const auto m = parse_update({"zlib", "--precise", "1.3.1", "fmt"});
+    REQUIRE_OK(m);
+    CHECK_EQ(m->trailing(), (std::vector<std::string>{"zlib", "fmt"}));
+    CHECK_EQ(m->value("precise"), std::optional<std::string>{"1.3.1"});
+    // Unknown options are still errors, and `--` still ends the options.
+    CHECK_ERR(parse_update({"zlib", "--nope"}));
+    const auto after = parse_update({"zlib", "--", "--precise"});
+    REQUIRE_OK(after);
+    CHECK_EQ(after->trailing(), (std::vector<std::string>{"zlib", "--precise"}));
+}
+
 TEST_CASE("args: errors") {
     CHECK_ERR(parse({"--nope"}));
     CHECK_ERR(parse({"--jobs"}));

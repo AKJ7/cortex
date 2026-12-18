@@ -104,7 +104,12 @@ fmt = "^11"
 defines = ["MY_FLAG=1"]
 flags = ["-fno-exceptions"]
 link-libraries = ["m"]
-warnings = true         # -Wall -Wextra -Wpedantic for this package only
+warnings = true         # -Wall -Wextra -Wpedantic for this package only (not with [lints])
+
+[lints]                 # portable warnings instead: one table for GCC, Clang and MSVC
+level = "strict"        # "none", "default", "strict", "pedantic"
+shadow = "deny"         # a lint: "allow", "warn" or "deny"
+deny-warnings = false   # or `--deny-warnings` / CX_DENY_WARNINGS=1 for one run (CI)
 
 [lib]
 kind = "shared"         # "static" (default), "shared" or "both"

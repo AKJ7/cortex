@@ -1,0 +1,21 @@
+# The packages in this index, for `cx search`. Written by cx; regenerate it with `cx index search`.
+
+[[package]]
+name = "chart"
+version = "1.0.0"
+description = "Draws bars; needs units ^2"
+
+[[package]]
+name = "report"
+version = "1.0.0"
+description = "Reports distances; says units ^1 but works with 2.x"
+
+[[package]]
+name = "ticker"
+version = "2.0.0"
+description = "A version string for the cx examples"
+
+[[package]]
+name = "units"
+version = "2.0.1"
+description = "Unit conversions for the cx examples"

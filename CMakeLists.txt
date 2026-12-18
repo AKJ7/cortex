@@ -64,6 +64,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/firmware.cpp
     src/cx/buildsys/foreign.cpp
     src/cx/buildsys/install.cpp
+    src/cx/buildsys/lints.cpp
     src/cx/buildsys/ninja_gen.cpp
     src/cx/buildsys/pkg_config.cpp
     src/cx/buildsys/provision.cpp
@@ -94,6 +95,7 @@ add_library(cx_core STATIC
     src/cx/commands/test_runner.cpp
     src/cx/commands/tools.cpp
     src/cx/commands/tree.cpp
+    src/cx/commands/upgrade.cpp
     src/cx/commands/vendor.cpp
     src/cx/commands/watch.cpp
     src/cx/config/config.cpp

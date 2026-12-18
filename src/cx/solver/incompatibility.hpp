@@ -56,15 +56,20 @@ using IncompatId = std::uint32_t;
 struct Incompatibility {
     struct Root {};             // {root ∉ {v}}: the root package must be selected
     struct NoVersions {};       // {p ∈ S}: no candidate version of p is in S
-    struct FromDependency {};   // {p ∈ S, q ∉ R}: every version of p in S depends on q R
+    struct FromDependency {     // {p ∈ S, q ∉ R}: every version of p in S depends on q R
+        std::string origin = {}; // set when R replaced p's own requirement (`[resolver.overrides]`)
+    };
     struct Unavailable {        // {p ∈ S}: those versions cannot be used
         std::string reason;
+    };
+    struct Constrained { // {p ∈ S}: S is outside a constraint on p (`[resolver.constraints]`)
+        std::string origin;
     };
     struct Derived {            // learned during conflict resolution
         IncompatId conflict;
         IncompatId other;
     };
-    using Cause = std::variant<Root, NoVersions, FromDependency, Unavailable, Derived>;
+    using Cause = std::variant<Root, NoVersions, FromDependency, Unavailable, Constrained, Derived>;
 
     std::vector<Term> terms; // at most one term per package
     Cause cause;

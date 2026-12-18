@@ -37,7 +37,9 @@ Read every CMakeLists.txt (and included `.cmake` files) and write down:
 - **Targets:** each `add_library` / `add_executable`, with its sources,
   `STATIC`/`SHARED`/`INTERFACE`, and the public include directories.
 - **Settings:** `target_compile_definitions`, `target_compile_options`,
-  `target_link_options`, `CMAKE_CXX_STANDARD` / `cxx_std_*`, warnings.
+  `target_link_options`, `CMAKE_CXX_STANDARD` / `cxx_std_*`, warnings (they
+  become `[lints]`: a `level` and portable names such as `shadow = "warn"`,
+  with `-Werror` as `deny-warnings`; not `[build] flags`).
 - **Dependencies:** `find_package(...)` (with components), `FetchContent` /
   `ExternalProject` / `add_subdirectory(third_party/...)`, plain
   `target_link_libraries(... m pthread)`.

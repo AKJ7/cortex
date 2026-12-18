@@ -75,10 +75,37 @@ All notable changes to cx are listed here. The format follows
 - **Usage notes for agents.** `cx info <name> --usage` prints the file
   `package.usage` names (packaged by `cx package`), else the `## Usage`
   section of the package's README. ([Coding agents](docs/src/agents.md#usage-notes))
-- **Examples** 28–31: `import std`, the Ninja backend, firmware with a board
-  support package, and a static musl program. ([examples](examples/README.md))
+- **Examples** 28–33: `import std`, the Ninja backend, firmware with a board
+  support package, a static musl program, `[lints]` in a workspace, and
+  constraints, overrides, `--precise` and `cx upgrade` against a registry kept
+  in the example. ([examples](examples/README.md))
+
+- **`[lints]`: warnings in cx.toml, on every compiler.** A `level`
+  (`none`, `default`, `strict`, `pedantic`), portable lints by name
+  (`conversion = "deny"`, `shadow = "warn"`, `unused-parameter = "allow"`)
+  mapped to GCC, Clang and MSVC flags, and `[lints.<compiler>] flags`.
+  `default` is exactly the old warning set. `deny-warnings = true`,
+  `--deny-warnings` (on `build`, `check`, `run` and `test`) or
+  `CX_DENY_WARNINGS=1` make the package's warnings errors, through CMake's
+  `COMPILE_WARNING_AS_ERROR`. Workspaces share `[workspace.lints]` with
+  `[lints] workspace = true`. ([Warnings and lints](docs/src/profiles.md#warnings-and-lints))
+- **`cx upgrade`** raises registry requirements in cx.toml to the newest
+  compatible releases (`^10.1` to `^10.2.1`), or with `--incompatible` across
+  major versions, keeping each operator and the file's comments, then updates
+  cx.lock; cx.toml is restored if that doesn't resolve. `--dry-run` shows the
+  changes. `cx update --upgrade` (with the same options) is the same. ([Upgrading requirements](docs/src/dependencies.md#upgrading-requirements))
+- **`[resolver.constraints]` and `[resolver.overrides]`.** A constraint
+  narrows a package's versions wherever it's used without making it a
+  dependency; an override replaces every dependent's requirement on it.
+  Failure reports name them, and `cx tree`/`cx why` mark overridden edges.
+  ([Constraints and overrides](docs/src/dependencies.md#constraints-and-overrides))
+- **`cx update <name> --precise <version>`** locks one package at exactly
+  that version and keeps everything else. ([Updating](docs/src/lockfile.md#updating))
 
 ### Changed
+
+- **`cx update` takes options after the package names** (`cx update zlib
+  --precise 1.3.1`), as `cx upgrade` does; only `--` ends the options.
 
 - **Exit codes.** Scripts that check for a non-zero exit code keep working,
   but most errors no longer exit with `1` (see above), and a failed

@@ -161,8 +161,37 @@ PackageId Provider::feature_package(PackageId base, const std::string& feature) 
 
 std::string Provider::name(PackageId package) const { return packages_[package].name; }
 
-VersionSet Provider::range_of(const Dependency& dep) {
-    return dep.kind == Dependency::Kind::Registry ? dep.registry.versions : VersionSet::full();
+VersionSet Provider::range_of(const Dependency& dep) const {
+    if (dep.kind != Dependency::Kind::Registry) {
+        return VersionSet::full();
+    }
+    // An override replaces the requirement on every edge, the root's own included.
+    const auto it = root_.resolver.overrides.find(dep.name);
+    return it != root_.resolver.overrides.end() ? it->second.versions : dep.registry.versions;
+}
+
+std::string Provider::origin_of(const Dependency& dep) const {
+    if (dep.kind != Dependency::Kind::Registry || !root_.resolver.overrides.contains(dep.name)) {
+        return {};
+    }
+    return std::format("`[resolver.overrides] {}` in cx.toml", dep.name);
+}
+
+std::vector<solver::Constraint> Provider::constraints(PackageId package) const {
+    std::vector<solver::Constraint> out;
+    const auto& pkg = packages_[package];
+    if (package == kRoot || pkg.base) {
+        return out; // a feature package follows its base's version
+    }
+    if (const auto it = root_.resolver.constraints.find(pkg.name); it != root_.resolver.constraints.end()) {
+        out.push_back({.allowed = it->second.versions,
+                       .origin = std::format("`[resolver.constraints] {}` in cx.toml", pkg.name)});
+    }
+    if (options_.precise && options_.precise->first == pkg.name) {
+        out.push_back({.allowed = VersionSet::exact(options_.precise->second),
+                       .origin = std::format("`cx update {} --precise {}`", pkg.name, options_.precise->second)});
+    }
+    return out;
 }
 
 Result<Index*> Provider::index_for(const std::optional<std::string>& registry) {
@@ -591,9 +620,10 @@ Result<void> Provider::require(std::vector<Requirement>& out, const std::vector<
     for (std::size_t i = 0; i < deps.size(); ++i) {
         const Dependency& dep = *deps[i];
         const auto range = range_of(dep);
-        out.push_back({ids[i], range});
+        const auto origin = origin_of(dep);
+        out.push_back({ids[i], range, std::nullopt, origin});
         for (const auto& feature : dep.features) {
-            out.push_back({feature_package(ids[i], feature), range});
+            out.push_back({feature_package(ids[i], feature), range, std::nullopt, origin});
         }
         if (dep.default_features) {
             auto has_default = has_default_feature(ids[i]);
@@ -601,7 +631,7 @@ Result<void> Provider::require(std::vector<Requirement>& out, const std::vector<
                 return forward_error(has_default);
             }
             if (*has_default) {
-                out.push_back({feature_package(ids[i], "default"), range});
+                out.push_back({feature_package(ids[i], "default"), range, std::nullopt, origin});
             }
         }
     }
@@ -656,7 +686,7 @@ Result<std::vector<Requirement>> Provider::compute_dependencies(PackageId packag
                 if (parsed.dep_feature && !parsed.is_cmake_option() && dep != nullptr && solvable(*dep)) {
                     const PackageId id = intern(dep->name);
                     out.push_back({feature_package(id, *parsed.dep_feature), range_of(*dep),
-                                   parsed.weak ? std::optional{id} : std::nullopt});
+                                   parsed.weak ? std::optional{id} : std::nullopt, origin_of(*dep)});
                 }
             }
         }
@@ -712,7 +742,7 @@ Result<std::vector<Requirement>> Provider::compute_dependencies(PackageId packag
                     return forward_error(declared);
                 }
                 const PackageId id = intern(parsed.name);
-                out.push_back({feature_package(id, *parsed.dep_feature), range_of(*dep), id});
+                out.push_back({feature_package(id, *parsed.dep_feature), range_of(*dep), id, origin_of(*dep)});
             }
             continue;
         }
@@ -720,7 +750,8 @@ Result<std::vector<Requirement>> Provider::compute_dependencies(PackageId packag
             return forward_error(required);
         }
         if (parsed.dep_feature && !parsed.is_cmake_option()) {
-            out.push_back({feature_package(intern(parsed.name), *parsed.dep_feature), range_of(*dep)});
+            out.push_back({feature_package(intern(parsed.name), *parsed.dep_feature), range_of(*dep), std::nullopt,
+                           origin_of(*dep)});
         }
     }
     return out;

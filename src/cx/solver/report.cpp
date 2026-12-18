@@ -34,6 +34,12 @@ bool is_dependency(const Incompatibility& inc) {
     return std::holds_alternative<Incompatibility::FromDependency>(inc.cause) && inc.terms.size() == 2;
 }
 
+/// " (`[resolver.overrides] spdlog` in cx.toml)" for a requirement an override replaced, else "".
+std::string origin_of(const Incompatibility& inc) {
+    const auto* dep = std::get_if<Incompatibility::FromDependency>(&inc.cause);
+    return dep != nullptr && !dep->origin.empty() ? std::format(" (set by {})", dep->origin) : std::string{};
+}
+
 const Incompatibility::Derived& derived(const Incompatibility& inc) {
     return std::get<Incompatibility::Derived>(inc.cause);
 }
@@ -94,7 +100,9 @@ private:
         const auto& x = inc_[a];
         const auto& y = inc_[b];
         const auto line = [](std::optional<int> n) { return n ? std::format(" ({})", *n) : std::string{}; };
-        if (is_dependency(x) && is_dependency(y) && !a_line && !b_line) {
+        // Overridden requirements keep their own sentences, which say where they come from.
+        if (is_dependency(x) && is_dependency(y) && !a_line && !b_line && origin_of(x).empty() &&
+            origin_of(y).empty()) {
             // "foo depends on bar ^2 which depends on baz ^3"
             for (const auto& [first, second] : std::array{std::pair{&x, &y}, std::pair{&y, &x}}) {
                 const Term& dependent = second->terms[0];
@@ -252,13 +260,19 @@ std::string describe(const Incompatibility& inc, const DependencyProvider& p) {
         return std::format("{} is the package being built", p.name(kRoot));
     }
     if (is_dependency(inc)) {
-        return std::format("{} depends on {}", subject(terms[0], p), dependency_target(terms[1], p));
+        return std::format("{} depends on {}{}", subject(terms[0], p), dependency_target(terms[1], p), origin_of(inc));
+    }
+    if (const auto* constrained = std::get_if<Incompatibility::Constrained>(&inc.cause);
+        constrained != nullptr && terms.size() == 1) {
+        // Said by what the constraint allows: its complement reads badly for exact versions.
+        return std::format("{} allows only {}", constrained->origin,
+                           package_set(Term{terms[0].package, true, terms[0].set.complement()}, p));
     }
     // A conditional dependency (`dep?/feature`): {p ∈ S, q selected, r ∉ R}.
     if (std::holds_alternative<Incompatibility::FromDependency>(inc.cause) && terms.size() == 3 &&
         terms[0].positive && terms[1].positive && !terms[2].positive) {
-        return std::format("{} depends on {} when {} is used", subject(terms[0], p), dependency_target(terms[2], p),
-                           p.name(terms[1].package));
+        return std::format("{} depends on {} when {} is used{}", subject(terms[0], p), dependency_target(terms[2], p),
+                           p.name(terms[1].package), origin_of(inc));
     }
     if (std::holds_alternative<Incompatibility::NoVersions>(inc.cause) && terms.size() == 1) {
         if (terms[0].set.is_full()) {

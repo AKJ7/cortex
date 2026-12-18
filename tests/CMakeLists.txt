@@ -28,6 +28,7 @@ add_executable(cx_unit_tests
     unit/test_inspect.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
+    unit/test_lints.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
@@ -61,6 +62,7 @@ add_executable(cx_unit_tests
     unit/test_toolchain.cpp
     unit/test_tools.cpp
     unit/test_tree.cpp
+    unit/test_upgrade.cpp
     unit/test_version_set.cpp
     unit/test_visibility.cpp
     unit/test_watch.cpp

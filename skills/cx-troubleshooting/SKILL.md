@@ -67,9 +67,13 @@ host-only flags in `[build] flags`: pass them as `-Xcompiler=<flag>`.
 
 The report reads like a proof; the last line is your requirement that can't be
 met. Fixes, best first: widen your requirement if your code allows it; choose
-another version of the conflicting package (`cx add other@^0.9`); override
-with a `path`/`git` dependency in the root `cx.toml`; `cx update <name>` if the
-lock pins something that no longer fits. "no versions of X[feature]" means no
+another version of the conflicting package (`cx add other@^0.9`); a
+`[resolver.overrides]` entry when a dependency's requirement is too strict
+(`spdlog = "^2"`), or `[resolver.constraints]` to rule out a bad transitive
+version; override the source with a `path`/`git` dependency in the root
+`cx.toml`; `cx update <name>` if the lock pins something that no longer fits.
+A line such as `` `[resolver.constraints] zlib` in cx.toml allows only ... ``
+names the root's own table as the cause. "no versions of X[feature]" means no
 version defines that feature. "is not in the registry" means a wrong name or
 registry (`cx config get registries.default`).
 

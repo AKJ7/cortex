@@ -1,0 +1,39 @@
+[[version]]
+version = "1.0.0"
+description = "Unit conversions for the cx examples"
+license = "MIT"
+build = "cx"
+checksum = "sha256:dfb8635af7136f69fbd8ae4a9190543a7eda6fc001a200b31d68dc94da805f26"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+
+[[version]]
+version = "1.1.0"
+description = "Unit conversions for the cx examples"
+license = "MIT"
+build = "cx"
+checksum = "sha256:ee562afa291168c215908b3f0b1cb53705ca6581d854b329488dcdc10a84306b"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+
+[[version]]
+version = "2.0.0"
+description = "Unit conversions for the cx examples"
+license = "MIT"
+build = "cx"
+checksum = "sha256:77cd53a2e11d8f6cf8402ac374bc783812b4eca385cc7910ec18032694e70ade"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+
+[[version]]
+version = "2.0.1"
+description = "Unit conversions for the cx examples"
+license = "MIT"
+build = "cx"
+checksum = "sha256:f933bb539e9a741fdf948e6cb777c9ad951de16d73427165418bee5ec1f6a2e3"
+language = "c++"
+standard = 23
+cx-version = "1.0"

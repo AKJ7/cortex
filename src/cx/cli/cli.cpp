@@ -16,6 +16,7 @@
 #include "cx/buildsys/compilers.hpp"
 #include "cx/buildsys/conan_xmake.hpp"
 #include "cx/buildsys/install.hpp"
+#include "cx/buildsys/lints.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/reproducible.hpp"
 #include "cx/buildsys/std_module.hpp"
@@ -41,6 +42,7 @@
 #include "cx/commands/test_runner.hpp"
 #include "cx/commands/tools.hpp"
 #include "cx/commands/tree.hpp"
+#include "cx/commands/upgrade.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/commands/watch.hpp"
 #include "cx/config/config.hpp"
@@ -132,6 +134,13 @@ Command trailing(Command command, Complete kind) {
     return command;
 }
 
+/** @brief A command that takes names after its positionals, between its options, completed as `kind`. */
+Command trailing_names(Command command, Complete kind) {
+    command.trailing_complete = kind;
+    command.trailing_names = true;
+    return command;
+}
+
 const Option kQuiet{"quiet", 'q', "", "Do not print cx status messages"};
 const Option kVerbose{"verbose", 'v', "", "Print the commands cx runs and full CMake output"};
 const Option kColor =
@@ -142,6 +151,7 @@ const Option kProfile =
 const Option kPlatform{"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"};
 const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
+const Option kDenyWarnings{"deny-warnings", 0, "", "Treat the package's warnings as errors (also CX_DENY_WARNINGS=1)"};
 // `cx test --coverage` and `cx run --coverage`.
 const Option kCoverage{"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"};
 const Option kCoverageReport =
@@ -371,6 +381,7 @@ Result<BuildOptions> build_options(const Matches& m) {
     }
     options.resolve = resolve_options(m);
     options.platform = m.value("target");
+    options.deny_warnings = m.flag("deny-warnings") || lints::deny_from_env();
     const auto jobs = m.value("jobs");
     if (!jobs) {
         options.jobs = config::current().jobs(); // `build.jobs` in the configuration files
@@ -2621,7 +2632,24 @@ Result<int> cmd_remove(const Matches& m) {
     });
 }
 
+Result<int> cmd_upgrade(const Matches& m);
+
 Result<int> cmd_update(const Matches& m) {
+    // `cx update --upgrade` is `cx upgrade`, as `uv lock --upgrade` raises what uv may pick.
+    if (m.flag("upgrade")) {
+        for (std::string_view other : {"precise", "resolution", "script"}) {
+            if (m.flag(other)) {
+                return fail_kind(ErrorKind::Usage, "`--upgrade` can't be combined with `--{}`", other);
+            }
+        }
+        return cmd_upgrade(m);
+    }
+    for (std::string_view only : {"incompatible", "dry-run"}) {
+        if (m.flag(only)) {
+            return fail_kind(ErrorKind::Usage, "`--{0}` only applies with `--upgrade`: `cx update --upgrade --{0}`",
+                             only);
+        }
+    }
     ResolveOptions options;
     options.update_packages = m.trailing();
     options.update = options.update_packages.empty();
@@ -2630,6 +2658,24 @@ Result<int> cmd_update(const Matches& m) {
             return fail("unknown `--resolution` value `{}` (expected `highest` or `lowest`)", *resolution);
         }
         options.lowest = *resolution == "lowest";
+    }
+    // `--precise`: one package at exactly that version, everything else kept as locked.
+    if (const auto precise = m.value("precise")) {
+        if (options.update_packages.size() != 1) {
+            return fail_kind(ErrorKind::Usage,
+                             "`--precise {}` needs exactly one package: `cx update <NAME> --precise "
+                             "{}`",
+                             *precise, *precise);
+        }
+        if (options.lowest) {
+            return fail_kind(ErrorKind::Usage, "`--precise` picks the version itself; leave out `--resolution`");
+        }
+        auto version = Version::parse(*precise);
+        if (!version) {
+            return fail_kind(ErrorKind::Usage, "`--precise {}` must be an exact version such as `1.3.1`: {}", *precise,
+                             version.error().message());
+        }
+        options.precise = std::pair{options.update_packages.front(), *version};
     }
     // A script's resolution goes into `<file>.lock` next to it.
     if (const auto file = m.value("script")) {
@@ -2659,6 +2705,15 @@ Result<int> cmd_update(const Matches& m) {
             }
         }
         return resolve(manifest, options).and_then([&](const Resolution& res) -> Result<int> {
+            if (options.precise) {
+                // A constraint never pulls a package in: say so when nothing depends on it.
+                const auto* pkg = res.find(options.precise->first);
+                if (pkg == nullptr || !pkg->version) {
+                    return fail("`{}` is not a registry or git dependency in the graph, so `--precise` has nothing to "
+                                "change",
+                                options.precise->first);
+                }
+            }
             // Conan's and xrepo's pins are chosen again at the next build.
             if (auto forgotten = conan_xmake::forget_pins(manifest.root, res, options.update_packages); !forgotten) {
                 return forward_error(forgotten);
@@ -2936,6 +2991,147 @@ Result<int> cmd_outdated(const Matches& m) {
                     return 0;
                 });
         });
+    });
+}
+
+/**
+ * @brief `cx upgrade`: raises registry requirements in cx.toml, then resolves again.
+ *
+ * Every cx.toml it changes is restored byte for byte when resolving fails, as with `cx add`.
+ */
+Result<int> cmd_upgrade(const Matches& m) {
+    if (m.flag("locked")) {
+        return fail_kind(ErrorKind::Usage, "`cx upgrade` exists to change cx.toml and cx.lock, so it can't run with "
+                                           "`--locked`; use `cx outdated` to see what it would change");
+    }
+    const upgrade::Options options{.names = m.trailing(), .incompatible = m.flag("incompatible")};
+    const bool dry_run = m.flag("dry-run");
+    return load_context(m).and_then([&](const Context& ctx) -> Result<int> {
+        // What the members (or the package) declare, and the workspace's own [workspace.dependencies].
+        std::vector<upgrade::Declaration> declared;
+        std::vector<std::string> git;
+        std::set<std::string> inherited;
+        for (const auto* package : ctx.packages()) {
+            const auto member = ctx.is_workspace() ? package->name : std::string{};
+            auto own = upgrade::declarations(*package, member);
+            std::erase_if(own, [](const upgrade::Declaration& d) { return d.section == "workspace.dependencies"; });
+            declared.insert(declared.end(), own.begin(), own.end());
+            for (const auto* deps :
+                 {&package->dependencies, &package->dev_dependencies, &package->build_dependencies}) {
+                for (const auto& dep : *deps) {
+                    if (dep.inherited) {
+                        inherited.insert(dep.name);
+                    } else if (dep.kind == Dependency::Kind::Git) {
+                        git.push_back(dep.name);
+                    }
+                }
+            }
+        }
+        if (ctx.is_workspace()) {
+            for (auto& d : upgrade::declarations(ctx.project.workspace->manifest, "")) {
+                // With -p, only what the member uses.
+                if (d.section == "workspace.dependencies" && (!ctx.member || inherited.contains(d.name))) {
+                    declared.push_back(std::move(d));
+                }
+            }
+        }
+        for (const auto& name : options.names) {
+            if (std::ranges::contains(git, name)) {
+                term::note(std::format("`{}` is a git dependency: change its `tag` or `rev` in cx.toml instead", name));
+            } else if (!std::ranges::contains(declared, name, &upgrade::Declaration::name)) {
+                return fail("`{}` is not a registry dependency of {}", name,
+                            ctx.is_workspace() ? std::string{"the workspace"} : "`" + ctx.root.name + "`");
+            }
+        }
+        if (options.names.empty() && !git.empty()) {
+            std::ranges::sort(git);
+            git.erase(std::ranges::unique(git).begin(), git.end());
+            std::string names;
+            for (const auto& name : git) {
+                names += (names.empty() ? "`" : ", `") + name + "`";
+            }
+            term::note(
+                std::format("git dependencies aren't upgraded ({}): change their `tag` or `rev` in cx.toml", names));
+        }
+        discover::OutdatedOptions outdated{.depth = 1};
+        ctx.adjust(outdated.resolve);
+        auto rows = discover::outdated(ctx.root, ctx.packages(), outdated);
+        if (!rows) {
+            return forward_error(rows);
+        }
+        auto plan = upgrade::plan(declared, *rows, options);
+        if (!plan) {
+            return forward_error(plan);
+        }
+        const auto where = [&](const upgrade::Declaration& d) {
+            return d.member.empty() ? std::string{} : std::format(" ({})", d.member);
+        };
+        for (const auto& change : plan->changes) {
+            const auto& d = change.declaration;
+            term::status("Upgrading", "{} {} -> {}{}", d.name, d.requirement, change.requirement, where(d));
+        }
+        if (!plan->held_back.empty()) {
+            std::string list;
+            for (const auto& change : plan->held_back) {
+                list += std::format("{}{} {} -> {}", list.empty() ? "" : ", ", change.declaration.name,
+                                    change.declaration.requirement, change.requirement);
+            }
+            term::status("Note", "{} incompatible upgrade{} not applied ({}); use --incompatible",
+                         plan->held_back.size(), plan->held_back.size() == 1 ? "" : "s", list);
+        }
+        if (plan->changes.empty()) {
+            term::status("Finished", "every requirement already allows the newest {}release",
+                         options.incompatible ? "" : "compatible ");
+            return 0;
+        }
+        if (dry_run) {
+            term::note("`--dry-run`: cx.toml and cx.lock were not changed");
+            return 0;
+        }
+        // Edit each file once, keeping the originals to put back.
+        std::map<path, std::string> originals;
+        std::map<path, std::string> edited;
+        std::vector<std::string> names;
+        for (const auto& change : plan->changes) {
+            const auto& d = change.declaration;
+            if (!edited.contains(d.manifest)) {
+                auto text = fs::read_file(d.manifest);
+                if (!text) {
+                    return forward_error(text);
+                }
+                originals.emplace(d.manifest, *text);
+                edited.emplace(d.manifest, std::move(*text));
+            }
+            auto updated = set_dependency_requirement(edited[d.manifest], d.section, d.name, change.requirement);
+            if (!updated) {
+                return forward_error(updated);
+            }
+            edited[d.manifest] = std::move(*updated);
+            names.push_back(d.name);
+        }
+        const auto restore = [&] {
+            for (const auto& [file, text] : originals) {
+                (void)fs::write_file(file, text);
+            }
+        };
+        for (const auto& [file, text] : edited) {
+            if (auto written = fs::write_file(file, text); !written) {
+                restore();
+                return forward_error(written);
+            }
+        }
+        ResolveOptions again;
+        again.update_packages = names;
+        auto resolved = load_project().and_then([&](const Project& project) {
+            return resolve(project.workspace ? workspace_root_manifest(*project.workspace, {}) : *project.package,
+                           again);
+        });
+        if (!resolved) {
+            restore();
+            term::note("the upgraded requirements don't resolve, so cx.toml was left as it was");
+            return forward_error(resolved);
+        }
+        return 0;
     });
 }
 
@@ -5577,6 +5773,7 @@ const std::vector<Entry>& commands() {
                                      kPlatform,
                                      kJobs,
                                      kLocked,
+                                     kDenyWarnings,
                                      {"all-targets", 0, "", "Also check tests, examples and benches"},
                                      kUnusedDeps,
                                      kEachFeature,
@@ -5642,6 +5839,7 @@ const std::vector<Entry>& commands() {
                kPlatform,
                kJobs,
                kLocked,
+               kDenyWarnings,
                {"bins", 0, "", "Build the binaries (they are always built)"},
                {"tests", 0, "", "Also build the test executables"},
                {"examples", 0, "", "Also build the examples"},
@@ -5672,6 +5870,7 @@ const std::vector<Entry>& commands() {
                kPlatform,
                kJobs,
                kLocked,
+               kDenyWarnings,
                completing({"bin", 0, "NAME",
                            "Binary to run (default: the only one, or `default-run`; no NAME lists them)", false, true},
                           Complete::Bin),
@@ -5693,6 +5892,7 @@ const std::vector<Entry>& commands() {
                kPlatform,
                kJobs,
                kLocked,
+               kDenyWarnings,
                completing({"test", 0, "NAME", "Only run this test program (repeatable)", true}, Complete::Test),
                {"exact", 0, "", "FILTER must match the whole name (or the stem)"},
                {"no-fail-fast", 0, "", "Run every test, even after one failed"},
@@ -5833,19 +6033,37 @@ const std::vector<Entry>& commands() {
                           Complete::File)}),
           std::nullopt},
          cmd_remove},
-        {trailing({"update",
-                   "Update locked dependencies to the newest versions allowed by cx.toml",
-                   {},
-                   with_common({choices({"resolution", 0, "STRATEGY",
-                                         "Prefer `highest` (default) or `lowest` allowed versions"},
-                                        {"highest", "lowest"}),
-                                completing({"script", 0, "FILE",
-                                            "Resolve this single-file program, and write `<FILE>.lock` next to it"},
-                                           Complete::File),
-                                kPackage, kWorkspace}),
-                   "Only update these packages (default: all)"},
-                  Complete::Locked),
+        {trailing_names(
+             {"update",
+              "Update locked dependencies to the newest versions allowed by cx.toml",
+              {},
+              with_common(
+                  {choices({"resolution", 0, "STRATEGY", "Prefer `highest` (default) or `lowest` allowed versions"},
+                           {"highest", "lowest"}),
+                   {"precise", 0, "VERSION", "Lock the one package named to exactly VERSION, keeping everything else"},
+                   {"upgrade", 0, "", "Raise the requirements in cx.toml first, as `cx upgrade` does"},
+                   {"incompatible", 0, "", "With --upgrade: also move to releases the requirement doesn't allow"},
+                   {"dry-run", 0, "", "With --upgrade: show what would change, and change nothing"},
+                   completing(
+                       {"script", 0, "FILE", "Resolve this single-file program, and write `<FILE>.lock` next to it"},
+                       Complete::File),
+                   kPackage,
+                   kWorkspace}),
+              "Only update these packages (default: all)"},
+             Complete::Locked),
          cmd_update},
+        {trailing_names(
+             {"upgrade",
+              "Raise the version requirements in cx.toml to the newest releases, then update cx.lock",
+              {},
+              with_common({{"incompatible", 0, "", "Also move to releases the requirement doesn't allow (^1 -> ^2)"},
+                           {"dry-run", 0, "", "Show what would change, and change nothing"},
+                           {"locked", 0, "", "Refused: `cx upgrade` exists to change cx.toml and cx.lock"},
+                           kPackage,
+                           kWorkspace}),
+              "Only upgrade these dependencies (default: all; pinned and bounded ones only when named)"},
+             Complete::Dependency),
+         cmd_upgrade},
         {{"lock",
           "Resolve the dependencies and write cx.lock, building nothing (also resolves merge conflicts)",
           {completing({"BASE", "With --merge: the merge base's cx.lock (git's %O)", false}, Complete::File),

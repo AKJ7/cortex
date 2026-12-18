@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cx {
@@ -97,6 +98,8 @@ struct ResolveOptions {
     std::optional<Lockfile> lockfile = std::nullopt;
     /** More versions to prefer, after the locked ones: the other side of a lockfile merge. */
     std::vector<LockedPackage> lock_alternatives = {};
+    /** `cx update NAME --precise VERSION`: this package at exactly this version (a constraint, never an edge). */
+    std::optional<std::pair<std::string, Version>> precise = std::nullopt;
 };
 
 /// Solves versions for the full dependency graph of `root` (PubGrub), fetches the

@@ -1,0 +1,9 @@
+[package]
+name = "stats"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+# The workspace's [workspace.lints]; nothing else may be set next to it.
+[lints]
+workspace = true

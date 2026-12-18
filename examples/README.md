@@ -2,9 +2,9 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–31 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–33 build
 offline: their dependencies are path dependencies inside their own directory,
-come from the system, or (19) from a registry mirror kept in the example. 12,
+come from the system, or (19, 33) from a registry mirror kept in the example. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
 
 ```sh
@@ -45,6 +45,8 @@ cx run
 | [29-ninja-backend](29-ninja-backend) | `build.backend = "auto"`: a library, a program, a test and a feature built by Ninja without CMake's configure step (`cx build -v` says which backend builds) |
 | [30-firmware](30-firmware) | A Cortex-M3 program with a board support package (path dependency) that ships `memory.x` and the start-up code: `freestanding`, `linker-script = "{pkg:...}"`, `binary-formats`, `cx target add thumbv7m-none-eabi` and QEMU |
 | [31-static-musl](31-static-musl) | A C program linked statically against musl for `--target x86_64-linux-musl` (static by default; `static = false`), with `musl-gcc` |
+| [32-lints](32-lints) | `[workspace.lints]` (a level, lints by name, `[workspace.lints.gcc]` flags) used with `[lints] workspace = true`, a member with its own `pedantic` `[lints]` and `deny-warnings`, and `cx build --deny-warnings` |
+| [33-upgrade-and-resolver](33-upgrade-and-resolver) | `[resolver.overrides]` settling a conflict, `[resolver.constraints]` ruling out a buggy transitive release, `cx update --precise` and `cx upgrade` (`--dry-run`, `--incompatible`), with a registry kept in the example as in 19 |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.

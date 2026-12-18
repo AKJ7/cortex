@@ -197,7 +197,8 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
             if (!command.trailing_help) {
                 return fail("`{}` does not accept arguments after `--`", full_name);
             }
-            m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end());
+            // After names given between options (trailing_names), not instead of them.
+            m.trailing_.insert(m.trailing_.end(), argv.begin() + static_cast<std::ptrdiff_t>(i) + 1, argv.end());
             break;
         }
 
@@ -228,6 +229,10 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
             }
         } else {
             if (m.positionals_.size() >= command.positionals.size()) {
+                if (command.trailing_help && command.trailing_names) {
+                    m.trailing_.push_back(arg);
+                    continue;
+                }
                 if (command.trailing_help) {
                     // `cx run foo bar` behaves like `cx run -- foo bar`.
                     m.trailing_.assign(argv.begin() + static_cast<std::ptrdiff_t>(i), argv.end());

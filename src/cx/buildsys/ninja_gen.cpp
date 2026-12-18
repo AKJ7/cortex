@@ -15,6 +15,7 @@
 
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/lints.hpp"
 #include "cx/formats/json.hpp"
 #include "cx/support/fs.hpp"
 
@@ -769,6 +770,29 @@ private:
         }
     }
 
+    /// cmake_gen's emit_lints() for this backend's compilers: the default set for any compiler,
+    /// anything else for GCC and Clang only; CMake's COMPILE_WARNING_AS_ERROR is `-Werror`.
+    [[nodiscard]] std::map<Language, std::vector<std::string>> lint_flags(const LintsSpec& spec) const {
+        std::map<Language, std::vector<std::string>> out;
+        for (const auto language : {Language::C, Language::Cxx}) {
+            const auto kind = language == Language::C && s_.cc ? s_.cc->kind : s_.cxx.kind;
+            const auto compiler = kind == std_module::Kind::Gcc ? std::optional{lints::Compiler::Gcc}
+                                  : kind == std_module::Kind::Clang || kind == std_module::Kind::AppleClang
+                                      ? std::optional{lints::Compiler::Clang}
+                                      : std::nullopt;
+            auto& flags = out[language];
+            if (lints::is_default_set(spec)) {
+                flags = {"-Wall", "-Wextra", "-Wpedantic"};
+            } else if (compiler) {
+                flags = lints::flags(spec, *compiler, language == Language::Cxx);
+            }
+            if (spec.deny_warnings || s_.deny_warnings) {
+                flags.emplace_back("-Werror");
+            }
+        }
+        return out;
+    }
+
     static std::string standard_flag(Language language, int standard) {
         return language == Language::Cxx ? std::format("-std=c++{}", standard) : std::format("-std=gnu{}", standard);
     }
@@ -781,6 +805,8 @@ private:
         std::map<Language, int> standards;
         bool import_std = false;
         std::string id; // the target, for object paths
+        /** The warnings for each language, where `flags` has the "\x01lints" marker. */
+        std::map<Language, std::vector<std::string>> lints = {};
 
         [[nodiscard]] std::vector<std::string> words(Language language) const {
             std::vector<std::string> out;
@@ -794,13 +820,22 @@ private:
                     out.push_back("-I" + dir.generic_string());
                 }
             }
+            const auto append = [&](auto first, auto last) {
+                for (auto it = first; it != last; ++it) {
+                    if (*it != "\x01lints") {
+                        out.push_back(*it);
+                    } else if (const auto l = lints.find(language); l != lints.end()) {
+                        out.insert(out.end(), l->second.begin(), l->second.end());
+                    }
+                }
+            };
             const auto split = std::ranges::find(flags, std::string{"\x01std"});
-            out.insert(out.end(), flags.begin(), split);
+            append(flags.begin(), split);
             if (const auto it = standards.find(language); it != standards.end()) {
                 out.push_back(standard_flag(language, it->second));
             }
             if (split != flags.end()) {
-                out.insert(out.end(), std::next(split), flags.end());
+                append(std::next(split), flags.end());
             }
             return out;
         }
@@ -900,8 +935,9 @@ private:
         }
         c.flags.insert(c.flags.end(), m.build.flags.begin(), m.build.flags.end());
         // Executables get the warnings like the root's libraries (cmake_gen's emit_settings()).
-        if (m.build.warnings && (member || kind == Kind::Executable)) {
-            c.flags.insert(c.flags.end(), {"-Wall", "-Wextra", "-Wpedantic"});
+        if (member || kind == Kind::Executable) {
+            c.flags.emplace_back("\x01lints");
+            c.lints = lint_flags(effective_lints(m));
         }
         if (member) {
             std::vector<std::string> defines;

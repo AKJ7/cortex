@@ -1,0 +1,6 @@
+# The default registry lives at an address that doesn't exist; everything comes from its
+# mirror, the directory `registry/` next to this file (made with `cx publish --index registry`).
+# cx.lock still names the registry, so it's the same on every machine.
+[registries.default]
+index = "https://registry.example.com/demo"
+mirror = "registry"

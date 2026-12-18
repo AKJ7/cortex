@@ -120,6 +120,32 @@ Dependencies for some platforms only go in `[target.'cfg(windows)'.dependencies]
 - `cx outdated` lists registry dependencies with newer versions: `Compatible`
   is what `cx update` would pick, `Latest` may need a new requirement in
   `cx.toml` (`--depth N` for indirect ones). It never changes `cx.lock`.
+- `cx upgrade` writes those versions back into `cx.toml` (`^10.1` ->
+  `^10.2.1`, keeping the operator and comments), then updates `cx.lock`;
+  `--incompatible` also crosses majors (`^1` -> `^2.0.0`), `--dry-run` only
+  shows it, names limit it (`cx upgrade fmt`). Pins (`=1.2.3`) and bounded
+  ranges change only when named. If the result doesn't resolve, cx.toml is
+  restored. Never hand-edit requirements for this. `cx update --upgrade` is
+  the same command.
+- `cx update zlib --precise 1.3.1` locks one package (direct or not) at
+  exactly that version, keeping the rest.
+
+## Constraints and overrides (root only)
+
+```toml
+[resolver.constraints]   # narrows a transitive package's versions; never makes it a dependency
+zlib = ">=1.3.1"         # e.g. to move past a bug or advisory in 1.3.0
+
+[resolver.overrides]     # replaces every dependent's requirement on the package
+spdlog = "^2"            # a dependency says ^1 but works with 2.x
+```
+
+Prefer these to adding a transitive package as a direct dependency just to
+raise its floor. Only the root's (workspace root's) count; a changed
+constraint makes `--locked` fail like any requirement change. Failure reports
+name them (`` `[resolver.constraints] zlib` in cx.toml allows only ... ``),
+and `cx tree` marks overridden edges `(overridden: ^2)`. Overrides change
+versions only; a different source is `[patch]`'s job.
 
 ## When resolution fails
 

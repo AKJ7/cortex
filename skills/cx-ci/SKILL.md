@@ -48,6 +48,9 @@ Why each flag matters:
   `cx.lock`. `cx lock --check` is the same check without building.
 - **`--all-targets`** also compiles examples and benchmarks, which otherwise
   rot unnoticed.
+- **`CX_DENY_WARNINGS=1`** (in the job's `env`, or `--deny-warnings`) makes
+  the package's own warnings errors in CI only, on every compiler; don't put
+  `-Werror` in a profile's `flags`. `[lints]` in cx.toml picks which warnings.
 - **`cx test --no-fail-fast`** runs every test and names all failures in the
   final `Finished ...` line (the default stops at the first). `--timeout`
   (or `[test] timeout` in cx.toml) turns a hang into a `timed out` failure,

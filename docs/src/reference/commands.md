@@ -104,6 +104,7 @@ Compiles the package and its dependencies.
 | `--target <TRIPLE>` | cross-compile with `[target.<TRIPLE>]` (see [Toolchains](../toolchains.md)); output goes to `target/<TRIPLE>/<profile>/`. Also on `check`, `run`, `test`, `bench`, `lint`, `tree`, `why`, `metadata`, `sbom` and `clean` |
 | `-j`, `--jobs <N>` | parallel jobs (default: `build.jobs` from the configuration, else the number of CPUs) |
 | `--locked` | fail if `cx.lock` needs to change |
+| `--deny-warnings` | treat the package's warnings as errors (also `CX_DENY_WARNINGS=1`); see [Warnings and lints](../profiles.md#warnings-and-lints). Also on `check`, `run` and `test` |
 | `--bins` | build the binaries (they're always built) |
 | `--tests` | also build the test programs |
 | `--examples` | also build the examples |
@@ -127,8 +128,8 @@ single-file program with its embedded manifest; see
 [Single-file programs](../scripts.md). Otherwise:
 
 Builds the package and runs one of its binaries with `ARGS`. Accepts
-`--release`, `--profile`, `--jobs` and `--locked`. The exit code is the
-program's.
+`--release`, `--profile`, `--jobs`, `--locked` and `--deny-warnings`. The exit
+code is the program's.
 
 | Option | Meaning |
 | --- | --- |
@@ -158,8 +159,8 @@ cx test [OPTIONS] [FILTER] [-- <ARGS>...]
 Builds and runs the test programs in `tests/` through `ctest`, then prints a
 summary: `Finished 12 passed, 1 failed (core/parser), 1 timed out (net/http)`.
 By default it stops at the first failed program (the rest count as "not
-run"). Accepts `--release`, `--profile`, `--target`, `--jobs` and `--locked`.
-`ARGS` go to `ctest`, for everything cx doesn't wrap.
+run"). Accepts `--release`, `--profile`, `--target`, `--jobs`, `--locked` and
+`--deny-warnings`. `ARGS` go to `ctest`, for everything cx doesn't wrap.
 
 `FILTER` picks the tests whose name contains it. In a workspace with several
 members, tests are called `<member>/<stem>`; inside a member's directory (or
@@ -366,12 +367,38 @@ cx update [OPTIONS] [PACKAGES]...
 Resolves again, ignoring the locked versions of `PACKAGES` (default: all of
 them), and writes `cx.lock`. It also forgets the pinned versions of
 [Conan and xmake](../dependencies.md#conan) packages (`cx-conan.lock`,
-`cx-xmake.lock`), which the next build pins again.
+`cx-xmake.lock`), which the next build pins again. Options may come before or
+after the package names.
 
 | Option | Meaning |
 | --- | --- |
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
+| `--precise <VERSION>` | lock the one package named at exactly `VERSION`, keeping everything else (see [Updating](../lockfile.md#updating)) |
+| `--upgrade` | raise the requirements in `cx.toml` first: the same as [`cx upgrade`](#cx-upgrade) with the same `PACKAGES` (not with `--precise`, `--resolution` or `--script`) |
+| `--incompatible`, `--dry-run` | with `--upgrade`: as on `cx upgrade` |
 | `--script <FILE>` | resolve this [single-file program](../scripts.md), and write `<FILE>.lock` next to it |
+| `-p`, `--package <NAME>`, `--workspace` | in a workspace: as on other commands |
+
+## cx upgrade
+
+```
+cx upgrade [OPTIONS] [PACKAGES]...
+```
+
+Raises the registry requirements in `cx.toml` to the newest compatible
+releases (`fmt = "^10.1"` to `"^10.2.1"`), keeping each operator and the rest
+of the file, then resolves again and writes `cx.lock`. If resolving fails,
+every `cx.toml` is restored. `PACKAGES` limits it to those dependencies;
+pinned (`=1.2.3`) and bounded (`>=1, <2`) requirements change only when
+named. `cx update --upgrade` is the same command. See
+[Upgrading requirements](../dependencies.md#upgrading-requirements).
+
+| Option | Meaning |
+| --- | --- |
+| `--incompatible` | also move to releases the requirement doesn't allow (`^1` to `^2.0.0`) |
+| `--dry-run` | show what would change, and change nothing |
+| `-p`, `--package <NAME>`, `--workspace` | in a workspace: one member's requirements (and the workspace dependencies it uses), or all |
+| `--locked` | an error: `cx upgrade` changes cx.toml and cx.lock |
 
 ## cx lock
 
@@ -578,7 +605,7 @@ cx check [OPTIONS]
 Compiles the package's sources for errors only (`-fsyntax-only`, MSVC `/Zs`),
 without generating code or linking. CUDA files compiled by nvcc, which has no
 syntax-only mode, are compiled to a throwaway object instead. Accepts the options of `cx build`
-(`--release`, `--profile`, `--target`, `--jobs`, `--locked`, features, `-p`).
+(`--release`, `--profile`, `--target`, `--jobs`, `--locked`, `--deny-warnings`, features, `-p`).
 `--all-targets` also checks tests, examples and benches. `--unused-deps`,
 `--each-feature` and `--feature-powerset [--depth <N>]` work as on `cx
 build`. See [cx check](../dev-tools.md#cx-check).

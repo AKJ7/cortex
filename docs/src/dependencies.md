@@ -485,6 +485,75 @@ otherwise resolution fails with an explanation. A [Conan or xmake
 dependency](#conan) with an exact version overrides in the same way. Apart
 from root overrides, every declaration of a name must use the same source.
 
+## Constraints and overrides
+
+Your own `cx.toml` controls more than your own requirements. `[resolver]` has
+two tables for the packages below them:
+
+```toml
+[resolver.constraints]      # narrows a package's versions if anything needs it; never adds it
+zlib = ">=1.3.1"
+
+[resolver.overrides]        # replaces what every dependent asks for
+spdlog = "^2"
+```
+
+- **Constraints** are for a transitive dependency with a known bug (or an
+  advisory) in 1.3.0: every version outside the constraint is ruled out
+  wherever the package is used, but a constraint never makes it a dependency,
+  so it isn't linked into your package.
+- **Overrides** are for a dependency whose requirement is wrong (it says `^1`
+  but works with 2.x): every edge to that package, yours and transitive ones,
+  asks for the override instead. They change only versions of registry
+  dependencies; to change a source, use [`[patch]`](#patching-a-dependency).
+  `cx tree` and `cx why` mark overridden edges with `(overridden: ^2)`.
+- **Only the root's** (a workspace root's, for every member) count; a
+  dependency's `[resolver]` tables are ignored, and `cx package` notes that
+  they won't apply to its users.
+- **`cx.lock`** doesn't record them, but they change what's valid:
+  `--locked` fails when the locked versions don't fit a new constraint, like
+  any other change to the requirements.
+- **To try them:** [`examples/33-upgrade-and-resolver`](https://github.com/AKJ7/cortex/tree/master/examples/33-upgrade-and-resolver)
+  has an override, a constraint, `--precise` and `cx upgrade` against a
+  registry kept in the example.
+- **Failure reports** name them, so the cause reads as such:
+  `` `[resolver.constraints] zlib` in cx.toml allows only zlib >=1.3.1 `` and
+  `` app depends on spdlog ^2 (set by `[resolver.overrides] spdlog` in cx.toml) ``.
+
+## Upgrading requirements
+
+`cx update` moves `cx.lock` within the requirements in `cx.toml`; `cx
+outdated` shows what's newer. `cx upgrade` writes the newer versions back:
+
+```console
+$ cx upgrade                    # raise every requirement to the newest compatible release
+$ cx upgrade fmt spdlog         # just these
+$ cx upgrade --incompatible     # also cross major versions (^10 -> ^11)
+$ cx upgrade --dry-run          # show what would change, change nothing
+$ cx update --upgrade           # the same as `cx upgrade` (also with --incompatible, --dry-run)
+   Upgrading fmt ^10.1 -> ^10.2.1
+   Upgrading spdlog ^1.12 -> ^1.14.1
+        Note 1 incompatible upgrade not applied (zlib ^1.2 -> ^2.0.0); use --incompatible
+```
+
+- **The versions** are `cx outdated`'s: the compatible one is what `cx
+  update` would pick, the latest is the newest release that isn't yanked (or a
+  pre-release, unless one is in use). The two commands never disagree.
+- **The operator stays:** `^`, `~`, `>=` and bare versions keep theirs with
+  the new version as their lower bound. Pinned requirements (`=1.2.3`) and
+  ones with an upper bound (`<2`, `>=1, <2`) are left alone unless named;
+  wildcards (`*`) never change.
+- **All registry dependencies:** normal, dev-, build- and platform-specific
+  ones. In a workspace, `[workspace.dependencies]` and every member's own;
+  `-p` limits it to one member (and the workspace dependencies it uses). Git
+  dependencies get a note: change their `tag` or `rev` by hand. Path and
+  system dependencies have no versions to raise.
+- **Edits keep the file:** only the version string changes, so comments and
+  layout stay. Then cx resolves again and updates `cx.lock`; if that fails
+  (another package still needs `^10`), every `cx.toml` is restored byte for
+  byte and the error is the solver's report, as with `cx add`.
+- **`--locked`** is an error: the command exists to change both files.
+
 ## Patching a dependency
 
 A bug in a dependency, or a missing `#include <cstdint>` that only a newer

@@ -62,10 +62,22 @@ the packages that depend on it don't list it in their `dependencies`.
 $ cx update                      # newest allowed versions of everything
 $ cx update fmt spdlog           # only these packages
 $ cx update --resolution=lowest  # oldest allowed versions
+$ cx update zlib --precise 1.3.1 # exactly this version of one package
 ```
 
 `--resolution=lowest` is useful in CI to check that the lower bounds in your
 requirements are real: `cx update --resolution=lowest && cx test`.
+
+`--precise` locks one package, direct or not, at exactly that version (to
+reproduce a bug, or to step back one release) and keeps everything else as
+locked. It changes only `cx.lock`; when the version doesn't fit the
+requirements, the failure report says so (`` Because `cx update zlib
+--precise 2.0.0` allows only zlib 2.0.0 and ... ``).
+
+`cx update` stays within the requirements in `cx.toml`. To raise the
+requirements themselves (`fmt = "^10.1"` to `"^10.2.1"`), use
+[`cx upgrade`](dependencies.md#upgrading-requirements), or `cx update
+--upgrade`, which is the same.
 
 ## Locking without building
 

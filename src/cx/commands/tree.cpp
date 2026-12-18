@@ -257,6 +257,21 @@ std::string features_note(const Resolution& res, const Edge& edge) {
     return parts.empty() ? "" : " " + dim(std::format("(enables {})", join(parts)));
 }
 
+/// " (overridden: ^2)" for an edge whose requirement `[resolver.overrides]` replaces.
+std::string override_note(const Resolution& res, const Edge& edge) {
+    const auto it = res.root.resolver.overrides.find(edge.child);
+    if (it == res.root.resolver.overrides.end()) {
+        return "";
+    }
+    // Only where the dependent's own requirement is different (or unknown).
+    const auto* decl = declaration(res, edge);
+    if (decl != nullptr &&
+        (decl->kind != Dependency::Kind::Registry || decl->registry.versions == it->second.versions)) {
+        return "";
+    }
+    return " " + dim(std::format("(overridden: {})", it->second.requirement));
+}
+
 void print_tree(const Resolution& res, const std::vector<Edge>& edges, const std::string& prefix, std::size_t level,
                 const TreeOptions& options, std::set<std::string>& printed, std::string& out) {
     std::vector<const Edge*> shown;
@@ -272,9 +287,9 @@ void print_tree(const Resolution& res, const std::vector<Edge>& edges, const std
         const bool seen = printed.contains(pkg->name);
         const bool deeper = !options.depth || level < *options.depth;
         const auto below = children(res, pkg->name);
-        out += std::format("{}{}{}{}{}\n", dim(prefix + (last ? "└── " : "├── ")), describe(*pkg),
+        out += std::format("{}{}{}{}{}{}\n", dim(prefix + (last ? "└── " : "├── ")), describe(*pkg),
                            edge.kind == EdgeKind::Build && !is_root(res, edge.parent) ? kind_note(edge.kind) : "",
-                           options.features ? features_note(res, edge) : "",
+                           override_note(res, edge), options.features ? features_note(res, edge) : "",
                            seen && deeper && !below.empty() ? " " + dim("(*)") : "");
         if (!seen && deeper) {
             printed.insert(pkg->name);
@@ -292,8 +307,9 @@ void print_inverted(const Resolution& res, std::string_view name, const std::str
         const bool seen = printed.contains(edge.parent);
         const bool deeper = !options.depth || level < *options.depth;
         const bool has_parents = !is_root(res, edge.parent);
-        out += std::format("{}{}{}{}{}\n", dim(prefix + (last ? "└── " : "├── ")), label(res, edge.parent),
-                           kind_note(edge.kind), options.features ? features_note(res, edge) : "",
+        out += std::format("{}{}{}{}{}{}\n", dim(prefix + (last ? "└── " : "├── ")), label(res, edge.parent),
+                           kind_note(edge.kind), override_note(res, edge),
+                           options.features ? features_note(res, edge) : "",
                            seen && deeper && has_parents ? " " + dim("(*)") : "");
         if (!seen && deeper) {
             printed.insert(edge.parent);
@@ -345,7 +361,7 @@ std::string requirement_note(const Resolution& res, const Edge& edge) {
     const auto* decl = declaration(res, edge);
     std::string text = decl != nullptr ? format_declaration(*decl) + ", " : "";
     text += std::format("[{}] of {}", section_of(edge, decl), short_name(res, edge.parent));
-    return dim("(" + text + ")");
+    return dim("(" + text + ")") + override_note(res, edge);
 }
 
 /// Why `feature` of `name` is on: one line per reason.

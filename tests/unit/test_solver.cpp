@@ -66,13 +66,46 @@ public:
 
     Result<std::vector<Requirement>> dependencies(PackageId package, const Version& version) override {
         if (package == kRoot) {
-            return packages_[kRoot].begin()->second;
+            return overridden(packages_[kRoot].begin()->second);
         }
         auto it = packages_[package].find(version);
         if (it == packages_[package].end()) {
             return fail("no such version");
         }
-        return it->second;
+        return overridden(it->second);
+    }
+
+    /// `[resolver.constraints]`: versions of `name` outside `req` are never chosen.
+    void constrain(const std::string& name, std::string_view req, std::string origin) {
+        auto set = VersionSet::parse_requirement(req);
+        constraints_[id(name)].push_back({set ? *set : VersionSet::empty(), std::move(origin)});
+    }
+
+    /// `[resolver.overrides]`: every requirement on `name` becomes `req`.
+    void override_requirement(const std::string& name, std::string_view req, std::string origin) {
+        auto set = VersionSet::parse_requirement(req);
+        overrides_[id(name)] = {set ? *set : VersionSet::empty(), std::move(origin)};
+    }
+
+    [[nodiscard]] std::vector<Constraint> constraints(PackageId package) const override {
+        const auto it = constraints_.find(package);
+        return it == constraints_.end() ? std::vector<Constraint>{} : it->second;
+    }
+
+    /// Whether a selected version passes every constraint on its package.
+    [[nodiscard]] bool allowed(PackageId package, const Version& version) const {
+        return std::ranges::all_of(constraints(package),
+                                   [&](const Constraint& c) { return c.allowed.contains(version); });
+    }
+
+    [[nodiscard]] std::vector<Requirement> overridden(std::vector<Requirement> reqs) const {
+        for (auto& r : reqs) {
+            if (const auto it = overrides_.find(r.package); it != overrides_.end()) {
+                r.versions = it->second.allowed;
+                r.origin = it->second.origin;
+            }
+        }
+        return reqs;
     }
 
     std::vector<Version> preferred(PackageId package) override {
@@ -116,6 +149,8 @@ private:
     std::vector<std::string> names_;
     std::map<PackageId, std::vector<Version>> preferred_;
     std::map<PackageId, std::vector<Version>> avoided_;
+    std::map<PackageId, std::vector<Constraint>> constraints_;
+    std::map<PackageId, Constraint> overrides_;
     bool lowest_ = false;
 };
 
@@ -311,6 +346,12 @@ TEST_CASE("solver: random registries agree with exhaustive search") {
             }
         }
         p.add("root", "1.0.0", root_deps);
+        // Constraints narrow packages without making them dependencies.
+        for (const auto& n : names) {
+            if (rng() % 4 == 0) {
+                p.constrain(n, requirements[rng() % requirements.size()], "a constraint");
+            }
+        }
         for (const auto& n : names) {
             for (const auto& ver : versions) {
                 if (rng() % 4 == 0) {
@@ -332,6 +373,9 @@ TEST_CASE("solver: random registries agree with exhaustive search") {
         // A selection is valid if every selected package's requirements are met.
         const auto valid = [&](const std::map<PackageId, Version>& sel) {
             for (const auto& [package, version] : sel) {
+                if (!p.allowed(package, version)) {
+                    return false;
+                }
                 const auto& reqs = package == kRoot ? p.packages_[kRoot].begin()->second : p.packages_[package][version];
                 for (const auto& r : reqs) {
                     auto it = sel.find(r.package);
@@ -379,6 +423,82 @@ TEST_CASE("solver: random registries agree with exhaustive search") {
                       .empty());
         }
     }
+}
+
+// `[resolver.constraints]`, `[resolver.overrides]` and `cx update --precise`.
+
+TEST_CASE("solver: a constraint raises a transitive dependency's floor without adding it") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"app", "^1.0.0"}});
+    p.add("app", "1.0.0", {{"zlib", "^1.0.0"}});
+    p.add("zlib", "1.3.0");
+    p.add("zlib", "1.3.1");
+    p.prefer("zlib", "1.3.0"); // locked
+    p.constrain("zlib", ">=1.3.1", "`[resolver.constraints] zlib` in cx.toml");
+    p.constrain("unused", "^1.0.0", "`[resolver.constraints] unused` in cx.toml");
+    p.add("unused", "1.0.0");
+    CHECK(run(p) == Map{{"app", "1.0.0"}, {"zlib", "1.3.1"}});
+}
+
+TEST_CASE("solver: a constraint that removes the only version is the reported cause") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"app", "^1.0.0"}});
+    p.add("app", "1.0.0", {{"zlib", "^1.0.0"}});
+    p.add("zlib", "1.3.0");
+    p.constrain("zlib", ">=1.3.1", "`[resolver.constraints] zlib` in cx.toml");
+    auto result = run(p);
+    REQUIRE(result.contains("<failure>"));
+    CHECK_EQ(result["<failure>"],
+             "Because no versions of zlib match ^1.3.1 and `[resolver.constraints] zlib` in cx.toml allows only "
+             "zlib >=1.3.1, zlib <2.0.0 is forbidden.\n"
+             "So, because root depends on app ^1.0.0 which depends on zlib ^1.0.0, version solving failed.");
+}
+
+TEST_CASE("solver: an override makes a conflict disappear") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"app", "^1.0.0"}, {"spdlog", "^2.0.0"}});
+    p.add("app", "1.0.0", {{"spdlog", "^1.0.0"}});
+    p.add("spdlog", "1.0.0");
+    p.add("spdlog", "2.0.0");
+    CHECK(run(p).contains("<failure>"));
+    p.override_requirement("spdlog", "^2.0.0", "`[resolver.overrides] spdlog` in cx.toml");
+    CHECK(run(p) == Map{{"app", "1.0.0"}, {"spdlog", "2.0.0"}});
+}
+
+TEST_CASE("solver: a failure through an override names it") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"app", "^1.0.0"}});
+    p.add("app", "1.0.0", {{"spdlog", "^1.0.0"}});
+    p.add("spdlog", "1.0.0");
+    p.override_requirement("spdlog", "^2.0.0", "`[resolver.overrides] spdlog` in cx.toml");
+    auto result = run(p);
+    REQUIRE(result.contains("<failure>"));
+    CHECK_EQ(result["<failure>"],
+             "Because every version of app depends on spdlog ^2.0.0 (set by `[resolver.overrides] spdlog` in "
+             "cx.toml) and no versions of spdlog match ^2.0.0, every version of app is forbidden.\n"
+             "So, because root depends on app ^1.0.0, version solving failed.");
+}
+
+TEST_CASE("solver: --precise outside the requirements is explained") {
+    TestProvider p;
+    p.add("root", "1.0.0", {{"zlib", "^1.0.0"}});
+    p.add("zlib", "1.0.0");
+    p.add("zlib", "1.1.0");
+    p.add("zlib", "2.0.0");
+    p.prefer("zlib", "1.1.0");
+    p.constrain("zlib", "=1.0.0", "`cx update zlib --precise 1.0.0`");
+    CHECK(run(p) == Map{{"zlib", "1.0.0"}});
+
+    TestProvider q;
+    q.add("root", "1.0.0", {{"zlib", "^1.0.0"}});
+    q.add("zlib", "1.0.0");
+    q.add("zlib", "2.0.0");
+    q.constrain("zlib", "=2.0.0", "`cx update zlib --precise 2.0.0`");
+    auto result = run(q);
+    REQUIRE(result.contains("<failure>"));
+    CHECK_EQ(result["<failure>"],
+             "Because `cx update zlib --precise 2.0.0` allows only zlib 2.0.0 and root depends on zlib ^1.0.0, "
+             "version solving failed.");
 }
 
 // `dep?/feature`: a requirement that only applies when another package

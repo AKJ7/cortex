@@ -49,6 +49,7 @@ public:
     [[nodiscard]] bool prefer_lowest() const override { return options_.lowest; }
     [[nodiscard]] std::string name(solver::PackageId package) const override;
     [[nodiscard]] std::optional<std::string> note(solver::PackageId package) const override;
+    [[nodiscard]] std::vector<solver::Constraint> constraints(solver::PackageId package) const override;
 
     /// Activates the requested features, fetches the sources of the active packages and
     /// builds the Resolution and its lockfile (which covers every selected package).
@@ -140,7 +141,10 @@ private:
     [[nodiscard]] bool needs_newer_cx(const IndexVersion& version) const;
     /// "C++17": the newest standard dependencies may need.
     [[nodiscard]] std::string ceiling_name() const;
-    [[nodiscard]] static VersionSet range_of(const Dependency& dep);
+    /** The versions a declaration allows: its requirement, or the root's `[resolver.overrides]` for its name. */
+    [[nodiscard]] VersionSet range_of(const Dependency& dep) const;
+    /** What replaced a declaration's requirement, for failure reports; "" when nothing did. */
+    [[nodiscard]] std::string origin_of(const Dependency& dep) const;
 };
 
 } // namespace cx::registry

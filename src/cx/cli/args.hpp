@@ -97,6 +97,11 @@ struct Command {
     std::vector<Command> subcommands = {};
     /** What a shell completes for the arguments after the positionals. */
     Complete trailing_complete = Complete::File;
+    /**
+     * The arguments after the positionals are names that may come between options
+     * (`cx update fmt --precise 1.2.3`), not arguments passed through. Only `--` ends options.
+     */
+    bool trailing_names = false;
     /** The program the command belongs to, for usage lines and errors: `cx`, or `cx-registry`. */
     std::string program = "cx";
 };

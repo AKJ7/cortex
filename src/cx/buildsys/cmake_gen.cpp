@@ -9,6 +9,7 @@
 
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/foreign.hpp"
+#include "cx/buildsys/lints.hpp"
 #include "cx/buildsys/pkg_config.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/support/fs.hpp"
@@ -1540,12 +1541,74 @@ private:
         if (!b.link_flags.empty()) {
             line("target_link_options({} {}{})", target, public_scope, join_quoted(b.link_flags));
         }
-        if (is_root && b.warnings && scope != "INTERFACE") {
+        if (is_root && scope != "INTERFACE") {
+            emit_lints(target, effective_lints(m), gpu);
+        }
+    }
+
+    /// The members' warnings (`[lints]`, buildsys/lints.hpp). The default set keeps its
+    /// compiler-independent form; anything else is per compiler and language, so C++-only lints
+    /// never reach C sources. `CX_DENY_WARNINGS` (`--deny-warnings`) is a cache variable, so
+    /// toggling it only reconfigures.
+    void emit_lints(const std::string& target, const LintsSpec& spec, bool gpu) {
+        if (lints::is_default_set(spec)) {
             line("if(MSVC)");
             line("  target_compile_options({} PRIVATE {})", target, gpu ? "$<$<COMPILE_LANGUAGE:C,CXX>:/W4>" : "/W4");
             line("else()");
             line("  target_compile_options({} PRIVATE {})", target,
                  gpu ? "\"$<$<COMPILE_LANGUAGE:C,CXX>:-Wall;-Wextra;-Wpedantic>\"" : "-Wall -Wextra -Wpedantic");
+            line("endif()");
+        } else {
+            // A generator expression's value can't contain `>`, `,` or `;` as written.
+            const auto genex = [](std::string_view condition, const std::vector<std::string>& flags) {
+                if (flags.empty()) {
+                    return std::string{};
+                }
+                std::string items;
+                for (const auto& flag : flags) {
+                    std::string escaped;
+                    for (const char c : flag) {
+                        escaped += c == '>'   ? "$<ANGLE-R>"
+                                   : c == ',' ? "$<COMMA>"
+                                   : c == ';' ? "$<SEMICOLON>"
+                                              : std::string(1, c);
+                    }
+                    items += (items.empty() ? "" : ";") + escaped;
+                }
+                std::string quoted = " \"$<" + std::string{condition} + ":";
+                for (const char c : items) {
+                    if (c == '"' || c == '\\') {
+                        quoted += '\\';
+                    }
+                    quoted += c;
+                }
+                return quoted + ">\"";
+            };
+            using lints::Compiler;
+            const auto msvc = genex("$<COMPILE_LANGUAGE:C>", lints::flags(spec, Compiler::Msvc, false)) +
+                              genex("$<COMPILE_LANGUAGE:CXX>", lints::flags(spec, Compiler::Msvc, true));
+            const auto others =
+                genex("$<COMPILE_LANG_AND_ID:C,GNU>", lints::flags(spec, Compiler::Gcc, false)) +
+                genex("$<COMPILE_LANG_AND_ID:CXX,GNU>", lints::flags(spec, Compiler::Gcc, true)) +
+                genex("$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>", lints::flags(spec, Compiler::Clang, false)) +
+                genex("$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>", lints::flags(spec, Compiler::Clang, true));
+            if (!msvc.empty() || !others.empty()) {
+                line("if(MSVC)");
+                if (!msvc.empty()) {
+                    line("  target_compile_options({} PRIVATE{})", target, msvc);
+                }
+                line("else()");
+                if (!others.empty()) {
+                    line("  target_compile_options({} PRIVATE{})", target, others);
+                }
+                line("endif()");
+            }
+        }
+        if (spec.deny_warnings) {
+            line("set_target_properties({} PROPERTIES COMPILE_WARNING_AS_ERROR ON)", target);
+        } else {
+            line("if(CX_DENY_WARNINGS)");
+            line("  set_target_properties({} PROPERTIES COMPILE_WARNING_AS_ERROR ON)", target);
             line("endif()");
         }
     }

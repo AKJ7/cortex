@@ -853,6 +853,7 @@ Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, 
 #else
                                  .apple = false};
 #endif
+    settings.deny_warnings = options.deny_warnings;
     if (profile.reproducible) {
         settings.prefix_maps = reproducible::prefix_maps(resolution.root.root, cache_dir_or_none());
     }
@@ -1165,6 +1166,9 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                               // The paths a reproducible build maps (cmake_gen.cpp applies them).
                               host_args->push_back(
                                   std::format("-DCX_REPRODUCIBLE={}", profile.reproducible ? "ON" : "OFF"));
+                              // `--deny-warnings`: a cache variable, so toggling it only reconfigures.
+                              host_args->push_back(
+                                  std::format("-DCX_DENY_WARNINGS={}", options.deny_warnings ? "ON" : "OFF"));
                               host_args->push_back(std::format(
                                   "-DCX_PREFIX_MAPS={}", profile.reproducible ? cmake_list(reproducible::prefix_maps(
                                                                                     manifest.root, cache_dir_or_none()))

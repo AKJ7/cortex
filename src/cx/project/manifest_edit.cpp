@@ -3,6 +3,7 @@
 #include "cx/formats/toml.hpp"
 
 #include <cstddef>
+#include <format>
 #include <optional>
 #include <ranges>
 #include <vector>
@@ -155,7 +156,83 @@ std::string upsert_lines(std::vector<std::string> lines, std::string_view sectio
     return join_lines(lines);
 }
 
+/// Replaces the string literal that starts at or after `from` in `line` with `value`.
+/// nullopt when there is no complete string there.
+std::optional<std::string> replace_string(std::string_view line, std::size_t from, std::string_view value) {
+    const auto open = line.find_first_of("\"'", from);
+    if (open == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const char quote = line[open];
+    std::size_t close = open + 1;
+    while (close < line.size() && line[close] != quote) {
+        close += quote == '"' && line[close] == '\\' ? 2 : 1;
+    }
+    if (close >= line.size()) {
+        return std::nullopt;
+    }
+    return std::format("{}{}{}", line.substr(0, open), toml::quote(value), line.substr(close + 1));
+}
+
+/// Where the value of `key = ...` starts inside an inline table, or nullopt.
+std::optional<std::size_t> inline_key_value(std::string_view text, std::string_view key) {
+    for (auto pos = text.find(key); pos != std::string_view::npos; pos = text.find(key, pos + 1)) {
+        const bool starts =
+            pos == 0 || text[pos - 1] == '{' || text[pos - 1] == ',' || text[pos - 1] == ' ' || text[pos - 1] == '\t';
+        auto after = pos + key.size();
+        while (after < text.size() && (text[after] == ' ' || text[after] == '\t')) {
+            ++after;
+        }
+        if (starts && after < text.size() && text[after] == '=') {
+            return after + 1;
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
+
+Result<std::string> set_dependency_requirement(std::string_view manifest, std::string_view section,
+                                               std::string_view name, std::string_view requirement) {
+    auto lines = split_lines(manifest);
+    if (const auto range = find_section(lines, section)) {
+        for (std::size_t i = range->header + 1; i < range->end; ++i) {
+            if (entry_key(lines[i]) != name) {
+                continue;
+            }
+            const std::string_view line = lines[i];
+            const auto eq = line.find('=');
+            const auto value = line.find_first_not_of(" \t", eq + 1);
+            std::optional<std::string> replaced;
+            if (value != std::string_view::npos && line[value] == '{') {
+                if (const auto at = inline_key_value(line.substr(value), "version")) {
+                    replaced = replace_string(line, value + *at, requirement);
+                }
+            } else if (value != std::string_view::npos) {
+                replaced = replace_string(line, value, requirement);
+            }
+            if (!replaced) {
+                return fail("`{}` in [{}] has no version requirement cx can change; edit cx.toml by hand", name,
+                            section);
+            }
+            lines[i] = std::move(*replaced);
+            return join_lines(lines);
+        }
+    }
+    // The table form: [dependencies.fmt] with `version = "..."`.
+    const auto table = std::format("{}.{}", section, toml::format_key(name));
+    if (const auto range = find_section(lines, table)) {
+        for (std::size_t i = range->header + 1; i < range->end; ++i) {
+            if (entry_key(lines[i]) == "version") {
+                if (auto replaced = replace_string(lines[i], lines[i].find('=') + 1, requirement)) {
+                    lines[i] = std::move(*replaced);
+                    return join_lines(lines);
+                }
+            }
+        }
+    }
+    return fail("dependency `{}` was not found in [{}]", name, section);
+}
 
 Result<std::string> upsert_dependency(std::string_view manifest, std::string_view section, std::string_view name,
                                       std::string_view inline_value) {

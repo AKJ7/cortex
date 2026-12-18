@@ -147,6 +147,32 @@ TEST_CASE("ninja_gen: a library, a binary and a test with a dependency") {
     CHECK(header);
 }
 
+TEST_CASE("ninja_gen: [lints] and --deny-warnings reach the members only") {
+    TempDir dir;
+    auto res = project(dir);
+    REQUIRE_OK(res);
+    res->root.lints = LintsSpec{.level = LintsSpec::Level::Strict};
+    res->root.lints->lints = {{"unused-variable", LintsSpec::Setting::Allow}};
+    auto layouts = build_model::scan_layouts(*res);
+    REQUIRE_OK(layouts);
+    auto s = settings(dir.path / "app");
+    s.deny_warnings = true;
+    const auto out = ninja_gen::generate(*res, *layouts, s);
+    REQUIRE_OK(out);
+    const auto& n = out->build_ninja;
+    // GCC's flags for the strict level and the setting, then CMake's COMPILE_WARNING_AS_ERROR.
+    CHECK(n.contains("-Wall -Wextra -Wpedantic -Wconversion -Wimplicit-fallthrough -Wnon-virtual-dtor "
+                     "-Woverloaded-virtual -Wshadow -Wsign-conversion -Wno-unused-variable -Werror"));
+    // The dependency gets none of it.
+    const auto util_flags = n.find("build obj/cx_util.dir/src/util.cpp.o");
+    REQUIRE(util_flags != std::string::npos);
+    const auto flags_line = n.find("  flags = ", util_flags);
+    REQUIRE(flags_line != std::string::npos);
+    const auto flags = n.substr(flags_line, n.find('\n', flags_line) - flags_line);
+    CHECK(!flags.contains("-Wshadow"));
+    CHECK(!flags.contains("-Werror"));
+}
+
 TEST_CASE("ninja_gen: release builds, sanitizers and LTO") {
     TempDir dir;
     auto res = project(dir);

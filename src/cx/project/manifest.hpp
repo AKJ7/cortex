@@ -197,6 +197,30 @@ std::string external_source_id(const Dependency& dep);
  */
 std::optional<Version> exact_external_version(const Dependency& dep);
 
+/**
+ * @brief `[lints]` (or `[workspace.lints]`): the warnings the members' own code is compiled with.
+ *
+ * Dependencies never get them. A package without `[lints]` has the `default` level, or `none`
+ * with `build.warnings = false`.
+ */
+struct LintsSpec {
+    /** `level`: a set of warnings, from none to every portable lint. */
+    enum class Level { None, Default, Strict, Pedantic };
+    /** What one portable lint is set to. */
+    enum class Setting { Allow, Warn, Deny };
+    Level level = Level::Default;
+    /** `deny-warnings`: every warning is an error (`COMPILE_WARNING_AS_ERROR`). */
+    bool deny_warnings = false;
+    /** The portable lints set explicitly, by name (`conversion = "deny"`). */
+    std::map<std::string, Setting> lints = {};
+    /** `[lints.gcc] flags`, `[lints.clang] flags` and `[lints.msvc] flags`: passed as written. */
+    std::vector<std::string> gcc_flags = {};
+    std::vector<std::string> clang_flags = {};
+    std::vector<std::string> msvc_flags = {};
+
+    bool operator==(const LintsSpec&) const = default;
+};
+
 /// `[workspace]` in a workspace's root cx.toml.
 struct WorkspaceSpec {
     std::vector<std::string> members; // directories or globs, relative to the root
@@ -205,6 +229,8 @@ struct WorkspaceSpec {
     std::vector<Dependency> dependencies;
     /** `[workspace.metadata]`: tables for other tools, never interpreted by cx. */
     std::optional<toml::Table> metadata = std::nullopt;
+    /** `[workspace.lints]`: what `[lints] workspace = true` in a member refers to. */
+    std::optional<LintsSpec> lints = std::nullopt;
 };
 
 /**
@@ -328,6 +354,13 @@ struct TargetBuildSpec {
     std::optional<std::vector<std::string>> binary_formats = std::nullopt;
 };
 
+/** @brief A requirement in `[resolver.constraints]` or `[resolver.overrides]`. */
+struct ResolverRequirement {
+    /** As written, e.g. ">=1.3.1". */
+    std::string requirement;
+    VersionSet versions;
+};
+
 struct ResolverSpec {
     /** What to do with versions that don't fit: `fallback`, `deny` or `allow`. */
     enum class Policy { Fallback, Deny, Allow };
@@ -341,6 +374,13 @@ struct ResolverSpec {
     /// The newest standard dependencies may need, for the root's language (default:
     /// the root's own `package.standard`).
     std::optional<int> max_standard;
+    /**
+     * `[resolver.constraints]`: narrows a package's versions wherever it is used, without ever
+     * making it a dependency. Only the root's (workspace root's) count.
+     */
+    std::map<std::string, ResolverRequirement> constraints = {};
+    /** `[resolver.overrides]`: replaces what every dependent asks for. Only the root's count. */
+    std::map<std::string, ResolverRequirement> overrides = {};
 };
 
 /// `[test]`: settings for `cx test`. Like profiles, only the root's
@@ -487,6 +527,8 @@ struct Manifest {
     /// "dep:optional-dep", "dep/feature" or the name of an optional dependency.
     std::map<std::string, std::vector<std::string>> features;
     BuildSettings build;
+    /** `[lints]` as written (or inherited with `workspace = true`); nullopt: none. See effective_lints(). */
+    std::optional<LintsSpec> lints = std::nullopt;
     LibraryKind library_kind = LibraryKind::Static;
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
@@ -575,6 +617,15 @@ Result<void> check_cx_version(std::string_view package, const Version& required,
  * @return The version, and the key that needs it ("" when nothing newer than 1.0 is used)
  */
 std::pair<Version, std::string> needed_cx_version(const Manifest& manifest);
+
+/**
+ * @brief The warnings a package's own code gets: its `[lints]`, else the default level (`none`
+ *        with `build.warnings = false`).
+ *
+ * @param manifest The package
+ * @return The lints that apply
+ */
+LintsSpec effective_lints(const Manifest& manifest);
 
 /// Parses `<dir>/cx.toml`.
 Result<Manifest> load_manifest(const std::filesystem::path& dir);

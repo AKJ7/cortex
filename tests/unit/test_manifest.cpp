@@ -704,3 +704,31 @@ TEST_CASE("manifest: build = \"cmake\"") {
     CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[[bin]]\nname = \"x\"\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"bigapp\"\nbuild = \"cmake\"\n[build]\ndefines = [\"X\"]\n"));
 }
+
+TEST_CASE("manifest: [resolver.constraints] and [resolver.overrides]") {
+    TempDir dir;
+    const auto m = load(dir, R"([package]
+name = "app"
+
+[resolver.constraints]
+zlib = ">=1.3.1"
+
+[resolver.overrides]
+spdlog = "^2"
+)");
+    REQUIRE_OK(m);
+    REQUIRE(m->resolver.constraints.size() == 1);
+    const auto zlib = m->resolver.constraints.find("zlib");
+    REQUIRE(zlib != m->resolver.constraints.end());
+    CHECK_EQ(zlib->second.requirement, ">=1.3.1");
+    CHECK(zlib->second.versions.contains(*Version::parse("1.3.1")));
+    CHECK(!zlib->second.versions.contains(*Version::parse("1.3.0")));
+    const auto spdlog = m->resolver.overrides.find("spdlog");
+    REQUIRE(spdlog != m->resolver.overrides.end());
+    CHECK(spdlog->second.versions.contains(*Version::parse("2.1.0")));
+    CHECK_EQ(needed_cx_version(*m).second, "resolver.constraints");
+
+    CHECK_ERR(load(dir, "[package]\nname = \"app\"\n\n[resolver.constraints]\nzlib = \"not a version\"\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"app\"\n\n[resolver.overrides]\nspdlog = 2\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"app\"\n\n[resolver.constraints]\n\"bad name\" = \"^1\"\n"));
+}

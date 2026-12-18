@@ -48,6 +48,8 @@ struct BuildOptions {
     std::optional<std::string> source_date_epoch = std::nullopt;
     /** Build here instead of `target/<profile>/` (a feature combination's `target/cx-features/...`). */
     std::optional<std::filesystem::path> output_dir = std::nullopt;
+    /** `--deny-warnings` or `CX_DENY_WARNINGS`: the members' warnings are errors. */
+    bool deny_warnings = false;
 };
 
 /// A package whose targets cx builds: the root package, or a workspace member.

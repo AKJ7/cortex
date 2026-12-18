@@ -982,6 +982,42 @@ PY
 )
 cd "$WORK"
 
+step "lints: [lints] levels, --deny-warnings and CX_DENY_WARNINGS"
+(
+    cd "$WORK"
+    rm -rf lints && "$CX" -q new lints --vcs none
+    cd lints
+    printf 'int main() {\n    int unused = 1;\n    return 0;\n}\n' > src/main.cpp
+    out="$("$CX" build -v 2>&1)" || fail "a warning failed the build: $out"
+    expect_contains "$out" "unused"
+    if out="$("$CX" build --deny-warnings 2>&1)"; then fail "--deny-warnings built a package with a warning"; fi
+    if out="$(CX_DENY_WARNINGS=1 "$CX" build 2>&1)"; then fail "CX_DENY_WARNINGS=1 built a package with a warning"; fi
+    # Without the option it builds again: the setting is a cache variable, not a new tree.
+    "$CX" -q build 2>/dev/null || fail "the build failed after --deny-warnings was dropped"
+    printf '\n[lints]\nlevel = "strict"\nunused-variable = "allow"\nno-such-lint = "warn"\n' >> cx.toml
+    out="$("$CX" build --deny-warnings 2>&1)" || fail "unused-variable = \"allow\" didn't silence it: $out"
+    expect_contains "$out" "unknown lint \`no-such-lint\`"
+    grep -q -- "-Wshadow" target/debug/build/compile_commands.json || fail "level = \"strict\" didn't add -Wshadow"
+    # deny-warnings in cx.toml, and build.warnings next to [lints].
+    edit 's/^level = "strict"$/level = "strict"\ndeny-warnings = true/' cx.toml
+    edit 's/^unused-variable = "allow"$/unused-variable = "warn"/' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "lints.deny-warnings built a package with a warning"; fi
+    printf '\n[build]\nwarnings = false\n' >> cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "build.warnings and [lints] were both accepted"; fi
+    expect_contains "$out" "sets both \`build.warnings\` and \`[lints]\`"
+    if command -v ninja >/dev/null && [[ -z "$WINDOWS" ]]; then
+        # The Ninja backend gets the same flags.
+        edit 's/^warnings = false$//' cx.toml
+        edit 's/^deny-warnings = true$//' cx.toml
+        if out="$(CX_BUILD_BACKEND=ninja "$CX" build --deny-warnings 2>&1)"; then
+            fail "the Ninja backend ignored --deny-warnings"
+        fi
+        CX_BUILD_BACKEND=ninja "$CX" -q build 2>/dev/null || fail "the Ninja backend failed on a warning"
+        grep -q -- "-Wshadow" target/debug/cx-ninja/compile_commands.json || fail "the Ninja backend has no -Wshadow"
+    fi
+)
+cd "$WORK"
+
 # --- registry -----------------------------------------------------------------
 # A local file:// index with real archives and checksums.
 
@@ -1103,6 +1139,103 @@ step "registry: unknown packages"
 if out="$("$CX" add no-such-package 2>&1)"; then fail "adding a missing package succeeded"; fi
 expect_contains "$out" "there are no versions of no-such-package"
 expect_contains "$out" "is not in the registry"
+
+step "upgrade: raising requirements in cx.toml, and restoring them when they don't resolve"
+(
+    # An index of its own, so later steps don't see these versions.
+    cp -r "$INDEX" "$WORK/upindex"
+    INDEX="$WORK/upindex"
+    export CX_REGISTRY="${FILE_URL}$INDEX"
+    make_uplib() {
+        local dir="$WORK/src/uplib-$1"
+        mkdir -p "$dir/include/uplib"
+        printf '[package]\nname = "uplib"\nversion = "%s"\n' "$1" > "$dir/cx.toml"
+        printf 'inline const char* uplib_version() { return "%s"; }\n' "$1" > "$dir/include/uplib/uplib.hpp"
+        echo "$dir"
+    }
+    publish uplib 1.0.0 cx "$(make_uplib 1.0.0)"
+    cd "$WORK"
+    rm -rf upapp && "$CX" -q new upapp --vcs none
+    cd upapp
+    "$CX" -q add uplib@^1.0
+    "$CX" -q add mathx@=1.0.0
+    edit 's/^uplib = "\^1.0"$/uplib = "^1.0" # keep this comment/' cx.toml
+    for v in 1.1.0 2.0.0; do publish uplib "$v" cx "$(make_uplib "$v")"; done
+    before="$(cat cx.toml)"
+    out="$("$CX" upgrade --dry-run 2>&1)" || fail "cx upgrade --dry-run failed: $out"
+    expect_contains "$out" "Upgrading uplib ^1.0 -> ^1.1.0"
+    expect_contains "$out" "1 incompatible upgrade not applied (uplib ^1.0 -> ^2.0.0); use --incompatible"
+    expect_eq "$(cat cx.toml)" "$before"
+    expect_eq "$("$CX" update --upgrade --dry-run 2>&1)" "$out"
+    if out="$("$CX" update --dry-run 2>&1)"; then fail "--dry-run without --upgrade succeeded"; fi
+    expect_contains "$out" "only applies with \`--upgrade\`"
+    if out="$("$CX" upgrade --locked 2>&1)"; then fail "cx upgrade --locked succeeded"; fi
+    expect_contains "$out" "can't run with \`--locked\`"
+    if out="$("$CX" update --upgrade --precise 1.1.0 uplib 2>&1)"; then fail "--upgrade took --precise"; fi
+    expect_contains "$out" "\`--upgrade\` can't be combined with \`--precise\`"
+    # `cx update --upgrade` is `cx upgrade`.
+    "$CX" -q update --upgrade 2>/dev/null || fail "cx update --upgrade failed"
+    expect_contains "$(cat cx.toml)" 'uplib = "^1.1.0" # keep this comment'
+    # The pinned requirement stays unless named.
+    expect_contains "$(cat cx.toml)" 'mathx = "=1.0.0"'
+    expect_contains "$(cat cx.lock)" $'name = "uplib"\nversion = "1.1.0"'
+    # A dependent that needs ^1 makes --incompatible fail: cx.toml is put back byte for byte.
+    mkdir -p "$WORK/src/upuser"
+    printf 'cmake_minimum_required(VERSION 3.20)\nproject(upuser LANGUAGES CXX)\nadd_library(upuser INTERFACE)\n' \
+        > "$WORK/src/upuser/CMakeLists.txt"
+    publish upuser 1.0.0 cmake "$WORK/src/upuser" "uplib=^1.0.0"
+    "$CX" -q add upuser
+    before="$(cat cx.toml)"
+    if out="$("$CX" upgrade --incompatible 2>&1)"; then fail "a conflicting upgrade succeeded"; fi
+    expect_contains "$out" "version solving failed"
+    expect_eq "$(cat cx.toml)" "$before"
+    "$CX" -q remove upuser
+    "$CX" -q update --upgrade --incompatible uplib 2>/dev/null || fail "cx update --upgrade --incompatible failed"
+    expect_contains "$(cat cx.toml)" 'uplib = "^2.0.0" # keep this comment'
+    expect_contains "$(cat cx.lock)" $'name = "uplib"\nversion = "2.0.0"'
+    expect_contains "$(cat cx.toml)" 'mathx = "=1.0.0"'
+    "$CX" -q upgrade mathx --incompatible 2>/dev/null || fail "upgrading a named pin failed"
+    expect_contains "$(cat cx.toml)" 'mathx = "=2.0.0"'
+    if out="$("$CX" upgrade no-such-dep 2>&1)"; then fail "upgrading an undeclared name succeeded"; fi
+    expect_contains "$out" "is not a registry dependency"
+)
+cd "$WORK"
+
+step "resolver: constraints, overrides and cx update --precise"
+(
+    cd "$WORK"
+    rm -rf consapp && "$CX" -q new consapp --vcs none
+    cd consapp
+    # greet needs mathx ^1.0.0: the newest is 1.2.0.
+    "$CX" -q add greet
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    # --precise steps back one version, changing nothing else.
+    "$CX" -q update mathx --precise 1.0.0 || fail "cx update --precise failed"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.0.0"'
+    if out="$("$CX" update mathx --precise 2.0.0 2>&1)"; then fail "--precise outside the requirements succeeded"; fi
+    expect_contains "$out" "\`cx update mathx --precise 2.0.0\` allows only mathx 2.0.0"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.0.0"'
+    if out="$("$CX" update mathx newapi --precise 1.0.0 2>&1)"; then fail "--precise took two packages"; fi
+    # A constraint raises the transitive dependency without making it the root's: --locked notices.
+    printf '\n[resolver.constraints]\nmathx = ">=1.1.0"\nnewapi = "^1"\n' >> cx.toml
+    if out="$("$CX" build --locked 2>&1)"; then fail "--locked accepted a lockfile the constraint rules out"; fi
+    "$CX" -q lock || fail "cx lock failed with a constraint"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    [[ "$(cat cx.lock)" != *'name = "newapi"'* ]] || fail "a constraint pulled newapi in"
+    [[ "$("$CX" tree --depth 1 2>/dev/null)" != *"mathx"* ]] || fail "mathx became a direct dependency"
+    edit 's/^mathx = ">=1.1.0"$/mathx = ">=1.3.0"/' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a constraint without versions resolved"; fi
+    expect_contains "$out" "\`[resolver.constraints] mathx\` in cx.toml allows only mathx >=1.3.0"
+    edit 's/^mathx = ">=1.3.0"$/mathx = ">=1.1.0"/' cx.toml
+    # newapi needs mathx ^2.0.0, greet ^1.0.0: an override settles it for every dependent.
+    if out="$("$CX" add newapi 2>&1)"; then fail "the conflicting add succeeded"; fi
+    printf '\n[resolver.overrides]\nmathx = "^2"\n' >> cx.toml
+    "$CX" -q add newapi 2>/dev/null || fail "the override didn't settle the conflict"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "2.0.0"'
+    expect_contains "$("$CX" tree 2>/dev/null)" "(overridden: ^2)"
+    expect_contains "$("$CX" tree --invert mathx 2>/dev/null)" "(overridden: ^2)"
+)
+cd "$WORK"
 
 step "exit codes say what failed"
 # The exit code of a command, without stopping the script.
@@ -1653,6 +1786,32 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         run_in 31-static-musl "$CX" -q build --target x86_64-linux-musl >/dev/null || fail "31-static-musl: musl build failed"
         expect_eq "$(31-static-musl/target/x86_64-linux-musl/debug/factor 97)" "97 = 97"
     fi
+    # [workspace.lints], a member's own [lints] and --deny-warnings: the examples' code has no warnings.
+    run_in 32-lints "$CX" -q test --deny-warnings >/dev/null || fail "32-lints: cx test --deny-warnings failed"
+    expect_eq "$(run_in 32-lints "$CX" -q run -p summary -- 1 2 3 4)" "mean 2.5, range 3"
+    if [[ -z "$WINDOWS" ]]; then
+        grep -q -- "-Wold-style-cast" 32-lints/target/debug/build/compile_commands.json ||
+            fail "32-lints: summary's pedantic level didn't apply"
+    fi
+    # Constraints, overrides, --precise and cx upgrade, with the registry in the example.
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.1.0: 2500 m ##"
+    grep -q 'source = "registry+https://registry.example.com/demo"' 33-upgrade-and-resolver/cx.lock ||
+        fail "33-upgrade-and-resolver: cx.lock doesn't name the registry"
+    expect_contains "$(run_in 33-upgrade-and-resolver "$CX" tree)" "units v2.0.1 (overridden: ^2)"
+    # chart asks for units ^2.0.0 itself, so its edge isn't marked.
+    [[ "$(run_in 33-upgrade-and-resolver "$CX" tree | grep -A1 chart)" != *"overridden"* ]] ||
+        fail "33-upgrade-and-resolver: an edge the override doesn't change is marked"
+    out="$(cd 33-upgrade-and-resolver && "$CX" update units --precise 2.0.0 2>&1)" &&
+        fail "33-upgrade-and-resolver: --precise 2.0.0 succeeded"
+    expect_contains "$out" "\`[resolver.constraints] units\` in cx.toml allows only units >=2.0.1"
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker --precise 1.0.0 || fail "33: --precise 1.0.0 failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
+    out="$(cd 33-upgrade-and-resolver && "$CX" upgrade --dry-run 2>&1)"
+    expect_contains "$out" "Upgrading ticker ^1.0 -> ^1.1.0"
+    expect_contains "$out" "(ticker ^1.0 -> ^2.0.0); use --incompatible"
+    run_in 33-upgrade-and-resolver "$CX" -q upgrade --incompatible || fail "33: cx upgrade --incompatible failed"
+    grep -q '^ticker = "\^2.0.0"$' 33-upgrade-and-resolver/cx.toml || fail "33: ticker wasn't upgraded"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 2.0.0: 2500 m ##"
 )
 cd "$WORK"
 

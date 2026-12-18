@@ -1,0 +1,14 @@
+[package]
+name = "summary"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+stats = { workspace = true }
+
+# Its own lints instead of the workspace's: everything `strict` has, plus old-style casts,
+# missing declarations and the rest of `pedantic`.
+[lints]
+level = "pedantic"
+deny-warnings = true        # always errors here, not only with --deny-warnings
