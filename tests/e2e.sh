@@ -1810,7 +1810,8 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_contains "$out" "Upgrading ticker ^1.0 -> ^1.1.0"
     expect_contains "$out" "(ticker ^1.0 -> ^2.0.0); use --incompatible"
     run_in 33-upgrade-and-resolver "$CX" -q upgrade --incompatible || fail "33: cx upgrade --incompatible failed"
-    grep -q '^ticker = "\^2.0.0"$' 33-upgrade-and-resolver/cx.toml || fail "33: ticker wasn't upgraded"
+    grep -q '^ticker = { version = "\^2.0.0", registry = "demo" }$' 33-upgrade-and-resolver/cx.toml ||
+        fail "33: ticker wasn't upgraded"
     expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 2.0.0: 2500 m ##"
 )
 cd "$WORK"

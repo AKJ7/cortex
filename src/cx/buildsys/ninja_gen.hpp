@@ -119,6 +119,11 @@ struct Settings {
     int std_standard = 0;
     /** macOS naming: `.dylib`, `@loader_path`. */
     bool apple = false;
+    /**
+     * `-arch <apple_arch>` for Clang, as CMake adds it on its own on an Apple Silicon host
+     * (its default `CMAKE_OSX_ARCHITECTURES`); "" for none.
+     */
+    std::string apple_arch = {};
     /** `--deny-warnings` (`CX_DENY_WARNINGS`): the members' warnings are errors. */
     bool deny_warnings = false;
 };

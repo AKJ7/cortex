@@ -854,6 +854,12 @@ Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, 
                                  .apple = false};
 #endif
     settings.deny_warnings = options.deny_warnings;
+#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+    // CMake builds for the host's architecture explicitly there; so does this backend.
+    if (!toolchain.sysroot) {
+        settings.apple_arch = "arm64";
+    }
+#endif
     if (profile.reproducible) {
         settings.prefix_maps = reproducible::prefix_maps(resolution.root.root, cache_dir_or_none());
     }

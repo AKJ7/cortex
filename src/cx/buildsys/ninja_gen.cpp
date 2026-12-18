@@ -691,8 +691,16 @@ private:
     }
 
     /// Flags every compile of every package gets: sanitizers, LTO, reproducible paths, colors.
+    /// CMake's `-arch` on Apple Silicon (Settings::apple_arch), for compiling and linking.
+    [[nodiscard]] std::vector<std::string> arch_flags() const {
+        if (s_.apple_arch.empty() || !clang()) {
+            return {};
+        }
+        return {"-arch", s_.apple_arch};
+    }
+
     [[nodiscard]] std::vector<std::string> global_compile_flags() const {
-        std::vector<std::string> out;
+        std::vector<std::string> out = arch_flags();
         out.emplace_back(clang() ? (s_.color ? "-fcolor-diagnostics" : "-fno-color-diagnostics")
                                  : (s_.color ? "-fdiagnostics-color=always" : "-fno-diagnostics-color"));
         const auto& p = s_.profile;
@@ -725,6 +733,8 @@ private:
     /// Flags every link gets: the build type's, sanitizers, LTO, the build id, static linking.
     [[nodiscard]] std::vector<std::string> global_link_flags(bool executable) const {
         auto out = build_type_flags();
+        const auto arch = arch_flags();
+        out.insert(out.end(), arch.begin(), arch.end());
         const auto& p = s_.profile;
         if (!p.sanitizers.empty()) {
             std::string list;

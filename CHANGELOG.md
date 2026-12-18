@@ -112,6 +112,15 @@ All notable changes to cx are listed here. The format follows
   `cx test` exits with `7` instead of ctest's own `8`, adding
   `error: N tests failed`.
 
+### Fixed
+
+- **`[build.sycl]` with a clang++ that can't link SYCL.** The `-fsycl` check
+  now compiles and links a test program with the package's flags, so a
+  compiler without the device linker (`spirv-link`) gets cx's error instead of
+  a link failure.
+- **The Ninja backend on Apple Silicon** passes `-arch arm64`, as CMake does,
+  so both backends compile with the same flags.
+
 ### Removed
 
 - **`CX_CMAKE_IMPORT_STD_GATE`**: `import std` no longer uses CMake's

@@ -315,7 +315,8 @@ TEST_CASE("gpu: [build.sycl]") {
         return generate_cmake(res);
     });
     REQUIRE_OK(on);
-    CHECK(on->contains("check_cxx_compiler_flag(-fsycl CX_CXX_ACCEPTS_FSYCL)"));
+    CHECK(on->contains("check_cxx_source_compiles(\"int main() { return 0; }\" CX_CXX_BUILDS_SYCL)"));
+    CHECK(on->contains("set(CMAKE_REQUIRED_LINK_OPTIONS -fsycl"));
     CHECK(on->contains("target_compile_options(cx_gpu PUBLIC -fsycl -fsycl-targets=spir64)"));
     CHECK(on->contains("target_link_options(cx_gpu PUBLIC -fsycl -fsycl-targets=spir64)"));
     CHECK(on->contains("target_link_options(cx_gpu_bin PRIVATE -fsycl -fsycl-targets=spir64)"));

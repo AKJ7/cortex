@@ -8,7 +8,7 @@
 #   cx update units --precise 2.0.0          # fails: the constraint below allows only >=2.0.1
 #   cx update ticker --precise 1.0.0         # steps ticker back one release, cx.toml untouched
 #   cx upgrade --dry-run                     # ticker ^1.0 -> ^1.1.0; ^2.0.0 is held back
-#   cx upgrade --incompatible                # ticker = "^2.0.0" in this file, then cx.lock
+#   cx upgrade --incompatible                # ticker's version = "^2.0.0" in this file, then cx.lock
 #   cx update --upgrade --incompatible       # the same, as with `uv lock --upgrade`
 #
 # Remove [resolver.overrides] and resolution fails: report and chart can't agree on units.
@@ -18,10 +18,11 @@ version = "0.1.0"
 language = "c++"
 standard = 23
 
+# From the registry `demo` (see .cx/config.toml); their own dependencies come from it too.
 [dependencies]
-report = "^1"
-chart = "^1"
-ticker = "^1.0"
+report = { version = "^1", registry = "demo" }
+chart = { version = "^1", registry = "demo" }
+ticker = { version = "^1.0", registry = "demo" }
 
 # report says units ^1.0.0 but works with 2.x: every dependent now asks for ^2.
 [resolver.overrides]

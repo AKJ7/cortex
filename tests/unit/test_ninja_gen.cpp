@@ -98,6 +98,9 @@ Result<Resolution> project(const TempDir& dir) {
 
 } // namespace
 
+// The backend doesn't run on Windows (unsupported() says so first), and these expect POSIX
+// output: `lib*.a`, `.so`, paths without drive letters.
+#ifndef _WIN32
 TEST_CASE("ninja_gen: a library, a binary and a test with a dependency") {
     TempDir dir;
     auto res = project(dir);
@@ -261,6 +264,8 @@ TEST_CASE("ninja_gen: modules and import std") {
     CHECK(missing.error().message().contains("`nowhere`"));
 }
 
+#endif // _WIN32
+
 TEST_CASE("ninja_gen: module declarations") {
     const auto iface = ninja_gen::scan_modules("// export module fake;\nmodule;\n#include <x>\n"
                                                "export module a.b:part;\nimport std;\nexport import c;\n"
@@ -303,6 +308,11 @@ TEST_CASE("ninja_gen: backends and what falls back to CMake") {
     REQUIRE_OK(layouts);
     const auto debug = profile("debug");
     const Toolchain toolchain;
+#ifdef _WIN32
+    const auto windows = ninja_gen::unsupported(*res, *layouts, debug, toolchain, {});
+    REQUIRE(windows.has_value());
+    CHECK_EQ(*windows, std::string{"the Ninja backend doesn't support Windows yet"});
+#else
     CHECK(!ninja_gen::unsupported(*res, *layouts, debug, toolchain, {}).has_value());
     // A system dependency, the artifact cache and a toolchain file each send the build to CMake.
     auto with_system = *res;
@@ -322,4 +332,5 @@ TEST_CASE("ninja_gen: backends and what falls back to CMake") {
     CHECK(ninja_gen::unsupported(*res, *layouts, coverage, toolchain, {}).has_value());
     CHECK(ninja_gen::unsupported_compiler({.kind = std_module::Kind::Msvc}).has_value());
     CHECK(!ninja_gen::unsupported_compiler({.kind = std_module::Kind::Clang}).has_value());
+#endif
 }

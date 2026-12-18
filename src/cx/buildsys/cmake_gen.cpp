@@ -1068,14 +1068,20 @@ private:
      */
     void emit_gpu_prelude() {
         if (!sycl_packages_.empty()) {
-            line("# --- SYCL ([build.sycl]): the C++ compiler must accept -fsycl");
-            line("include(CheckCXXCompilerFlag)");
-            line("check_cxx_compiler_flag(-fsycl CX_CXX_ACCEPTS_FSYCL)");
-            line("if(NOT CX_CXX_ACCEPTS_FSYCL)");
+            // Linked too: a clang++ may compile -fsycl but lack the device linker (spirv-link).
+            line("# --- SYCL ([build.sycl]): the C++ compiler must compile and link with -fsycl");
+            line("include(CheckCXXSourceCompiles)");
+            line("set(CMAKE_REQUIRED_FLAGS \"{}\")", sycl_flags());
+            line("set(CMAKE_REQUIRED_LINK_OPTIONS {})", sycl_flags());
+            line("check_cxx_source_compiles(\"int main() {{ return 0; }}\" CX_CXX_BUILDS_SYCL)");
+            line("unset(CMAKE_REQUIRED_FLAGS)");
+            line("unset(CMAKE_REQUIRED_LINK_OPTIONS)");
+            line("if(NOT CX_CXX_BUILDS_SYCL)");
             line("  message(FATAL_ERROR \"cx: {} {} SYCL code ([build.sycl]), but the C++ compiler \"",
                  name_list({sycl_packages_.begin(), sycl_packages_.end()}), sycl_packages_.size() == 1 ? "is" : "are");
-            line(
-                "    \"${{CMAKE_CXX_COMPILER}} doesn't accept -fsycl. Use a SYCL compiler: Intel's icpx (CXX=icpx, \"");
+            line("    \"${{CMAKE_CXX_COMPILER}} doesn't accept -fsycl (a test program didn't compile and link with "
+                 "it). \"");
+            line("    \"Use a SYCL compiler: Intel's icpx (CXX=icpx, \"");
             line("    \"from oneAPI's setvars.sh) or a SYCL-enabled clang++.\")");
             line("endif()");
             line("");
@@ -1213,10 +1219,8 @@ private:
      * linking: PUBLIC (INTERFACE) on libraries, since code that includes their headers is SYCL
      * code too, and the program's link must create the device images.
      */
-    void emit_sycl(const std::string& package, const std::string& target, std::string_view scope) {
-        if (!sycl_packages_.contains(package)) {
-            return;
-        }
+    /// `-fsycl`, plus the root's `-fsycl-targets`, space-separated.
+    [[nodiscard]] std::string sycl_flags() const {
         std::string flags = "-fsycl";
         if (const auto& sycl = res_.root.build.sycl; sycl && !sycl->targets.empty()) {
             flags += " -fsycl-targets=";
@@ -1224,6 +1228,14 @@ private:
                 flags += (i == 0 ? "" : ",") + sycl->targets[i];
             }
         }
+        return flags;
+    }
+
+    void emit_sycl(const std::string& package, const std::string& target, std::string_view scope) {
+        if (!sycl_packages_.contains(package)) {
+            return;
+        }
+        const auto flags = sycl_flags();
         line("target_compile_options({} {} {})", target, scope, flags);
         line("target_link_options({} {} {})", target, scope, flags);
     }
