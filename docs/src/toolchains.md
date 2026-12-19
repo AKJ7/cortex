@@ -200,6 +200,11 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
   says which one builds, and why CMake does.
 - **`ninja`** writes `target/<profile>/cx-ninja/build.ninja` and runs Ninja,
   and fails with the first reason a build can't use it, so CI can require it.
+  Like CMake, it asks the compiler what it is (kind, version, standard
+  library) once and keeps the answer in `cx-ninja/cx-compilers/` until the
+  compiler's program changes (another path, size or modification time);
+  `cx clean` makes it ask again, for example after installing another
+  standard library that Clang picks up.
 - **`cmake`** always uses CMake (its build tree is `target/<profile>/build/`).
 - **The same build:** targets, outputs in `target/<profile>/`, features,
   profiles (opt-level, debug info, defines, flags, sanitizers, LTO,

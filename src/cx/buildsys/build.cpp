@@ -790,6 +790,9 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         uses_c = uses_c || layout.uses_c || m.language == Language::C;
         uses_cxx = uses_cxx || layout.uses_cxx || m.language == Language::Cxx;
     }
+    // Kept in the Ninja build tree between runs, as CMake keeps its compiler identification.
+    const auto probes =
+        toolchain.output_dir(resolution.root.target_dir(), profile.name) / ninja_gen::kBuildDir / "cx-compilers";
     const auto probe = [&](const std::optional<path>& given, std::optional<path> fallback,
                            std::string_view what) -> Result<std::variant<std_module::Compiler, std::string>> {
         const auto program = given ? given : fallback;
@@ -797,7 +800,7 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
             return std::variant<std_module::Compiler, std::string>{
                 std::format("there is no {} compiler in PATH", what)};
         }
-        return std_module::probe(*program).transform([](std_module::Compiler c) {
+        return std_module::probe(*program, {}, probes).transform([](std_module::Compiler c) {
             auto reason = ninja_gen::unsupported_compiler(c);
             return reason ? std::variant<std_module::Compiler, std::string>{std::move(*reason)}
                           : std::variant<std_module::Compiler, std::string>{std::move(c)};

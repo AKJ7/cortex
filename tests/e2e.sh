@@ -1078,6 +1078,23 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     CX_BUILD_BACKEND=cmake "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
     same_flags target/debug/build target/debug/cx-ninja
+    # The compiler is asked what it is once, then again only when its program changes (as CMake
+    # keeps its compiler identification): a wrapper logs every question.
+    rm -rf ../nb-probe && cp -R . ../nb-probe && rm -rf ../nb-probe/target
+    printf '#!/bin/sh\ncase "$*" in *-dM*) echo probe >> "%s/cxx-probes.log" ;; esac\nexec c++ "$@"\n' "$WORK" \
+        > "$WORK/cxx-probe-wrapper"
+    chmod +x "$WORK/cxx-probe-wrapper"
+    rm -f "$WORK/cxx-probes.log"
+    for i in 1 2; do
+        (cd ../nb-probe && CXX="$WORK/cxx-probe-wrapper" CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null 2>&1) ||
+            fail "the build with a wrapped compiler failed"
+    done
+    expect_eq "$(wc -l < "$WORK/cxx-probes.log" | tr -d ' ')" "1"
+    touch -t 200001010000 "$WORK/cxx-probe-wrapper"
+    (cd ../nb-probe && CXX="$WORK/cxx-probe-wrapper" CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null 2>&1) ||
+        fail "the build with a changed compiler failed"
+    expect_eq "$(wc -l < "$WORK/cxx-probes.log" | tr -d ' ')" "2"
+    rm -rf ../nb-probe
     # A system dependency: CMake looks for it in the dependencies' project, and a missing one fails
     # there as it would with the CMake backend.
     edit 's/^\[dependencies\]$/[dependencies]\nnbsys = { system = "NbNoSuchPackage" }/' cx.toml

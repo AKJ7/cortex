@@ -180,6 +180,47 @@ std::string standard_flag(Kind kind, int standard) {
     return std::format("-std=c++{}", standard);
 }
 
+/** The first line of a kept probe: a different format is asked again. */
+constexpr std::string_view kProbeFormat = "cx-compiler-probe 1";
+
+/// What identifies a compiler's program on disk: its real path (symbolic links resolved, as
+/// `/usr/bin/c++` is), size and modification time. Nothing when it can't be read: then the
+/// answer isn't kept.
+std::optional<std::string> program_stamp(const path& program) {
+    std::error_code ec;
+    const auto real = std::filesystem::canonical(program, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    const auto size = std::filesystem::file_size(real, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    const auto time = std::filesystem::last_write_time(real, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    return std::format("{}\n{}\n{}", real.generic_string(), size, time.time_since_epoch().count());
+}
+
+/// The file a probe of `key` is kept in.
+path probe_file(const path& cache_dir, std::string_view key) {
+    return cache_dir / std::format("{}.txt", fs::hex(fs::fnv1a(key)));
+}
+
+/// The kept predefined macros of `key`, when the program hasn't changed since.
+std::optional<std::string> kept_macros(const path& file, std::string_view key, std::string_view stamp) {
+    auto text = fs::read_file(file);
+    if (!text) {
+        return std::nullopt;
+    }
+    const auto head = std::format("{}\n{}\n{}\n", kProbeFormat, key, stamp);
+    if (!text->starts_with(head)) {
+        return std::nullopt;
+    }
+    return text->substr(head.size());
+}
+
 } // namespace
 
 std::string_view name(Library library) {
@@ -241,7 +282,7 @@ Compiler parse_predefines(std::string_view macros) {
     return out;
 }
 
-Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags) {
+Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags, const std::optional<path>& cache_dir) {
     static std::mutex mutex;
     static std::map<std::string, Compiler> seen;
     auto key = cxx.string();
@@ -252,6 +293,20 @@ Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags) {
         const std::lock_guard lock{mutex};
         if (const auto it = seen.find(key); it != seen.end()) {
             return it->second;
+        }
+    }
+    const auto remember = [&](std::string_view text) {
+        auto compiler = parse_predefines(text);
+        compiler.program = cxx;
+        const std::lock_guard lock{mutex};
+        seen.emplace(key, compiler);
+        return compiler;
+    };
+    // An earlier run's answer, while the program is the same file.
+    const auto stamp = cache_dir ? program_stamp(cxx) : std::nullopt;
+    if (stamp) {
+        if (auto kept = kept_macros(probe_file(*cache_dir, key), key, *stamp)) {
+            return remember(*kept);
         }
     }
     Result<std::string> macros = std::string{};
@@ -296,11 +351,12 @@ Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags) {
     if (!macros) {
         return fail("could not ask the C++ compiler `{}` what it is: {}", cxx.string(), macros.error().message());
     }
-    auto compiler = parse_predefines(*macros);
-    compiler.program = cxx;
-    const std::lock_guard lock{mutex};
-    seen.emplace(key, compiler);
-    return compiler;
+    if (stamp) {
+        // Only a cache: a file that can't be written means asking again next time.
+        (void)fs::write_file(probe_file(*cache_dir, key),
+                             std::format("{}\n{}\n{}\n{}", kProbeFormat, key, *stamp, *macros));
+    }
+    return remember(*macros);
 }
 
 Result<void> check_supported(const Compiler& c) {

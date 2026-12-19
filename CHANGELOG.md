@@ -17,6 +17,12 @@ All notable changes to cx are listed here. The format follows
   under `cx-ninja/cmake-deps/`, and builds packages with `build.cmake`,
   `cx install --lib` and CUDA's separable compilation.
   ([Build backends](docs/src/toolchains.md#build-backends))
+- **Faster warm builds with the Ninja backend.** cx keeps what it asked the
+  compiler in `cx-ninja/cx-compilers/` until the compiler changes, and runs
+  no CMake build step for dependencies CMake only finds (system, pkg-config,
+  vcpkg, Conan, xmake); the ones it builds run through the dependencies'
+  own Ninja files, without `cmake --build`.
+  ([Build backends](docs/src/toolchains.md#build-backends))
 
 ### Added
 
