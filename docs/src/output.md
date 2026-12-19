@@ -119,8 +119,8 @@ integration:
   "target_directory": "/home/me/app/target",
   "profile": "debug",
   "output_directory": "/home/me/app/target/debug",
-  "build_directory": "/home/me/app/target/debug/build",
-  "compile_commands": "/home/me/app/target/debug/build/compile_commands.json",
+  "build_directory": "/home/me/app/target/debug/cx-ninja",
+  "compile_commands": "/home/me/app/target/debug/cx-ninja/compile_commands.json",
   "members": ["app"],
   "packages": [
     {"name": "app", "version": "0.1.0", "authors": [{"name": "Ada Lovelace", "email": "ada@example.com"}],

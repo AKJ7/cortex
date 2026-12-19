@@ -185,42 +185,75 @@ $ cx toolchain install --sysroot x86_64-linux-musl   # for Clang
 
 ## Build backends
 
-cx generates CMake, and CMake generates the Ninja build. For a graph of cx
-packages only, cx can write the Ninja build itself and skip CMake's configure
-step, which takes seconds on a first build:
+cx can build in two ways: it generates CMake and lets CMake generate the
+Ninja build, or it writes the Ninja build itself, which skips CMake's
+configure step (seconds on a first build). By default it writes the Ninja
+build whenever it can:
 
 ```toml
 # cx.toml, .cx/config.toml or ~/.config/cx/config.toml (or CX_BUILD_BACKEND)
 [build]
-backend = "auto"     # "cmake" (the default), "ninja" or "auto"
+backend = "auto"     # "auto" (the default), "ninja" or "cmake"
 ```
 
-- **`cmake`** always uses CMake, as before.
-- **`ninja`** writes `target/<profile>/cx-ninja/build.ninja` and runs Ninja,
-  and fails with the first reason a build can't use it, so CI can require it.
 - **`auto`** uses the Ninja backend when it can and CMake otherwise; `-v`
   says which one builds, and why CMake does.
+- **`ninja`** writes `target/<profile>/cx-ninja/build.ninja` and runs Ninja,
+  and fails with the first reason a build can't use it, so CI can require it.
+- **`cmake`** always uses CMake (its build tree is `target/<profile>/build/`).
 - **The same build:** targets, outputs in `target/<profile>/`, features,
   profiles (opt-level, debug info, defines, flags, sanitizers, LTO,
-  reproducible output), warnings, export headers, shared libraries,
-  `compile_commands.json`, `cx check`, `cx test` (ctest still runs the tests,
-  from the list cx writes), `cx install`, C++20 modules and
-  [`import std`](modules.md#import-std). The compile commands are the ones the
-  CMake backend makes CMake write, flag for flag.
-- **What it can't build** (`auto` uses CMake for these): plain CMake, system,
-  pkg-config, vcpkg, Conan, xmake, configure and SCons dependencies;
-  `build.cmake`; `[[generate]]`; [`[[resource]]`](package-layout.md#resources);
-  build-dependencies; test cases
-  (`[test] framework`); precompiled headers and unity builds; the coverage
-  and fuzz profiles; the artifact cache and store; `cx install --lib`; CMake
-  toolchain files and `cmake-defines`; firmware settings; MSVC; Windows.
-- **Compilers:** GCC and Clang, found as CMake would (`CC`/`CXX`, the
-  toolchain, else `cc`/`c++` in PATH), and Ninja from PATH or cx's managed
-  one.
+  reproducible output, coverage and fuzzing), warnings, export headers,
+  shared libraries, `compile_commands.json`, `cx check`, `cx test` (ctest
+  still runs the tests, from the list cx writes, and lists [test
+  cases](testing.md) when it runs), `cx install`, C++20 modules and
+  [`import std`](modules.md#import-std), `[[generate]]` steps and the
+  build-dependencies whose programs they run (for the host in a `--target`
+  build), precompiled headers, unity builds,
+  [`[[resource]]`](package-layout.md#resources) files, firmware settings,
+  [GPU code](gpu.md) and the [artifact cache](build-cache.md). The compile
+  commands are the ones the CMake backend makes CMake write, flag for flag
+  (defines and include directories in the same order), and the files CMake
+  generates (`cmake_pch.hxx`, `Unity/unity_0_cxx.cxx`) have the same names and
+  contents below `cx-ninja/CMakeFiles/<target>.dir/`. Both backends work from
+  one build plan, so they decide every target, setting and link the same way.
+- **What CMake still provides:** dependencies cx doesn't build itself
+  (system, pkg-config, vcpkg, Conan, xmake, plain CMake, configure and SCons),
+  toolchain files and `cmake-defines` cx can't apply itself (the Android, iOS
+  and WebAssembly presets), the CUDA and HIP toolkits, and the GPU runtimes.
+  cx writes a small CMake project in `cx-ninja/cmake-deps/` that adds them as
+  the CMake backend would (same options, features and global settings),
+  reads what CMake made of them through its file API (include directories,
+  defines, flags, link lines; the compilers and flags of a toolchain), and
+  Ninja builds the dependencies CMake builds (plain CMake, configure, SCons)
+  in that project before anything uses them. Found packages (system,
+  pkg-config, vcpkg, Conan, xmake) need no build step: once configured, a
+  build with only those has nothing for CMake to build. Their sources are in `compile_commands.json` too. Such builds need CMake;
+  managed cross targets (`gcc@15` with `--target aarch64-linux-gnu`, Clang
+  with musl sysroots) and the bare-metal presets don't: cx applies their
+  `cmake-defines` itself.
+- **What only CMake builds** (`auto` falls back): packages with a
+  `build.cmake` script or `build = "cmake"`, `cx install --lib` (CMake's
+  package files), CUDA's `separable-compilation`, fuzzing with a compiler
+  other than Clang, and with MSVC sanitizers other than AddressSanitizer and
+  coverage, which CMake reports with what to use instead.
+- **Compilers:** GCC and Clang on Linux and macOS, MSVC (`cl`) on Windows,
+  found as CMake would (`CC`/`CXX`, the toolchain, else `cc`/`c++` in PATH),
+  and Ninja from PATH or cx's managed one. MSVC needs its developer
+  environment (`INCLUDE` and `LIB`, as a Developer Command Prompt sets them);
+  cx writes cl's rules (`/showIncludes`), `lib` and `link`, names libraries
+  `<name>.lib` and DLLs `<name>.dll` with their import libraries, and copies a
+  program's DLLs next to it. A `[[generate]]` program is found in PATH when
+  cx writes the build.
 - **Example:** `examples/29-ninja-backend` sets `backend = "auto"`.
 - **Modules** are found by reading the sources' `module` and `import`
   declarations whenever cx writes the build, so an `import` inside `#if` is
-  read as if the condition held. Header units aren't supported.
+  read as if the condition held. With `build.module-scan = "p1689"` the
+  compilers scan the sources instead (Clang's `clang-scan-deps`, GCC 14's
+  `-fdeps-format=p1689r5`, MSVC's `/scanDependencies`) and Ninja's dyndep
+  step adds the module dependencies while it builds: exact, and running
+  `ninja` by hand after editing imports is enough. See [C++20
+  modules](modules.md#scanning-for-modules). Header units aren't supported.
 
 ## Target presets: WebAssembly, Android, iOS and bare metal
 

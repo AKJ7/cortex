@@ -143,8 +143,8 @@ In C, `size_t mygame_resource_dir(char* out, size_t size)` writes the
 directory into `out` and returns its length (0 if the program's directory
 can't be found or `out` is too small).
 
-The Ninja build backend doesn't copy resources yet: a package with
-`[[resource]]` builds with CMake (`build.backend = "auto"` falls back).
+Both build backends copy them the same way: the Ninja backend writes one copy
+step per file, which never relinks a program.
 
 ## Shared libraries
 
@@ -183,7 +183,8 @@ kind = "shared"   # "static" (default), "shared", or "both"
 | --- | --- |
 | `target/<profile>/` | binaries and the library (`target/debug/`, `target/release/`, or a [custom profile](profiles.md)) |
 | `target/<profile>/examples/`, `target/<profile>/benches/` | examples and benchmarks |
-| `target/<profile>/build/` | the CMake build tree |
+| `target/<profile>/cx-ninja/` | the build tree cx writes itself (the default [build backend](toolchains.md#build-backends)) |
+| `target/<profile>/build/` | the CMake build tree (the CMake backend) |
 | `target/cx/CMakeLists.txt` | the CMake project cx generates; don't edit it |
 
 `cx generate` writes the generated project and prints its path. You can point

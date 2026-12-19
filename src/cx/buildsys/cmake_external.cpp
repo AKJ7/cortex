@@ -1,0 +1,380 @@
+/**
+ * @file cmake_external.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Reading plain CMake dependencies' usage requirements from CMake's file API.
+ */
+#include "cx/buildsys/cmake_external.hpp"
+
+#include "cx/support/fs.hpp"
+
+#include <algorithm>
+#include <format>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cx::cmake_external {
+namespace {
+
+using std::filesystem::path;
+
+/// The string of `key` in an object, or "".
+std::string string_of(const json::Value& value, std::string_view key) {
+    const auto* found = value.find(key);
+    return found != nullptr && found->as_string() != nullptr ? *found->as_string() : std::string{};
+}
+
+/// The array of `key` in an object (empty when missing).
+const json::Array& array_of(const json::Value& value, std::string_view key) {
+    static const json::Array none;
+    const auto* found = value.find(key);
+    return found != nullptr && found->as_array() != nullptr ? *found->as_array() : none;
+}
+
+/// The first compile group of a target: the probe has one source.
+const json::Value& compile_group(const json::Value& target) {
+    static const json::Value none;
+    const auto& groups = array_of(target, "compileGroups");
+    return groups.empty() ? none : groups.front();
+}
+
+std::vector<std::string> fragments(const json::Array& items, std::string_view role = {}) {
+    std::vector<std::string> out;
+    for (const auto& item : items) {
+        if (!role.empty() && string_of(item, "role") != role) {
+            continue;
+        }
+        const auto words = split_fragment(string_of(item, "fragment"));
+        out.insert(out.end(), words.begin(), words.end());
+    }
+    return out;
+}
+
+/// The words of `probe` that `base` doesn't have (each of base's words cancels one).
+std::vector<std::string> minus(std::vector<std::string> probe, const std::vector<std::string>& base) {
+    for (const auto& word : base) {
+        if (const auto it = std::ranges::find(probe, word); it != probe.end()) {
+            probe.erase(it);
+        }
+    }
+    return probe;
+}
+
+Result<json::Value> load(const path& file) {
+    return fs::read_file(file).and_then([](const std::string& text) { return json::parse(text); });
+}
+
+} // namespace
+
+std::string probe_target(std::string_view package) { return std::format("{}_{}", kBaseProbe, to_identifier(package)); }
+
+Result<void> request(const path& build_dir) {
+    for (const auto* kind : {"codemodel-v2", "toolchains-v1"}) {
+        const auto query = build_dir / ".cmake" / "api" / "v1" / "query" / kind;
+        if (!fs::exists(query)) {
+            if (auto written = fs::write_file(query, ""); !written) {
+                return written;
+            }
+        }
+    }
+    return {};
+}
+
+std::vector<std::string> split_fragment(std::string_view fragment) {
+    std::vector<std::string> out;
+    std::string word;
+    bool in_word = false;
+    char quote = 0;
+    for (std::size_t i = 0; i < fragment.size(); ++i) {
+        const char c = fragment[i];
+        if (quote != 0) {
+            if (c == quote) {
+                quote = 0;
+            } else if (c == '\\' && quote == '"' && i + 1 < fragment.size()) {
+                word += fragment[++i];
+            } else {
+                word += c;
+            }
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+            in_word = true;
+        } else if (c == '\\' && i + 1 < fragment.size()) {
+            word += fragment[++i];
+            in_word = true;
+        } else if (c == ' ' || c == '\t' || c == '\n') {
+            if (in_word) {
+                out.push_back(std::move(word));
+                word.clear();
+                in_word = false;
+            }
+        } else {
+            word += c;
+            in_word = true;
+        }
+    }
+    if (in_word) {
+        out.push_back(std::move(word));
+    }
+    return out;
+}
+
+Usage difference(const json::Value& probe, const json::Value& base, const path& build_dir) {
+    Usage out;
+    const auto& group = compile_group(probe);
+    const auto& base_group = compile_group(base);
+    for (const auto& inc : array_of(group, "includes")) {
+        const auto* system = inc.find("isSystem");
+        out.includes.push_back(
+            {.dir = path{string_of(inc, "path")}, .system = system != nullptr && system->as_bool().value_or(false)});
+    }
+    std::vector<std::string> base_defines;
+    for (const auto& d : array_of(base_group, "defines")) {
+        base_defines.push_back(string_of(d, "define"));
+    }
+    for (const auto& d : array_of(group, "defines")) {
+        if (auto define = string_of(d, "define"); !std::ranges::contains(base_defines, define)) {
+            out.defines.push_back(std::move(define));
+        }
+    }
+    for (auto& flag : minus(fragments(array_of(group, "compileCommandFragments")),
+                            fragments(array_of(base_group, "compileCommandFragments")))) {
+        if (!flag.starts_with("-std=")) {
+            out.flags.push_back(std::move(flag));
+        }
+    }
+    const auto* link = probe.find("link");
+    const auto* base_link = base.find("link");
+    static const json::Value none;
+    const auto& link_value = link != nullptr ? *link : none;
+    const auto& base_link_value = base_link != nullptr ? *base_link : none;
+    for (auto& word : minus(fragments(array_of(link_value, "commandFragments"), "libraries"),
+                            fragments(array_of(base_link_value, "commandFragments"), "libraries"))) {
+        if (word.starts_with('-')) {
+            out.link_items.push_back(std::move(word));
+        } else {
+            const path file{word};
+            out.libraries.push_back(file.is_absolute() ? file : (build_dir / file).lexically_normal());
+        }
+    }
+    for (auto& word : minus(fragments(array_of(link_value, "commandFragments"), "flags"),
+                            fragments(array_of(base_link_value, "commandFragments"), "flags"))) {
+        out.link_items.push_back(std::move(word));
+    }
+    return out;
+}
+
+namespace {
+
+/// The latest file-API reply of a build tree: its index, and the probes' target objects by name.
+struct Reply {
+    path dir;
+    json::Value index;
+    std::map<std::string, json::Value> probes;
+};
+
+Result<Reply> load_reply(const path& build_dir) {
+    Reply out{.dir = build_dir / ".cmake" / "api" / "v1" / "reply", .index = {}, .probes = {}};
+    auto files = fs::list_files(out.dir, false);
+    if (!files) {
+        return fail("CMake wrote no file-API reply in `{}`", out.dir.string());
+    }
+    std::optional<path> index;
+    for (const auto& file : *files) {
+        const auto name = file.filename().string();
+        if (name.starts_with("index-") && name.ends_with(".json") && (!index || name > index->filename().string())) {
+            index = file;
+        }
+    }
+    if (!index) {
+        return fail("CMake wrote no file-API index in `{}`", out.dir.string());
+    }
+    auto index_json = load(*index);
+    if (!index_json) {
+        return forward_error(index_json);
+    }
+    out.index = std::move(*index_json);
+    const auto* replies = out.index.find("reply");
+    const auto* codemodel = replies != nullptr ? replies->find("codemodel-v2") : nullptr;
+    if (codemodel == nullptr) {
+        return fail("CMake's file-API reply in `{}` has no codemodel", out.dir.string());
+    }
+    auto model = load(out.dir / string_of(*codemodel, "jsonFile"));
+    if (!model) {
+        return forward_error(model);
+    }
+    const auto& configurations = array_of(*model, "configurations");
+    if (configurations.empty()) {
+        return fail("CMake's codemodel in `{}` has no configuration", out.dir.string());
+    }
+    for (const auto& t : array_of(configurations.front(), "targets")) {
+        const auto name = string_of(t, "name");
+        if (name.starts_with(kBaseProbe)) {
+            auto target = load(out.dir / string_of(t, "jsonFile"));
+            if (!target) {
+                return forward_error(target);
+            }
+            out.probes.emplace(name, std::move(*target));
+        }
+    }
+    if (!out.probes.contains(std::string{kBaseProbe})) {
+        return fail("CMake's codemodel in `{}` has no `{}` target", out.dir.string(), kBaseProbe);
+    }
+    return out;
+}
+
+} // namespace
+
+Result<std::map<std::string, Usage>> read(const path& build_dir, const std::vector<std::string>& packages) {
+    auto reply = load_reply(build_dir);
+    if (!reply) {
+        return forward_error(reply);
+    }
+    const auto& base = reply->probes.find(std::string{kBaseProbe})->second;
+    std::map<std::string, Usage> out;
+    for (const auto& package : packages) {
+        const auto probe = reply->probes.find(probe_target(package));
+        if (probe == reply->probes.end()) {
+            return fail("CMake's codemodel in `{}` has no `{}` target", reply->dir.string(), probe_target(package));
+        }
+        out.emplace(package, difference(probe->second, base, build_dir));
+    }
+    return out;
+}
+
+Result<BuildStep> build_step(const path& build_dir, const std::map<std::string, Usage>& usages) {
+    auto reply = load_reply(build_dir);
+    if (!reply) {
+        return forward_error(reply);
+    }
+    BuildStep out;
+    for (const auto& [package, usage] : usages) {
+        const auto name = probe_target(package);
+        const auto probe = reply->probes.find(name);
+        if (probe == reply->probes.end()) {
+            return fail("CMake's codemodel in `{}` has no `{}` target", reply->dir.string(), name);
+        }
+        // A target CMake builds first (a library, an external project's steps), or a library file
+        // that only exists once CMake has built it.
+        const bool built_here = std::ranges::any_of(usage.libraries, [&](const path& lib) {
+            const auto relative = lib.lexically_relative(build_dir);
+            return !relative.empty() && relative.begin()->string() != "..";
+        });
+        if (!array_of(probe->second, "dependencies").empty() || built_here) {
+            out.targets.push_back(name);
+        }
+    }
+    // CMake's own Ninja files are run directly: `cmake --build` only starts the same Ninja, later.
+    if (const auto cache = fs::read_file(build_dir / "CMakeCache.txt")) {
+        std::string generator;
+        std::string program;
+        for (const auto part : *cache | std::views::split('\n')) {
+            std::string_view line{part.begin(), part.end()};
+            if (line.ends_with('\r')) {
+                line.remove_suffix(1);
+            }
+            const auto colon = line.find(':');
+            const auto equals = line.find('=');
+            if (colon == std::string_view::npos || equals == std::string_view::npos || equals < colon) {
+                continue;
+            }
+            const auto key = line.substr(0, colon);
+            if (key == "CMAKE_GENERATOR") {
+                generator = line.substr(equals + 1);
+            } else if (key == "CMAKE_MAKE_PROGRAM") {
+                program = line.substr(equals + 1);
+            }
+        }
+        if (generator == "Ninja" && !program.empty() && fs::exists(program)) {
+            out.ninja = path{program};
+        }
+    }
+    return out;
+}
+
+Result<Toolchain> read_toolchain(const path& build_dir) {
+    auto reply = load_reply(build_dir);
+    if (!reply) {
+        return forward_error(reply);
+    }
+    Toolchain out;
+    const auto language_of = [](std::string_view name) -> std::optional<Language> {
+        if (name == "CXX") {
+            return Language::Cxx;
+        }
+        if (name == "C") {
+            return Language::C;
+        }
+        return std::nullopt;
+    };
+    const auto* replies = reply->index.find("reply");
+    if (const auto* toolchains = replies != nullptr ? replies->find("toolchains-v1") : nullptr) {
+        auto object = load(reply->dir / string_of(*toolchains, "jsonFile"));
+        if (!object) {
+            return forward_error(object);
+        }
+        for (const auto& t : array_of(*object, "toolchains")) {
+            const auto name = string_of(t, "language");
+            const auto language = language_of(name);
+            const auto* compiler = t.find("compiler");
+            if ((name == "CUDA" || name == "HIP") && compiler != nullptr) {
+                out.gpu[name].compiler = string_of(*compiler, "path");
+                out.gpu[name].id = string_of(*compiler, "id");
+            }
+            if (language && compiler != nullptr && !string_of(*compiler, "path").empty()) {
+                out.compilers[*language] = string_of(*compiler, "path");
+            }
+        }
+    }
+    const auto& base = reply->probes.find(std::string{kBaseProbe})->second;
+    const auto add_group = [&](const json::Value& target) {
+        const auto& group = compile_group(target);
+        const auto language = language_of(string_of(group, "language"));
+        if (language) {
+            // A target's standard is its own (the probe has none, so CMake chose one for it).
+            auto flags = fragments(array_of(group, "compileCommandFragments"));
+            std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std=") || f.starts_with("-std:"); });
+            out.compile_flags[*language] = std::move(flags);
+        }
+        return group;
+    };
+    const auto& group = add_group(base);
+    if (const auto c = reply->probes.find(std::string{kCProbe}); c != reply->probes.end()) {
+        add_group(c->second);
+    }
+    for (const auto& d : array_of(group, "defines")) {
+        out.defines.push_back(string_of(d, "define"));
+    }
+    for (const auto& inc : array_of(group, "includes")) {
+        const auto* system = inc.find("isSystem");
+        out.includes.push_back(
+            {.dir = path{string_of(inc, "path")}, .system = system != nullptr && system->as_bool().value_or(false)});
+    }
+    static const json::Value none;
+    const auto* link = base.find("link");
+    out.executable_link_flags = fragments(array_of(link != nullptr ? *link : none, "commandFragments"), "flags");
+    const auto shared = reply->probes.find(std::string{kSharedProbe});
+    out.shared_libraries = shared != reply->probes.end() && string_of(shared->second, "type") == "SHARED_LIBRARY";
+    if (out.shared_libraries) {
+        const auto* shared_link = shared->second.find("link");
+        out.shared_link_flags =
+            fragments(array_of(shared_link != nullptr ? *shared_link : none, "commandFragments"), "flags");
+    }
+    // The GPU probes' flags; a target's GPU standard is its own.
+    for (const auto& [language, probe] : {std::pair{"CUDA", "cx_probe__cuda"}, std::pair{"HIP", "cx_probe__hip"}}) {
+        if (const auto it = reply->probes.find(probe); it != reply->probes.end()) {
+            auto flags = fragments(array_of(compile_group(it->second), "compileCommandFragments"));
+            std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std="); });
+            out.gpu[language].flags = std::move(flags);
+        }
+    }
+    const auto name = string_of(base, "nameOnDisk");
+    out.executable_suffix = name.size() > kBaseProbe.size() ? name.substr(kBaseProbe.size()) : std::string{};
+    return out;
+}
+
+} // namespace cx::cmake_external

@@ -287,6 +287,8 @@ struct BuildSettings {
     bool unity = false;
     /** `build.backend`: "cmake", "ninja" or "auto" (nullopt: the configuration's, else "cmake"). */
     std::optional<std::string> backend = std::nullopt;
+    /** `build.module-scan`: "text" or "p1689" (nullopt: the configuration's, else "text"). */
+    std::optional<std::string> module_scan = std::nullopt;
     /** `[build.cuda]`: settings of the `.cu` sources. */
     std::optional<GpuSettings> cuda = std::nullopt;
     /** `[build.hip]`: settings of the `.hip` sources. */

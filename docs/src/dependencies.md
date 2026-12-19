@@ -366,7 +366,8 @@ shout = { path = "../shout", libs = ["build/shout"], include-dirs = ["include"] 
 - **Linking:** cx wraps the libraries in the target `<name>::<name>` and
   links it like any other dependency, public or private.
 - **When it builds:** at build time, in a copy of the sources under
-  `target/<profile>/build/cx_foreign/`. A path dependency's changed sources
+  `cx_foreign/` of the build tree (`target/<profile>/cx-ninja/cmake-deps/build/`, or
+  `target/<profile>/build/` with the CMake backend). A path dependency's changed sources
   are copied and built again on every build; after changing its configure
   script, run `cx clean`. Their output goes to log files, which are printed
   when the build fails.

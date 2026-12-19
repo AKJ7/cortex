@@ -220,11 +220,18 @@ Clang 19+ or GCC 15+ (libstdc++ 15+), or MSVC 19.35+, and caches Clang's in
 
 ## Build backends
 
-`[build] backend = "ninja"` (or `"auto"`, or `CX_BUILD_BACKEND`) builds a graph
-of cx packages without CMake's configure step, into `target/<profile>/cx-ninja/`.
-`"ninja"` fails naming what it can't build (system, CMake, vcpkg, Conan, xmake
-dependencies, `build.cmake`, `[[generate]]`, PCH, coverage, ...); `"auto"`
-falls back to CMake (`-v` says why).
+`[build] backend` (or `CX_BUILD_BACKEND`) is `"auto"` by default: cx writes the
+Ninja build itself into `target/<profile>/cx-ninja/` (no CMake configure step)
+and uses CMake only for packages with `build.cmake`, `cx install --lib`, CUDA
+`separable-compilation`, fuzzing without Clang, and MSVC with sanitizers other
+than ASan or coverage. System, pkg-config, vcpkg, Conan, xmake, plain CMake,
+configure and SCons dependencies, toolchain files and presets, and CUDA/HIP
+toolkits are still found by CMake, in a small project under
+`cx-ninja/cmake-deps/`. `"cmake"` always builds with CMake
+(`target/<profile>/build/`); `"ninja"` fails naming what it can't build.
+`[build] module-scan = "p1689"` (or `CX_MODULE_SCAN`) makes the Ninja backend
+scan modules with the compilers (`clang-scan-deps`, GCC 14+, MSVC) instead of
+reading `import` lines.
 
 ## Firmware
 

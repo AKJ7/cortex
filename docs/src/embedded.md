@@ -100,4 +100,5 @@ program runs like any other. Change `memory.x` for your chip.
 
 - Tests run under the runner and report through their exit code; the `cx`
   test framework has no semihosting mode yet, so test cases are not listed.
-- Bare-metal builds use the CMake backend.
+- Both build backends build bare-metal code; the Ninja backend applies the
+  presets' `cmake-defines` itself, so it needs no CMake for them.

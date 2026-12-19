@@ -34,6 +34,28 @@ int main() { return geom::area(6, 7); }
   interfaces are compiled by each consumer.
 - **`cx install --lib`** installs the module units with the library.
 
+## Scanning for modules
+
+With the CMake backend, CMake asks the compiler which modules each source
+provides and imports. The [Ninja backend](toolchains.md#build-backends) reads
+`module` and `import` declarations itself by default, which needs no extra
+tool but reads an `import` inside `#if` as if the condition held. To have the
+compilers scan instead:
+
+```toml
+# cx.toml, .cx/config.toml or ~/.config/cx/config.toml (or CX_MODULE_SCAN)
+[build]
+module-scan = "p1689"   # "text" (the default) or "p1689"
+```
+
+- **Clang** scans with `clang-scan-deps` (next to the compiler or in PATH;
+  on Debian and Ubuntu, the `clang-tools-<version>` package); **GCC** 14 or
+  newer with `-fdeps-format=p1689r5`. MSVC isn't supported yet.
+- **While Ninja runs,** each source is scanned, cx collates the scans into
+  Ninja's dyndep file and a module map per object, and only what changed is
+  rebuilt. Running `ninja` by hand after editing imports is enough; adding or
+  removing a source file still needs cx.
+
 ## `import std`
 
 ```toml

@@ -18,6 +18,7 @@
 #include "cx/buildsys/conan_xmake.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/lints.hpp"
+#include "cx/buildsys/ninja_gen.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/buildsys/reproducible.hpp"
 #include "cx/buildsys/std_module.hpp"
@@ -2037,11 +2038,29 @@ Result<int> cmd_bench(const Matches& m) {
     });
 }
 
+/// The build tree of a profile's output directory that was built last: CMake's `build/` or the
+/// Ninja backend's `cx-ninja/` (`cx-ninja/` when neither exists yet: the default backend's).
+path newest_build_tree(const path& output_dir) {
+    const auto cmake = output_dir / "build" / "compile_commands.json";
+    const auto ninja = output_dir / ninja_gen::kBuildDir / "compile_commands.json";
+    std::error_code a;
+    std::error_code b;
+    const auto cmake_time = std::filesystem::last_write_time(cmake, a);
+    const auto ninja_time = std::filesystem::last_write_time(ninja, b);
+    if (!a && (b || cmake_time > ninja_time)) {
+        return output_dir / "build";
+    }
+    return output_dir / ninja_gen::kBuildDir;
+}
+
 /// `cx clean --gc`: target/ directories of profiles that no longer exist, and of
 /// `--target` triples not built for 90 days.
 Result<int> clean_stale(const Manifest& root) {
     const auto target = root.target_dir();
-    const auto is_profile_dir = [](const path& dir) { return fs::is_directory(dir / "build"); };
+    // A profile's build tree: CMake's `build/` or the Ninja backend's `cx-ninja/`.
+    const auto is_profile_dir = [](const path& dir) {
+        return fs::is_directory(dir / "build") || fs::is_directory(dir / ninja_gen::kBuildDir);
+    };
     const auto known = [&](const std::string& name) {
         return is_builtin_profile(name) || root.profiles.contains(name);
     };
@@ -2071,7 +2090,10 @@ Result<int> clean_stale(const Manifest& root) {
             }
             has_builds = true;
             std::error_code e;
-            const auto stamp = sub->path() / "build" / "cx-configure.stamp";
+            auto stamp = sub->path() / "build" / "cx-configure.stamp";
+            if (!fs::exists(stamp)) {
+                stamp = sub->path() / ninja_gen::kBuildDir / "build.ninja";
+            }
             const auto t = std::filesystem::last_write_time(fs::exists(stamp) ? stamp : sub->path(), e);
             const auto when = e ? 0 : fs::unix_seconds(t);
             recent = recent || when > now - 90LL * 24 * 60 * 60;
@@ -3265,10 +3287,7 @@ Result<int> why_setting(const Matches& m, const Context& ctx) {
                     return forward_error(absolute);
                 }
                 const auto build_dir = toolchain->output_dir(ctx.root.target_dir(), profile->name);
-                std::optional<path> commands = build_dir / "build" / "compile_commands.json";
-                if (!fs::is_regular_file(*commands)) {
-                    commands = build_dir / "cx-ninja" / "compile_commands.json";
-                }
+                std::optional<path> commands = newest_build_tree(build_dir) / "compile_commands.json";
                 return why_settings::explain_source(context, path{std::filesystem::path(*absolute).lexically_normal()},
                                                     commands)
                     .transform([&](const why_settings::SourceAnswer& answer) {
@@ -3503,8 +3522,9 @@ Result<int> cmd_metadata(const Matches& m) {
                     doc.set("target_directory", ctx.root.target_dir().generic_string());
                     doc.set("profile", profile.name);
                     doc.set("output_directory", output_dir.generic_string());
-                    doc.set("build_directory", (output_dir / "build").generic_string());
-                    doc.set("compile_commands", (output_dir / "build" / "compile_commands.json").generic_string());
+                    const auto build_dir = newest_build_tree(output_dir);
+                    doc.set("build_directory", build_dir.generic_string());
+                    doc.set("compile_commands", (build_dir / "compile_commands.json").generic_string());
                     doc.set("members", json::strings(members));
                     doc.set("packages", std::move(packages));
                     // The workspace's own tables, for tools that read them.
@@ -7592,6 +7612,79 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
     // project, one per line. It never fails loudly: a broken project completes nothing.
     if (name == "__complete") {
         return complete_values(rest);
+    }
+    // The Ninja backend's collate step for C++ modules (`build.module-scan = "p1689"`).
+    if (name == "__ninja-dyndep") {
+        ninja_gen::CollateOptions options;
+        std::vector<std::string> args;
+        for (const auto& arg : rest) {
+            if (arg.starts_with('@')) {
+                // Ninja's response file: one shell-quoted path per line.
+                auto text = fs::read_file(arg.substr(1));
+                if (!text) {
+                    return forward_error(text);
+                }
+                std::size_t start = 0;
+                while (start < text->size()) {
+                    auto end = text->find('\n', start);
+                    end = end == std::string::npos ? text->size() : end;
+                    auto item = text->substr(start, end - start);
+                    if (item.size() >= 2 && item.front() == '\'' && item.back() == '\'') {
+                        item = item.substr(1, item.size() - 2);
+                        for (std::size_t pos = 0; (pos = item.find("'\\''", pos)) != std::string::npos; ++pos) {
+                            item.replace(pos, 4, "'");
+                        }
+                    }
+                    if (!item.empty()) {
+                        args.push_back(std::move(item));
+                    }
+                    start = end + 1;
+                }
+            } else {
+                args.push_back(arg);
+            }
+        }
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const auto& arg = args[i];
+            const bool has_value = i + 1 < args.size();
+            if (arg == "--dd" && has_value) {
+                options.dyndep = args[++i];
+            } else if (arg == "--bmi-dir" && has_value) {
+                options.bmi_dir = args[++i];
+            } else if (arg == "--gcc") {
+                options.gcc = true;
+            } else if (arg == "--msvc") {
+                options.msvc = true;
+            } else if (arg == "--module" && has_value) {
+                const auto& value = args[++i];
+                const auto eq = value.find('=');
+                if (eq == std::string::npos) {
+                    return fail("usage: `--module NAME=BMI`");
+                }
+                options.prebuilt.emplace_back(value.substr(0, eq), value.substr(eq + 1));
+            } else {
+                options.scans.emplace_back(arg);
+            }
+        }
+        if (options.dyndep.empty()) {
+            return fail(
+                "usage: `cx __ninja-dyndep --dd FILE --bmi-dir DIR [--gcc|--msvc] [--module NAME=BMI]... SCAN...` "
+                "(the Ninja backend's collate step)");
+        }
+        return ninja_gen::collate(options).transform([] { return 0; });
+    }
+    // The Ninja backend's Windows rules, which have no POSIX tools.
+    if (name == "__store-artifact") {
+        if (rest.size() != 4) {
+            return fail("usage: `cx __store-artifact <DIR> <NAME> <LIBRARY> <HEADER>`");
+        }
+        return ninja_gen::store_artifact(rest[0], rest[1], rest[2], rest[3]).transform([] { return 0; });
+    }
+    if (name == "__copy-file") {
+        if (rest.size() != 2) {
+            return fail("usage: `cx __copy-file <FROM> <TO>`");
+        }
+        return ninja_gen::copy_file(rest[0], rest[1]).transform([] { return 0; });
     }
     // The runner `cx target add` writes for Android targets.
     if (name == "__run-android") {

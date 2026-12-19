@@ -19,6 +19,7 @@
 | `CX_CACHE_AUTO_GC` | an age like `90d`: clean up the cache automatically (wins over `cache.auto-gc`) |
 | `CX_INSTALL_ROOT` | where `cx install` installs (default: `~/.local`) |
 | `CX_BUILD_BACKEND` | `cmake`, `ninja` or `auto`: how cx builds (wins over `build.backend`; see [Build backends](../toolchains.md#build-backends)) |
+| `CX_MODULE_SCAN` | `text` or `p1689`: how the Ninja backend finds C++ modules (wins over `build.module-scan`; see [Scanning for modules](../modules.md#scanning-for-modules)) |
 | `CX_CMAKE`, `CX_NINJA`, `CX_CLANG_FORMAT`, `CX_CLANG_TIDY`, `CX_DOXYGEN`, `CX_PYTHON`, `CX_SCONS`, `CX_VCPKG`, `CX_MAKE`, `CX_AUTORECONF`, `CX_LLVM_PROFDATA`, `CX_LLVM_COV`, `CX_GCOV`, `CX_PKG_CONFIG` | `auto`, `system`, `managed`, or a program (win over `tools.<name>`; see [External tools](../external-tools.md)) |
 | `VCPKG_ROOT` | the vcpkg checkout whose `vcpkg` cx runs for [vcpkg dependencies](../dependencies.md#vcpkg), before `vcpkg` in PATH |
 | `VCPKG_DEFAULT_TRIPLET`, `VCPKG_DEFAULT_HOST_TRIPLET` | the vcpkg triplet to install ports for (the host one for build-dependencies of a cross build); default: from the platform |

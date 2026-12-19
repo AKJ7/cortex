@@ -7,7 +7,38 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`build.backend` defaults to `"auto"`.** cx writes the Ninja build itself
+  (`target/<profile>/cx-ninja/`) for every build it can, which skips CMake's
+  configure step; `"cmake"` keeps the old behavior. CMake still finds what
+  only it knows (system, vcpkg, Conan, xmake, plain CMake, configure and SCons
+  dependencies, toolchain files, CUDA and HIP toolkits) in a small project
+  under `cx-ninja/cmake-deps/`, and builds packages with `build.cmake`,
+  `cx install --lib` and CUDA's separable compilation.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+
 ### Added
+
+- **The Ninja backend builds almost everything.** It now also builds
+  `[[generate]]` steps and their build-dependencies (for the host in cross
+  builds), test cases (`[test] framework`), precompiled headers and unity
+  builds, `[[resource]]` files, the coverage and fuzz profiles, firmware
+  settings, `--target` builds (cx applies managed targets' and bare-metal
+  presets' `cmake-defines` itself; CMake evaluates toolchain files), the
+  artifact cache (keyed by cx) and the remote artifact store, every kind of
+  dependency (CMake finds and builds the ones cx doesn't, probed through its
+  file API), CUDA, HIP and SYCL code, module units with `lib.kind = "both"`,
+  and MSVC on Windows from a Developer Command Prompt (also with ASan, LTO,
+  reproducible output, precompiled headers and `import std`). Its compile
+  commands match the CMake backend's, defines and include directories in the
+  same order.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+- **`build.module-scan = "p1689"`.** The Ninja backend can find C++ module
+  dependencies with the compilers' P1689 scans (`clang-scan-deps`, GCC 14's
+  `-fdeps-format`) and Ninja's dyndep step, so an `import` inside `#if` no
+  longer counts and running `ninja` by hand after editing imports is enough;
+  also `CX_MODULE_SCAN`. ([Scanning for modules](docs/src/modules.md#scanning-for-modules))
 
 - **Resolving as of a date.** `[resolver] exclude-newer = "2026-11-01"` and
   `cooldown = "7d"` leave out versions published after a time or less than a

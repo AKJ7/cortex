@@ -135,8 +135,11 @@ required-features = ["sycl"]                  # -fsycl only with these features
 
 ## Limitations
 
-- **The Ninja backend** leaves packages with GPU sources or `[build.sycl]` to
-  CMake (with `build.backend = "auto"`; `"ninja"` says why).
+- **The Ninja backend** builds GPU code too: CMake finds the CUDA or HIP
+  compiler, its flags and the runtime in cx's dependencies project, and cx
+  writes the compile steps (nvcc, Clang or HIP's clang). `[build.sycl]`'s
+  flags are ordinary compile and link options. CUDA's `separable-compilation`
+  (a device link step) builds with CMake.
 - **`cx check`** checks CUDA and HIP files too. Clang (compiling CUDA or
   HIP) checks the syntax only, like C++; nvcc has no such mode, so it
   compiles each file into a throwaway object, which takes longer.

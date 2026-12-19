@@ -8,6 +8,8 @@
 #include "cx/buildsys/build.hpp"
 
 #include "cx/buildsys/artifact_store.hpp"
+#include "cx/buildsys/cmake_external.hpp"
+#include "cx/formats/json.hpp"
 
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
@@ -657,6 +659,8 @@ struct NinjaPlan {
     std::optional<std_module::Compiler> cc;
     path ar;
     path ninja;
+    /** What CMake made of a toolchain file (or `cmake-defines` cx can't translate), when the target has one. */
+    std::optional<cmake_external::Toolchain> cmake_toolchain = std::nullopt;
 };
 
 /// The archiver: `ar`, or with LTO the one that understands the compiler's objects
@@ -667,6 +671,13 @@ std::optional<path> find_archiver(const std_module::Compiler& compiler, bool lto
     const auto real = std::filesystem::canonical(compiler.program, ec);
     const auto dir = (ec ? compiler.program : real).parent_path();
     std::vector<std::string> names;
+    if (compiler.kind == std_module::Kind::Msvc) {
+        // lib.exe sits next to cl.exe.
+        if (fs::is_regular_file(dir / "lib.exe")) {
+            return dir / "lib.exe";
+        }
+        return process::find_program("lib");
+    }
     if (compiler.kind == std_module::Kind::Gcc) {
         names = lto ? std::vector<std::string>{"gcc-ar-" + major, "gcc-ar"} : std::vector<std::string>{"ar", "gcc-ar"};
     } else {
@@ -687,23 +698,59 @@ std::optional<path> find_archiver(const std_module::Compiler& compiler, bool lto
 }
 
 /// The Ninja backend's plan for a build, or (second) why it can't build it.
+/// The CMake project of a Ninja-backend build's dependencies cx doesn't build and of its toolchain
+/// (cmake_gen's generate_external_cmake()), configured in `<build_dir>/cmake-deps/` with the
+/// file-API queries, as the CMake backend would configure (cmake_external.hpp). Returns its build tree.
+Result<path> configure_shim(const Resolution& resolution, const Profile& profile, const Toolchain& toolchain,
+                            const BuildOptions& options, const path& build_dir, const path& output_dir,
+                            const firmware::Settings& firmware) {
+    const auto source_dir = build_dir / "cmake-deps" / "src";
+    const auto deps_build = build_dir / "cmake-deps" / "build";
+    std::vector<std::string> extra{
+        std::format("-DCX_REPRODUCIBLE={}", profile.reproducible ? "ON" : "OFF"),
+        std::format("-DCX_PREFIX_MAPS={}", profile.reproducible ? cmake_list(reproducible::prefix_maps(
+                                                                      resolution.root.root, cache_dir_or_none()))
+                                                                : std::string{})};
+    const auto firmware_args = firmware::cmake_args(firmware);
+    extra.insert(extra.end(), firmware_args.begin(), firmware_args.end());
+    return require_cmake()
+        .and_then([&] {
+            // vcpkg ports, Conan and xmake packages, make, autoreconf, SCons and pkg-config.
+            return foreign::prepare(resolution, toolchain, resolution.root.target_dir(), false, profile.name,
+                                    profile.cmake_build_type(), options.resolve.locked);
+        })
+        .and_then([&](const std::vector<std::string>& foreign_args) {
+            extra.insert(extra.end(), foreign_args.begin(), foreign_args.end());
+            return generate_external_cmake(resolution);
+        })
+        .and_then([&](const std::string& text) { return fs::write_if_changed(source_dir / "CMakeLists.txt", text); })
+        .and_then([&](bool changed) {
+            // configure()'s stamp only knows the arguments; the reply must match the text.
+            if (changed) {
+                (void)fs::remove_file(deps_build / "cx-configure.stamp");
+            }
+            return cmake_external::request(deps_build);
+        })
+        .and_then([&] { return configure(source_dir, deps_build, output_dir, profile, toolchain, "", extra); })
+        .transform([&] { return deps_build; });
+}
+
 Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolution& resolution,
                                                                     const Profile& profile, const Toolchain& toolchain,
-                                                                    const BuildOptions& options, bool firmware) {
+                                                                    const BuildOptions& options,
+                                                                    const firmware::Settings& firmware) {
     using Plan = std::pair<std::optional<NinjaPlan>, std::string>;
     auto layouts = build_model::scan_layouts(resolution);
     if (!layouts) {
         return forward_error(layouts);
     }
-    auto store = artifact_store::settings();
-    if (!store) {
-        return forward_error(store);
+    const ninja_gen::Request request{.install_lib = options.install_lib.has_value()};
+    // Warnings wait for the backend that builds: CMake's plan, or prepare_ninja()'s.
+    auto build_plan = build_model::plan(resolution, *layouts, {.unity = profile.unity, .warn = false});
+    if (!build_plan) {
+        return forward_error(build_plan);
     }
-    const ninja_gen::Request request{.install_lib = options.install_lib.has_value(),
-                                     .artifact_cache = config::current().artifact_cache(),
-                                     .artifact_store = store->has_value(),
-                                     .firmware = firmware};
-    if (auto reason = ninja_gen::unsupported(resolution, *layouts, profile, toolchain, request)) {
+    if (auto reason = ninja_gen::unsupported(*build_plan, request)) {
         return Plan{std::nullopt, std::move(*reason)};
     }
     auto ninja = provision::locate(provision::Tool::Ninja);
@@ -714,6 +761,27 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         return Plan{std::nullopt, "Ninja isn't installed (see `tools.ninja`)"};
     }
     NinjaPlan plan{.layouts = std::move(*layouts), .cxx = {}, .cc = std::nullopt, .ar = {}, .ninja = (*ninja)->program};
+    // A toolchain file is CMake code: CMake evaluates it in the dependencies' project, and its
+    // compilers and flags replace cx's own (cmake_external::Toolchain).
+    std::optional<path> toolchain_cxx = toolchain.cxx;
+    std::optional<path> toolchain_cc = toolchain.cc;
+    if (toolchain.toolchain_file ||
+        std::holds_alternative<std::string>(ninja_gen::target_flags(toolchain.cmake_defines))) {
+        const auto output_dir = toolchain.output_dir(resolution.root.target_dir(), profile.name);
+        auto probed = configure_shim(resolution, profile, toolchain, options, output_dir / ninja_gen::kBuildDir,
+                                     output_dir, firmware)
+                          .and_then([](const path& dir) { return cmake_external::read_toolchain(dir); });
+        if (!probed) {
+            return forward_error(probed);
+        }
+        if (const auto cxx = probed->compilers.find(Language::Cxx); cxx != probed->compilers.end()) {
+            toolchain_cxx = cxx->second;
+        }
+        if (const auto cc = probed->compilers.find(Language::C); cc != probed->compilers.end()) {
+            toolchain_cc = cc->second;
+        }
+        plan.cmake_toolchain = std::move(*probed);
+    }
     bool uses_c = false;
     bool uses_cxx = false;
     for (const auto& [name, layout] : plan.layouts) {
@@ -736,7 +804,7 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         });
     };
     if (uses_cxx || !uses_c) {
-        auto cxx = probe(toolchain.cxx, default_cxx_compiler(), "C++");
+        auto cxx = probe(toolchain_cxx, default_cxx_compiler(), "C++");
         if (!cxx) {
             return forward_error(cxx);
         }
@@ -746,7 +814,7 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         plan.cxx = std::get<std_module::Compiler>(*cxx);
     }
     if (uses_c) {
-        auto cc = probe(toolchain.cc, default_c_compiler(), "C");
+        auto cc = probe(toolchain_cc, default_c_compiler(), "C");
         if (!cc) {
             return forward_error(cc);
         }
@@ -769,10 +837,35 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
                                               : std::string{"there is no `ar` in PATH"}};
     }
     plan.ar = std::move(*ar);
+    if (auto reason = ninja_gen::unsupported_with(profile, plan.cxx)) {
+        return Plan{std::nullopt, std::move(*reason)};
+    }
+    // `[build.sycl]`: the C++ compiler must compile and link with -fsycl, as the generated CMake
+    // checks; when it can't, CMake says so with what to use instead.
+    const auto sycl = std::ranges::find_if(
+        build_plan->targets, [](const build_model::PlannedTarget& t) { return t.settings.sycl && !t.skipped; });
+    if (sycl != build_plan->targets.end()) {
+        std::vector<std::string> argv{plan.cxx.program.string()};
+        for (const auto& f : sycl->settings.flags) {
+            if (f.origin == "[build.sycl]") {
+                argv.push_back(f.value);
+            }
+        }
+        const auto dir = toolchain.output_dir(resolution.root.target_dir(), profile.name) / ninja_gen::kBuildDir;
+        const auto source = dir / "cx-sycl-check.cpp";
+        if (auto written = fs::write_if_changed(source, "int main() { return 0; }\n"); !written) {
+            return forward_error(written);
+        }
+        argv.insert(argv.end(), {source.string(), "-o", (dir / "cx-sycl-check").string()});
+        const auto ran = process::run(argv, {.capture_stdout = true, .silence_stderr = true});
+        if (!ran || !ran->ok()) {
+            return Plan{std::nullopt, std::format("the C++ compiler ({}) doesn't accept -fsycl", plan.cxx.describe())};
+        }
+    }
     return Plan{std::move(plan), ""};
 }
 
-/// `build.backend`: the configuration's (or `CX_BUILD_BACKEND`), else the root cx.toml's, else "cmake".
+/// `build.backend`: the configuration's (or `CX_BUILD_BACKEND`), else the root cx.toml's, else "auto".
 Result<std::pair<ninja_gen::Backend, std::string>> chosen_backend(const Manifest& root) {
     if (auto configured = config::current().build_backend()) {
         return ninja_gen::parse_backend(configured->first)
@@ -784,13 +877,13 @@ Result<std::pair<ninja_gen::Backend, std::string>> chosen_backend(const Manifest
             return std::pair{b, std::format("`build.backend` in `{}`", root.manifest_path().string())};
         });
     }
-    return std::pair{ninja_gen::Backend::CMake, std::string{}};
+    return std::pair{ninja_gen::Backend::Auto, std::string{"the default `build.backend`"}};
 }
 
 /// Whether to build with Ninja directly: its plan, or nullopt for CMake.
 Result<std::optional<NinjaPlan>> choose_backend(const Manifest& root, const Resolution& resolution,
                                                 const Profile& profile, const Toolchain& toolchain,
-                                                const BuildOptions& options, bool firmware) {
+                                                const BuildOptions& options, const firmware::Settings& firmware) {
     auto chosen = chosen_backend(root);
     if (!chosen) {
         return forward_error(chosen);
@@ -819,11 +912,65 @@ Result<std::optional<NinjaPlan>> choose_backend(const Manifest& root, const Reso
         });
 }
 
+/// `build.module-scan`: whether modules come from P1689 scans (true) or cx's textual scan.
+Result<bool> p1689_scan(const Manifest& root) {
+    std::string value = root.build.module_scan.value_or("text");
+    std::string origin = std::format("`build.module-scan` in `{}`", root.manifest_path().string());
+    if (auto configured = config::current().module_scan()) {
+        value = configured->first;
+        origin = configured->second;
+    }
+    if (value != "text" && value != "p1689") {
+        return fail("{} is `{}`; it must be \"text\" or \"p1689\"", origin, value);
+    }
+    return value == "p1689";
+}
+
+/// Clang's `clang-scan-deps` for a compiler: next to it, else in PATH (versioned names first).
+std::optional<path> find_scan_deps(const std_module::Compiler& cxx) {
+    const auto major = cxx.version.substr(0, cxx.version.find('.'));
+    for (const auto& name : {"clang-scan-deps-" + major, std::string{"clang-scan-deps"}}) {
+        if (const auto beside = cxx.program.parent_path() / name; fs::is_regular_file(beside)) {
+            return beside;
+        }
+    }
+    for (const auto& name : {"clang-scan-deps-" + major, std::string{"clang-scan-deps"}}) {
+        if (auto found = process::find_program(name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
 /// The Ninja backend: checks the compiler, prepares `import std`, and writes `build.ninja`,
 /// `compile_commands.json`, the test list and the install list into `build_dir`.
+/// `objcopy` for raw images, as CMake finds CMAKE_OBJCOPY: the cross compiler's (`<prefix>-objcopy`
+/// next to it), else next to the compiler, else Clang's `llvm-objcopy`, else PATH's.
+std::optional<path> find_objcopy(const std_module::Compiler& cxx) {
+    const auto dir = cxx.program.parent_path();
+    const auto name = cxx.program.stem().string();
+    std::vector<std::string> names;
+    if (const auto dash = name.rfind('-'); dash != std::string::npos) {
+        names.push_back(name.substr(0, dash + 1) + "objcopy");
+    }
+    names.insert(names.end(), {"objcopy", "llvm-objcopy"});
+    for (const auto& n : names) {
+        if (fs::is_regular_file(dir / n)) {
+            return dir / n;
+        }
+    }
+    for (const auto& n : names) {
+        if (auto found = process::find_program(n)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
 Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, const Profile& profile,
                            const Toolchain& toolchain, const BuildOptions& options, const path& build_dir,
-                           const path& output_dir) {
+                           const path& output_dir, const firmware::Settings& firmware,
+                           const std::map<std::string, path>& host_tools = {}) {
     if (toolchain.min_version && !provision::at_least(plan.cxx.version, *toolchain.min_version)) {
         return fail("the compiler is {} (`{}`), but `toolchain.min-version` asks for {} or newer. Choose another one "
                     "with `toolchain.cxx` (or `toolchain.cc`), or with the CXX/CC environment variables.",
@@ -854,6 +1001,11 @@ Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, 
                                  .apple = false};
 #endif
     settings.deny_warnings = options.deny_warnings;
+    // unsupported() refused whatever target_flags() can't translate.
+    if (auto translated = ninja_gen::target_flags(toolchain.cmake_defines);
+        std::holds_alternative<ninja_gen::TargetFlags>(translated)) {
+        settings.target = std::get<ninja_gen::TargetFlags>(std::move(translated));
+    }
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
     // CMake builds for the host's architecture explicitly there; so does this backend.
     if (!toolchain.sysroot) {
@@ -892,25 +1044,205 @@ Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, 
         settings.std_module = std::move(*built);
         settings.std_standard = standard;
     }
-    return ninja_gen::generate(resolution, plan.layouts, settings).and_then([&](const ninja_gen::Output& out) {
-        Result<void> written = fs::create_directories(build_dir);
-        for (const auto& [file, text] :
-             std::vector<std::pair<path, std::string_view>>{{build_dir / "build.ninja", out.build_ninja},
-                                                            {build_dir / "compile_commands.json", out.compile_commands},
-                                                            {build_dir / "CTestTestfile.cmake", out.ctest_file},
-                                                            {build_dir / ninja_gen::kInstallList, out.install_list}}) {
-            written = std::move(written).and_then(
-                [&] { return fs::write_if_changed(file, std::string{text}).transform([](bool) {}); });
+    // `build.module-scan = "p1689"`: the compilers scan, and this program collates (`cx __ninja-dyndep`).
+    auto p1689 = p1689_scan(resolution.root);
+    if (!p1689) {
+        return forward_error(p1689);
+    }
+    // `[target.<...>.build]`: freestanding code, the linker script and raw images.
+    settings.firmware = firmware;
+    settings.host_tools = host_tools;
+    if (std::ranges::any_of(firmware.binary_formats, [](const std::string& f) { return f != "elf"; })) {
+        settings.objcopy = find_objcopy(plan.cxx);
+        if (!settings.objcopy) {
+            return fail("`binary-formats` needs objcopy, which wasn't found next to the compiler (`{}`) or in PATH",
+                        plan.cxx.program.string());
         }
-        for (const auto& [file, text] : out.files) {
-            written =
-                std::move(written).and_then([&] { return fs::write_if_changed(file, text).transform([](bool) {}); });
+    }
+    // This program runs some build steps itself (collating modules; on Windows, copies).
+    auto self = process::current_executable();
+    if (!self) {
+        return forward_error(self);
+    }
+    settings.cx_program = *self;
+#ifdef _WIN32
+    settings.windows = true;
+#endif
+    if (*p1689) {
+        settings.p1689 = true;
+        if (plan.cxx.kind == std_module::Kind::Gcc) {
+            if (!provision::at_least(plan.cxx.version, "14")) {
+                return fail("`build.module-scan = \"p1689\"` needs GCC 14 or newer (its `-fdeps-format=p1689r5`), "
+                            "but the compiler is {}; use \"text\", or set CXX to a newer compiler",
+                            plan.cxx.describe());
+            }
+        } else if (plan.cxx.kind != std_module::Kind::Msvc) { // cl scans with /scanDependencies
+            settings.scan_deps = find_scan_deps(plan.cxx);
+            if (!settings.scan_deps) {
+                return fail("`build.module-scan = \"p1689\"` needs `clang-scan-deps` for {}, which isn't next to "
+                            "`{}` or in PATH; install it (on Debian and Ubuntu: the clang-tools-<version> package), or "
+                            "use \"text\"",
+                            plan.cxx.describe(), plan.cxx.program.string());
+            }
         }
-        return written;
+    }
+    // `build.artifact-cache`: dependencies' libraries, keyed by cx (ninja_gen::toolchain_identity()).
+    if (auto cache = fs::cache_dir(); cache && config::current().artifact_cache()) {
+        settings.artifact_cache = *cache / "artifacts";
+    }
+    auto build_plan = build_model::plan(resolution, plan.layouts, {.unity = profile.unity});
+    if (!build_plan) {
+        return forward_error(build_plan);
+    }
+    // Dependencies cx doesn't build (system, vcpkg, Conan, xmake, plain CMake, configure, SCons):
+    // configured by CMake as the CMake backend would add them, probed through its file API
+    // (cmake_external.hpp).
+    settings.cmake_toolchain = plan.cmake_toolchain;
+    if (plan.cmake_toolchain) {
+        // CMake's CMAKE_CROSSCOMPILING: a toolchain file or an explicit system name.
+        settings.target.cross =
+            toolchain.toolchain_file.has_value() || toolchain.cmake_defines.contains("CMAKE_SYSTEM_NAME");
+    }
+    if (!build_plan->external_packages.empty() || !build_plan->gpu_runtimes.empty()) {
+        // The GPU runtimes are probed like dependencies; the GPU compilers come with the toolchain.
+        auto externals = build_plan->external_packages;
+        externals.insert(externals.end(), build_plan->gpu_runtimes.begin(), build_plan->gpu_runtimes.end());
+        auto deps_build = configure_shim(resolution, profile, toolchain, options, build_dir, output_dir, firmware);
+        auto probed =
+            std::move(deps_build).and_then([&](const path& dir) { return cmake_external::read(dir, externals); });
+        if (!probed) {
+            return forward_error(probed);
+        }
+        if (!build_plan->gpu_runtimes.empty()) {
+            auto probed_toolchain = cmake_external::read_toolchain(build_dir / "cmake-deps" / "build");
+            if (!probed_toolchain) {
+                return forward_error(probed_toolchain);
+            }
+            settings.gpu = std::move(probed_toolchain->gpu);
+        }
+        const auto deps_build_dir = build_dir / "cmake-deps" / "build";
+        settings.external_packages = std::move(*probed);
+        // Their sources in compile_commands.json too, as with the CMake backend (the probes aside).
+        if (auto commands = fs::read_file(deps_build_dir / "compile_commands.json").and_then(json::parse);
+            commands && commands->as_array() != nullptr) {
+            for (const auto& entry : *commands->as_array()) {
+                const auto* file = entry.find("file");
+                if (file != nullptr && file->as_string() != nullptr &&
+                    !path{*file->as_string()}.filename().string().starts_with("cx_probe.")) {
+                    settings.cmake_commands.push_back(entry);
+                }
+            }
+        }
+        settings.cmake_build_dir = deps_build_dir;
+        // Only the probes of dependencies CMake builds; found packages and the GPU runtimes are
+        // prebuilt, so a warm build that has only those gets no step that runs every time.
+        std::map<std::string, cmake_external::Usage> built;
+        for (const auto& package : build_plan->external_packages) {
+            if (const auto it = settings.external_packages.find(package); it != settings.external_packages.end()) {
+                built.emplace(package, it->second);
+            }
+        }
+        auto step = cmake_external::build_step(deps_build_dir, built);
+        if (!step) {
+            return forward_error(step);
+        }
+        if (!step->targets.empty()) {
+            settings.cmake_build =
+                step->ninja ? std::vector<std::string>{step->ninja->string(), "-C", deps_build_dir.string()}
+                            : std::vector<std::string>{cmake_program(), "--build", deps_build_dir.string(), "--target"};
+            settings.cmake_build.insert(settings.cmake_build.end(), step->targets.begin(), step->targets.end());
+        }
+    }
+    const auto write = [&]() -> Result<void> {
+        return ninja_gen::generate(*build_plan, settings).and_then([&](const ninja_gen::Output& out) {
+            Result<void> written = fs::create_directories(build_dir);
+            for (const auto& [file, text] : std::vector<std::pair<path, std::string_view>>{
+                     {build_dir / "build.ninja", out.build_ninja},
+                     {build_dir / "compile_commands.json", out.compile_commands},
+                     {build_dir / "CTestTestfile.cmake", out.ctest_file},
+                     {build_dir / ninja_gen::kInstallList, out.install_list}}) {
+                written = std::move(written).and_then(
+                    [&] { return fs::write_if_changed(file, std::string{text}).transform([](bool) {}); });
+            }
+            for (const auto& [file, text] : out.files) {
+                written = std::move(written).and_then(
+                    [&] { return fs::write_if_changed(file, text).transform([](bool) {}); });
+            }
+            return written;
+        });
+    };
+    // The remote artifact store fills the cache with what this build lists, then the build is
+    // written again to use it (as the CMake backend configures again).
+    return write().and_then([&]() -> Result<void> {
+        auto store = artifact_store::settings();
+        if (!store) {
+            return forward_error(store);
+        }
+        if (!*store || !settings.artifact_cache ||
+            artifact_store::fetch(**store, artifact_store::listed(build_dir)) == 0) {
+            return {};
+        }
+        return write();
     });
 }
 
 } // namespace
+
+/// Cross builds with build-dependencies under the Ninja backend: their programs are built for the
+/// host in `target/host/<profile>/cx-ninja/` (a host plan and build.ninja), and the target build's
+/// generators run those. Returns `<package>/<binary>` to program; nothing without `--target`.
+Result<std::map<std::string, path>> build_host_tools_ninja(const Resolution& resolution, const Manifest& manifest,
+                                                           const Profile& profile, const Toolchain& toolchain,
+                                                           const BuildOptions& options, unsigned jobs) {
+    std::map<std::string, path> out;
+    const auto tools = build_tools(resolution);
+    if (!toolchain.triple || tools.empty()) {
+        return out;
+    }
+    auto host = resolve_toolchain(manifest, config::current(), std::nullopt);
+    if (!host) {
+        return forward_error(host);
+    }
+    auto planned = plan_ninja(resolution, profile, *host, options, {});
+    if (!planned) {
+        return forward_error(planned);
+    }
+    if (!planned->first) {
+        return fail("the build-dependencies can't be built for the host with the Ninja backend: {}; set "
+                    "`build.backend = \"cmake\"`",
+                    planned->second);
+    }
+    const auto output_dir = manifest.target_dir() / "host" / profile.name;
+    const auto build_dir = output_dir / ninja_gen::kBuildDir;
+    std::vector<std::string> targets;
+    for (const auto& name : tools) {
+        const auto layout = planned->first->layouts.find(name);
+        if (layout == planned->first->layouts.end()) {
+            return fail("build-dependency `{}` must be a cx package with binaries", name);
+        }
+        for (const auto* t : layout->second.of(Target::Kind::Bin)) {
+            targets.push_back(executable_target(name, *t));
+#ifdef _WIN32
+            const std::string_view exe = ".exe";
+#else
+            const std::string_view exe;
+#endif
+            out.emplace(name + "/" + t->name, build_dir / kToolsDir / name / (t->name + std::string{exe}));
+        }
+    }
+    term::status("Compiling", "build-dependencies for the host ({})", output_dir.string());
+    PackageRoots roots;
+    for (const auto& pkg : resolution.packages) {
+        if (!pkg.is_external()) {
+            roots.emplace_back(pkg.source_dir, pkg.name);
+        }
+    }
+    return prepare_ninja(*planned->first, resolution, profile, *host, options, build_dir, output_dir, {})
+        .and_then([&] {
+            return compile(build_dir, jobs, profile, false, targets, roots, std::nullopt, {}, planned->first->ninja);
+        })
+        .transform([&] { return std::move(out); });
+}
 
 /// Cross builds with build-dependencies: builds their binaries for the host
 /// in `target/host/<profile>/`, and returns the `-D` arguments that pass them to the
@@ -1112,7 +1444,7 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     return forward_error(hosted);
                 }
             }
-            auto backend = choose_backend(manifest, resolution, profile, toolchain, options, firmware_settings.any());
+            auto backend = choose_backend(manifest, resolution, profile, toolchain, options, firmware_settings);
             if (!backend) {
                 return forward_error(backend);
             }
@@ -1135,8 +1467,13 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                 ninja_plan
                     ? Result<void>{}.and_then([&] {
                           announce();
+                          auto host_tools =
+                              build_host_tools_ninja(resolution, manifest, profile, toolchain, options, jobs);
+                          if (!host_tools) {
+                              return Result<void>{std::unexpected(host_tools.error())};
+                          }
                           return prepare_ninja(*ninja_plan, resolution, profile, toolchain, options, build_dir,
-                                               output_dir)
+                                               output_dir, firmware_settings, *host_tools)
                               .transform([&] {
                                   timed("generate and prepare", phase_start);
                                   compile_commands::update(manifest.root, manifest.target_dir(), build_dir);

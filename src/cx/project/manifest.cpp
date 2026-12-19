@@ -877,6 +877,7 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"precompiled-headers", Kind::StringArray},
                                    {"unity", Kind::Bool},
                                    {"backend", Kind::String},
+                                   {"module-scan", Kind::String},
                                    {"cuda", Kind::Table},
                                    {"hip", Kind::Table},
                                    {"sycl", Kind::Table},
@@ -887,6 +888,12 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                     return fail("`build.backend` is `{}`; it must be \"cmake\", \"ninja\" or \"auto\"", *backend);
                 }
                 build.backend = *backend;
+            }
+            if (const auto scan = b.string("module-scan")) {
+                if (*scan != "text" && *scan != "p1689") {
+                    return fail("`build.module-scan` is `{}`; it must be \"text\" or \"p1689\"", *scan);
+                }
+                build.module_scan = *scan;
             }
             auto cuda = parse_gpu(b.table("cuda"), "cuda");
             if (!cuda) {
@@ -2525,6 +2532,7 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"resolver.cooldown", {1, 5, 0, {}, {}}, m.resolver.cooldown.has_value()},
         Entry{"[dist]", {1, 5, 0, {}, {}}, m.dist.has_value()},
         Entry{"[[resource]]", {1, 5, 0, {}, {}}, !m.resources.empty()},
+        Entry{"build.module-scan", {1, 5, 0, {}, {}}, m.build.module_scan.has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {

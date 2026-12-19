@@ -59,6 +59,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/compile_commands.cpp
     src/cx/buildsys/conan_xmake.cpp
     src/cx/buildsys/compilers.cpp
+    src/cx/buildsys/cmake_external.cpp
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/cmake_provider.cpp
     src/cx/buildsys/firmware.cpp

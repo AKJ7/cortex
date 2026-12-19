@@ -585,7 +585,8 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                     {"artifact-keys", Kind::StringArray},
                                     {"artifact-signing-key", Kind::String},
                                     {"compile-commands", Kind::String},
-                                    {"backend", Kind::String}});
+                                    {"backend", Kind::String},
+                                    {"module-scan", Kind::String}});
                 })
                 .and_then([&] { return section(top, "term", {{"color", Kind::String}}); })
                 .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); });
@@ -793,6 +794,17 @@ std::optional<std::pair<std::string, std::string>> Config::build_backend() const
         return std::nullopt;
     }
     return std::pair{entry->value.as_string(), std::format("`build.backend` in {}", entry->origin)};
+}
+
+std::optional<std::pair<std::string, std::string>> Config::module_scan() const {
+    if (auto value = env("CX_MODULE_SCAN")) {
+        return std::pair{*value, std::string{"`CX_MODULE_SCAN`"}};
+    }
+    const auto* entry = find("build.module-scan");
+    if (entry == nullptr) {
+        return std::nullopt;
+    }
+    return std::pair{entry->value.as_string(), std::format("`build.module-scan` in {}", entry->origin)};
 }
 
 std::string Config::compile_commands() const {

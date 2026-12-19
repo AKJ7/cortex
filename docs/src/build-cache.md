@@ -38,7 +38,11 @@ artifact-cache = true     # or CX_ARTIFACT_CACHE=1
   [resources](package-layout.md#resources), and anything that depends on a
   path or system package, whose contents cx can't vouch for.
 - **On a hit,** CMake prints `cx: <name> comes from the artifact cache` (see it
-  with `-v`), and the dependency isn't compiled.
+  with `-v`), and the dependency isn't compiled. The [Ninja
+  backend](toolchains.md#build-backends) uses the cache too: cx computes the
+  key itself (the same inputs, with the compilers it probed), so entries of
+  the two backends never mix, and says `` `<name>` comes from the artifact
+  cache`` with `-v`.
 
 ### When an artifact is reused
 

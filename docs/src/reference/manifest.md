@@ -50,7 +50,8 @@ include-dirs = ["third_party"]  # extra include directories, relative to the pac
 warnings = true                 # -Wall -Wextra -Wpedantic (/W4 on MSVC) for this package only; `false`: no warnings (not with [lints])
 precompiled-headers = ["<vector>", "src/pch.hpp"]  # see Build caches
 unity = false                   # unity builds by default; a profile's `unity` wins
-backend = "cmake"               # "cmake" (default), "ninja" or "auto"; the configuration wins (see Toolchains)
+backend = "auto"                # "auto" (default), "ninja" or "cmake"; the configuration wins (see Toolchains)
+module-scan = "text"            # the Ninja backend's module scan: "text" (default) or "p1689" (see C++20 modules)
 
 [build.cuda]                    # .cu sources (see GPU code)
 architectures = ["80", "90"]    # the root's count; default: the compiler's
@@ -218,7 +219,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `package.cx-version`, `resolver.incompatible-cx-versions`, `[[fuzz]]`, a dependency's `license`, `build.precompiled-headers`, `build.unity`, a profile's `unity` | 1.2 |
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
 | `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
-| `resolver.exclude-newer`, `resolver.cooldown`, `[dist]`, `[[resource]]` | 1.5 |
+| `resolver.exclude-newer`, `resolver.cooldown`, `[dist]`, `[[resource]]`, `build.module-scan` | 1.5 |
 
 ## Metadata for other tools
 
