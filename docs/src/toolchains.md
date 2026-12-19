@@ -240,8 +240,10 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
 - **What only CMake builds** (`auto` falls back): packages with a
   `build.cmake` script or `build = "cmake"`, `cx install --lib` (CMake's
   package files), CUDA's `separable-compilation`, fuzzing with a compiler
-  other than Clang, and with MSVC sanitizers other than AddressSanitizer and
-  coverage, which CMake reports with what to use instead.
+  other than Clang, C++20 modules with a compiler that can't build them
+  (AppleClang, GCC before 14, Clang before 16), and with MSVC sanitizers
+  other than AddressSanitizer and coverage, which CMake reports with what to
+  use instead.
 - **Compilers:** GCC and Clang on Linux and macOS, MSVC (`cl`) on Windows,
   found as CMake would (`CC`/`CXX`, the toolchain, else `cc`/`c++` in PATH),
   and Ninja from PATH or cx's managed one. MSVC needs its developer

@@ -630,8 +630,9 @@ C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
 cx generate [OPTIONS]
 ```
 
-Resolves, writes the generated CMake project, and prints the path of its
-`CMakeLists.txt`. Use it for IDEs. Accepts `--locked`.
+Resolves, runs the packages' [build scripts](../build-scripts.md#buildc-and-buildcpp)
+as for a debug build, writes the generated CMake project, and prints the path
+of its `CMakeLists.txt`. Use it for IDEs. Accepts `--locked`.
 
 ## cx clean
 

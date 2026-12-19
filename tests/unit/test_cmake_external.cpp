@@ -25,6 +25,8 @@ TEST_CASE("cmake_external: fragments split as a shell would") {
     CHECK_EQ(cmake_external::split_fragment("-DNAME=\"a b\" 'x y' c\\ d"),
              (std::vector<std::string>{"-DNAME=a b", "x y", "c d"}));
     CHECK(cmake_external::split_fragment("").empty());
+    CHECK_EQ(cmake_external::link_items({"-framework", "A", "-lm", "-Xlinker", "-x", "lib.a"}),
+             (std::vector<std::vector<std::string>>{{"-framework", "A"}, {"-lm"}, {"-Xlinker", "-x"}, {"lib.a"}}));
     CHECK_EQ(cmake_external::probe_target("my-lib"), std::string{"cx_probe_my_lib"});
 }
 
@@ -56,6 +58,21 @@ TEST_CASE("cmake_external: a probe's usage is what it gets beyond the base probe
     CHECK_EQ(used.flags, (std::vector<std::string>{"-fopenmp"}));
     CHECK_EQ(used.libraries, (std::vector<std::filesystem::path>{"/build/_deps/greet/libgreet.a", "/usr/lib/libz.a"}));
     CHECK_EQ(used.link_items, (std::vector<std::string>{"-lm", "-Wl,--as-needed"}));
+
+    // Apple frameworks: the name after -framework is no library file, and the base's cancel whole.
+    const auto apple_base = json::parse(R"({"link": {"commandFragments": [
+        {"fragment": "-framework Foundation", "role": "libraries"}]}})");
+    const auto apple = json::parse(R"({"link": {"commandFragments": [
+        {"fragment": "_deps/curl/libcurl.a", "role": "libraries"},
+        {"fragment": "-framework SystemConfiguration", "role": "libraries"},
+        {"fragment": "-framework", "role": "libraries"}, {"fragment": "CoreFoundation", "role": "libraries"},
+        {"fragment": "-framework Foundation", "role": "libraries"}]}})");
+    REQUIRE_OK(apple_base);
+    REQUIRE_OK(apple);
+    const auto frameworks = cmake_external::difference(*apple, *apple_base, "/build");
+    CHECK_EQ(frameworks.libraries, (std::vector<std::filesystem::path>{"/build/_deps/curl/libcurl.a"}));
+    CHECK_EQ(frameworks.link_items,
+             (std::vector<std::string>{"-framework", "SystemConfiguration", "-framework", "CoreFoundation"}));
 }
 
 TEST_CASE("cmake_external: what CMake made of a toolchain") {

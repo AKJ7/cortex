@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-19
+
 ### Changed
 
 - **`build.backend` defaults to `"auto"`.** cx writes the Ninja build itself
@@ -26,6 +28,17 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **Build scripts in C and C++.** A `build.c` or `build.cpp` next to
+  `cx.toml` is compiled for the build machine and run before the package
+  builds, with an environment of its own (`CX_OUT_DIR`, the target's `cfg`
+  values, the compilers, the enabled features, `PATH`; empty `HOME` and
+  temporary directories). It reports sources, include directories, defines,
+  libraries, pkg-config modules and what reruns it through a TOML result file,
+  which the new `<cx/build.h>` writes for it. Both backends build the result,
+  so unlike `build.cmake` such packages keep the Ninja backend. Stamps keep
+  warm builds from compiling or running it again; `cx why --define` names
+  the script, and `cx generate` runs it. Index entries mark such packages
+  `build-script = true`. ([build.c and build.cpp](docs/src/build-scripts.md#buildc-and-buildcpp))
 - **The Ninja backend builds almost everything.** It now also builds
   `[[generate]]` steps and their build-dependencies (for the host in cross
   builds), test cases (`[test] framework`), precompiled headers and unity
@@ -112,6 +125,11 @@ All notable changes to cx are listed here. The format follows
   command from `compile_commands.json`; `--message-format json` writes a
   `why-setting` message, and `cx mcp` offers it as `why_setting`.
   ([cx why](docs/src/reference/commands.md#build-settings))
+- **Examples** 34 and 35: a build script in C++ (a generated table and
+  header, a feature and an environment variable it reads, both backends), and
+  resources shipped with `cx dist` (`resource_dir()`, a test fixture,
+  `cx why --define`/`--source`); 33 also resolves as of a date
+  (`cx update --exclude-newer`). ([examples](examples/README.md))
 
 ## [1.4.0] - 2026-12-18
 
@@ -977,7 +995,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0

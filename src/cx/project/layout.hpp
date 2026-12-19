@@ -95,7 +95,8 @@ Result<PackageLayout> scan_layout(const Manifest& manifest);
 /// project being built (`target_dir` is the root's target/).
 std::filesystem::path generated_dir(const std::filesystem::path& target_dir, std::string_view package);
 
-/// Adds the C and C++ sources that `[[generate]]` writes to the library sources.
+/// Adds the C and C++ sources that `[[generate]]` writes, and those a build script added, to the
+/// library sources.
 void add_generated_sources(PackageLayout& layout, const Manifest& manifest, const std::filesystem::path& gen_dir);
 
 /// Whether a file is a C, C++, CUDA or HIP source file (by extension).

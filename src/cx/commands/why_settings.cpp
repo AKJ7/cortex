@@ -18,6 +18,7 @@
 #include "cx/support/term.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
@@ -353,6 +354,22 @@ bool matches(std::string_view subject, std::string_view query, bool define) {
     return query_eq == std::string_view::npos && subject.starts_with(query);
 }
 
+namespace {
+
+/// `[build]`'s own values: the build script's (Manifest::script), appended last, left out.
+std::vector<std::string> own_values(const std::vector<std::string>& all, const std::vector<std::string>& added) {
+    return {all.begin(), all.end() - static_cast<std::ptrdiff_t>(std::min(added.size(), all.size()))};
+}
+
+/// The step that names a package's build script as a setting's origin.
+Step script_step(const Manifest& m, std::string_view name) {
+    return {.relation = "set by",
+            .text = std::format("the build script `{}` of `{}`", m.script.script.filename().string(), name),
+            .location = m.script.result.string()};
+}
+
+} // namespace
+
 std::vector<Explanation> all_defines(const Context& context) {
     const auto& res = context.resolution;
     Locator locator{res.root.root};
@@ -377,11 +394,18 @@ std::vector<Explanation> all_defines(const Context& context) {
         if (m == nullptr) {
             continue;
         }
-        for (const auto& define : m->build.defines) {
+        const auto defines = own_values(m->build.defines, m->script.defines);
+        for (const auto& define : defines) {
             out.push_back({.subject = define,
                            .steps = {{.relation = "set by",
-                                      .text = std::format("[build] defines = {} of `{}`", list(m->build.defines), name),
+                                      .text = std::format("[build] defines = {} of `{}`", list(defines), name),
                                       .location = locator.where(m->manifest_path(), {"build", "defines"})}},
+                           .applies_to = std::format("the sources of `{}` (not what uses it)", name),
+                           .packages = {name}});
+        }
+        for (const auto& define : m->script.defines) {
+            out.push_back({.subject = define,
+                           .steps = {script_step(*m, name)},
                            .applies_to = std::format("the sources of `{}` (not what uses it)", name),
                            .packages = {name}});
         }
@@ -578,19 +602,33 @@ std::vector<Explanation> all_flags(const Context& context) {
                            .applies_to = std::format("the library of `{}`", name),
                            .packages = {name}});
         }
-        for (const auto& flag : m->build.flags) {
+        const auto flags = own_values(m->build.flags, m->script.flags);
+        for (const auto& flag : flags) {
             out.push_back({.subject = flag,
                            .steps = {{.relation = "set by",
-                                      .text = std::format("[build] flags = {} of `{}`", list(m->build.flags), name),
+                                      .text = std::format("[build] flags = {} of `{}`", list(flags), name),
                                       .location = locator.where(m->manifest_path(), {"build", "flags"})}},
                            .applies_to = std::format("the sources of `{}` (not what uses it)", name),
                            .packages = {name}});
         }
-        for (const auto& flag : m->build.link_flags) {
+        for (const auto& flag : m->script.flags) {
+            out.push_back({.subject = flag,
+                           .steps = {script_step(*m, name)},
+                           .applies_to = std::format("the sources of `{}` (not what uses it)", name),
+                           .packages = {name}});
+        }
+        const auto link_flags = own_values(m->build.link_flags, m->script.link_flags);
+        for (const auto& flag : link_flags) {
             Explanation e{.subject = flag};
             e.steps.push_back({.relation = "set by",
-                               .text = std::format("[build] link-flags = {} of `{}`", list(m->build.link_flags), name),
+                               .text = std::format("[build] link-flags = {} of `{}`", list(link_flags), name),
                                .location = locator.where(m->manifest_path(), {"build", "link-flags"})});
+            e.applies_to = std::format("links of {}", public_text(res, name, e.packages));
+            out.push_back(std::move(e));
+        }
+        for (const auto& flag : m->script.link_flags) {
+            Explanation e{.subject = flag};
+            e.steps.push_back(script_step(*m, name));
             e.applies_to = std::format("links of {}", public_text(res, name, e.packages));
             out.push_back(std::move(e));
         }

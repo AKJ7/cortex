@@ -2533,6 +2533,7 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"[dist]", {1, 5, 0, {}, {}}, m.dist.has_value()},
         Entry{"[[resource]]", {1, 5, 0, {}, {}}, !m.resources.empty()},
         Entry{"build.module-scan", {1, 5, 0, {}, {}}, m.build.module_scan.has_value()},
+        Entry{"build.c/build.cpp", {1, 5, 0, {}, {}}, m.build_script_file().has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -2575,7 +2576,16 @@ std::vector<std::pair<std::string, std::string>> bin_placeholders(std::string_vi
 }
 
 bool Manifest::has_build_scripts() const {
-    return !generators.empty() || fs::is_regular_file(root / "build.cmake");
+    return !generators.empty() || fs::is_regular_file(root / "build.cmake") || build_script_file().has_value();
+}
+
+std::optional<std::filesystem::path> Manifest::build_script_file() const {
+    for (std::string_view file_name : {"build.c", "build.cc", "build.cpp", "build.cxx"}) {
+        if (const auto file = root / file_name; fs::is_regular_file(file)) {
+            return file;
+        }
+    }
+    return std::nullopt;
 }
 
 bool is_valid_triple(std::string_view triple) {

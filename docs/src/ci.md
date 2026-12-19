@@ -44,7 +44,7 @@ The action:
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `version` | `latest` | an exact cx version such as `1.4.0`, or `latest` |
+| `version` | `latest` | an exact cx version such as `1.5.0`, or `latest` |
 | `cache` | `true` | cache cx's downloads |
 | `artifact-cache` | `false` | also cache compiled dependencies ([`build.artifact-cache`](build-cache.md)) |
 | `toolchains` | `false` | also cache [managed compilers](toolchains.md) (large) |

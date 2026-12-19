@@ -477,6 +477,14 @@ TEST_CASE("ninja_gen: precompiled headers and unity builds, as CMake writes them
     CHECK(clang->build_ninja.contains(std::format(
         "-Winvalid-pch -Xclang -include-pch -Xclang {0}/cmake_pch.hxx.pch -Xclang -include -Xclang {0}/cmake_pch.hxx",
         lib)));
+    // AppleClang: as CMake, without -fpch-instantiate-templates.
+    auto apple_settings = settings(dir.path);
+    apple_settings.cxx = std_module::Compiler{.program = "/usr/bin/clang++", .kind = std_module::Kind::AppleClang};
+    const auto apple = generate_ninja(res, *layouts, apple_settings);
+    REQUIRE_OK(apple);
+    CHECK(apple->build_ninja.contains(
+        std::format("-Winvalid-pch -Xclang -emit-pch -Xclang -include -Xclang {}/cmake_pch.hxx -x c++-header", lib)));
+    CHECK(!apple->build_ninja.contains("-fpch-instantiate-templates"));
 
     // Unity: batches of `unity-batch-size` sources, per target.
     auto unity = profile("ci");
@@ -498,7 +506,13 @@ TEST_CASE("ninja_gen: precompiled headers and unity builds, as CMake writes them
 }
 
 TEST_CASE("ninja_gen: a target's cmake-defines, translated") {
-    const auto flags = ninja_gen::target_flags({{"CMAKE_SYSTEM_NAME", "Linux"},
+#ifdef __APPLE__
+    constexpr std::string_view host_system = "Darwin";
+#else
+    constexpr std::string_view host_system = "Linux";
+#endif
+    // Only another processor of the host's system is translated.
+    const auto flags = ninja_gen::target_flags({{"CMAKE_SYSTEM_NAME", std::string{host_system}},
                                                 {"CMAKE_SYSTEM_PROCESSOR", "aarch64"},
                                                 {"CMAKE_C_COMPILER_TARGET", "aarch64-linux-musl"},
                                                 {"CMAKE_CXX_COMPILER_TARGET", "aarch64-linux-musl"},
@@ -700,9 +714,10 @@ TEST_CASE("ninja_gen: firmware: freestanding code, the linker script and raw ima
     // The program: no start files, the linker script (a dependency of the link), and its images.
     CHECK(n.contains("-nostartfiles"));
     CHECK(n.contains("-T" + (dir.path / "memory.x").generic_string()));
-    CHECK(n.contains(std::format("build {0}/fw: link", output)));
-    CHECK(n.contains(" | " + (dir.path / "memory.x").generic_string()));
-    CHECK(n.contains(std::format("build {0}/fw.bin: objcopy {0}/fw", output)));
+    // Build lines escape paths (`C$:` on Windows).
+    CHECK(n.contains(std::format("build {0}/fw: link", ninja_path_text(output))));
+    CHECK(n.contains(" | " + ninja_path_text((dir.path / "memory.x").generic_string())));
+    CHECK(n.contains(std::format("build {0}/fw.bin: objcopy {0}/fw", ninja_path_text(output))));
     CHECK(n.contains("  format = ihex"));
     CHECK(n.contains("  command = /opt/arm/bin/arm-none-eabi-objcopy -O $format $in $out"));
 }
@@ -741,14 +756,15 @@ TEST_CASE("ninja_gen: MSVC on Windows: cl, lib and link, DLLs and their import l
     CHECK(n.contains("build obj/cx_vec.dir/src/vec.cpp.obj: cxx"));
     CHECK(!n.contains("-fPIC"));
     // `both`: <id>_static.lib, and the DLL with its import library <id>.lib, which programs link.
-    CHECK(n.contains(std::format("build {}/vec_static.lib: archive", output)));
-    CHECK(n.contains(std::format("build {0}/vec.dll | {0}/vec.lib: link", output)));
+    CHECK(n.contains(std::format("build {}/vec_static.lib: archive", ninja_path_text(output))));
+    CHECK(n.contains(std::format("build {0}/vec.dll | {0}/vec.lib: link", ninja_path_text(output))));
     CHECK(n.contains("/dll /implib:" + output + "/vec.lib"));
-    CHECK(n.contains(std::format("build {0}/vec.exe: link obj/cx_vec_bin.dir/src/main.cpp.obj {0}/vec.lib", output)));
+    CHECK(n.contains(std::format("build {0}/vec.exe: link obj/cx_vec_bin.dir/src/main.cpp.obj {0}/vec.lib",
+                                 ninja_path_text(output))));
     CHECK(n.contains("/debug /INCREMENTAL /subsystem:console"));
     CHECK(n.contains("ws2_32.lib kernel32.lib"));
     // The example in examples/ gets the DLL copied next to it; the test finds it through PATH.
-    CHECK(n.contains(std::format("build {0}/examples/vec.dll: copy_file {0}/vec.dll", output)));
+    CHECK(n.contains(std::format("build {0}/examples/vec.dll: copy_file {0}/vec.dll", ninja_path_text(output))));
     CHECK(n.contains("  command = C:/cx/cx.exe __copy-file $in $out"));
     CHECK(out->ctest_file.contains("ENVIRONMENT_MODIFICATION [=[PATH=path_list_prepend:" + output + "]=]"));
     CHECK(out->install_list.contains("bin\t" + output + "/vec.dll\tbin"));
@@ -790,10 +806,10 @@ TEST_CASE("ninja_gen: MSVC's precompiled headers, LTO, reproducible output and m
     // A program reusing the library's header gets no -fPIC with MSVC.
     CHECK(!n.contains("-fPIC"));
     // /Yc writes the PCH and an object the library links; users read it with /Yu.
-    CHECK(n.contains(std::format("build {0}/cmake_pch.hxx.cxx.obj | {0}/cmake_pch.pch: cxx", lib)));
+    CHECK(n.contains(std::format("build {0}/cmake_pch.hxx.cxx.obj | {0}/cmake_pch.pch: cxx", ninja_path_text(lib))));
     CHECK(n.contains(std::format("/Yc{0}/cmake_pch.hxx /Fp{0}/cmake_pch.pch /FI{0}/cmake_pch.hxx", lib)));
     CHECK(n.contains(std::format("/Yu{0}/cmake_pch.hxx /Fp{0}/cmake_pch.pch /FI{0}/cmake_pch.hxx", lib)));
-    CHECK(n.contains(std::format("archive obj/cx_p.dir/src/p.cpp.obj {}/cmake_pch.hxx.cxx.obj", lib)));
+    CHECK(n.contains(std::format("archive obj/cx_p.dir/src/p.cpp.obj {}/cmake_pch.hxx.cxx.obj", ninja_path_text(lib))));
     // IPO and reproducible output, compiling, archiving and linking.
     CHECK(n.contains("-GL /Brepro /pathmap:C:/src=."));
     CHECK(n.contains("arflags = /LTCG /Brepro"));
@@ -916,4 +932,14 @@ TEST_CASE("ninja_gen: backends and what falls back to CMake") {
     fuzz.fuzz = true;
     CHECK(ninja_gen::unsupported_with(fuzz, {.kind = std_module::Kind::Gcc}).has_value());
     CHECK(!ninja_gen::unsupported_with(fuzz, {.kind = std_module::Kind::Clang}).has_value());
+    // Modules need the compilers CMake can scan; AppleClang has no named modules.
+    CHECK(!ninja_gen::unsupported_modules({.kind = std_module::Kind::Gcc, .version = "14.2.0"}).has_value());
+    CHECK(ninja_gen::unsupported_modules({.kind = std_module::Kind::Gcc, .version = "13.3.0"}).has_value());
+    CHECK(!ninja_gen::unsupported_modules({.kind = std_module::Kind::Clang, .version = "16.0.6"}).has_value());
+    CHECK(ninja_gen::unsupported_modules({.kind = std_module::Kind::Clang, .version = "15.0.7"}).has_value());
+    CHECK(!ninja_gen::unsupported_modules({.kind = std_module::Kind::Msvc, .version = "19.34.31933"}).has_value());
+    CHECK(ninja_gen::unsupported_modules({.kind = std_module::Kind::Msvc, .version = "19.29.30133"}).has_value());
+    const auto apple = ninja_gen::unsupported_modules({.kind = std_module::Kind::AppleClang, .version = "17.0.0"});
+    REQUIRE(apple.has_value());
+    CHECK(apple->contains("modules"));
 }

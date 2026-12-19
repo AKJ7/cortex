@@ -48,8 +48,9 @@ tests/<name>/main.cpp     one test program per directory, built from every sourc
 - **Names:** binary, example and benchmark names follow the rules for package
   names. Two targets of the same kind with the same name are an error.
 
-A `build.cmake` next to `cx.toml` and `[[generate]]` entries add generated
-code; see [Code generation and build scripts](build-scripts.md).
+`[[generate]]` entries, a build script (`build.c` or `build.cpp` next to
+`cx.toml`) and a `build.cmake` add generated code and settings; see
+[Code generation and build scripts](build-scripts.md).
 
 ## Targets the conventions can't express
 

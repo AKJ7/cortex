@@ -13,6 +13,7 @@
 
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
+#include "cx/buildsys/build_script.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
 #include "cx/buildsys/compile_commands.hpp"
 #include "cx/buildsys/firmware.hpp"
@@ -318,10 +319,13 @@ void note_build_scripts(const Resolution &resolution) {
         if (seen.find(key) != std::string::npos) {
             continue;
         }
+        const auto script = pkg.manifest->build_script_file();
         term::note(std::format("dependency `{}` v{} runs code of its own while it builds ({}); review it if you don't "
                                "trust its source",
                                pkg.name, pkg.version ? pkg.version->to_string() : "?",
-                               pkg.manifest->generators.empty() ? "build.cmake" : "[[generate]]"));
+                               script                             ? script->filename().string()
+                               : pkg.manifest->generators.empty() ? "build.cmake"
+                                                                  : "[[generate]]"));
         seen += key;
         changed = true;
     }
@@ -680,6 +684,10 @@ std::optional<path> find_archiver(const std_module::Compiler& compiler, bool lto
     }
     if (compiler.kind == std_module::Kind::Gcc) {
         names = lto ? std::vector<std::string>{"gcc-ar-" + major, "gcc-ar"} : std::vector<std::string>{"ar", "gcc-ar"};
+    } else if (compiler.kind == std_module::Kind::AppleClang) {
+        // Xcode's ar reads LTO bitcode through libLTO, as CMake uses it; Xcode has no llvm-ar, and
+        // another LLVM's may not read Apple's bitcode.
+        names = {"ar"};
     } else {
         names = lto ? std::vector<std::string>{"llvm-ar", "llvm-ar-" + major}
                     : std::vector<std::string>{"llvm-ar", "llvm-ar-" + major, "ar"};
@@ -842,6 +850,13 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
     plan.ar = std::move(*ar);
     if (auto reason = ninja_gen::unsupported_with(profile, plan.cxx)) {
         return Plan{std::nullopt, std::move(*reason)};
+    }
+    const auto modules = std::ranges::any_of(
+        plan.layouts, [](const auto& entry) { return !entry.second.module_units.empty(); });
+    if (modules) {
+        if (auto reason = ninja_gen::unsupported_modules(plan.cxx)) {
+            return Plan{std::nullopt, std::move(*reason)};
+        }
     }
     // `[build.sycl]`: the C++ compiler must compile and link with -fsycl, as the generated CMake
     // checks; when it can't, CMake says so with what to use instead.
@@ -1386,15 +1401,27 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
             return resolution;
         })
         .and_then([&](Resolution resolution) -> Result<BuildResult> {
+            // Build scripts first: what they report joins the packages' settings for both backends.
+            note_build_scripts(resolution);
+            phase_start = Clock::now();
+            auto scripts = build_script::run(
+                resolution, {.profile = profile.name, .output_dir = output_dir, .toolchain = toolchain});
+            if (!scripts) {
+                return forward_error(scripts);
+            }
+            if (*scripts > 0) {
+                timed("build scripts", phase_start);
+            }
             // The packages whose targets this build is about.
             std::vector<BuiltPackage> packages;
             if (!workspace) {
-                auto layout = scan_layout(manifest);
+                const auto& root = resolution.root;
+                auto layout = scan_layout(root);
                 if (!layout) {
                     return forward_error(layout);
                 }
-                add_generated_sources(*layout, manifest, generated_dir(manifest.target_dir(), manifest.name));
-                packages.push_back({manifest, std::move(*layout), resolution.root_features});
+                add_generated_sources(*layout, root, generated_dir(root.target_dir(), root.name));
+                packages.push_back({root, std::move(*layout), resolution.root_features});
             } else {
                 for (const auto &pkg : resolution.packages) {
                     const bool member = std::ranges::contains(manifest.workspace_members, pkg.name);
@@ -1410,7 +1437,6 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                 }
                 std::ranges::sort(packages, {}, [](const BuiltPackage &p) { return p.manifest.name; });
             }
-            note_build_scripts(resolution);
             // `-p`: only that member's targets (CMake builds what they need); otherwise
             // the default build plus the requested groups.
             const bool qualify = manifest.workspace_members.size() > 1;

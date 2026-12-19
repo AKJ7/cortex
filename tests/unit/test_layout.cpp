@@ -244,10 +244,13 @@ TEST_CASE("layout: [[resource]] files and where they go") {
                                   "[[resource]]\nfiles = [\"config/default.toml\"]\ntargets = [\"bin:editor\"]\n"
                                   "[[resource]]\nfiles = [\"data\"]\nto = \"share/./data\"\n");
     REQUIRE_OK(layout);
+    // Sources are below the manifest's canonical root (macOS' temp dir is a symlink, Windows' a short name).
+    const auto root = fs::weakly_canonical(dir.path);
+    REQUIRE_OK(root);
     std::vector<std::string> placed;
     for (const auto& r : layout->resources) {
         placed.push_back(std::format("{} <- {} ({})", r.destination,
-                                     r.source.lexically_relative(dir.path).generic_string(), r.entry));
+                                     r.source.lexically_relative(*root).generic_string(), r.entry));
     }
     // The glob's directory is left out, the entry's `to` put in front; a file without wildcards
     // goes to `to` itself, and a directory brings everything below it.

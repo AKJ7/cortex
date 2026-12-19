@@ -49,9 +49,14 @@ bool is_executable(const std::filesystem::path& file) {
     if (ext == ".exe" || ext == ".bat" || ext == ".cmd") {
         return true;
     }
+#ifdef _WIN32
+    // Windows' standard library reports every file as executable.
+    return false;
+#else
     std::error_code ec;
     const auto perms = std::filesystem::status(file, ec).permissions();
     return !ec && (perms & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
+#endif
 }
 
 constexpr std::string_view kShellTemplate = R"sh(#!/bin/sh

@@ -41,7 +41,8 @@ $ cx publish                 # to the default registry (or --registry NAME)
 ```
 
 - Adjust files with `[package] include = ["data/**"]` / `exclude = [...]`.
-  Generator inputs and `build.cmake` are included automatically.
+  Generator inputs, `build.c`/`build.cpp` and `build.cmake` are included
+  automatically (a build script needs `cx-version = "1.5"` or newer).
 - The verification build catches headers or sources that only existed in the
   working tree; fix those rather than reaching for `--no-verify`.
 - Archives are reproducible (sorted, zeroed timestamps and owners): the same

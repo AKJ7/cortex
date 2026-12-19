@@ -10,6 +10,7 @@
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <format>
 #include <map>
 #include <optional>
@@ -56,7 +57,8 @@ std::vector<std::string> fragments(const json::Array& items, std::string_view ro
 }
 
 /// The words of `probe` that `base` doesn't have (each of base's words cancels one).
-std::vector<std::string> minus(std::vector<std::string> probe, const std::vector<std::string>& base) {
+template <typename T>
+std::vector<T> minus(std::vector<T> probe, const std::vector<T>& base) {
     for (const auto& word : base) {
         if (const auto it = std::ranges::find(probe, word); it != probe.end()) {
             probe.erase(it);
@@ -83,6 +85,19 @@ Result<void> request(const path& build_dir) {
         }
     }
     return {};
+}
+
+std::vector<std::vector<std::string>> link_items(const std::vector<std::string>& words) {
+    static constexpr std::string_view kWithArgument[] = {"-framework", "-weak_framework", "-needed_framework",
+                                                         "-Xlinker"};
+    std::vector<std::vector<std::string>> out;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        out.push_back({words[i]});
+        if (std::ranges::contains(kWithArgument, std::string_view{words[i]}) && i + 1 < words.size()) {
+            out.back().push_back(words[++i]);
+        }
+    }
+    return out;
 }
 
 std::vector<std::string> split_fragment(std::string_view fragment) {
@@ -152,18 +167,18 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
     static const json::Value none;
     const auto& link_value = link != nullptr ? *link : none;
     const auto& base_link_value = base_link != nullptr ? *base_link : none;
-    for (auto& word : minus(fragments(array_of(link_value, "commandFragments"), "libraries"),
-                            fragments(array_of(base_link_value, "commandFragments"), "libraries"))) {
-        if (word.starts_with('-')) {
-            out.link_items.push_back(std::move(word));
+    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), "libraries")),
+                            link_items(fragments(array_of(base_link_value, "commandFragments"), "libraries")))) {
+        if (item.size() > 1 || item.front().starts_with('-')) {
+            out.link_items.insert(out.link_items.end(), item.begin(), item.end());
         } else {
-            const path file{word};
+            const path file{item.front()};
             out.libraries.push_back(file.is_absolute() ? file : (build_dir / file).lexically_normal());
         }
     }
-    for (auto& word : minus(fragments(array_of(link_value, "commandFragments"), "flags"),
-                            fragments(array_of(base_link_value, "commandFragments"), "flags"))) {
-        out.link_items.push_back(std::move(word));
+    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), "flags")),
+                            link_items(fragments(array_of(base_link_value, "commandFragments"), "flags")))) {
+        out.link_items.insert(out.link_items.end(), item.begin(), item.end());
     }
     return out;
 }

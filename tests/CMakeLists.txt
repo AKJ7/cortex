@@ -44,6 +44,7 @@ add_executable(cx_unit_tests
     unit/test_process.cpp
     unit/test_ninja_gen.cpp
     unit/test_build_plan.cpp
+    unit/test_build_script.cpp
     unit/test_cmake_external.cpp
     unit/test_output.cpp
     unit/test_owners.cpp

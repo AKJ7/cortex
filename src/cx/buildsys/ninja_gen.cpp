@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <format>
 #include <functional>
@@ -1631,8 +1632,12 @@ private:
         if (gcc()) {
             words.insert(words.end(), {"-x", kind, "-include", header.generic_string()});
         } else {
-            words.insert(words.end(), {"-fpch-instantiate-templates", "-Xclang", "-emit-pch", "-Xclang", "-include",
-                                       "-Xclang", header.generic_string(), "-x", kind});
+            // CMake adds -fpch-instantiate-templates for Clang only, never AppleClang.
+            if (s_.cxx.kind == std_module::Kind::Clang) {
+                words.emplace_back("-fpch-instantiate-templates");
+            }
+            words.insert(words.end(), {"-Xclang", "-emit-pch", "-Xclang", "-include", "-Xclang",
+                                       header.generic_string(), "-x", kind});
         }
         line("build {}: {} {} | {}{}", ninja_path(compiled), c_lang ? "cc" : "cxx", ninja_path(source),
              ninja_path(header), c.order_only.empty() ? std::string{} : " ||" + paths(c.order_only));
@@ -1803,9 +1808,11 @@ private:
             for (const auto& lib : it->second.libraries) {
                 add_unique(inputs, lib);
             }
-            for (const auto& item : it->second.link_items) {
-                if (!std::ranges::contains(libs, item)) {
-                    libs.push_back(item);
+            // Whole items: two packages' `-framework A` and `-framework B` both keep their `-framework`.
+            for (const auto& item : cmake_external::link_items(it->second.link_items)) {
+                const auto present = std::ranges::contains(cmake_external::link_items(libs), item);
+                if (!present) {
+                    libs.insert(libs.end(), item.begin(), item.end());
                 }
             }
             if (!s_.cmake_build.empty()) {
@@ -2603,6 +2610,36 @@ std::optional<std::string> unsupported_compiler(const std_module::Compiler& comp
     }
     return std::format("the compiler `{}` is {}, and the Ninja backend supports {}", compiler.program.string(),
                        compiler.describe(), windows ? "MSVC on Windows" : "GCC and Clang");
+}
+
+std::optional<std::string> unsupported_modules(const std_module::Compiler& compiler) {
+    // The compilers CMake can scan for modules, so that both backends build the same projects; for
+    // the others, CMake's error says what to use instead. AppleClang has no C++20 named modules.
+    const auto major = [&] {
+        int value = 0;
+        (void)std::from_chars(compiler.version.data(), compiler.version.data() + compiler.version.size(), value);
+        return value;
+    }();
+    const auto minor = [&] {
+        int value = 0;
+        if (const auto dot = compiler.version.find('.'); dot != std::string::npos) {
+            (void)std::from_chars(compiler.version.data() + dot + 1,
+                                  compiler.version.data() + compiler.version.size(), value);
+        }
+        return value;
+    }();
+    bool ok = false;
+    switch (compiler.kind) {
+    case std_module::Kind::Gcc: ok = major >= 14; break;
+    case std_module::Kind::Clang: ok = major >= 16; break;
+    case std_module::Kind::Msvc: ok = major > 19 || (major == 19 && minor >= 34); break;
+    case std_module::Kind::AppleClang:
+    case std_module::Kind::Other: break;
+    }
+    if (ok) {
+        return std::nullopt;
+    }
+    return std::format("{} can't build C++20 modules", compiler.describe());
 }
 
 std::optional<std::string> unsupported_with(const Profile& profile, const std_module::Compiler& compiler) {

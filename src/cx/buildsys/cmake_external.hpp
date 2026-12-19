@@ -153,4 +153,16 @@ Usage difference(const json::Value& probe, const json::Value& base, const std::f
  */
 std::vector<std::string> split_fragment(std::string_view fragment);
 
+/**
+ * @brief Groups link-line words into items, each option with the argument it takes.
+ *
+ * `-framework`, `-weak_framework`, `-needed_framework` and `-Xlinker` take the next word
+ * (`-framework CoreFoundation`, as CMake writes Apple frameworks), so that word is never read as a
+ * library file, and items are compared and de-duplicated whole.
+ *
+ * @param words The words, as split_fragment() splits them
+ * @return The items, in order
+ */
+std::vector<std::vector<std::string>> link_items(const std::vector<std::string>& words);
+
 } // namespace cx::cmake_external

@@ -4,6 +4,7 @@ description = "Draws bars; needs units ^2"
 license = "MIT"
 build = "cx"
 checksum = "sha256:1136c5efcf0f9909953b0ee8f2f2088fb8dd1f78c989c74f0412bc82ec6e3930"
+published = "2026-10-05T12:00:00Z"
 language = "c++"
 standard = 23
 cx-version = "1.0"

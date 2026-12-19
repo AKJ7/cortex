@@ -9,7 +9,8 @@
 
 `cx` is a package manager and build tool for C and C++ projects, in the spirit of
 Cargo and uv. You describe a package in `cx.toml`. `cx` fetches and pins its
-dependencies, generates a CMake project and drives the build.
+dependencies, and builds it: with a Ninja build it writes itself, or through a
+generated CMake project where CMake is needed.
 
 ```console
 $ cx new hello
@@ -31,7 +32,8 @@ Hello, world!
 **Projects and builds**
 
 - Packages described by one `cx.toml`; sources found by convention, no build
-  scripts to write. cx generates the CMake project and drives CMake.
+  files to write. cx writes the build itself (Ninja), or a CMake project
+  where only CMake can build something.
 - C and C++ (C++98 to C++26, C90 to C23), mixed in one package.
 - Binaries (`src/main.cpp`, `src/bin/`), static, shared or both kinds of
   libraries with generated export headers, examples, benchmarks and tests.
@@ -48,9 +50,14 @@ Hello, world!
 - CUDA and HIP sources next to C++ ones, and SYCL code, behind features if
   you like; bare-metal firmware with linker scripts, `.bin`/`.hex` images and
   QEMU runners.
-- A Ninja backend (`build.backend = "ninja"` or `"auto"`) that builds a graph
-  of cx packages without CMake's configure step.
-- Code generation with `[[generate]]` commands or a `build.cmake` script.
+- The Ninja backend, the default: cx writes `build.ninja` itself and skips
+  CMake's configure step, falling back to CMake only for what needs it
+  (`build.backend`); C++ module dependencies from the compilers' P1689 scans
+  with `build.module-scan = "p1689"`.
+- Code generation with `[[generate]]` commands, build scripts in C or C++
+  (`build.cpp` with `<cx/build.h>`: generated sources, defines, libraries and
+  pkg-config modules, decided when the package builds), or a `build.cmake`
+  script.
 - `[[resource]]` files (assets, fonts, test fixtures) copied next to the
   programs, installed into `share/<package>/`, and found at run time with the
   generated `resource_dir()`.
@@ -75,6 +82,8 @@ Hello, world!
   that explain the conflict. `[resolver.constraints]` rules out versions of a
   transitive package, `[resolver.overrides]` replaces a requirement that's
   wrong, and `cx update <name> --precise <version>` picks one exactly.
+- Resolving as of a date: `[resolver] exclude-newer` and `cooldown` leave out
+  versions published after a date or too recently.
 - `cx.lock` with versions, git commits and SHA-256 checksums; `--locked` for
   CI; `cx update` for some or all packages; `cx lock` to resolve without
   building, and to settle merge conflicts in `cx.lock` (also as a git merge
@@ -93,7 +102,12 @@ Hello, world!
   too small; `package.cx-version` keeps older cx versions away from packages
   they can't build.
 - `cx-registry`, a small self-hosted registry server with publish tokens,
-  users and teams, package owners (`cx owner`) and an audit log.
+  users and teams, package owners (`cx owner`), an audit log, and trusted
+  publishing from GitHub Actions without a stored token.
+- `cx dist` packs a program's release archives (with checksums, a manifest,
+  an SBOM and install scripts), `cx publish --binaries` puts them next to the
+  package in a registry, and `cx x tool@1` runs a registry package's program
+  without installing it (prebuilt when there is one).
 - Ed25519-signed registry indexes, dependency-confusion protection,
   `cx audit` against advisory databases and a `[policy]` of allowed
   licenses, sources and packages, `cx verify`, and `cx sbom` (CycloneDX or
@@ -128,7 +142,8 @@ Hello, world!
   repository; `cx target add` sets up WebAssembly, Android and iOS builds.
 - `cx watch` re-runs a command on every change; precompiled headers and unity
   builds from `cx.toml`; `cx build --timings` shows where a build's time goes.
-- Tab completion for bash, zsh, fish and PowerShell (`cx completions`), and a
+- Tab completion for bash, zsh, fish and PowerShell, and man pages
+  (`cx completions`), and a
   GitHub Action (`AKJ7/cortex/setup-cx`) that installs cx and caches its
   downloads.
 - Single-file programs: `cx run hello.cpp` with dependencies declared in the
@@ -174,8 +189,9 @@ dependency, pkg-config, aliases with an external command, test cases and
 benchmark baselines, a dependency policy with a reproducible build, a project
 template, a CMake project fed by `cx cmake-provider`, inspection commands and
 `[package.metadata]`, Conan and xmake packages, `import std`, the Ninja
-backend, firmware, a static musl program, `[lints]`, and constraints,
-overrides and `cx upgrade`). Each `cx.toml` starts with the commands to try.
+backend, firmware, a static musl program, `[lints]`, constraints, overrides,
+`cx upgrade` and resolving as of a date, a build script in C++, and resources
+shipped with `cx dist`). Each `cx.toml` starts with the commands to try.
 
 ## Installing cx
 
@@ -216,7 +232,8 @@ At runtime, `cx` needs:
 
 It unpacks archives itself, so it doesn't need `tar`.
 
-It uses Ninja when Ninja is installed.
+With Ninja installed, cx writes and runs the Ninja build itself; without it,
+CMake builds with its default generator.
 
 cortex is also a cx package ([cx.toml](cx.toml)), so a built `cx` can build and
 test itself: `cx build`, then `cx test`. The CMake build above stays the way to
@@ -276,6 +293,8 @@ dependencies, and the version in `cx.toml`.
 | `cx doc [--open] [--no-deps]` | API reference of the package and its dependencies (Doxygen), in `target/doc/` |
 | `cx metadata` | The resolved graph, targets and build paths as JSON, for IDEs |
 | `cx install [--lib]` / `cx uninstall` | Install binaries (and a library with a CMake package config) into `~/.local` |
+| `cx dist [--target T \| --all-targets] [--sign KEY]` | Write release archives of the programs, with `SHA256SUMS`, a manifest and install scripts, into `target/dist/` |
+| `cx x <name>[@req] [-- args]` | Run a registry package's program without installing it |
 | `cx tools list/install` | Show or download the external tools cx runs |
 | `cx toolchain list/install/remove` | Manage the compilers `toolchain.compiler = "clang@22"` downloads |
 | `cx target list/add` | Set up WebAssembly, Android or iOS builds from the SDK found |

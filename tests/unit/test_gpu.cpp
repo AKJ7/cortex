@@ -255,6 +255,13 @@ TEST_CASE("gpu: the plan's GPU targets, and what the Ninja backend writes for th
     CHECK(n.contains("-isystem /usr/local/cuda/include"));
     CHECK(n.contains("/usr/local/cuda/lib64/libcudart_static.a"));
     CHECK(n.contains("libs = -ldl -lrt"));
+    // Each framework keeps its -framework; repeated items appear once.
+    s.external_packages["CUDA::cudart_static"].link_items = {"-framework", "A", "-framework", "B", "-ldl",
+                                                             "-framework", "A"};
+    const auto frameworks = ninja_gen::generate(*plan, s);
+    REQUIRE_OK(frameworks);
+    CHECK(frameworks->build_ninja.contains("libs = -framework A -framework B -ldl\n"));
+    s.external_packages["CUDA::cudart_static"].link_items = {"-ldl", "-lrt"};
     // Clang compiling CUDA: its own rule.
     s.gpu["CUDA"].id = "Clang";
     s.gpu["CUDA"].compiler = "/usr/bin/clang++";

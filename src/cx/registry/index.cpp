@@ -696,7 +696,8 @@ std::string Index::binary_location(const IndexBinary& binary) const {
     const bool mirrored = mirror_ && mirror_archives_;
     const auto& base = mirrored ? base_ : upstream_base_;
     const auto& root = mirrored ? root_ : upstream_root_;
-    return base.empty() ? (root / binary.url).string() : std::format("{}/{}", base, binary.url);
+    return base.empty() ? (root / std::filesystem::path{binary.url}.make_preferred()).string()
+                        : std::format("{}/{}", base, binary.url);
 }
 
 std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {

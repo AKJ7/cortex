@@ -307,6 +307,28 @@ struct TargetSpec {
     std::optional<std::string> harness = std::nullopt;
 };
 
+/**
+ * @brief What a package's build script (`build.c`, `build.cpp`) added to its build when it last ran.
+ *
+ * Not read from cx.toml: `build_script::run` fills it in and appends the same values to the
+ * package's `[build]` settings, so both backends build them like `[build]`'s; `cx why` uses this
+ * record to name the script as their origin.
+ */
+struct ScriptSettings {
+    /** The script, e.g. `<package>/build.cpp`; empty when it hasn't run. */
+    std::filesystem::path script = {};
+    /** The result file it wrote. */
+    std::filesystem::path result = {};
+    /** Library sources it added (absolute). */
+    std::vector<std::filesystem::path> sources = {};
+    std::vector<std::string> defines = {};
+    std::vector<std::string> flags = {};
+    /** Absolute include directories. */
+    std::vector<std::string> include_dirs = {};
+    std::vector<std::string> link_libraries = {};
+    std::vector<std::string> link_flags = {};
+};
+
 /// `[lib] kind`: what the root package's library is built as.
 enum class LibraryKind { Static, Shared, Both };
 
@@ -609,8 +631,17 @@ struct Manifest {
     /** `[package.metadata.cx]`, parsed. */
     MetadataCx metadata_cx = {};
 
-    /// Whether building the package runs its own code: generators or a build.cmake.
+    /** What the build script added when it last ran in this build (see ScriptSettings). */
+    ScriptSettings script = {};
+
+    /// Whether building the package runs its own code: generators, a build.cmake or a build script.
     [[nodiscard]] bool has_build_scripts() const;
+    /**
+     * @brief The package's build script: `build.c`, `build.cc`, `build.cpp` or `build.cxx` at its root.
+     *
+     * @return The first of them that exists, or nullopt
+     */
+    [[nodiscard]] std::optional<std::filesystem::path> build_script_file() const;
     /// [workspace], when this is a workspace's root manifest.
     std::optional<WorkspaceSpec> workspace;
     /// A workspace root without [package]: it only lists members.

@@ -8,6 +8,8 @@ CX_REGISTRY_BIN="$(dirname "$CX")/cx-registry"
 [[ -x "$CX_REGISTRY_BIN" ]] || CX_REGISTRY_BIN="$CX_REGISTRY_BIN.exe"
 # The example projects in examples/, which the "examples" step builds and runs.
 EXAMPLES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../examples" && pwd)"
+# Test fixtures, resolved now: BASH_SOURCE may be relative, and the steps change directory.
+FIXTURES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/fixtures" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cx-e2e.XXXXXX")"
 # The real path: cx reports canonical paths, and on macOS $TMPDIR is under /var, a symlink
 # to /private/var (and ends with a slash).
@@ -1181,6 +1183,116 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
 )
 cd "$WORK"
 
+step "build scripts: build.cpp under both backends, its stamps and its clean environment"
+(
+    cd "$WORK"
+    rm -rf bsdep bsapp
+    "$CX" -q new --lib bsdep --vcs none
+    # A dependency's script: a generated header in CX_OUT_DIR, passed on to its users.
+    cat > bsdep/build.cpp <<'EOF'
+#include <cx/build.h>
+#include <string>
+int main() {
+    std::string text = "#pragma once\n#define BSDEP_OS \"";
+    text += cx_target_os();
+    text += "\"\n";
+    cx_write_out("include/bsdep_config.h", text.c_str());
+    cx_add_out_include_dir("include");
+    return 0;
+}
+EOF
+    "$CX" -q new bsapp --vcs none
+    cd bsapp
+    edit 's/^\[dependencies\]/[dependencies]\nbsdep = { path = "..\/bsdep" }/' cx.toml
+    printf '\n[features]\ndefault = ["loud"]\nloud = []\n' >> cx.toml
+    echo 7 > version.txt
+    cat > build.cpp <<'EOF'
+#include <cx/build.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+int main() {
+    // A log of the runs, next to the package (the e2e counts them).
+    if (std::FILE* log = std::fopen("runs.log", "a")) {
+        std::fputs("run\n", log);
+        std::fclose(log);
+    }
+    std::string version = "0";
+    if (std::FILE* f = std::fopen("version.txt", "r")) {
+        char line[64] = {};
+        if (std::fgets(line, sizeof line, f) != nullptr) {
+            version = std::string{line}.substr(0, std::string{line}.find('\n'));
+        }
+        std::fclose(f);
+    }
+    std::string source = "int script_version() { return " + version + "; }\n";
+    cx_write_out("gen/version.cpp", source.c_str());
+    cx_add_out_source("gen/version.cpp");
+    cx_add_define(cx_feature("loud") ? "LOUD=1" : "LOUD=0");
+    cx_add_define(std::getenv("BS_SECRET") == nullptr ? "SEES_SECRET=0" : "SEES_SECRET=1");
+    std::string flavor = "FLAVOR=\"" + std::string{cx_env("BS_FLAVOR")} + "\"";
+    cx_add_define(flavor.c_str());
+    cx_rerun_if_changed("version.txt");
+    cx_rerun_if_changed("build.cpp");
+    cx_rerun_if_env_changed("BS_FLAVOR");
+    return 0;
+}
+EOF
+    cat > src/main.cpp <<'EOF'
+#include <bsdep_config.h>
+#include <cstdio>
+int script_version();
+int main() { std::printf("%d %d %d %s [%s]\n", script_version(), LOUD, SEES_SECRET, BSDEP_OS, FLAVOR); }
+EOF
+    printf '/runs.log\n' >> .gitignore
+    # Not a case inside $(...): macOS's bash 3.2 ends the substitution at a pattern's `)`.
+    case "$(uname -s)" in
+        Darwin) os=macos ;;
+        MINGW* | MSYS* | CYGWIN*) os=windows ;;
+        *) os=linux ;;
+    esac
+    # cx's own variables don't reach the script.
+    out="$(BS_SECRET=1 "$CX" run 2>&1)" || fail "a package with build.cpp failed: $out"
+    expect_contains "$out" "Running \`build.cpp\` of bsdep v0.1.0"
+    expect_contains "$out" "Running \`build.cpp\` of bsapp v0.1.0"
+    expect_contains "$out" "7 1 0 $os []"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"
+    # Warm: neither compiled nor run again; an edit the script doesn't list doesn't rerun it.
+    echo '// edited' >> src/main.cpp
+    out="$("$CX" run 2>&1)"
+    [[ "$out" != *"build.cpp"* ]] || fail "an unrelated edit reran a build script: $out"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"
+    # A file it named, and a variable it named (cx passes that one through).
+    echo 8 > version.txt
+    expect_contains "$("$CX" run 2>&1)" "8 1 0 $os []"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "2"
+    expect_contains "$(BS_FLAVOR=spicy "$CX" run 2>&1)" "8 1 0 $os [spicy]"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "3"
+    expect_contains "$("$CX" run --no-default-features 2>&1)" "8 0 0 $os []"
+    # `cx why` names the script.
+    expect_contains "$("$CX" why --define LOUD 2>&1)" "set by the build script \`build.cpp\` of \`bsapp\`"
+    # The CMake backend builds the same result with the same flags.
+    "$CX" -q build 2>/dev/null
+    out="$(CX_BUILD_BACKEND=cmake "$CX" run 2>&1)" || fail "the CMake backend failed: $out"
+    expect_contains "$out" "8 1 0 $os []"
+    if [[ -f target/debug/cx-ninja/compile_commands.json && -f target/debug/build/compile_commands.json ]]; then
+        same_flags target/debug/build target/debug/cx-ninja
+    fi
+    # The script is packaged; a dependency's script is pointed out like build.cmake.
+    expect_contains "$("$CX" package --list 2>/dev/null)" "build.cpp"
+    # A failing script stops the build (exit code 6) with its output; so does a result outside the package.
+    printf '#include <cstdio>\nint main() { std::puts("no config found"); return 3; }\n' > build.cpp
+    if out="$("$CX" build 2>&1)"; then fail "a failing build script was accepted"; fi
+    expect_contains "$out" "failed (exit code 3)"
+    expect_contains "$out" "no config found"
+    set +e; "$CX" -q build >/dev/null 2>&1; code=$?; set -e
+    expect_eq "$code" "6"
+    printf '#include <cx/build.h>\nint main() { cx_add_source("/etc/hosts.c"); return 0; }\n' > build.cpp
+    if out="$("$CX" build 2>&1)"; then fail "a source outside the package was accepted"; fi
+    expect_contains "$out" "outside the package and \`CX_OUT_DIR\`"
+)
+cd "$WORK"
+
 step "build backends: the Ninja backend with MSVC on Windows"
 (
     cd "$WORK"
@@ -2072,6 +2184,12 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     out="$(cd 33-upgrade-and-resolver && "$CX" update units --precise 2.0.0 2>&1)" &&
         fail "33-upgrade-and-resolver: --precise 2.0.0 succeeded"
     expect_contains "$out" "\`[resolver.constraints] units\` in cx.toml allows only units >=2.0.1"
+    # Resolving as of a date: the example's index entries are dated.
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker --exclude-newer 2026-11-01 ||
+        fail "33: --exclude-newer failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker || fail "33: cx update ticker failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.1.0: 2500 m ##"
     run_in 33-upgrade-and-resolver "$CX" -q update ticker --precise 1.0.0 || fail "33: --precise 1.0.0 failed"
     expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
     out="$(cd 33-upgrade-and-resolver && "$CX" upgrade --dry-run 2>&1)"
@@ -2081,6 +2199,31 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     grep -q '^ticker = { version = "\^2.0.0", registry = "demo" }$' 33-upgrade-and-resolver/cx.toml ||
         fail "33: ticker wasn't upgraded"
     expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 2.0.0: 2500 m ##"
+    # A build script: a generated table and header, a feature, a variable it asked for, both backends.
+    expect_eq "$(run_in 34-build-script "$CX" -q run -- 3 mi km)" "3 mi = 4.828 km"
+    expect_contains "$(run_in 34-build-script "$CX" -q run -- --list)" "8 units, table built for "
+    expect_eq "$(run_in 34-build-script "$CX" -q run --features nautical -- 2 nmi km)" "2 nmi = 3.704 km"
+    expect_contains "$(run_in 34-build-script "$CX" why --define CONVERT_NAUTICAL --features nautical)" \
+        "set by the build script \`build.cpp\` of \`convert\`"
+    expect_eq "$(CONVERT_EXTRA_UNITS="league=4828.032" run_in 34-build-script "$CX" -q run -- 1 league mi)" \
+        "1 league = 3.000 mi"
+    expect_eq "$(CX_BUILD_BACKEND=cmake run_in 34-build-script "$CX" -q run -- 3 mi km)" "3 mi = 4.828 km"
+    run_in 34-build-script "$CX" -q test >/dev/null || fail "34-build-script: cx test failed"
+    # Resources next to the programs (and a test's fixture), and a release archive with them.
+    expect_eq "$(run_in 35-resources-and-dist "$CX" -q run)" \
+        "Nothing in life is to be feared, it is only to be understood. (Marie Curie)"
+    expect_eq "$(run_in 35-resources-and-dist "$CX" -q run -- --topic computing)" \
+        "Simplicity is prerequisite for reliability. (Edsger W. Dijkstra)"
+    run_in 35-resources-and-dist "$CX" -q test >/dev/null || fail "35-resources-and-dist: cx test failed"
+    expect_contains "$(run_in 35-resources-and-dist "$CX" why --define QUOTES_DEFAULT_TOPIC)" "(cx.toml:25)"
+    run_in 35-resources-and-dist "$CX" -q dist >/dev/null || fail "35-resources-and-dist: cx dist failed"
+    [[ -f 35-resources-and-dist/target/dist/SHA256SUMS && -f 35-resources-and-dist/target/dist/install.sh ]] ||
+        fail "35-resources-and-dist: cx dist wrote no SHA256SUMS or install.sh"
+    if [[ -z "$WINDOWS" ]]; then
+        listing="$(tar -tzf 35-resources-and-dist/target/dist/quotes-0.1.0-*.tar.gz)"
+        expect_contains "$listing" "share/quotes/data/science.txt"
+        expect_contains "$listing" "README.md"
+    fi
 )
 cd "$WORK"
 
@@ -2726,7 +2869,7 @@ step "trusted publishing: a CI identity token instead of a stored token"
 # octo-org/mylib's release.yml in environment `release`, audience cx-registry.test. cx-registry
 # checks RS256 with mbedTLS, which cx doesn't link on Windows.
 if [[ -z "$WINDOWS" ]]; then
-    FIXTURES="$(cd "$(dirname "${BASH_SOURCE[0]}")/fixtures/trusted-publishing" && pwd)"
+    FIXTURES="$FIXTURES_DIR/trusted-publishing"
     TPINDEX="$WORK/tpindex"
     "$CX_REGISTRY_BIN" init "$TPINDEX" 2>/dev/null
     if out="$("$CX_REGISTRY_BIN" trust add "$TPINDEX" mylib --github octo-org/mylib --workflow release.yml 2>&1)"; then

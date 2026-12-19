@@ -53,6 +53,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/artifact_store.cpp
     src/cx/buildsys/build.cpp
     src/cx/buildsys/build_model.cpp
+    src/cx/buildsys/build_script.cpp
     src/cx/buildsys/build_output.cpp
     src/cx/buildsys/cache.cpp
     src/cx/buildsys/check.cpp

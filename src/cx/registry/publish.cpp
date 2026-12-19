@@ -128,6 +128,9 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
         }
         // Build scripts, and what generators read and run.
         target_paths.emplace_back("build.cmake");
+        for (std::string_view script : {"build.c", "build.cc", "build.cpp", "build.cxx"}) {
+            target_paths.emplace_back(script);
+        }
         // The usage notes `cx info --usage` shows.
         if (m.usage) {
             target_paths.push_back(*m.usage);

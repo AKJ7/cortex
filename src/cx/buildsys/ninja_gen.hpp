@@ -127,6 +127,17 @@ std::variant<TargetFlags, std::string> target_flags(const std::map<std::string, 
  */
 std::optional<std::string> unsupported_with(const Profile& profile, const std_module::Compiler& compiler);
 
+/**
+ * @brief Why a compiler can't build C++20 modules with the Ninja backend.
+ *
+ * The same compilers as the CMake backend: GCC 14, Clang 16 and MSVC 19.34 or newer, never
+ * AppleClang. CMake's error says what to use instead, so the build falls back to it.
+ *
+ * @param compiler The C++ compiler, as std_module::probe() describes it
+ * @return The reason, or nullopt
+ */
+std::optional<std::string> unsupported_modules(const std_module::Compiler& compiler);
+
 /** @brief Everything about a build that `generate` needs besides the graph. */
 struct Settings {
     Profile profile;

@@ -202,7 +202,10 @@ For every key, read `references/manifest.md`.
   SYCL is plain `.cpp` with `[build.sycl] targets = [...]` (`-fsycl`, needs
   `CXX=icpx` or a SYCL clang++).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
-  (outputs go to `{out}`), or a `build.cmake` script for anything else. See
+  (outputs go to `{out}`) for a fixed command; a `build.cpp`/`build.c` build
+  script (`#include <cx/build.h>`, compiled and run before the build) for
+  decisions such as probing the system or picking sources; `build.cmake`
+  only for what needs CMake itself (it forces the CMake backend). See
   `references/manifest.md`.
 - **Files a program reads at run time** (assets, fonts, config templates,
   test fixtures): `[[resource]]`, never a `build.cmake` copy step.

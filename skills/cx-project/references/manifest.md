@@ -12,7 +12,7 @@ keys with the wrong type, so a typo shows up as `warning: unused manifest key`.
 - [lib, bin, example, bench](#targets)
 - [profile](#profiles)
 - [toolchain and target](#toolchains)
-- [generate and build.cmake](#generated-code)
+- [generate, build.cpp and build.cmake](#generated-code)
 - [resource](#resources)
 - [workspace](#workspaces)
 
@@ -188,10 +188,35 @@ inputs = ["proto/*.proto"]          # globs; changes re-run it
 outputs = ["api.pb.h", "api.pb.cc"] # relative to {out}; .c/.cc/.cpp become library sources
 ```
 
-Outputs go to `target/cx/gen/<package>/`, which is on the include path. A
-`build.cmake` next to cx.toml is included after the package's targets with
+Outputs go to `target/cx/gen/<package>/`, which is on the include path.
+
+A build script `build.cpp` (or `build.c`) next to cx.toml is compiled with the
+host compiler and run before the build, in a clean environment (`CX_OUT_DIR`,
+`CX_PACKAGE_NAME`, `CX_PROFILE`, `CX_TARGET_OS`/`ARCH`/`ENV`/`FAMILY`,
+`CX_CC`/`CX_CXX`, `CX_FEATURE_<NAME>`, `PATH`). It reports through
+`<cx/build.h>`, which writes the TOML result file (`CX_RESULT_FILE`):
+
+```cpp
+#include <cx/build.h>
+#include <string>
+int main() {
+    cx_write_out("gen/version.cpp", "int build_number() { return 42; }\n"); // only if changed
+    cx_add_out_source("gen/version.cpp");        // sources: inside the package or CX_OUT_DIR
+    cx_add_out_include_dir("");                   // passed on to users
+    if (cx_feature("zlib")) { cx_pkg_config("zlib"); cx_add_define("HAVE_ZLIB=1"); }
+    if (std::string{cx_target_os()} == "linux") cx_link_library("rt");
+    cx_rerun_if_changed("version.txt");           // else: any package file reruns it
+    cx_rerun_if_env_changed("MYLIB_ROOT");        // cx passes this variable through
+}
+```
+
+It can't add dependencies or arbitrary flags, and links only the standard
+library. Both backends build its result.
+
+A `build.cmake` next to cx.toml is included after the package's targets with
 `CX_PACKAGE_NAME`, `CX_PACKAGE_DIR`, `CX_LIB_TARGET`, `CX_GEN_DIR`,
-`CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those.
+`CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those. It needs the CMake
+backend.
 
 ## resources
 

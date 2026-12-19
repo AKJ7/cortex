@@ -2,7 +2,7 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–33 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–35 build
 offline: their dependencies are path dependencies inside their own directory,
 come from the system, or (19, 33) from a registry mirror kept in the example. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
@@ -46,7 +46,9 @@ cx run
 | [30-firmware](30-firmware) | A Cortex-M3 program with a board support package (path dependency) that ships `memory.x` and the start-up code: `freestanding`, `linker-script = "{pkg:...}"`, `binary-formats`, `cx target add thumbv7m-none-eabi` and QEMU |
 | [31-static-musl](31-static-musl) | A C program linked statically against musl for `--target x86_64-linux-musl` (static by default; `static = false`), with `musl-gcc` |
 | [32-lints](32-lints) | `[workspace.lints]` (a level, lints by name, `[workspace.lints.gcc]` flags) used with `[lints] workspace = true`, a member with its own `pedantic` `[lints]` and `deny-warnings`, and `cx build --deny-warnings` |
-| [33-upgrade-and-resolver](33-upgrade-and-resolver) | `[resolver.overrides]` settling a conflict, `[resolver.constraints]` ruling out a buggy transitive release, `cx update --precise` and `cx upgrade` (`--dry-run`, `--incompatible`), with a registry kept in the example as in 19 |
+| [33-upgrade-and-resolver](33-upgrade-and-resolver) | `[resolver.overrides]` settling a conflict, `[resolver.constraints]` ruling out a buggy transitive release, `cx update --precise`, `cx update --exclude-newer` (resolving as of a date) and `cx upgrade` (`--dry-run`, `--incompatible`), with a registry kept in the example as in 19 |
+| [34-build-script](34-build-script) | A build script in C++ (`build.cpp` with `<cx/build.h>`): a source generated from a data file, a header with the target and features, a feature and an environment variable it reads, `rerun-if-changed`, and `cx why --define` naming the script. Both backends |
+| [35-resources-and-dist](35-resources-and-dist) | `[[resource]]` files found with the generated `resource_dir()` (one only for a test), `cx why --define`/`--source`, and `cx dist`: a release archive with the program and its files, `SHA256SUMS`, a manifest and `install.sh` |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
@@ -55,6 +57,7 @@ cx run
   only where gcov or Clang's libFuzzer is; 20 only where pkg-config finds zlib;
   21's external command not on Windows; 28 where the compiler can build the
   `std` module; 29 with the Ninja backend where Ninja is installed; 30 for the
-  host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
+  host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is; 34
+  with both backends), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

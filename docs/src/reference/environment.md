@@ -29,6 +29,7 @@
 | `CX_AUDIT_DB` | advisory database for `cx audit` (wins over `audit.database`) |
 | `CX_OFFLINE` | any value except `0` works like `--offline`; `0` overrides `net.offline = true` |
 | `CX_DENY_WARNINGS` | any value except `0`, `false`, `no` and `off` works like `--deny-warnings`: the package's warnings are errors (see [Warnings and lints](../profiles.md#warnings-and-lints)) |
+| `CX_OUT_DIR`, `CX_RESULT_FILE`, `CX_TARGET_OS`, ... | set by cx for [build scripts](../build-scripts.md#what-the-script-gets) (`build.c`, `build.cpp`), which get no other variables of cx's environment |
 | `CX`, `CX_TERM_COLOR`, `CX_VERBOSE`, `CX_QUIET` | set by cx for [external commands](../extending.md#what-the-program-gets): the running cx, the color choice, `-v` and `-q` (cx itself doesn't read them) |
 | `CX_SELF_UPDATE_URL` | where `cx self update` and the install scripts find releases (default: `https://github.com/AKJ7/cortex/releases`); a mirror, or a local directory, with GitHub's layout: `latest/download/<file>` and `download/v<version>/<file>` |
 | `CX_SELF_UPDATE_KEYS` | the public keys (`ed25519:...`, comma-separated) that must sign a release's `cx-release.toml`, instead of cx's built-in release keys (for releases you re-sign yourself) |

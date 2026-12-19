@@ -10,6 +10,7 @@
 #include "cx/buildsys/build.hpp"
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
+#include "cx/buildsys/build_script.hpp"
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/check.hpp"
 #include "cx/buildsys/cmake_gen.hpp"
@@ -3271,7 +3272,9 @@ Result<int> why_setting(const Matches& m, const Context& ctx) {
             return emit("toolchain", "", why_settings::explain_toolchain(ctx.root, config::current(), *toolchain),
                         json::Value{});
         }
-        return resolve(ctx.root, options).and_then([&](const Resolution& res) -> Result<int> {
+        return resolve(ctx.root, options).and_then([&](Resolution res) -> Result<int> {
+            // What the build scripts reported when they last ran, so `cx why` can name them.
+            build_script::apply_stored(res, toolchain->output_dir(ctx.root.target_dir(), profile->name));
             auto layouts = build_model::scan_layouts(res);
             if (!layouts) {
                 return forward_error(layouts);
@@ -3364,7 +3367,17 @@ Result<int> cmd_generate(const Matches& m) {
             ctx.adjust(options);
             return resolve(ctx.root, options);
         })
-        .and_then([](const Resolution& resolution) { return generate(resolution); })
+        .and_then([&](Resolution resolution) -> Result<path> {
+            // The build scripts run as for a debug build, so the project has their sources and settings.
+            auto toolchain = resolve_toolchain(resolution.root, config::current(), std::nullopt);
+            if (!toolchain) {
+                return forward_error(toolchain);
+            }
+            const auto output_dir = toolchain->output_dir(resolution.root.target_dir(), "debug");
+            return build_script::run(resolution,
+                                     {.profile = "debug", .output_dir = output_dir, .toolchain = *toolchain})
+                .and_then([&](std::size_t) { return generate(resolution); });
+        })
         .transform([](const path& dir) {
             if (messages::json_mode()) {
                 auto msg = messages::message("generated");
@@ -4928,13 +4941,19 @@ Result<int> cmd_x(const Matches& m) {
                 binary.reset();
             }
         }
+        // Written out by hand as `["a", "b"]`: libstdc++ before 15 can't format ranges.
+        std::string features = "[";
+        for (const auto& feature : m.values("features")) {
+            features += std::format("{}\"{}\"", features.size() == 1 ? "" : ", ", feature);
+        }
+        features += "]";
         Result<std::map<std::string, path>> programs =
             binary ? run_dir(std::format("{}\n{}\n{}\nprebuilt\n{}", choice.index.source_id(), choice.name, version,
                                          binary->checksum),
                              choice.name, version)
                          .and_then([&](const path& dir) { return x_prebuilt(choice, *binary, dir); })
                    : run_dir(std::format("{}\n{}\n{}\n{}\n{}\n{}{}", choice.index.source_id(), choice.name, version,
-                                         m.value("profile").value_or("release"), m.values("features"),
+                                         m.value("profile").value_or("release"), features,
                                          m.flag("no-default-features"), m.flag("all-features")),
                              choice.name, version)
                          .and_then([&](const path& dir) { return x_build(m, choice, dir); });

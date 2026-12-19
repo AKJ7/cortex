@@ -496,6 +496,13 @@ void add_generated_sources(PackageLayout& layout, const Manifest& manifest, cons
             }
         }
     }
+    // What the build script added (build_script.hpp), checked to be sources when it ran.
+    for (const auto& file : manifest.script.sources) {
+        if (!std::ranges::contains(layout.library_sources, file)) {
+            layout.library_sources.push_back(file);
+            note_language(layout, file);
+        }
+    }
 }
 
 bool is_source_file(const path& file) { return is_source(file); }
