@@ -1,6 +1,6 @@
-# Builds cx and cx-registry for every platform cx has releases for, and publishes a
-# GitHub release with the archives, cx-release.toml (read by `cx self update` and the
-# install scripts), its signature and the install scripts.
+# Builds cx and cx-registry for every platform cx has releases for with `cx dist` (cx.toml's
+# [dist]), and publishes a GitHub release with the archives, cx-release.toml (read by
+# `cx self update` and the install scripts), its signature, SHA256SUMS and the install scripts.
 #
 # To release:
 #   1. Set `package.version` (and `CX_VERSION` in `[build] defines`) in cx.toml.
@@ -12,6 +12,19 @@
 # Signing: with the repository secret CX_RELEASE_SIGNING_KEY (a secret key from
 # `cx index keygen`), cx-release.toml gets a cx-release.toml.sig. Releases of a cx
 # whose `self_update::kReleaseKeys` lists the public key must be signed.
+#
+# Package managers: after a stable release (no `-` in the version), the `channels` job
+# writes the packages of packaging/ (packaging/render.py) and the jobs after it publish
+# each one whose credentials the repository has, then `verify-channels` installs cx from
+# each published channel on a clean runner. A channel without its credentials is skipped:
+#   Homebrew tap and Scoop bucket   secret PACKAGING_TOKEN (contents: write on
+#                                   AKJ7/homebrew-cx and AKJ7/scoop-cx)
+#   winget                          secret WINGET_TOKEN (a classic token with public_repo)
+#   AUR                             secret AUR_SSH_KEY (the cx-bin package's maintainer key)
+#   PyPI                            variable PUBLISH_PYPI = true, and PyPI's trusted
+#                                   publisher for this workflow and environment `pypi`
+#   Docker (ghcr.io/akj7/cx)        variable PUBLISH_DOCKER = true
+#   Nix                             always: a pull request updating packaging/nix/release.json
 name: release
 
 on:
@@ -73,25 +86,35 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The archive entries' times: the tagged commit's, so the archives are reproducible.
+      - name: SOURCE_DATE_EPOCH
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      # Each job builds cx with CMake and runs the unit tests, then that cx runs `cx dist`
+      # (.github/scripts/dist.sh): it builds cx again with itself, as cx.toml's [dist] says, and
+      # packs target/dist/cx-<version>-<platform>.tar.gz (.zip on Windows).
+
       # Linux: one static binary (musl, in Alpine) that runs on any distribution.
       # TLS certificates are found at run time (http.cpp's fallback_ca_bundle).
       # Warnings aren't errors here: ci.yml checks them, and GCC's -O2 analysis adds
       # false positives (-Wmaybe-uninitialized) that a Debug build doesn't have.
-      - name: Build and test (Linux, static)
+      - name: Build, test and pack (Linux, static)
         if: runner.os == 'Linux'
         run: |
-          docker run --rm -v "$PWD:/src" -w /src alpine:3.22 sh -euxc '
+          docker run --rm -e SOURCE_DATE_EPOCH -v "$PWD:/src" -w /src alpine:3.22 sh -euxc '
             apk add --no-cache build-base cmake samurai linux-headers ca-certificates
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static -s"
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
             cmake --build build
             ctest --test-dir build --output-on-failure -R unit
-            chown -R "$(stat -c %u:%g /src)" build
+            LDFLAGS=-static .github/scripts/dist.sh build/cx
+            file_owner="$(stat -c %u:%g /src)"
+            chown -R "$file_owner" build target completions share
           '
-          file build/cx
-          ./build/cx --version
+          file target/release/cx
 
       # macOS 13.3 is the oldest whose libc++ has everything cx uses (std::format, <print>).
-      - name: Build and test (macOS)
+      - name: Build, test and pack (macOS)
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.3"
@@ -99,8 +122,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure -R unit
-          strip build/cx build/cx-registry
-          ./build/cx --version
+          .github/scripts/dist.sh build/cx
 
       # As in ci.yml: vcvars64.bat's environment, exported for the later steps.
       - name: MSVC developer environment
@@ -120,35 +142,22 @@ jobs:
             }
           }
 
-      # The static MSVC runtime, so cx.exe needs no Visual C++ redistributable.
-      - name: Build and test (Windows)
+      # The static MSVC runtime, so cx.exe needs no Visual C++ redistributable: a CMake option
+      # for the bootstrap build, a toolchain file (read by CMake from the environment) for cx's.
+      - name: Build, test and pack (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           cmake -S . -B build -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build build --config Release --parallel 4
           ctest --test-dir build -C Release --output-on-failure -R unit
-          ./build/Release/cx.exe --version
-
-      - name: Package
-        shell: bash
-        run: |
-          bin=build
-          [[ "$RUNNER_OS" == Windows ]] && bin=build/Release
-          .github/scripts/package.sh "${{ matrix.platform }}" "$VERSION" "$bin" dist
-
-      - name: Zip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $name = "cx-$env:VERSION-${{ matrix.platform }}"
-          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
-          Remove-Item -Recurse "dist/$name"
+          CMAKE_TOOLCHAIN_FILE="$(pwd -W)/.github/scripts/msvc-static-runtime.cmake" \
+            .github/scripts/dist.sh build/Release/cx.exe
 
       - uses: actions/upload-artifact@v7
         with:
           name: cx-${{ matrix.platform }}
-          path: dist/*
+          path: target/dist/cx-${{ env.VERSION }}-${{ matrix.platform }}.*
           if-no-files-found: error
 
   publish:
@@ -167,38 +176,323 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          path: dist
+          path: target/dist
           pattern: cx-*
           merge-multiple: true
 
-      - name: Write cx-release.toml and SHA256SUMS
-        run: |
-          .github/scripts/release-manifest.sh "$VERSION" dist
-          (cd dist && sha256sum cx-"$VERSION"-* | LC_ALL=C sort -k2 > SHA256SUMS)
-          cp scripts/install.sh scripts/install.ps1 dist/
-
-      # Signed with the release's own Linux cx, so signing uses exactly the code that verifies.
-      - name: Sign cx-release.toml
+      # `cx dist --manifest-only` describes the archives of every platform: cx-release.toml (read by
+      # `cx self update` and the install scripts), SHA256SUMS and, with the secret
+      # CX_RELEASE_SIGNING_KEY, cx-release.toml.sig. It runs the release's own Linux cx, so signing
+      # uses exactly the code that verifies.
+      - name: Write cx-release.toml, SHA256SUMS and the signature
         env:
           CX_RELEASE_SIGNING_KEY: ${{ secrets.CX_RELEASE_SIGNING_KEY }}
         run: |
-          if [[ -z "$CX_RELEASE_SIGNING_KEY" ]]; then
-            echo "::warning::CX_RELEASE_SIGNING_KEY is not set; cx-release.toml is not signed"
-            exit 0
-          fi
           tools="$(mktemp -d)"
-          tar -xzf "dist/cx-$VERSION-linux-x86_64.tar.gz" -C "$tools"
-          (umask 077 && printf '%s\n' "$CX_RELEASE_SIGNING_KEY" > "$tools/release.key")
-          "$tools/cx-$VERSION-linux-x86_64/cx" index sign --key "$tools/release.key" dist/cx-release.toml
+          tar -xzf "target/dist/cx-$VERSION-linux-x86_64.tar.gz" -C "$tools"
+          sign=()
+          if [[ -n "$CX_RELEASE_SIGNING_KEY" ]]; then
+            (umask 077 && printf '%s\n' "$CX_RELEASE_SIGNING_KEY" > "$tools/release.key")
+            sign=(--sign "$tools/release.key")
+          else
+            echo "::warning::CX_RELEASE_SIGNING_KEY is not set; cx-release.toml is not signed"
+          fi
+          "$tools/cx-$VERSION-linux-x86_64/cx" dist --manifest-only "${sign[@]}"
           rm -rf "$tools"
+          cp scripts/install.sh scripts/install.ps1 target/dist/
+          cat target/dist/cx-release.toml
 
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/cx-${{ env.VERSION }}-*
+          subject-path: target/dist/cx-${{ env.VERSION }}-*
 
       - name: Publish the release
         run: |
           .github/scripts/release-notes.sh "$VERSION" > notes.md
           flags=()
           [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" dist/* --title "cx $VERSION" --notes-file notes.md --verify-tag "${flags[@]}"
+          gh release create "v$VERSION" target/dist/* --title "cx $VERSION" --notes-file notes.md --verify-tag "${flags[@]}"
+
+  # The packages of every channel, from the published release's files.
+  channels:
+    needs: [version, publish]
+    if: github.ref_type == 'tag' && !contains(needs.version.outputs.version, '-')
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write the packages
+        run: |
+          gh release download "v$VERSION" --dir target/dist --pattern 'cx-*'
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python3 packaging/render.py target/dist target/packaging
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packaging
+          path: target/packaging
+          include-hidden-files: true # aur/.SRCINFO
+          if-no-files-found: error
+
+  # The formula and the manifest go to their own repositories, which `brew tap AKJ7/cx` and
+  # `scoop bucket add cx https://github.com/AKJ7/scoop-cx` read.
+  homebrew-scoop:
+    needs: [version, channels]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PACKAGING_TOKEN: ${{ secrets.PACKAGING_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: packaging
+
+      - name: Update the tap and the bucket
+        run: |
+          if [[ -z "$PACKAGING_TOKEN" ]]; then
+            echo "::warning::PACKAGING_TOKEN is not set; the Homebrew tap and the Scoop bucket are not updated"
+            exit 0
+          fi
+          publish() { # <repository> <file> <path in the repository>
+            dir="$(mktemp -d)"
+            git clone --depth 1 "https://x-access-token:$PACKAGING_TOKEN@github.com/$1.git" "$dir"
+            mkdir -p "$(dirname "$dir/$3")"
+            cp "$2" "$dir/$3"
+            git -C "$dir" add "$3"
+            if git -C "$dir" diff --cached --quiet; then
+              echo "$1 already has cx $VERSION"
+              return
+            fi
+            git -C "$dir" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "cx $VERSION"
+            git -C "$dir" push
+          }
+          publish AKJ7/homebrew-cx packaging/homebrew/cx.rb Formula/cx.rb
+          publish AKJ7/scoop-cx packaging/scoop/cx.json bucket/cx.json
+
+  # A pull request to microsoft/winget-pkgs, which winget's maintainers review.
+  winget:
+    needs: [version, channels]
+    runs-on: windows-2025
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: packaging
+
+      - name: Submit the manifests
+        shell: pwsh
+        run: |
+          if (-not $env:WINGET_TOKEN) {
+            Write-Output "::warning::WINGET_TOKEN is not set; nothing is submitted to winget"
+            exit 0
+          }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --token $env:WINGET_TOKEN packaging\winget
+
+  aur:
+    needs: [version, channels]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: packaging
+
+      - name: Push cx-bin
+        run: |
+          if [[ -z "$AUR_SSH_KEY" ]]; then
+            echo "::warning::AUR_SSH_KEY is not set; the AUR package is not updated"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          (umask 077 && printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur)
+          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur"
+          git clone ssh://aur@aur.archlinux.org/cx-bin.git aur
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO aur/
+          git -C aur add PKGBUILD .SRCINFO
+          git -C aur diff --cached --quiet && exit 0
+          git -C aur -c user.name="AKJ7" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "cx $VERSION"
+          git -C aur push origin HEAD:master
+
+  pypi:
+    needs: [version, channels]
+    if: vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: packaging
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packaging/pypi
+
+  docker:
+    needs: [version, channels]
+    if: vars.PUBLISH_DOCKER == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: packaging
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: packaging/docker
+          platforms: linux/amd64,linux/arm64
+          build-args: CX_VERSION=${{ env.VERSION }}
+          push: true
+          tags: |
+            ghcr.io/akj7/cx:${{ env.VERSION }}
+            ghcr.io/akj7/cx:latest
+
+  # flake.nix installs the release packaging/nix/release.json names; a pull request updates it.
+  nix:
+    needs: [version, channels]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packaging
+          path: target/packaging
+
+      - name: Open the pull request
+        run: |
+          cp target/packaging/nix/release.json packaging/nix/release.json
+          git diff --quiet && exit 0
+          branch="nix-release-$VERSION"
+          git switch -c "$branch"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -am "Nix: install cx $VERSION"
+          git push origin "$branch"
+          gh pr create --head "$branch" --title "Nix: install cx $VERSION" \
+            --body "packaging/nix/release.json for cx $VERSION, written by the release workflow."
+
+  # Installs cx from each channel that was published, on clean runners. winget and the AUR
+  # aren't checked here: their packages wait for review or a mirror sync.
+  verify-channels:
+    needs: [version, homebrew-scoop, pypi, docker, nix]
+    if: always() && needs.homebrew-scoop.result == 'success'
+    name: verify ${{ matrix.channel }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { channel: homebrew, os: macos-15 }
+          - { channel: homebrew, os: ubuntu-24.04 }
+          - { channel: scoop, os: windows-2025 }
+          - { channel: pypi, os: ubuntu-24.04 }
+          - { channel: pypi, os: macos-15 }
+          - { channel: pypi, os: windows-2025 }
+          - { channel: docker, os: ubuntu-24.04 }
+          - { channel: nix, os: ubuntu-24.04 }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ matrix.channel }}
+      PACKAGING_TOKEN: ${{ secrets.PACKAGING_TOKEN }}
+      PYPI: ${{ needs.pypi.result }}
+      DOCKER: ${{ needs.docker.result }}
+    steps:
+      - uses: actions/checkout@v7
+        if: matrix.channel == 'nix'
+
+      - uses: actions/download-artifact@v8
+        if: matrix.channel == 'nix'
+        with:
+          name: packaging
+          path: target/packaging
+
+      - uses: cachix/install-nix-action@v31
+        if: matrix.channel == 'nix'
+
+      - uses: astral-sh/setup-uv@v7
+        if: matrix.channel == 'pypi'
+
+      - name: Install and run cx
+        shell: bash
+        run: |
+          expect="cx $VERSION"
+          case "$CHANNEL" in
+            homebrew)
+              [[ -n "$PACKAGING_TOKEN" ]] || { echo "the tap wasn't updated"; exit 0; }
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+              fi
+              brew install AKJ7/cx/cx
+              got="$(cx --version)"
+              { cx self update 2>&1 || true; } | grep -q Homebrew
+              ;;
+            scoop)
+              [[ -n "$PACKAGING_TOKEN" ]] || { echo "the bucket wasn't updated"; exit 0; }
+              pwsh -c 'iwr -useb get.scoop.sh -outfile install.ps1; .\install.ps1 -RunAsAdmin'
+              export PATH="$HOME/scoop/shims:$PATH"
+              scoop bucket add cx https://github.com/AKJ7/scoop-cx
+              scoop install cx/cx
+              got="$(cx --version)"
+              { cx self update 2>&1 || true; } | grep -q Scoop
+              ;;
+            pypi)
+              [[ "$PYPI" == success ]] || { echo "nothing was published to PyPI"; exit 0; }
+              for attempt in 1 2 3 4 5; do # PyPI's index takes a moment to show a new release
+                uv tool install "cx-bin==$VERSION" && break
+                sleep 30
+              done
+              export PATH="$(uv tool dir --bin):$PATH"
+              got="$(cx --version)"
+              # On Windows, uv copies the program out of its environment, away from the marker.
+              if [[ "$RUNNER_OS" != Windows ]]; then
+                { cx self update 2>&1 || true; } | grep -q PyPI
+              fi
+              ;;
+            docker)
+              [[ "$DOCKER" == success ]] || { echo "no image was published"; exit 0; }
+              got="$(docker run --rm "ghcr.io/akj7/cx:$VERSION" cx --version)"
+              docker run --rm "ghcr.io/akj7/cx:$VERSION" sh -c 'cx new hello && cd hello && cx run'
+              ;;
+            nix)
+              cp target/packaging/nix/release.json packaging/nix/release.json
+              got="$(nix run "path:$PWD" -- --version)"
+              ;;
+          esac
+          echo "$got"
+          [[ "$got" == "$expect" ]]

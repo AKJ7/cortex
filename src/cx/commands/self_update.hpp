@@ -66,8 +66,22 @@ const Asset* find_asset(const Release& release, std::string_view platform);
 /// `<base>/latest/download/<file>`, or for a version `<base>/download/v<version>/<file>`.
 std::string release_file_url(std::string_view base, const std::optional<Version>& version, std::string_view file);
 
-/// Why cx at `program` should be updated by something else (a package manager), or
-/// nullopt if `cx self update` may replace it.
+/** The file a package manager's cx package installs to say it owns cx, relative to the program's directory. */
+inline constexpr std::string_view kChannelMarker = "../share/cx/install-channel";
+
+/**
+ * @brief Which package manager installed cx at `program`, if any.
+ *
+ * The packages cx's release workflow writes (Homebrew, PyPI, the AUR, Nix, Docker) install
+ * kChannelMarker next to the program, whose first line names the channel and how to update
+ * through it. Installs without one are recognized by their paths: Homebrew's Cellar, the Nix
+ * store, Scoop's and winget's package directories, pipx's and uv's tool environments, a
+ * Python virtual environment, and the system's `/usr/bin`.
+ *
+ * @param program The absolute path of the cx program, symbolic links resolved
+ * @return The package manager and its update command, for the message; nullopt if
+ *         `cx self update` may replace the program
+ */
 std::optional<std::string> managed_elsewhere(const std::filesystem::path& program);
 
 struct Options {

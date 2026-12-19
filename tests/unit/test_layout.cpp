@@ -230,3 +230,69 @@ TEST_CASE("layout: test frameworks and bench harnesses") {
     touch(other, "tests/unit.cpp");
     CHECK_ERR(scan(other, "[test.programs.nope]\nframework = \"cx\"\n"));
 }
+
+TEST_CASE("layout: [[resource]] files and where they go") {
+    TempDir dir;
+    touch(dir, "src/main.cpp");
+    touch(dir, "src/bin/editor.cpp");
+    touch(dir, "tests/t.cpp");
+    for (const auto* f : {"assets/a.png", "assets/fonts/b.ttf", "config/default.toml", "data/x.txt", "data/y/z.txt",
+                          "target/debug/assets/stale.png"}) {
+        REQUIRE_OK(fs::write_file(dir.path / f, "x"));
+    }
+    const auto layout = scan(dir, "[[resource]]\nfiles = [\"assets/**\"]\nto = \"assets\"\n"
+                                  "[[resource]]\nfiles = [\"config/default.toml\"]\ntargets = [\"bin:editor\"]\n"
+                                  "[[resource]]\nfiles = [\"data\"]\nto = \"share/./data\"\n");
+    REQUIRE_OK(layout);
+    // Sources are below the manifest's canonical root (macOS' temp dir is a symlink, Windows' a short name).
+    const auto root = fs::weakly_canonical(dir.path);
+    REQUIRE_OK(root);
+    std::vector<std::string> placed;
+    for (const auto& r : layout->resources) {
+        placed.push_back(std::format("{} <- {} ({})", r.destination,
+                                     r.source.lexically_relative(*root).generic_string(), r.entry));
+    }
+    // The glob's directory is left out, the entry's `to` put in front; a file without wildcards
+    // goes to `to` itself, and a directory brings everything below it.
+    CHECK_EQ(placed, (std::vector<std::string>{
+                         "assets/a.png <- assets/a.png (0)", "assets/fonts/b.ttf <- assets/fonts/b.ttf (0)",
+                         "default.toml <- config/default.toml (1)", "share/data/x.txt <- data/x.txt (2)",
+                         "share/data/y/z.txt <- data/y/z.txt (2)"}));
+
+    auto m = load_manifest(dir.path);
+    REQUIRE_OK(m);
+    const auto* editor = layout->find(Target::Kind::Bin, "editor");
+    const auto* main = layout->find(Target::Kind::Bin, "pkg");
+    const auto* test = layout->find(Target::Kind::Test, "t");
+    REQUIRE(editor != nullptr && main != nullptr && test != nullptr);
+    CHECK(resource_applies(m->resources[0], *main));
+    CHECK(resource_applies(m->resources[0], *test));
+    CHECK(resource_applies(m->resources[1], *editor));
+    CHECK(!resource_applies(m->resources[1], *main));
+}
+
+TEST_CASE("layout: [[resource]] errors") {
+    TempDir dir;
+    touch(dir, "src/main.cpp");
+    REQUIRE_OK(fs::write_file(dir.path / "a/x.txt", "1"));
+    REQUIRE_OK(fs::write_file(dir.path / "b/x.txt", "2"));
+    // Two files at one place for the same program: both entries named.
+    const auto clash = scan(dir, "[[resource]]\nfiles = [\"a/*\"]\n[[resource]]\nfiles = [\"b/*\"]\n");
+    REQUIRE(!clash);
+    CHECK(clash.error().message().contains("entries 1 and 2 both put a file at `x.txt` (`a/x.txt` and `b/x.txt`)"));
+    // ... unless they go to different programs.
+    touch(dir, "tests/t.cpp");
+    CHECK_OK(scan(dir, "[[resource]]\nfiles = [\"a/*\"]\ntargets = [\"bin:pkg\"]\n"
+                       "[[resource]]\nfiles = [\"b/*\"]\ntargets = [\"test:t\"]\n"));
+    // A program the package doesn't have.
+    const auto missing = scan(dir, "[[resource]]\nfiles = [\"a/*\"]\ntargets = [\"example:demo\"]\n");
+    REQUIRE(!missing);
+    CHECK(missing.error().message().contains("targets `example:demo`, but package `pkg` has no such program"));
+    // A path without wildcards must exist; a glob may match nothing.
+    const auto absent = scan(dir, "[[resource]]\nfiles = [\"fonts/main.ttf\"]\n");
+    REQUIRE(!absent);
+    CHECK(absent.error().message().contains("`fonts/main.ttf` matches nothing"));
+    const auto empty = scan(dir, "[[resource]]\nfiles = [\"gen/**\"]\n");
+    REQUIRE_OK(empty);
+    CHECK(empty->resources.empty());
+}

@@ -374,7 +374,9 @@ after the package names.
 | --- | --- |
 | `--resolution <STRATEGY>` | prefer `highest` (default) or `lowest` allowed versions |
 | `--precise <VERSION>` | lock the one package named at exactly `VERSION`, keeping everything else (see [Updating](../lockfile.md#updating)) |
-| `--upgrade` | raise the requirements in `cx.toml` first: the same as [`cx upgrade`](#cx-upgrade) with the same `PACKAGES` (not with `--precise`, `--resolution` or `--script`) |
+| `--exclude-newer <TIME>` | leave out versions published after `TIME` (`2026-11-01` or an RFC 3339 time), instead of `resolver.exclude-newer` (see [Resolving as of a date](../dependencies.md#resolving-as-of-a-date)) |
+| `--cooldown <DURATION>` | leave out versions published less than `DURATION` ago (`7d`, `12h`; `0` for none), instead of `resolver.cooldown` |
+| `--upgrade` | raise the requirements in `cx.toml` first: the same as [`cx upgrade`](#cx-upgrade) with the same `PACKAGES` (not with `--precise`, `--resolution`, `--script`, `--exclude-newer` or `--cooldown`) |
 | `--incompatible`, `--dry-run` | with `--upgrade`: as on `cx upgrade` |
 | `--script <FILE>` | resolve this [single-file program](../scripts.md), and write `<FILE>.lock` next to it |
 | `-p`, `--package <NAME>`, `--workspace` | in a workspace: as on other commands |
@@ -489,6 +491,10 @@ catch2   3.5.0    3.5.0        3.7.1    dev
 - **Latest:** the newest version in the registry that isn't yanked (and not a
   pre-release, unless one is in use). Getting it may need a change to
   `cx.toml`.
+- **Held back:** only with `[resolver] exclude-newer` or `cooldown`: the
+  newest version they leave out, when it is newer than the compatible one
+  (see [Resolving as of a date](../dependencies.md#resolving-as-of-a-date)).
+  JSON messages carry it as `held_back`.
 - **Kind:** `normal`, `build` or `dev`, and `transitive` for packages below
   the direct dependencies.
 
@@ -532,6 +538,7 @@ zlib v1.3.1
 
 ```
 cx why [OPTIONS] <NAME[FEATURE]>
+cx why [OPTIONS] --define <NAME> | --flag <FLAG> | --toolchain | --source <FILE>
 ```
 
 Shows why a package is a dependency: the shortest path from the root, one line
@@ -560,14 +567,72 @@ has it (then it's only used on other platforms, see `--target <TRIPLE>`, or by
 a feature that is off). Accepts `--locked`, `--target` and the feature options.
 Like `cx tree`, it resolves as a build would and changes nothing.
 
+### Build settings
+
+With `--define`, `--flag`, `--toolchain` or `--source`, `cx why` explains a
+setting instead: which layer adds a define or flag, or picks a compiler, with
+the file and line, what passed it on and what it overrode.
+
+```console
+$ cx why --profile ci --flag -fsanitize=address
+-fsanitize=address
+  set by [profile.asan] sanitizers = ["address"]  (cx.toml:41)
+    inherited by [profile.ci] inherits = "asan"  (cx.toml:47)
+  applies to: every package (members and dependencies)
+
+$ cx why --release --define NDEBUG
+NDEBUG
+  set by CMake's default flags for the Release build type (CMAKE_CXX_FLAGS_RELEASE, CMAKE_C_FLAGS_RELEASE)
+    chosen by profile `release`  (built in)
+  applies to: every package (members and dependencies)
+
+$ CXX=g++ cx why --toolchain
+C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
+  chosen by CXX=g++  (environment)
+    overrides toolchain.compiler = "clang@22"  (.cx/config.toml:3)
+...
+```
+
+- **`--define NAME`** (with or without `=VALUE`): `NDEBUG` from the Release
+  build type, `[build] defines` of any package, the profile's `defines`,
+  `CX_FEATURE_<PACKAGE>_<FEATURE>` with what enabled the feature (as
+  `cx why NAME[FEATURE]` says), and static libraries' `<ID>_STATIC_DEFINE`.
+- **`--flag FLAG`:** the standard (`-std=c++23`), the profile's opt-level,
+  debug info, sanitizers, LTO, coverage, fuzzing, reproducible output,
+  `flags` and `link-flags` (through `inherits`), CMake's build type defaults
+  (`-O3`, `-g`), `[build] flags` and `link-flags`, the members' `[lints]` (or
+  the default warnings) and `-Werror`. A flag matches exactly, as a prefix
+  (`-O`), or as one entry of a list (`-fsanitize=address` in
+  `-fsanitize=address,undefined`).
+- **`--toolchain`:** the C++ and C compilers (the managed release, or the
+  program and its `--version`) and the layer that chose each: `CC`/`CXX`, a
+  configuration file, cx.toml, `[target.<triple>]` with `--target`, or CMake's
+  default; then each lower layer it overrode.
+- **`--source FILE`:** which target compiles the file, every define and flag
+  that reaches it, and, once the profile has been built, its command line from
+  `compile_commands.json` (which also shows flags CMake adds itself).
+- **`applies to`** says which code a setting reaches: every package, the
+  members' own code, one package's sources, or a package and what uses its
+  library (public settings).
+- **Options:** `--release` and `--profile` pick the profile (default `debug`),
+  `--target` the platform, `--deny-warnings` counts as it would for a build.
+  `--message-format json` writes one `why-setting` message (`kind`, `query`,
+  `profile`, `settings` with each `subject`, `chain` of `relation`/`text`/
+  `location`, `applies_to` and `packages`; `--source` adds `target`,
+  `package` and `command`).
+- **What it doesn't know:** flags that CMake, the compiler or a `build.cmake`
+  add on their own aren't settings of cx; `--source` after a build shows them
+  in the command line. Like the rest of `cx why`, it never configures.
+
 ## cx generate
 
 ```
 cx generate [OPTIONS]
 ```
 
-Resolves, writes the generated CMake project, and prints the path of its
-`CMakeLists.txt`. Use it for IDEs. Accepts `--locked`.
+Resolves, runs the packages' [build scripts](../build-scripts.md#buildc-and-buildcpp)
+as for a debug build, writes the generated CMake project, and prints the path
+of its `CMakeLists.txt`. Use it for IDEs. Accepts `--locked`.
 
 ## cx clean
 
@@ -593,7 +658,7 @@ Shows or cleans up cx's cache (see [Build caches](../build-cache.md#cleaning-up-
 | --- | --- |
 | `--max-age <AGE>` | `gc`: remove what wasn't used for this long, e.g. `30d`, `12h`, `2w` (default `90d`) |
 | `--max-size <SIZE>` | `gc`: then remove the least recently used until this much is left, e.g. `10GiB` |
-| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched`, `conan` or `std-modules` (repeatable) |
+| `--kind <KIND>` | only `registry`, `index`, `git`, `artifacts`, `tools`, `toolchains`, `install`, `scripts`, `patched`, `conan`, `std-modules` or `runs` (repeatable) |
 | `--dry-run` | show what would be removed |
 
 ## cx check
@@ -793,7 +858,48 @@ See [Installing and CMake export](../installing.md).
 | `--lib` | also install the library, its headers and a CMake package config |
 | `--registry <NAME>` | the registry for `NAME[@REQ]` |
 | `--debug`, `--profile <NAME>` | install another profile's build |
+| `--build` | build `NAME` from source even when the registry offers a [prebuilt binary](../installing.md#prebuilt-binaries) for this machine (used otherwise when no features, profile or `--lib` are asked for) |
 | `-p <NAME>` | the workspace member to install |
+| `-j`, `--jobs <N>`, `--locked`, the feature options | as for `cx build` |
+
+## cx x
+
+```
+cx x [OPTIONS] <NAME[@REQ]> [-- <ARGS>...]
+```
+
+Runs a registry package's program without installing it: builds the newest
+matching version once in `<cache>/runs/` (or unpacks a prebuilt binary) and
+runs it with `ARGS`; the program's exit code is `cx x`'s. See
+[Running a tool without installing it](../installing.md#running-a-tool-without-installing-it).
+
+| Option | Meaning |
+| --- | --- |
+| `--from <PACKAGE[@REQ]>` | the package that has the program, when `NAME` (then the program) differs from it |
+| `--registry <NAME>` | the registry (default: the default one) |
+| `--build` | build from source even when the registry offers a prebuilt binary |
+| `--refresh` | read the registry's index again instead of its cached copy |
+| `--profile <NAME>`, `-j`, `--locked`, the feature options | as for `cx build` (default profile: `release`) |
+
+## cx dist
+
+```
+cx dist [OPTIONS]
+```
+
+Builds the package's programs and writes release archives (`.tar.gz`, `.zip`
+for Windows targets), `dist-manifest.toml`, `SHA256SUMS` and, as `[dist]`
+asks, an SBOM and install scripts into `target/dist/`. See
+[Distributing programs](../distributing.md).
+
+| Option | Meaning |
+| --- | --- |
+| `--target <TRIPLE>` | build for this target instead of the host |
+| `--all-targets` | build every `[dist] targets` entry cx finds a toolchain for (the others are skipped with a note) |
+| `--sign <KEY>` | sign `dist-manifest.toml` with this secret key (`cx index keygen`); without it, an old signature is removed |
+| `--manifest-only` | build nothing: write the manifest, checksums and install scripts for the archives already in `target/dist/` |
+| `--profile <NAME>` | build another profile (default: `[dist] profile`, else `release`) |
+| `-p <NAME>` | the workspace member to pack |
 | `-j`, `--jobs <N>`, `--locked`, the feature options | as for `cx build` |
 
 ## cx vendor
@@ -837,6 +943,7 @@ the registry's API.
 | `--dry-run` | do everything except publishing |
 | `--no-verify` | don't build the unpacked archive |
 | `--no-semver-check` | don't compare the API with the last published version (see `cx semver-check`) |
+| `--binaries <DIR>` | also publish the prebuilt binaries [`cx dist`](#cx-dist) wrote into `DIR` (e.g. `target/dist`); see [Prebuilt binaries](../publishing.md#prebuilt-binaries) |
 | `--sign-key <FILE>` | sign the changed index file (static registries) |
 
 Without `package.cx-version`, the index entry gets the version of the newest
@@ -995,8 +1102,9 @@ Updates cx itself, like `uv self update`. See
   (or `CX_SELF_UPDATE_URL`). It replaces the running `cx` and the
   `cx-registry` next to it, after checking the archive's SHA-256, the
   release's signature (once releases are signed) and that the new `cx` runs.
-  It refuses to replace a cx installed by Homebrew, Nix or the system's
-  package manager.
+  It refuses to replace a cx installed by a package manager (Homebrew,
+  Scoop, winget, PyPI, the AUR, Nix, the system's) and names that package
+  manager's update command instead.
 - **`version`** prints this cx's version, platform and path on stdout:
   `cx 0.1.0 (linux-x86_64, /home/me/.local/bin/cx)`.
 
@@ -1066,6 +1174,7 @@ the same command table as `--help` and the completion scripts:
 
 ```
 cx completions <SHELL>
+cx completions man <DIR>
 ```
 
 Prints the Tab-completion script for `bash`, `zsh`, `fish` or `powershell`
@@ -1074,6 +1183,11 @@ script completes commands, subcommands, options and their fixed values, and
 asks cx for what depends on the project (binaries, examples, tests, features,
 profiles, workspace members, dependencies) through a hidden
 `cx __complete`, which only reads `cx.toml` and `cx.lock`.
+
+`cx completions man <DIR>` writes man pages instead: `cx.1` and one page per
+command and subcommand (`cx-build.1`, `cx-cache-gc.1`, ...), generated from the
+same command table as `--help`; see [Man pages](../installation.md#man-pages).
+Files whose text is unchanged keep their timestamps.
 
 ## cx login / cx logout
 

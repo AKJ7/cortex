@@ -112,8 +112,9 @@ std::vector<std::string> Provider::Meta::items(std::string_view feature) const {
 
 // --- packages and sources ---------------------------------------------------
 
-Provider::Provider(const Manifest& root, Lockfile lock, ResolveOptions options)
-    : root_(root), lock_(std::move(lock)), options_(std::move(options)) {
+Provider::Provider(const Manifest& root, Lockfile lock, ResolveOptions options, Lockfile previous)
+    : root_(root), lock_(std::move(lock)), options_(std::move(options)), previous_(std::move(previous)),
+      dates_(DateFilter::of(root, options_)) {
     packages_.emplace_back().name = root.name;
     // The root's Conan and xmake packages with an exact version stand in for every other
     // declaration of their names. Platform-specific ones don't: other packages would lose the dependency
@@ -520,6 +521,27 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
                 packages_[package].cx_version_filtered = true;
                 continue;
             }
+            if (dates_.active() && !is_locked) {
+                if (!it->published) {
+                    packages_[package].undated = packages_[package].undated || dates_.exclude_newer.has_value();
+                } else {
+                    // What cx.lock already has stays, even for `cx update`: a cooldown only delays upgrades.
+                    const auto* before = previous_.find(p.name, p.source);
+                    const bool kept = before != nullptr && before->version == it->version.to_string();
+                    if (auto why = dates_.excludes(it->published, kept)) {
+                        if (!packages_[package].date_excluded) {
+                            const auto hint = why->contains("exclude-newer")
+                                                  ? std::string{"so are the versions published after it"}
+                                                  : std::format("newer versions wait until they are old enough "
+                                                                "(`cx update {} --cooldown 0` takes them now)",
+                                                                p.name);
+                            packages_[package].date_excluded =
+                                std::format("`{}` {} is excluded ({}); {}", p.name, it->version, *why, hint);
+                        }
+                        continue;
+                    }
+                }
+            }
             out.push_back(it->version);
         }
         return out;
@@ -792,6 +814,17 @@ std::vector<Version> Provider::preferred(PackageId package) {
     return out;
 }
 
+std::vector<std::string> Provider::undated() const {
+    std::vector<std::string> out;
+    for (const auto& pkg : packages_) {
+        if (pkg.undated) {
+            out.push_back(pkg.name);
+        }
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
 bool Provider::pinned(const Package& pkg, const Version& version) const {
     const auto* lock = locked(pkg);
     if (lock == nullptr) {
@@ -887,6 +920,9 @@ std::optional<std::string> Provider::note(PackageId package) const {
                 return std::format("`{}` is not in the vendored sources; run `cx vendor` again", pkg.name);
             }
             return std::format("`{}` is not in the registry at `{}`", pkg.name, pkg.index->url());
+        }
+        if (pkg.date_excluded) {
+            return *pkg.date_excluded;
         }
         if (pkg.cx_version_filtered) {
             return std::format("versions of `{}` that need a newer cx than {} are left out "

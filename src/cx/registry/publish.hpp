@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::registry {
@@ -39,12 +40,46 @@ namespace cx::registry {
 /// .cx/ and cx.lock are never included.
 Result<std::vector<std::string>> package_files(const Manifest& manifest);
 
+/** @brief A prebuilt binary archive published with a version (`cx publish --binaries`). */
+struct BinaryArchive {
+    /** Its path in the index, the entry's relative `url`: `binaries/<name>/<version>/<file>`. */
+    std::string path;
+    std::string bytes;
+};
+
 struct PackageArchive {
     std::filesystem::path path; // target/package/<name>-<version>.tar.gz
     std::string bytes;
     std::string checksum;       // "sha256:<hex>"
     std::size_t files = 0;
+    /** Prebuilt binaries uploaded with it, listed in the entry's `[[version.binary]]`. */
+    std::vector<BinaryArchive> binaries = {};
 };
+
+/**
+ * @brief The binaries `cx dist` wrote, as index entries and the archives to upload.
+ *
+ * @param dir `cx dist`'s output directory, with its manifest
+ * @param name The package
+ * @param version Its version, which the manifest must have
+ * @param bins The package's programs
+ * @param manifest_name The manifest's file name (`[dist] manifest`)
+ * @return One entry (with a relative `url`) and one archive per platform, or an error for another version,
+ *         a missing archive or a checksum that doesn't match
+ */
+Result<std::pair<std::vector<IndexBinary>, std::vector<BinaryArchive>>>
+dist_binaries(const std::filesystem::path& dir, std::string_view name, std::string_view version,
+              const std::vector<std::string>& bins, std::string_view manifest_name = "dist-manifest.toml");
+
+/**
+ * @brief Checks that a binary entry points at an archive the registry stores itself.
+ *
+ * @param binary The entry
+ * @param name The package
+ * @param version Its version
+ * @return Nothing, or an error unless `url` is `binaries/<name>/<version>/<file>`
+ */
+Result<void> check_binary_url(const IndexBinary& binary, std::string_view name, std::string_view version);
 
 /// Builds the reproducible archive with a single top-level directory
 /// `<name>-<version>/` and writes it to `<target_dir>/package/`. Dependencies declared
@@ -65,14 +100,35 @@ Result<IndexVersion> make_index_entry(
     const Manifest& manifest, const std::string& checksum, const std::string& index_url,
     const std::function<Result<std::string>(const std::optional<std::string>&)>& registry_url_of);
 
-/// Publishes into a local (static) index: copies the archive to where `dl` points and
-/// appends the entry to the package's index file.
+/// Publishes into a local (static) index: copies the archive to where `dl` points (and the
+/// binaries to their paths), then appends the entry to the package's index file.
 Result<void> publish_static(const Index& index, const std::string& name, const PackageArchive& archive,
                             const IndexVersion& entry);
 
-/// Publishes through the registry's API.
+/**
+ * @brief The body of an upload to `PUT <api>/v1/packages/<name>/<version>`.
+ *
+ * Each part follows its length (u32, little-endian): the index entry, the archive, then each binary's path
+ * and bytes.
+ *
+ * @param entry_text The serialized index entry
+ * @param archive The archive and its binaries
+ * @return The body
+ */
+std::string upload_body(std::string_view entry_text, const PackageArchive& archive);
+
+/**
+ * @brief Publishes through the registry's API (the binaries follow the archive in the upload).
+ *
+ * @param index The registry
+ * @param name The package
+ * @param archive Its archive and binaries
+ * @param entry The index entry
+ * @param token A token to use instead of the registry's credential providers (from trusted publishing)
+ * @return Nothing, or the registry's refusal
+ */
 Result<void> publish_api(const Index& index, const std::string& name, const PackageArchive& archive,
-                         const IndexVersion& entry);
+                         const IndexVersion& entry, const std::optional<std::string>& token = std::nullopt);
 
 /// Rewrites the `yanked` line of one version in an index file (adding it if needed).
 Result<std::string> set_yanked(std::string_view index_text, const Version& version, bool yanked);

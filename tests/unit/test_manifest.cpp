@@ -732,3 +732,38 @@ spdlog = "^2"
     CHECK_ERR(load(dir, "[package]\nname = \"app\"\n\n[resolver.overrides]\nspdlog = 2\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"app\"\n\n[resolver.constraints]\n\"bad name\" = \"^1\"\n"));
 }
+
+TEST_CASE("manifest: [[resource]]") {
+    TempDir dir;
+    const auto m = load(dir, R"([package]
+name = "game"
+
+[[resource]]
+files = ["assets/**"]
+to = "assets"
+
+[[resource]]
+files = ["config/default.toml"]
+targets = ["bin:editor", "test:smoke"]
+)");
+    REQUIRE_OK(m);
+    REQUIRE(m->resources.size() == 2);
+    CHECK_EQ(m->resources[0].files, std::vector<std::string>{"assets/**"});
+    CHECK_EQ(m->resources[0].to, std::string{"assets"});
+    CHECK(m->resources[0].targets.empty());
+    CHECK_EQ(m->resources[1].to, std::string{"."}); // next to the program
+    CHECK_EQ(m->resources[1].targets, (std::vector<std::string>{"bin:editor", "test:smoke"}));
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"[[resource]]"});
+
+    const std::string package = "[package]\nname = \"game\"\n";
+    CHECK_ERR(load(dir, package + "[resource]\nfiles = [\"a\"]\n"));             // not an array
+    CHECK_ERR(load(dir, package + "[[resource]]\nto = \"assets\"\n"));           // no files
+    CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"../shared/*\"]\n")); // outside the package
+    CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"/etc/passwd\"]\n")); // absolute
+    CHECK_ERR(
+        load(dir, package + "[[resource]]\nfiles = [\"a\"]\nto = \"../up\"\n")); // outside the program's directory
+    CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"a\"]\nto = \"/opt\"\n"));
+    CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"a\"]\ntargets = [\"editor\"]\n")); // no kind
+    CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"a\"]\ntargets = [\"lib:x\"]\n"));
+    CHECK_ERR(load(dir, "[package]\nname = \"game\"\nbuild = \"cmake\"\n[[resource]]\nfiles = [\"a\"]\n"));
+}

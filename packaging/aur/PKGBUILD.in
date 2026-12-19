@@ -1,0 +1,33 @@
+# Maintainer: AKJ7 <https://github.com/AKJ7>
+# Written by packaging/render.py from a release's cx-release.toml: the release archives, as they are.
+pkgname=cx-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="Package manager and build tool for C and C++"
+arch=('x86_64' 'aarch64')
+url="https://github.com/AKJ7/cortex"
+license=('Apache-2.0')
+depends=('cmake' 'git')
+optdepends=('ninja: faster builds' 'clang: a C and C++ compiler' 'gcc: a C and C++ compiler')
+provides=('cx')
+conflicts=('cx')
+options=('!strip' '!debug')
+source_x86_64=("cx-@VERSION@-linux-x86_64.tar.gz::@URL_LINUX_X86_64@")
+source_aarch64=("cx-@VERSION@-linux-aarch64.tar.gz::@URL_LINUX_AARCH64@")
+sha256sums_x86_64=('@SHA256_LINUX_X86_64@')
+sha256sums_aarch64=('@SHA256_LINUX_AARCH64@')
+
+package() {
+    cd "cx-@VERSION@-linux-${CARCH}"
+    install -Dm755 cx "${pkgdir}/usr/bin/cx"
+    install -Dm755 cx-registry "${pkgdir}/usr/bin/cx-registry"
+    install -Dm644 completions/cx.bash "${pkgdir}/usr/share/bash-completion/completions/cx"
+    install -Dm644 completions/_cx "${pkgdir}/usr/share/zsh/site-functions/_cx"
+    install -Dm644 completions/cx.fish "${pkgdir}/usr/share/fish/vendor_completions.d/cx.fish"
+    install -Dm644 -t "${pkgdir}/usr/share/man/man1" share/man/man1/*.1
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    # `cx self update` reads this and leaves the update to pacman.
+    install -dm755 "${pkgdir}/usr/share/cx"
+    printf '%s\n' 'the AUR package cx-bin (update it with your AUR helper, e.g. `paru -Syu cx-bin`)' \
+        > "${pkgdir}/usr/share/cx/install-channel"
+}

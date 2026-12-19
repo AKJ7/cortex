@@ -41,7 +41,8 @@ $ cx publish                 # to the default registry (or --registry NAME)
 ```
 
 - Adjust files with `[package] include = ["data/**"]` / `exclude = [...]`.
-  Generator inputs and `build.cmake` are included automatically.
+  Generator inputs, `build.c`/`build.cpp` and `build.cmake` are included
+  automatically (a build script needs `cx-version = "1.5"` or newer).
 - The verification build catches headers or sources that only existed in the
   working tree; fix those rather than reaching for `--no-verify`.
 - Archives are reproducible (sorted, zeroed timestamps and owners): the same
@@ -82,6 +83,12 @@ entry and the archive (each length-prefixed) and the token as
 sent to the registry's own host and never printed. To keep tokens out of
 files, set `[registries.NAME] credential-provider = "cx:keychain"` (or
 `["cx:token-from-stdout", "op", "read", "..."]`) in `~/.config/cx/config.toml`.
+From GitHub Actions, prefer trusted publishing to a stored token: the server
+operator runs `cx-registry trust add <ROOT> <PACKAGE> --github OWNER/REPO
+--workflow release.yml [--environment NAME] --audience <api host>`, and the
+job gets `permissions: id-token: write`; `cx publish` then trades the job's
+identity for a 15-minute token (no `CX_TOKEN` set). Refused exchanges fall
+back to the credential providers, with a note saying why.
 
 To run a private API registry, use `cx-registry` (installed next to cx):
 `cx-registry init DIR`, `cx-registry token add DIR --name ci --scope publish`
@@ -133,6 +140,13 @@ with the old key, and switch later.
 For tools, `cx install` (current package, `--git`, `--path` or `name@^1` from a
 registry) puts binaries in `~/.local/bin`; `--lib` also installs the library
 with a CMake config so plain CMake projects can `find_package()` it.
+
+To ship programs as prebuilt archives instead, add `[dist]` (`include`,
+`installers = ["shell", "powershell"]` with `url`, `sbom`, `targets`) and run
+`cx dist`: archives, `dist-manifest.toml`, `SHA256SUMS` and install scripts
+land in `target/dist/`. `cx publish --binaries target/dist` also puts them
+into the registry (`[[version.binary]]`), so `cx install NAME` and `cx x NAME`
+download them instead of compiling (`--build` forces a source build).
 
 ## Common errors
 

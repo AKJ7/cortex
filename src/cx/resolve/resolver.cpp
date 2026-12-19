@@ -11,8 +11,12 @@
 #include "cx/solver/pubgrub.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
+#include "cx/support/time.hpp"
 
 #include <algorithm>
+#include <format>
+#include <optional>
+#include <string>
 
 namespace cx {
 
@@ -87,7 +91,42 @@ Result<Lockfile> starting_lockfile(const Manifest& root, const ResolveOptions& o
     return load_lockfile(root.lockfile_path());
 }
 
+/** Says which packages `exclude-newer` couldn't judge, because their index entries have no date. */
+void note_undated(const registry::Provider& provider) {
+    const auto names = provider.undated();
+    if (names.empty()) {
+        return;
+    }
+    std::string list;
+    for (const auto& name : names) {
+        list += std::format("{}`{}`", list.empty() ? "" : ", ", name);
+    }
+    term::note(std::format("the registry doesn't say when some versions of {} were published, so `exclude-newer` "
+                           "treats them as old enough",
+                           list));
+}
+
 } // namespace
+
+DateFilter DateFilter::of(const Manifest& root, const ResolveOptions& options) {
+    return {.exclude_newer = options.exclude_newer ? options.exclude_newer : root.resolver.exclude_newer,
+            .cooldown = options.cooldown ? options.cooldown : root.resolver.cooldown,
+            .now = options.now.value_or(time::now())};
+}
+
+std::optional<std::string> DateFilter::excludes(std::optional<std::int64_t> published, bool exempt_cooldown) const {
+    if (!published) {
+        return std::nullopt;
+    }
+    if (exclude_newer && *published > exclude_newer->seconds) {
+        return std::format("published {}, after `exclude-newer` {}", time::format_rfc3339(*published),
+                           exclude_newer->text);
+    }
+    if (!exempt_cooldown && cooldown && cooldown->seconds > 0 && *published > now - cooldown->seconds) {
+        return std::format("published {}, cooldown {}", time::format_rfc3339(*published), cooldown->text);
+    }
+    return std::nullopt;
+}
 
 Result<std::map<std::string, Version>> solve_versions(const Manifest& root, const ResolveOptions& options) {
     auto root_version = Version::parse(root.version);
@@ -95,7 +134,7 @@ Result<std::map<std::string, Version>> solve_versions(const Manifest& root, cons
         return forward_error(root_version);
     }
     return starting_lockfile(root, options).and_then([&](const Lockfile& lock) {
-        registry::Provider provider{root, options.update ? Lockfile{} : lock, options};
+        registry::Provider provider{root, options.update ? Lockfile{} : lock, options, lock};
         return solver::solve(provider, *root_version)
             .and_then([&](const solver::SolveOutcome& outcome) -> Result<std::map<std::string, Version>> {
                 if (const auto* failure = std::get_if<solver::NoSolution>(&outcome)) {
@@ -123,13 +162,14 @@ Result<Resolution> resolve(const Manifest& root, const ResolveOptions& options) 
     return starting_lockfile(root, options).and_then([&](const Lockfile& before) {
         // Locked versions are tried first, so a lockfile that still satisfies the
         // manifests resolves to itself without any backtracking.
-        registry::Provider provider{root, options.update ? Lockfile{} : before, options};
+        registry::Provider provider{root, options.update ? Lockfile{} : before, options, before};
         return solver::solve(provider, *root_version)
             .and_then([&](const solver::SolveOutcome& outcome) -> Result<Resolution> {
                 if (const auto* failure = std::get_if<solver::NoSolution>(&outcome)) {
                     return fail_kind(ErrorKind::Resolution, "failed to resolve dependencies\n\n{}",
                                      indent(failure->report));
                 }
+                note_undated(provider);
                 return provider.materialize(std::get<solver::Solution>(outcome));
             })
             .and_then([&](Resolution resolution) {

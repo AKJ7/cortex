@@ -152,10 +152,11 @@ build = "cmake"                 # "cx" if the archive has a cx.toml
 checksum = "sha256:…"           # of the archive
 targets = ["fmt::fmt"]          # CMake targets to link (plain CMake packages)
 yanked = false                  # true: only used when cx.lock already pins it
-build-script = false            # true: building it runs [[generate]] or build.cmake
+build-script = false            # true: building it runs [[generate]], build.c/build.cpp or build.cmake
 language = "c++"                # with standard: what its cx.toml asks for (cx packages)
 standard = 20
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
+published = "2026-11-30T12:00:00Z"   # when it was published (RFC 3339, UTC), for exclude-newer and cooldown
 languages = ["cuda"]            # GPU languages of its sources ("cuda", "hip"): it needs that toolkit
 
 [version.dependencies]
@@ -167,6 +168,12 @@ codegen = { version = "^1", build = true }                  # a build-dependency
 [version.features]              # cx packages only
 default = ["std"]
 std = []
+
+[[version.binary]]              # a prebuilt archive of its programs (cx publish --binaries), one per platform
+platform = "linux-x86_64"       # cx's platform name, or a target triple
+url = "binaries/mytool/1.2.0/mytool-1.2.0-linux-x86_64.tar.gz"   # relative to the index, or absolute
+checksum = "sha256:…"
+bins = ["mytool"]               # its programs
 ```
 
 **Archives** are `.tar.gz` files with a single top-level directory (for

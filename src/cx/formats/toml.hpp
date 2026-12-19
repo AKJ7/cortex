@@ -1,14 +1,23 @@
+/**
+ * @file toml.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief A small TOML reader covering the subset cx needs for cx.toml and cx.lock.
+ *
+ * Tables, dotted keys, arrays of tables, basic/literal (multi-line) strings, integers,
+ * floats, booleans, arrays and inline tables. Dates are not supported. Parsed values
+ * remember the line of their key, for messages that point into a file.
+ */
 #pragma once
-
-// A small TOML reader covering the subset cx needs for cx.toml and cx.lock:
-// tables, dotted keys, arrays of tables, basic/literal (multi-line) strings,
-// integers, floats, booleans, arrays and inline tables. Dates are not supported.
 
 #include "cx/support/error.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -83,12 +92,30 @@ public:
     /// Human-readable type name, used in error messages.
     [[nodiscard]] std::string_view type_name() const;
 
+    /** @brief The line of the document the value's key (or table header) is on; 0 if it wasn't parsed. */
+    [[nodiscard]] std::size_t line() const { return line_; }
+    /** @brief Records the line of the value's key: the parser does, for messages that point into a file. */
+    void set_line(std::size_t line) { line_ = line; }
+
 private:
     Storage data_;
+    std::size_t line_ = 0;
 };
 
 /// Looks up a key in a table; nullptr when missing.
 const Value* find(const Table& table, std::string_view key);
+
+/**
+ * @brief Looks up a dotted path of keys, such as {"profile", "asan", "sanitizers"}.
+ *
+ * Arrays of tables are searched through their last element, as a header that opens one
+ * would; inline tables like any other.
+ *
+ * @param table The document
+ * @param path The keys, outermost first
+ * @return The value, or nullptr when a key is missing or isn't a table on the way
+ */
+const Value* find_path(const Table& table, std::initializer_list<std::string_view> path);
 
 /// Parses a TOML document. Errors read "<source>:<line>:<col>: ...".
 Result<Table> parse(std::string_view text, std::string_view source_name = "<input>");

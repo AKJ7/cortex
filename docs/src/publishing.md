@@ -152,17 +152,21 @@ The API, for anyone writing a registry server:
 
 | Request | Body | Meaning |
 | --- | --- | --- |
-| `PUT <api>/v1/packages/<name>/<version>` | the index entry, then the archive, each preceded by its length as a 32-bit little-endian number | publish |
+| `PUT <api>/v1/packages/<name>/<version>` | the index entry, then the archive, then for each prebuilt binary its path and its bytes; each part preceded by its length as a 32-bit little-endian number | publish |
 | `PUT <api>/v1/packages/<name>/<version>/yank` | empty | yank |
 | `PUT <api>/v1/packages/<name>/<version>/unyank` | empty | undo a yank |
 | `GET <api>/v1/search?q=<text>&limit=<n>` | | [search](registries.md#search): a `search.toml` of the matches, best first (optional) |
 | `GET <api>/v1/packages/<name>/owners` | | the package's [owners](#package-owners): `owners = ["alice", "team:infra"]` (optional) |
 | `PUT <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | add owners |
 | `DELETE <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | remove owners |
+| `POST <api>/v1/trusted-publishing/token` | `{"token": "<OIDC identity token>"}` | [trusted publishing](#trusted-publishing-from-ci): `{"token": "...", "expires": "<RFC 3339>", "packages": [...]}` (optional) |
 
 - **The index entry** is the exact `[[version]]` block to append to the
   package's index file, including the archive's `checksum`. The server should
   check that the checksum matches the archive and that the version is new.
+  Its `[[version.binary]]` entries name the uploaded binaries by their path
+  (`binaries/<name>/<version>/<file>`), with their checksums. A server that
+  sets `published` itself ignores the client's (`cx publish` sends none).
 - **A relative `api`** (`api = "api"`) is relative to the index URL.
 - **Answers:** any 2xx is success. 401 means the token was missing or not
   accepted. For 403 (a valid token that may not do this) and any other
@@ -259,6 +263,66 @@ $ cx owner remove fmt-extras bob
   action, package, version or owners, user and token name), so an
   administrator can answer "who published this?".
 - **Static registries** have no server, so `cx owner` says so and fails.
+
+### Trusted publishing from CI
+
+Instead of a long-lived token stored as a CI secret, `cx-registry` can trust
+a GitHub Actions workflow: the job proves who it is with GitHub's OIDC
+identity token, and gets a token that may publish only the trusted
+packages, for 15 minutes.
+
+On the server, the administrator says which workflow may publish which
+package:
+
+```console
+$ cx-registry trust add /srv/index mylib --github octo-org/mylib --workflow release.yml \
+    --environment release --audience cx.example.com
+$ cx-registry trust list /srv/index
+$ cx-registry trust remove /srv/index mylib
+```
+
+In the workflow, no secret, only the permission to ask for an identity token:
+
+```yaml
+permissions:
+  id-token: write
+steps:
+  - run: cx publish --registry corp
+```
+
+- **`cx publish`** tries it first when the job offers an identity token
+  (`ACTIONS_ID_TOKEN_REQUEST_URL`, set by GitHub with `id-token: write`) and
+  no `CX_TOKEN`/`CX_TOKEN_<NAME>` is set, or when the registry's
+  `credential-provider` list has `cx:trusted-publishing`. It asks GitHub for
+  a token whose audience is the host of the registry's `api`, sends it to
+  `POST <api>/v1/trusted-publishing/token` and publishes with the answer.
+  When the registry refuses (no trust entry), cx says why and falls back to
+  the usual credential providers. The exchanged token is never written to
+  disk, and nothing but `cx publish` asks for one.
+- **The server** checks the identity token's RS256 signature with the
+  issuer's keys (from its OpenID configuration, or `--jwks <URL|FILE>`), its
+  issuer, `--audience` and expiry, and the `repository`, `job_workflow_ref`
+  (the workflow file) and `environment` claims against the trust entries.
+  The token it issues lives in the server's memory only, so restarting the
+  server invalidates it.
+- **The log** records the identity (`github:octo-org/mylib release.yml
+  (environment release)`) as the publishing token's name.
+- **Files:** `<ROOT>/.cx-registry/trusted-publishing.toml`, never served.
+- **Limits:** GitHub Actions only (`--issuer` takes another OIDC issuer
+  with the same claims, such as GitHub Enterprise Server). Static
+  registries have no server to exchange tokens. A `cx-registry` built for
+  Windows can't check RS256 signatures yet and answers 501.
+
+## Prebuilt binaries
+
+`cx publish --binaries target/dist` also publishes the archives
+[`cx dist`](distributing.md) wrote for this version (it reads
+`dist-manifest.toml` and checks every archive against it). They go into the
+index entry as `[[version.binary]]` and are stored by the registry at
+`binaries/<name>/<version>/<file>`: copied there for a static index, and
+uploaded with the package to `cx-registry`, which checks each one's
+checksum before writing anything. `cx install` and `cx x` then use them
+instead of compiling (see [Prebuilt binaries](installing.md#prebuilt-binaries)).
 
 ## Yanking
 

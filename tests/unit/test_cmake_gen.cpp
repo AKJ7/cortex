@@ -9,6 +9,7 @@
 #include "test.hpp"
 
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/resources.hpp"
 #include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 
@@ -129,4 +130,61 @@ TEST_CASE("cmake_gen: test cases are listed when ctest runs") {
     REQUIRE_OK(none);
     CHECK(none->contains("add_test(NAME \"t\" COMMAND cx_test_t"));
     CHECK(!none->contains("cx_test_cases"));
+}
+
+TEST_CASE("cmake_gen: [[resource]] files are copied next to the programs and installed") {
+    TempDir dir;
+    REQUIRE_OK(fs::write_file(dir.path / "assets/logo.png", "png"));
+    REQUIRE_OK(fs::write_file(dir.path / "fixtures/in.txt", "in"));
+    const auto text = generated(dir, "[[resource]]\nfiles = [\"assets/**\"]\nto = \"assets\"\n"
+                                     "[[resource]]\nfiles = [\"fixtures/*\"]\ntargets = [\"test:t\"]\n");
+    REQUIRE_OK(text);
+    const auto logo = (dir.path / "assets" / "logo.png").generic_string();
+    const auto fixture = (dir.path / "fixtures" / "in.txt").generic_string();
+    // The header, on the library's interface and the programs.
+    CHECK(text->contains("file(CONFIGURE OUTPUT \"${CMAKE_BINARY_DIR}/cx_resources/pc/pc/resources.hpp\" CONTENT"));
+    CHECK(text->contains("target_include_directories(cx_pc SYSTEM PUBLIC "
+                         "\"$<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/cx_resources/pc>\")"));
+    CHECK(
+        text->contains("target_include_directories(cx_pc_bin SYSTEM PRIVATE \"${CMAKE_BINARY_DIR}/cx_resources/pc\")"));
+    // One copy step per directory with programs: the binary's gets the assets, the test's the fixture too.
+    CHECK(text->contains(std::format("file(COPY_FILE \"{}\" \"${{dir}}/assets/logo.png\" ONLY_IF_DIFFERENT)", logo)));
+    CHECK(text->contains(std::format("file(COPY_FILE \"{}\" \"${{dir}}/in.txt\" ONLY_IF_DIFFERENT)", fixture)));
+    CHECK(text->contains("  COMMAND \"${CMAKE_COMMAND}\" \"-Ddir=${CMAKE_BINARY_DIR}\" -P "
+                         "\"${CMAKE_BINARY_DIR}/cx_resources/copy-1.cmake\""));
+    CHECK(text->contains("  COMMAND \"${CMAKE_COMMAND}\" \"-Ddir=${CX_OUTPUT_DIR}\" -P "
+                         "\"${CMAKE_BINARY_DIR}/cx_resources/copy-2.cmake\""));
+    CHECK(text->contains(std::format("    \"{}\"\n", logo))); // a changed file copies again
+    CHECK(text->contains("if(TARGET cx_pc_bin)\n  add_dependencies(cx_pc_bin cx_resources_2)\nendif()"));
+    CHECK(text->contains("if(TARGET cx_test_t)\n  add_dependencies(cx_test_t cx_resources_1)\nendif()"));
+    CHECK(text->contains("set_target_properties(cx_test_t PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
+                         "\"$<1:${CMAKE_BINARY_DIR}>\")"));
+    // Installed for the binaries only: the fixture belongs to the test.
+    CHECK(text->contains(
+        std::format("install(FILES \"{}\" DESTINATION \"${{CMAKE_INSTALL_DATADIR}}/pc/assets\" COMPONENT bin)", logo)));
+    CHECK(!text->contains(std::format("install(FILES \"{}\"", fixture)));
+
+    TempDir plain;
+    const auto none = generated(plain, "");
+    REQUIRE_OK(none);
+    CHECK(!none->contains("cx_resources"));
+    // Every program copies the DLLs it links next to itself on Windows.
+    CHECK(none->contains("add_custom_command(TARGET cx_pc_bin POST_BUILD COMMAND \"${CMAKE_COMMAND}\" -E "
+                         "\"$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:cx_pc_bin>>,copy_if_different,true>\""));
+}
+
+TEST_CASE("cmake_gen: the resources header") {
+    const auto cxx = resources::header("my-app", Language::Cxx, true);
+    CHECK(cxx.contains("static inline size_t my_app_resource_dir(char* out, size_t size)"));
+    CHECK(cxx.contains("inline std::filesystem::path resource_dir()"));
+    CHECK(cxx.contains("namespace my_app {"));
+    CHECK(cxx.contains("getenv(\"MY_APP_RESOURCE_DIR\")"));
+    CHECK(cxx.contains("\"/../share/my-app\""));
+    CHECK(cxx.contains("#define MY_APP_RESOURCE_SUBDIR \"\"\n"));
+    CHECK(!cxx.contains("@"));
+    const auto c = resources::header("icu-data", Language::C, false);
+    CHECK(c.contains("#ifndef ICU_DATA_RESOURCES_H\n"));
+    CHECK(c.contains("#define ICU_DATA_RESOURCE_SUBDIR \"icu-data\"\n")); // a dependency's directory
+    CHECK(!c.contains("std::filesystem"));
+    CHECK_EQ(resources::header_name(Language::C), std::string_view{"resources.h"});
 }

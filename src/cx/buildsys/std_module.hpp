@@ -66,11 +66,17 @@ Compiler parse_predefines(std::string_view macros);
 /**
  * @brief Asks a compiler what it is (once per program and flags in a run).
  *
+ * With `cache_dir`, the answer is also kept there across runs, as CMake keeps a compiler's
+ * identification in its build tree: it is used again while the program (symbolic links resolved)
+ * has the same path, size and modification time. `cx clean` removes it.
+ *
  * @param cxx The C++ compiler
  * @param flags Flags that change the library, e.g. `-stdlib=libc++`
+ * @param cache_dir Where to keep the answer between runs, or nothing to always ask
  * @return The compiler, or an error if it doesn't run
  */
-Result<Compiler> probe(const std::filesystem::path& cxx, const std::vector<std::string>& flags = {});
+Result<Compiler> probe(const std::filesystem::path& cxx, const std::vector<std::string>& flags = {},
+                       const std::optional<std::filesystem::path>& cache_dir = std::nullopt);
 
 /**
  * @brief Checks that `import std` works with a compiler.

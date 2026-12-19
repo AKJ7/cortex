@@ -254,12 +254,43 @@ std::string release_file_url(std::string_view base, const std::optional<Version>
 }
 
 std::optional<std::string> managed_elsewhere(const path& program) {
+    // The channel's own word first: it knows its update command.
+    if (auto marker = fs::read_file(program.parent_path() / kChannelMarker)) {
+        std::string_view first{*marker};
+        first = first.substr(0, first.find_first_of("\r\n"));
+        while (!first.empty() && (first.back() == ' ' || first.back() == '\t')) {
+            first.remove_suffix(1);
+        }
+        if (!first.empty() && first.size() <= 200) {
+            return std::string{first};
+        }
+        return "a package manager";
+    }
     const auto text = program.generic_string();
+    // Windows paths compare without case.
+    auto lower = text;
+    std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; });
     if (text.contains("/Cellar/") || text.starts_with("/opt/homebrew/") || text.contains("/.linuxbrew/")) {
         return "Homebrew (`brew upgrade cx`)";
     }
     if (text.starts_with("/nix/store/")) {
         return "Nix";
+    }
+    if (lower.contains("/scoop/apps/")) {
+        return "Scoop (`scoop update cx`)";
+    }
+    if (lower.contains("/microsoft/winget/packages/") || lower.contains("/microsoft/winget/links/")) {
+        return "winget (`winget upgrade AKJ7.cx`)";
+    }
+    if (text.contains("/pipx/venvs/")) {
+        return "pipx (`pipx upgrade cx-bin`)";
+    }
+    if (text.contains("/uv/tools/")) {
+        return "uv (`uv tool upgrade cx-bin`)";
+    }
+    // pip into a virtual environment: <venv>/bin/cx (Windows: <venv>\Scripts\cx.exe).
+    if (fs::is_regular_file(program.parent_path().parent_path() / "pyvenv.cfg")) {
+        return "pip (`pip install --upgrade cx-bin`)";
     }
     if (text.starts_with("/usr/bin/") || text.starts_with("/usr/sbin/") || text.starts_with("/bin/")) {
         return "the system's package manager";

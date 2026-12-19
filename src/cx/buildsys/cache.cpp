@@ -154,13 +154,14 @@ std::string_view to_string(Kind kind) {
     case Kind::Patched: return "patched";
     case Kind::Conan: return "conan";
     case Kind::StdModules: return "std-modules";
+    case Kind::Runs: return "runs";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
-    return {Kind::Registry, Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,     Kind::Toolchains,
-            Kind::Install,  Kind::Scripts, Kind::Patched, Kind::Conan,     Kind::StdModules};
+    return {Kind::Registry, Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,      Kind::Toolchains,
+            Kind::Install,  Kind::Scripts, Kind::Patched, Kind::Conan,     Kind::StdModules, Kind::Runs};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -170,7 +171,7 @@ Result<Kind> parse_kind(std::string_view text) {
         }
     }
     return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
-                "scripts, patched, conan or std-modules)",
+                "scripts, patched, conan, std-modules or runs)",
                 text);
 }
 
@@ -273,6 +274,10 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
             add(Kind::StdModules, p);
         }
     }
+    // `cx x`: one build (or prebuilt binary) per package, version and settings.
+    for (const auto& p : children(cache / "runs")) {
+        add(Kind::Runs, p);
+    }
     // Conan's home, one entry: Conan manages what's inside.
     if (fs::is_directory(cache / "conan")) {
         add(Kind::Conan, cache / "conan");
@@ -304,8 +309,8 @@ Keep keep_for(const Lockfile& lock) {
 std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOptions& options, const Keep& keep) {
     auto kinds = options.kinds;
     if (kinds.empty()) {
-        kinds = {Kind::Registry, Kind::Git,     Kind::Artifacts, Kind::Tools,     Kind::Toolchains,
-                 Kind::Install,  Kind::Scripts, Kind::Patched,   Kind::StdModules};
+        kinds = {Kind::Registry, Kind::Git,     Kind::Artifacts, Kind::Tools,      Kind::Toolchains,
+                 Kind::Install,  Kind::Scripts, Kind::Patched,   Kind::StdModules, Kind::Runs};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {

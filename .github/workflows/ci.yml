@@ -174,3 +174,12 @@ jobs:
       # The e2e tests use the runner's CMake (they set every tool to "system").
       - name: End-to-end tests of the cx it built
         run: bash tests/e2e.sh target/debug/cx
+
+  # The package-manager packages of a fake release (packaging/render.py), so a broken
+  # template fails here rather than after a release.
+  packaging:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render the packages
+        run: python3 -I packaging/test_render.py

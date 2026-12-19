@@ -16,6 +16,7 @@
 #include "cx/project/profile.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
+#include "cx/support/time.hpp"
 #include "cx/support/version.hpp"
 
 #include <algorithm>
@@ -876,6 +877,7 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                    {"precompiled-headers", Kind::StringArray},
                                    {"unity", Kind::Bool},
                                    {"backend", Kind::String},
+                                   {"module-scan", Kind::String},
                                    {"cuda", Kind::Table},
                                    {"hip", Kind::Table},
                                    {"sycl", Kind::Table},
@@ -886,6 +888,12 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                     return fail("`build.backend` is `{}`; it must be \"cmake\", \"ninja\" or \"auto\"", *backend);
                 }
                 build.backend = *backend;
+            }
+            if (const auto scan = b.string("module-scan")) {
+                if (*scan != "text" && *scan != "p1689") {
+                    return fail("`build.module-scan` is `{}`; it must be \"text\" or \"p1689\"", *scan);
+                }
+                build.module_scan = *scan;
             }
             auto cuda = parse_gpu(b.table("cuda"), "cuda");
             if (!cuda) {
@@ -1065,7 +1073,9 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
                                 {"incompatible-cx-versions", Kind::String},
                                 {"max-standard", Kind::Any},
                                 {"constraints", Kind::Table},
-                                {"overrides", Kind::Table}})
+                                {"overrides", Kind::Table},
+                                {"exclude-newer", Kind::String},
+                                {"cooldown", Kind::String}})
         .and_then([&](const TableView& r) -> Result<void> {
             auto constraints = requirements(r.table("constraints"), "constraints");
             if (!constraints) {
@@ -1087,6 +1097,20 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
                 return forward_error(cx_versions);
             }
             manifest.resolver.incompatible_cx_versions = *cx_versions;
+            if (const auto newer = r.string("exclude-newer")) {
+                auto seconds = time::parse_rfc3339(*newer);
+                if (!seconds) {
+                    return fail("`resolver.exclude-newer`: {}", seconds.error().message());
+                }
+                manifest.resolver.exclude_newer = ResolverTime{.seconds = *seconds, .text = *newer};
+            }
+            if (const auto cooldown = r.string("cooldown")) {
+                auto seconds = time::parse_duration(*cooldown);
+                if (!seconds) {
+                    return fail("`resolver.cooldown`: {}", seconds.error().message());
+                }
+                manifest.resolver.cooldown = ResolverTime{.seconds = *seconds, .text = *cooldown};
+            }
             if (const auto* max = r.get("max-standard")) {
                 auto parsed = parse_standard(*max, manifest.language);
                 if (!parsed) {
@@ -1157,6 +1181,59 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
 }
 
 /// `[policy]`, with its `[[policy.exception]]` array.
+Result<void> parse_dist(const toml::Table* table, Manifest& manifest) {
+    if (table == nullptr) {
+        return {};
+    }
+    return TableView::validate(*table, "dist",
+                               {{"targets", Kind::StringArray},
+                                {"include", Kind::StringArray},
+                                {"installers", Kind::StringArray},
+                                {"sbom", Kind::Bool},
+                                {"profile", Kind::String},
+                                {"url", Kind::String},
+                                {"manifest", Kind::String},
+                                {"strip", Kind::Bool}})
+        .and_then([&](const TableView& d) -> Result<void> {
+            DistSpec dist{.targets = d.strings("targets"),
+                          .include = d.strings("include"),
+                          .installers = d.strings("installers"),
+                          .sbom = d.boolean("sbom").value_or(false),
+                          .profile = d.string("profile"),
+                          .url = d.string("url"),
+                          .manifest = d.string("manifest"),
+                          .strip = d.boolean("strip").value_or(false)};
+            if (dist.manifest &&
+                (!dist.manifest->ends_with(".toml") || dist.manifest->find_first_of("/\\") != std::string::npos ||
+                 dist.manifest->starts_with('.'))) {
+                return fail("`dist.manifest` must be a file name ending in `.toml`, such as \"release.toml\", not `{}`",
+                            *dist.manifest);
+            }
+            for (const auto& installer : dist.installers) {
+                if (installer != "shell" && installer != "powershell") {
+                    return fail("`dist.installers`: unknown installer `{}`; use \"shell\" (install.sh) or "
+                                "\"powershell\" (install.ps1)",
+                                installer);
+                }
+            }
+            if (!dist.installers.empty() && !dist.url) {
+                return fail("`dist.installers` needs `dist.url`, where the release files are served, e.g. `url = "
+                            "\"https://github.com/<owner>/<repo>/releases\"`");
+            }
+            if (dist.url && !dist.url->starts_with("https://") && !dist.url->starts_with("http://") &&
+                !dist.url->starts_with("file://")) {
+                return fail("`dist.url` must be an https://, http:// or file:// URL, not `{}`", *dist.url);
+            }
+            for (const auto& target : dist.targets) {
+                if (target.empty() || target.find_first_of(" /\\") != std::string::npos) {
+                    return fail("`dist.targets`: `{}` is not a target triple", target);
+                }
+            }
+            manifest.dist = std::move(dist);
+            return {};
+        });
+}
+
 Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
@@ -1558,6 +1635,66 @@ Result<std::vector<GeneratorSpec>> parse_generators(const toml::Value* value) {
     return out;
 }
 
+/// `[[resource]]`: which files, where to, and for which programs. The globs are expanded by
+/// scan_layout(), which also checks the programs exist.
+Result<std::vector<ResourceSpec>> parse_resources(const toml::Value* value) {
+    std::vector<ResourceSpec> out;
+    if (value == nullptr) {
+        return out;
+    }
+    constexpr std::string_view kArray = "`resource` must be an array of tables: write `[[resource]]`";
+    if (!value->is_array()) {
+        return fail("{}", kArray);
+    }
+    for (const auto& item : value->as_array()) {
+        if (!item.is_table()) {
+            return fail("{}", kArray);
+        }
+        auto view =
+            TableView::validate(item.as_table(), "resource",
+                                {{"files", Kind::StringArray}, {"to", Kind::String}, {"targets", Kind::StringArray}});
+        if (!view) {
+            return forward_error(view);
+        }
+        ResourceSpec spec{.files = view->strings("files"),
+                          .to = view->string("to").value_or("."),
+                          .targets = view->strings("targets")};
+        if (spec.files.empty()) {
+            return fail("every `[[resource]]` needs `files`, e.g. `files = [\"assets/**\"]`");
+        }
+        for (const auto& file : spec.files) {
+            const std::filesystem::path p{file};
+            if (file.empty() || p.has_root_path() || file.find('\\') != std::string::npos ||
+                std::ranges::contains(p, std::filesystem::path{".."})) {
+                return fail("`[[resource]]` files `{}` must be a glob relative to the package root, with `/` and "
+                            "without `..`",
+                            file);
+            }
+        }
+        const std::filesystem::path to{spec.to};
+        if (spec.to.empty() || to.has_root_path() || spec.to.find('\\') != std::string::npos ||
+            std::ranges::contains(to, std::filesystem::path{".."}) ||
+            spec.to.find_first_of("*?[{") != std::string::npos) {
+            return fail("`[[resource]]` `to = \"{}\"` must be a directory relative to the program's directory, "
+                        "such as \"assets\" or \".\"",
+                        spec.to);
+        }
+        for (const auto& target : spec.targets) {
+            const auto colon = target.find(':');
+            const auto kind = target.substr(0, colon);
+            if (colon == std::string::npos ||
+                (kind != "bin" && kind != "example" && kind != "bench" && kind != "test") ||
+                colon + 1 == target.size() || target.find_first_of("/\\", colon) != std::string::npos) {
+                return fail("`[[resource]]` targets `{}` must name a program as `bin:<name>`, `example:<name>`, "
+                            "`bench:<name>` or `test:<name>`",
+                            target);
+            }
+        }
+        out.push_back(std::move(spec));
+    }
+    return out;
+}
+
 Result<void> parse_toolchain_sections(const TableView& top, Manifest& manifest) {
     if (const auto* tc = top.table("toolchain")) {
         auto parsed = parse_toolchain(*tc, "");
@@ -1861,7 +1998,8 @@ Result<void> check_cmake_build(const TableView& top, const Manifest& manifest) {
         return fail("`package.build = \"cmake\"` can't be used in a workspace's root; give the CMake project a "
                     "cx.toml of its own");
     }
-    for (std::string_view key : {"lib", "bin", "example", "bench", "fuzz", "generate", "build", "build-dependencies"}) {
+    for (std::string_view key :
+         {"lib", "bin", "example", "bench", "fuzz", "generate", "resource", "build", "build-dependencies"}) {
         if (top.get(key) != nullptr) {
             return fail("`package.build = \"cmake\"`: the package's own CMakeLists.txt builds it, so cx would ignore "
                         "`[{}]`; remove it",
@@ -1940,7 +2078,7 @@ Result<void> parse_metadata_cx(Manifest& manifest) {
 
 Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     for (std::string_view key : {"dependencies", "dev-dependencies", "build-dependencies", "build", "features", "lib",
-                                 "bin", "example", "bench", "fuzz", "generate", "lints"}) {
+                                 "bin", "example", "bench", "fuzz", "generate", "lints", "dist", "resource"}) {
         if (top.get(key) != nullptr && key == "lints") {
             return fail("`{}` has [workspace] but no [package], so it is a virtual workspace, which can't have "
                         "[lints]; rename it to [workspace.lints] and add `lints.workspace = true` to the members",
@@ -2008,6 +2146,8 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                                    {"patch", Kind::Table},
                                    {"policy", Kind::Table},
                                    {"lints", Kind::Table},
+                                   {"dist", Kind::Table},
+                                   {"resource", Kind::Any},
                                })
         .and_then([&](const TableView& top) -> Result<Manifest> {
             if (const auto* ws = top.table("workspace")) {
@@ -2062,10 +2202,15 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                 .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
                 .and_then([&] { return parse_test(top.table("test"), manifest); })
                 .and_then([&] { return parse_policy(top.table("policy"), manifest); })
+                .and_then([&] { return parse_dist(top.table("dist"), manifest); })
                 .and_then([&] { return parse_patches(top.table("patch"), manifest); })
                 .and_then([&] { return parse_generators(top.get("generate")); })
                 .and_then([&](std::vector<GeneratorSpec> generators) {
                     manifest.generators = std::move(generators);
+                    return parse_resources(top.get("resource"));
+                })
+                .and_then([&](std::vector<ResourceSpec> resources) {
+                    manifest.resources = std::move(resources);
                     return parse_lib(top.table("lib"), manifest);
                 })
                 .and_then([&] { return parse_targets(top.get("bin"), "bin"); })
@@ -2383,6 +2528,12 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"resolver.constraints", {1, 4, 0, {}, {}}, !m.resolver.constraints.empty()},
         Entry{"resolver.overrides", {1, 4, 0, {}, {}}, !m.resolver.overrides.empty()},
         Entry{"workspace.lints", {1, 4, 0, {}, {}}, m.workspace && m.workspace->lints.has_value()},
+        Entry{"resolver.exclude-newer", {1, 5, 0, {}, {}}, m.resolver.exclude_newer.has_value()},
+        Entry{"resolver.cooldown", {1, 5, 0, {}, {}}, m.resolver.cooldown.has_value()},
+        Entry{"[dist]", {1, 5, 0, {}, {}}, m.dist.has_value()},
+        Entry{"[[resource]]", {1, 5, 0, {}, {}}, !m.resources.empty()},
+        Entry{"build.module-scan", {1, 5, 0, {}, {}}, m.build.module_scan.has_value()},
+        Entry{"build.c/build.cpp", {1, 5, 0, {}, {}}, m.build_script_file().has_value()},
     };
     std::pair<Version, std::string> out{Version{1, 0, 0, {}, {}}, ""};
     for (const auto& entry : table) {
@@ -2425,7 +2576,16 @@ std::vector<std::pair<std::string, std::string>> bin_placeholders(std::string_vi
 }
 
 bool Manifest::has_build_scripts() const {
-    return !generators.empty() || fs::is_regular_file(root / "build.cmake");
+    return !generators.empty() || fs::is_regular_file(root / "build.cmake") || build_script_file().has_value();
+}
+
+std::optional<std::filesystem::path> Manifest::build_script_file() const {
+    for (std::string_view file_name : {"build.c", "build.cc", "build.cpp", "build.cxx"}) {
+        if (const auto file = root / file_name; fs::is_regular_file(file)) {
+            return file;
+        }
+    }
+    return std::nullopt;
 }
 
 bool is_valid_triple(std::string_view triple) {

@@ -177,7 +177,7 @@ Result<std::unique_ptr<Transfer>> prepare(const Request& request) {
     curl_easy_setopt(e, CURLOPT_HEADERDATA, t.get());
     // Credentials stay with the host they are meant for, even across redirects.
     curl_easy_setopt(e, CURLOPT_UNRESTRICTED_AUTH, 0L);
-    const bool sends_body = t->method == "PUT" || t->method == "DELETE";
+    const bool sends_body = t->method == "PUT" || t->method == "POST" || t->method == "DELETE";
     if (sends_body) {
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method.c_str());
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body.data());

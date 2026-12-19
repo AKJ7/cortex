@@ -366,7 +366,8 @@ shout = { path = "../shout", libs = ["build/shout"], include-dirs = ["include"] 
 - **Linking:** cx wraps the libraries in the target `<name>::<name>` and
   links it like any other dependency, public or private.
 - **When it builds:** at build time, in a copy of the sources under
-  `target/<profile>/build/cx_foreign/`. A path dependency's changed sources
+  `cx_foreign/` of the build tree (`target/<profile>/cx-ninja/cmake-deps/build/`, or
+  `target/<profile>/build/` with the CMake backend). A path dependency's changed sources
   are copied and built again on every build; after changing its configure
   script, run `cx clean`. Their output goes to log files, which are printed
   when the build fails.
@@ -519,6 +520,49 @@ spdlog = "^2"
 - **Failure reports** name them, so the cause reads as such:
   `` `[resolver.constraints] zlib` in cx.toml allows only zlib >=1.3.1 `` and
   `` app depends on spdlog ^2 (set by `[resolver.overrides] spdlog` in cx.toml) ``.
+
+## Resolving as of a date
+
+Registry entries record when each version was published (`published`). Two
+`[resolver]` settings use it:
+
+```toml
+[resolver]
+exclude-newer = "2026-11-01"    # ignore versions published after this (RFC 3339, or a date: midnight UTC)
+cooldown = "7d"                 # ignore versions younger than this: s, m, h, d or w
+```
+
+```console
+$ cx update --exclude-newer 2026-11-01      # what would this have resolved to then?
+$ cx update fmt --cooldown 0                # take the new fmt now
+```
+
+- **`exclude-newer`** answers "what would this have resolved to last
+  month?": for bisecting a regression to a dependency release, or for
+  rebuilding an old project whose `cx.lock` was lost.
+- **`cooldown`** delays upgrades until a release has been out for a while.
+  Most broken or malicious releases are found and yanked within days, so a
+  short cooldown is cheap insurance. "Now" is the system clock, or
+  `SOURCE_DATE_EPOCH` when it's set, so a CI run can pin it.
+- **They only delay upgrades:** a version `cx.lock` pins is always kept, and
+  `cx update` keeps the versions `cx.lock` already has as candidates, so a
+  cooldown never downgrades anything. `exclude-newer` can go further back
+  than `cx.lock` with `cx update`.
+- **`--exclude-newer` and `--cooldown`** on `cx update` replace the
+  `[resolver]` values for that run (`--cooldown 0` turns the cooldown off).
+- **Versions without a date** (older index entries, seed indexes) count as
+  old enough; with `exclude-newer`, cx notes which packages it couldn't
+  judge.
+- **Failure reports** say why a version is missing: `` `fmt` 11.1.0 is
+  excluded (published 2026-11-30T12:00:00Z, cooldown 7d) ``.
+- **`cx outdated`** shows a *Held back* column with the newest version they
+  leave out.
+- **Only the root's** (a workspace root's) count, like the other `[resolver]`
+  settings. Neither goes into `cx.lock`.
+
+`cx publish` records the time in a static index; `cx-registry` sets it
+itself when it accepts an upload and ignores a time the client sent. Signed
+indexes cover it, so a mirror can't make a version look older.
 
 ## Upgrading requirements
 

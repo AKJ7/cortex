@@ -1,0 +1,28 @@
+{
+    "version": "@VERSION@",
+    "description": "Package manager and build tool for C and C++",
+    "homepage": "https://github.com/AKJ7/cortex",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "@URL_WINDOWS_X86_64@",
+            "hash": "@SHA256_WINDOWS_X86_64@",
+            "extract_dir": "cx-@VERSION@-windows-x86_64"
+        }
+    },
+    "bin": ["cx.exe", "cx-registry.exe"],
+    "checkver": {
+        "github": "https://github.com/AKJ7/cortex"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/AKJ7/cortex/releases/download/v$version/cx-$version-windows-x86_64.zip",
+                "extract_dir": "cx-$version-windows-x86_64"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

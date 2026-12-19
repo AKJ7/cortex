@@ -83,6 +83,9 @@ link it. A test is a program; exit code 0 means pass.
 | clean | `cx clean` (`--release`, `--profile x`) |
 | shortcuts, plugins | `[alias] br = "build --release"` in config.toml; any `cx-foo` program in PATH runs as `cx foo`; `cx --list` shows all commands |
 | Tab completion | `cx completions bash > ~/.local/share/bash-completion/completions/cx` (also `zsh`, `fish`, `powershell`) |
+| Man pages | `cx completions man ~/.local/share/man/man1`, then `man cx-build` |
+| run a registry tool once | `cx x tool@1 -- args` (`--from pkg prog` when names differ); builds once in the cache, or uses a prebuilt binary |
+| release archives | `cx dist` (`[dist]` in cx.toml): archives, `SHA256SUMS`, `dist-manifest.toml`, install scripts in `target/dist/` |
 
 Output lands in `target/<profile>/` (`debug`, `release`, `coverage`, `fuzz`,
 or a custom one).
@@ -199,8 +202,23 @@ For every key, read `references/manifest.md`.
   SYCL is plain `.cpp` with `[build.sycl] targets = [...]` (`-fsycl`, needs
   `CXX=icpx` or a SYCL clang++).
 - **Generated code:** `[[generate]]` with `command`, `inputs`, `outputs`
-  (outputs go to `{out}`), or a `build.cmake` script for anything else. See
+  (outputs go to `{out}`) for a fixed command; a `build.cpp`/`build.c` build
+  script (`#include <cx/build.h>`, compiled and run before the build) for
+  decisions such as probing the system or picking sources; `build.cmake`
+  only for what needs CMake itself (it forces the CMake backend). See
   `references/manifest.md`.
+- **Files a program reads at run time** (assets, fonts, config templates,
+  test fixtures): `[[resource]]`, never a `build.cmake` copy step.
+  ```toml
+  [[resource]]
+  files = ["assets/**"]       # globs relative to the package
+  to = "assets"               # below the program's directory (default ".")
+  targets = ["bin:editor"]    # optional: only these programs (also test:<name>, ...)
+  ```
+  cx copies them next to the programs (again on change, without relinking),
+  `cx install` puts them in `<prefix>/share/<package>/`. Code finds them with
+  `#include <mypkg/resources.hpp>` and `mypkg::resource_dir() / "assets/x.png"`
+  (C: `mypkg_resource_dir(buf, size)`); `MYPKG_RESOURCE_DIR` overrides it.
 
 ## Workspaces
 

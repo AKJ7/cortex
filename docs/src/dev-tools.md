@@ -28,7 +28,8 @@ $ cx check               # compile for errors only: no code generation, no linki
 clangd, the C/C++ extensions of VS Code and Neovim, CLion's clangd mode and
 most other language servers find a project's flags in `compile_commands.json`,
 in the source directory or one of its parents. cx writes that file into the
-build tree (`target/<profile>/build/`), where they don't look, so after every
+build tree (`target/<profile>/cx-ninja/`, or `target/<profile>/build/` with
+the CMake backend), where they don't look, so after every
 configure it also makes `compile_commands.json` at the project root point
 there: a symbolic link, or a copy on Windows, where links need a privilege.
 Open the project in the editor after the first `cx build` (or `cx check`)
@@ -50,7 +51,7 @@ are in [CLion and VS Code](ides.md).
   # .cx/config.toml or ~/.config/cx/config.toml
   [build]
   compile-commands = "root"   # default
-  # "none": keep it in target/<profile>/build/ only (cx removes its old link)
+  # "none": keep it in the build tree only (cx removes its old link)
   # "<dir>": put it into that directory, relative to the project root
   ```
 

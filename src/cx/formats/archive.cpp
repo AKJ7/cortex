@@ -305,7 +305,7 @@ Result<void> make_symlink(const Symlink& link) {
 
 } // namespace
 
-Result<std::string> tar(std::vector<File> files) {
+Result<std::string> tar(std::vector<File> files, std::int64_t mtime) {
     std::ranges::sort(files, {}, &File::path);
     std::string out;
     for (const auto &file : files) {
@@ -319,7 +319,7 @@ Result<std::string> tar(std::vector<File> files) {
         octal(header, 108, 8, 0);                             // uid
         octal(header, 116, 8, 0);                             // gid
         octal(header, 124, 12, file.content.size());          // size
-        octal(header, 136, 12, 0);                            // mtime
+        octal(header, 136, 12, static_cast<std::uint64_t>(std::max<std::int64_t>(mtime, 0))); // mtime
         header[156] = '0';                                    // typeflag: regular file
         field(header, 257, std::string_view{"ustar\0", 6});   // magic
         field(header, 263, "00");                             // version

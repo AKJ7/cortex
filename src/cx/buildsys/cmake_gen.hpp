@@ -59,6 +59,17 @@ Result<std::string> generate_host_cmake(const Resolution& resolution);
  */
 Result<std::string> generate_provider_cmake(const Resolution& resolution);
 
+/**
+ * @brief The CMake project of a Ninja-backend build's plain CMake dependencies.
+ *
+ * The same preamble and `add_subdirectory()` as the generated project, plus an executable per
+ * dependency that links it (cmake_external::probe_target()) and one that links nothing.
+ *
+ * @param resolution The resolved graph
+ * @return The CMakeLists.txt text, or an error for an invalid option
+ */
+Result<std::string> generate_external_cmake(const Resolution& resolution);
+
 /// The CMake cache variable a host build passes a build-dependency's binary in.
 std::string host_bin_variable(std::string_view package, std::string_view binary);
 
@@ -67,5 +78,14 @@ inline constexpr std::string_view kToolsDir = "cx_tools";
 
 /// Every build-dependency of the resolution (root's and packages'), sorted.
 std::vector<std::string> build_tools(const Resolution& resolution);
+
+/**
+ * @brief The `cx_test_cases.cmake` script that lists a test program's cases when ctest runs.
+ *
+ * Both backends write it into their build tree; it defines `cx_list_test_cases()`.
+ *
+ * @return The script's text
+ */
+std::string_view test_cases_script();
 
 } // namespace cx

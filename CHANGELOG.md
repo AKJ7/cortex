@@ -7,6 +7,130 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-19
+
+### Changed
+
+- **`build.backend` defaults to `"auto"`.** cx writes the Ninja build itself
+  (`target/<profile>/cx-ninja/`) for every build it can, which skips CMake's
+  configure step; `"cmake"` keeps the old behavior. CMake still finds what
+  only it knows (system, vcpkg, Conan, xmake, plain CMake, configure and SCons
+  dependencies, toolchain files, CUDA and HIP toolkits) in a small project
+  under `cx-ninja/cmake-deps/`, and builds packages with `build.cmake`,
+  `cx install --lib` and CUDA's separable compilation.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+- **Faster warm builds with the Ninja backend.** cx keeps what it asked the
+  compiler in `cx-ninja/cx-compilers/` until the compiler changes, and runs
+  no CMake build step for dependencies CMake only finds (system, pkg-config,
+  vcpkg, Conan, xmake); the ones it builds run through the dependencies'
+  own Ninja files, without `cmake --build`.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+
+### Added
+
+- **Build scripts in C and C++.** A `build.c` or `build.cpp` next to
+  `cx.toml` is compiled for the build machine and run before the package
+  builds, with an environment of its own (`CX_OUT_DIR`, the target's `cfg`
+  values, the compilers, the enabled features, `PATH`; empty `HOME` and
+  temporary directories). It reports sources, include directories, defines,
+  libraries, pkg-config modules and what reruns it through a TOML result file,
+  which the new `<cx/build.h>` writes for it. Both backends build the result,
+  so unlike `build.cmake` such packages keep the Ninja backend. Stamps keep
+  warm builds from compiling or running it again; `cx why --define` names
+  the script, and `cx generate` runs it. Index entries mark such packages
+  `build-script = true`. ([build.c and build.cpp](docs/src/build-scripts.md#buildc-and-buildcpp))
+- **The Ninja backend builds almost everything.** It now also builds
+  `[[generate]]` steps and their build-dependencies (for the host in cross
+  builds), test cases (`[test] framework`), precompiled headers and unity
+  builds, `[[resource]]` files, the coverage and fuzz profiles, firmware
+  settings, `--target` builds (cx applies managed targets' and bare-metal
+  presets' `cmake-defines` itself; CMake evaluates toolchain files), the
+  artifact cache (keyed by cx) and the remote artifact store, every kind of
+  dependency (CMake finds and builds the ones cx doesn't, probed through its
+  file API), CUDA, HIP and SYCL code, module units with `lib.kind = "both"`,
+  and MSVC on Windows from a Developer Command Prompt (also with ASan, LTO,
+  reproducible output, precompiled headers and `import std`). Its compile
+  commands match the CMake backend's, defines and include directories in the
+  same order.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+- **`build.module-scan = "p1689"`.** The Ninja backend can find C++ module
+  dependencies with the compilers' P1689 scans (`clang-scan-deps`, GCC 14's
+  `-fdeps-format`) and Ninja's dyndep step, so an `import` inside `#if` no
+  longer counts and running `ninja` by hand after editing imports is enough;
+  also `CX_MODULE_SCAN`. ([Scanning for modules](docs/src/modules.md#scanning-for-modules))
+
+- **Resolving as of a date.** `[resolver] exclude-newer = "2026-11-01"` and
+  `cooldown = "7d"` leave out versions published after a time or less than a
+  while ago; `cx update --exclude-newer` and `--cooldown` set them for one
+  run. Index entries record `published` (`cx publish` writes it for static
+  indexes, `cx-registry` sets it on upload). Locked versions always win, so a
+  cooldown never downgrades; failure reports say which version was excluded
+  and why, and `cx outdated` shows a `Held back` column.
+  ([Resolving as of a date](docs/src/dependencies.md#resolving-as-of-a-date))
+- **`cx dist`.** Release archives of a package's programs in `target/dist/`:
+  one per platform (`.tar.gz`, `.zip` for Windows targets, reproducible with
+  `SOURCE_DATE_EPOCH`), `dist-manifest.toml` in the layout of cx's own
+  `cx-release.toml`, `SHA256SUMS`, an optional signature (`--sign`), a
+  CycloneDX SBOM and `install.sh`/`install.ps1`, configured in `[dist]`.
+  `--all-targets` builds every `[dist] targets` entry cx has a toolchain for;
+  `--manifest-only` describes archives collected from several machines.
+  Programs sit at each archive's top; `[dist] strip` strips them and
+  `[dist] manifest` renames the manifest. cx's own releases are now made
+  with `cx dist` (same archive layout as before, so `cx self update` from
+  older versions keeps working).
+  ([Distributing programs](docs/src/distributing.md))
+- **`cx x` and prebuilt binaries.** `cx x tool@1 -- args` runs a registry
+  package's program without installing it, building it once in
+  `<cache>/runs/` (cache kind `runs`). Index entries may list prebuilt
+  archives (`[[version.binary]]`, published with `cx publish --binaries
+  target/dist`, stored by the registry); `cx install` and `cx x` use the one
+  for this machine when no features or profile are asked for, and `--build`
+  compiles anyway. ([Running a tool without installing it](docs/src/installing.md#running-a-tool-without-installing-it))
+- **Trusted publishing.** `cx-registry trust add <ROOT> <PACKAGE> --github
+  OWNER/REPO --workflow FILE` lets a GitHub Actions workflow publish without
+  a stored token: `cx publish` trades the job's OIDC identity token (with
+  `id-token: write`) for a publish token that lasts 15 minutes and is never
+  written to disk. The server checks the token's RS256 signature, issuer,
+  audience, expiry, repository, workflow and environment. New credential
+  provider `cx:trusted-publishing`; not yet on a Windows `cx-registry`.
+  ([Trusted publishing from CI](docs/src/publishing.md#trusted-publishing-from-ci))
+- **Man pages.** `cx completions man <DIR>` writes `cx.1` and a page for
+  every command and subcommand (`cx-build.1`, `cx-cache-gc.1`, ...),
+  generated from the command table like `--help` and the completion
+  scripts. Release archives for Linux and macOS carry them in
+  `share/man/man1/`, and `install.sh` installs them
+  (`CX_INSTALL_MAN_DIR`). ([Man pages](docs/src/installation.md#man-pages))
+- **Package managers.** Each stable release is packaged for Homebrew
+  (`brew install AKJ7/cx/cx`), Scoop, winget (`AKJ7.cx`), PyPI
+  (`uv tool install cx-bin`), the AUR (`cx-bin`), Nix
+  (`nix run github:AKJ7/cortex`) and Docker (`ghcr.io/akj7/cx`, with CMake,
+  Ninja and a managed Clang). Every package installs the release's own
+  programs, unchanged. `cx self update` leaves such installs to their package
+  manager and names its update command.
+  ([Package managers](docs/src/installation.md#package-managers))
+- **Resources.** `[[resource]]` entries (`files`, `to`, `targets`) copy files
+  that programs read at run time next to them: again whenever one changes,
+  without relinking. Dependencies' resources go into a directory of their
+  own, `cx install` puts them in `<prefix>/share/<package>/`, `cx dist`
+  archives keep them, and `cx package` always packs them. A generated
+  `<package>/resources.hpp` (`.h` for C) has `resource_dir()`, which finds
+  them relative to the running program (or `<PACKAGE>_RESOURCE_DIR`).
+  On Windows, every program now gets copies of the DLLs it links.
+  ([Resources](docs/src/package-layout.md#resources))
+- **`cx why` for build settings.** `cx why --define NAME`, `--flag FLAG`,
+  `--toolchain` and `--source FILE` say which setting adds a define or flag
+  or chose the compilers, with its file and line, what passed it on (a
+  profile's `inherits`, a feature's dependent) and what it overrode (`CXX`
+  over a configuration file over cx.toml). `--source` also shows the compile
+  command from `compile_commands.json`; `--message-format json` writes a
+  `why-setting` message, and `cx mcp` offers it as `why_setting`.
+  ([cx why](docs/src/reference/commands.md#build-settings))
+- **Examples** 34 and 35: a build script in C++ (a generated table and
+  header, a feature and an environment variable it reads, both backends), and
+  resources shipped with `cx dist` (`resource_dir()`, a test fixture,
+  `cx why --define`/`--source`); 33 also resolves as of a date
+  (`cx update --exclude-newer`). ([examples](examples/README.md))
+
 ## [1.4.0] - 2026-12-18
 
 ### Added
@@ -871,7 +995,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AKJ7/cortex/compare/v1.1.0...v1.2.0

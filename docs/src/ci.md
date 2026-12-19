@@ -44,7 +44,7 @@ The action:
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `version` | `latest` | an exact cx version such as `1.4.0`, or `latest` |
+| `version` | `latest` | an exact cx version such as `1.5.0`, or `latest` |
 | `cache` | `true` | cache cx's downloads |
 | `artifact-cache` | `false` | also cache compiled dependencies ([`build.artifact-cache`](build-cache.md)) |
 | `toolchains` | `false` | also cache [managed compilers](toolchains.md) (large) |
@@ -73,6 +73,14 @@ actions.
 `--deny-warnings`) so that CI fails on a warning while local builds only show
 it. Only the package's own code is affected, never its dependencies; see
 [Warnings and lints](profiles.md#warnings-and-lints).
+
+**Releases:** `cx dist` writes the archives, checksums and install scripts
+of your programs into `target/dist/` ([Distributing programs](distributing.md));
+run it per runner (`--target`), collect the archives in one job, and run
+`cx dist --manifest-only` there before uploading `target/dist/*` to the
+release. To publish to a `cx-registry` without a stored token, give the job
+`permissions: id-token: write` and let the registry trust the workflow
+([trusted publishing](publishing.md#trusted-publishing-from-ci)).
 
 ## Other CI systems
 

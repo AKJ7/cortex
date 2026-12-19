@@ -400,6 +400,10 @@ std::vector<std::string> feature_reasons(const Resolution& res, const std::strin
 
 } // namespace
 
+std::vector<std::string> enabled_by(const Resolution& res, std::string_view name, std::string_view feature) {
+    return feature_reasons(res, std::string{name}, std::string{feature});
+}
+
 std::string format_declaration(const Dependency& dep) {
     std::vector<std::string> fields;
     switch (dep.kind) {

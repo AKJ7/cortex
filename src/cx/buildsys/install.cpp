@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <ranges>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace cx::install {
 namespace {
@@ -129,7 +131,7 @@ Result<std::vector<std::string>> copy_listed(const path& list, const path& root,
 } // namespace
 
 Result<std::vector<std::string>> run(const path& build_dir, const path& root,
-                                     const std::vector<std::string>& components, std::string_view config) {
+                                     const std::vector<std::string>& components, std::string_view config, bool strip) {
     if (const auto list = build_dir / ninja_gen::kInstallList; fs::exists(list)) {
         return copy_listed(list, root, components);
     }
@@ -142,9 +144,13 @@ Result<std::vector<std::string>> run(const path& build_dir, const path& root,
         if (!cmake) {
             return forward_error(cmake);
         }
-        auto ran = process::run_checked({cmake->program.string(), "--install", build_dir.string(), "--prefix",
-                                         root.string(), "--component", component, "--config", std::string{config}},
-                                        {.capture_stdout = true});
+        std::vector<std::string> argv{cmake->program.string(), "--install",   build_dir.string(), "--prefix",
+                                      root.string(),           "--component", component,          "--config",
+                                      std::string{config}};
+        if (strip) {
+            argv.emplace_back("--strip");
+        }
+        auto ran = process::run_checked(argv, {.capture_stdout = true});
         if (!ran) {
             return forward_error(ran);
         }

@@ -12,9 +12,12 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <format>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace cx {
@@ -231,6 +234,36 @@ Result<void> apply_test_frameworks(PackageLayout& layout, const Manifest& m) {
     return {};
 }
 
+/// How `[[resource]] targets` names a kind of program: `bin`, `example`, `bench`, `test` or `fuzz`.
+std::string_view resource_kind(Target::Kind kind) {
+    switch (kind) {
+    case Target::Kind::Bin: return "bin";
+    case Target::Kind::Example: return "example";
+    case Target::Kind::Bench: return "bench";
+    case Target::Kind::Test: return "test";
+    case Target::Kind::Fuzz: return "fuzz";
+    }
+    return "bin";
+}
+
+/// Every `[[resource]] targets` entry must name a program the package has.
+Result<void> check_resource_targets(const PackageLayout& layout, const Manifest& m) {
+    for (const auto& spec : m.resources) {
+        for (const auto& wanted : spec.targets) {
+            const bool found = std::ranges::any_of(layout.targets, [&](const Target& t) {
+                return std::format("{}:{}", resource_kind(t.kind), t.name) == wanted;
+            });
+            if (!found) {
+                return fail("`[[resource]]` targets `{}`, but package `{}` has no such program; the programs are "
+                            "named as `cx build` builds them (`bin:<name>`, `example:<name>`, `bench:<name>`, "
+                            "`test:<name>`)",
+                            wanted, m.name);
+            }
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 std::string_view to_string(Target::Kind kind) {
@@ -366,7 +399,87 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
     std::ranges::sort(layout.targets, [](const Target& a, const Target& b) {
         return std::pair{a.kind, a.name} < std::pair{b.kind, b.name};
     });
+    if (auto checked = check_resource_targets(layout, m); !checked) {
+        return forward_error(checked);
+    }
+    auto resources = expand_resources(m);
+    if (!resources) {
+        return forward_error(resources);
+    }
+    layout.resources = std::move(*resources);
     return layout;
+}
+
+bool resource_applies(const ResourceSpec& spec, const Target& target) {
+    return spec.targets.empty() ||
+           std::ranges::contains(spec.targets, std::format("{}:{}", resource_kind(target.kind), target.name));
+}
+
+Result<std::vector<ResourceFile>> expand_resources(const Manifest& m) {
+    std::vector<ResourceFile> out;
+    for (std::size_t entry = 0; entry < m.resources.size(); ++entry) {
+        const auto& spec = m.resources[entry];
+        const path to = path{spec.to}.lexically_normal();
+        for (const auto& glob : spec.files) {
+            // The directory the destinations are relative to: everything before the first wildcard.
+            path base;
+            bool wildcard = false;
+            for (const auto& part : path{glob}) {
+                if (part.string().find_first_of("*?[") != std::string::npos) {
+                    wildcard = true;
+                    break;
+                }
+                base /= part;
+            }
+            if (!wildcard) {
+                if (fs::is_regular_file(m.root / base)) {
+                    base = base.parent_path();
+                } else if (!fs::is_directory(m.root / base)) {
+                    return fail("`[[resource]]` files `{}` matches nothing in `{}`; fix the path, or write a glob "
+                                "such as `\"{}/**\"` if the files are generated later",
+                                glob, m.root.string(), glob);
+                }
+            }
+            auto files = fs::list_files(m.root / base, true);
+            if (!files) {
+                return forward_error(files);
+            }
+            for (const auto& file : *files) {
+                const auto relative = file.lexically_relative(m.root).generic_string();
+                if (relative.starts_with("target/") || relative.starts_with(".git/") ||
+                    !fs::glob_match(glob, relative)) {
+                    continue;
+                }
+                auto destination = (to / file.lexically_relative(m.root / base)).lexically_normal().generic_string();
+                out.push_back({.source = file, .destination = std::move(destination), .entry = entry});
+            }
+        }
+    }
+    std::ranges::sort(out, [](const ResourceFile& a, const ResourceFile& b) {
+        return std::tie(a.destination, a.entry, a.source) < std::tie(b.destination, b.entry, b.source);
+    });
+    // One file matched twice by an entry is one file; two files at one place for one program are an error.
+    const auto same = [](const ResourceFile& a, const ResourceFile& b) {
+        return a.destination == b.destination && a.source == b.source && a.entry == b.entry;
+    };
+    out.erase(std::ranges::unique(out, same).begin(), out.end());
+    for (auto a = out.begin(); a != out.end(); ++a) {
+        for (auto b = std::next(a); b != out.end() && b->destination == a->destination; ++b) {
+            const auto& x = m.resources[a->entry].targets;
+            const auto& y = m.resources[b->entry].targets;
+            const bool overlap = x.empty() || y.empty() || std::ranges::any_of(x, [&](const std::string& t) {
+                                     return std::ranges::contains(y, t);
+                                 });
+            if (a->entry == b->entry || overlap) {
+                return fail("`[[resource]]` entries {} and {} both put a file at `{}` (`{}` and `{}`); change one "
+                            "entry's `to`, or give them different `targets`",
+                            a->entry + 1, b->entry + 1, a->destination,
+                            a->source.lexically_relative(m.root).generic_string(),
+                            b->source.lexically_relative(m.root).generic_string());
+            }
+        }
+    }
+    return out;
 }
 
 std::filesystem::path generated_dir(const path& target_dir, std::string_view package) {
@@ -381,6 +494,13 @@ void add_generated_sources(PackageLayout& layout, const Manifest& manifest, cons
                 layout.library_sources.push_back(file);
                 note_language(layout, file);
             }
+        }
+    }
+    // What the build script added (build_script.hpp), checked to be sources when it ran.
+    for (const auto& file : manifest.script.sources) {
+        if (!std::ranges::contains(layout.library_sources, file)) {
+            layout.library_sources.push_back(file);
+            note_language(layout, file);
         }
     }
 }

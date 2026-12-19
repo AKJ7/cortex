@@ -35,7 +35,8 @@ jobs = 8          # like --jobs
 compiler-cache = "auto"   # sccache/ccache, see Build caches
 artifact-cache = false    # reuse built dependencies, see Build caches
 compile-commands = "root" # where editors find compile_commands.json, see Editors
-backend = "auto"          # "cmake" (default), "ninja" or "auto", see Toolchains
+backend = "auto"          # "auto" (default), "ninja" or "cmake", see Toolchains
+module-scan = "p1689"     # how the Ninja backend finds C++ modules: "text" (default) or "p1689"
 
 [term]
 color = "auto"    # like --color: "auto", "always" or "never"
@@ -74,7 +75,8 @@ keys = ["ed25519:…"]
 | `term.color` | `"auto"`, `"always"`, `"never"` | `NO_COLOR` and friends (see [Environment variables](reference/environment.md)) | `"auto"` |
 | `build.compiler-cache` | `"auto"`, `"sccache"`, `"ccache"`, `"none"` or a program | `CX_COMPILER_CACHE` | `"auto"` ([Build caches](build-cache.md)) |
 | `build.compile-commands` | `"root"`, `"none"` or a directory | `CX_BUILD_COMPILE_COMMANDS` | `"root"` ([Editors](dev-tools.md#editors)) |
-| `build.backend` | `"cmake"`, `"ninja"` or `"auto"`; wins over cx.toml's | `CX_BUILD_BACKEND` | cx.toml's, else `"cmake"` ([Build backends](toolchains.md#build-backends)) |
+| `build.backend` | `"auto"`, `"ninja"` or `"cmake"`; wins over cx.toml's | `CX_BUILD_BACKEND` | cx.toml's, else `"auto"` ([Build backends](toolchains.md#build-backends)) |
+| `build.module-scan` | `"text"` or `"p1689"`; wins over cx.toml's | `CX_MODULE_SCAN` | cx.toml's, else `"text"` ([Scanning for modules](modules.md#scanning-for-modules)) |
 | `build.artifact-cache` | boolean | `CX_ARTIFACT_CACHE` | `false` ([Build caches](build-cache.md)) |
 | `build.artifact-store` | URL or directory | `CX_ARTIFACT_STORE` | none ([Build caches](build-cache.md#a-shared-artifact-store)) |
 | `build.artifact-store-write` | boolean | `CX_ARTIFACT_STORE_WRITE` | `false` |
@@ -182,6 +184,7 @@ global-credential-providers = ["cx:keychain", "cx:token"]
 | `cx:token` | `credentials.toml` (the default) |
 | `cx:keychain` | the macOS keychain, the Windows Credential Manager, or the Secret Service on Linux (needs `secret-tool` from libsecret) |
 | `cx:token-from-stdout <COMMAND...>` | printed by the command, e.g. a secret manager's CLI; read-only |
+| `cx:trusted-publishing` | none stored: `cx publish` from CI trades the job's identity for a short-lived token ([trusted publishing](publishing.md#trusted-publishing-from-ci)); on by default in GitHub Actions jobs with `id-token: write` |
 | `<COMMAND...>` | a helper program speaking the protocol below |
 
 A provider is a string (split at spaces) or a list of arguments. A

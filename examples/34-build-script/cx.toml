@@ -1,0 +1,23 @@
+# A build script in C++: build.cpp, next to this file, is compiled for the build machine and
+# run before the build. It turns data/units.csv into a source file of the library, writes a
+# header with what it saw (the target, the features), and reports both through <cx/build.h>.
+# Nothing in it is CMake, so both build backends build it alike.
+#
+#   cx run -- 3 mi km                       # 3 mi = 4.828 km
+#   cx run -- --list                        # the units, and the platform the table was built for
+#   cx run --features nautical -- 2 nmi km  # 2 nmi = 3.704 km (the script adds the unit)
+#   CONVERT_EXTRA_UNITS="league=4828.032" cx run -- 1 league mi
+#                                           # the script asked for this variable, so it gets it
+#   cx build -v                             # shows the script's commands; edit data/units.csv and it reruns
+#   cx build --features nautical && cx why --define CONVERT_NAUTICAL
+#                                           # set by the build script `build.cpp` of `convert`
+#                                           # (cx why reads what the script reported in the last build)
+#   cx test
+[package]
+name = "convert"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[features]
+nautical = []

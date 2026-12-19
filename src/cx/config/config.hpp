@@ -46,6 +46,8 @@ struct Layer {
     /// Relative registry paths in the file are relative to this directory (the
     /// project root for `.cx/config.toml`).
     std::filesystem::path base = {};
+    /** The file it was read from; empty for one made in memory. */
+    std::filesystem::path file = {};
 };
 
 /** @brief A registry's mirror: where its index and archives are downloaded from. */
@@ -59,6 +61,8 @@ struct Mirror {
 };
 
 struct Config {
+    /** The configuration files read, lowest precedence first (the user's, then the project's). */
+    std::vector<std::filesystem::path> files = {};
     /// Settings by dotted key: `registries.<name>`, `net.offline`, `net.retries`,
     /// `build.jobs`, `term.color`. Later layers have already replaced earlier ones.
     std::map<std::string, Entry, std::less<>> entries;
@@ -132,6 +136,13 @@ struct Config {
      * @return The value ("cmake", "ninja" or "auto") and its origin, or nullopt when neither sets it
      */
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> build_backend() const;
+
+    /**
+     * @brief `build.module-scan` (or `$CX_MODULE_SCAN`), and where it comes from.
+     *
+     * @return The value and its origin, or nullopt when neither sets it
+     */
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> module_scan() const;
     /// `build.artifact-cache` (or `$CX_ARTIFACT_CACHE`): reuse built dependencies.
     [[nodiscard]] bool artifact_cache() const;
     /// `build.artifact-store` (or `$CX_ARTIFACT_STORE`): the remote artifact store.

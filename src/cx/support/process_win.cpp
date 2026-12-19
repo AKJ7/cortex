@@ -152,15 +152,16 @@ bool same_name(std::wstring_view a, std::wstring_view b) {
            std::ranges::equal(a, b, [](wchar_t x, wchar_t y) { return ::towupper(x) == ::towupper(y); });
 }
 
-/// cx's environment block with `overrides` applied, for CREATE_UNICODE_ENVIRONMENT.
-std::wstring child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+/// cx's environment block with `overrides` applied (only `overrides` with `clear`), for
+/// CREATE_UNICODE_ENVIRONMENT.
+std::wstring child_environment(const std::vector<std::pair<std::string, std::string>>& overrides, bool clear) {
     std::vector<std::pair<std::wstring, std::wstring>> wide;
     for (const auto& [name, value] : overrides) {
         wide.emplace_back(widen(name), widen(value));
     }
     std::wstring block;
     const std::unique_ptr<wchar_t, EnvironmentDeleter> current{::GetEnvironmentStringsW()};
-    if (current) {
+    if (current && !clear) {
         // "NAME=value\0NAME=value\0\0"; entries starting with '=' are the per-drive directories.
         for (const wchar_t* entry = current.get(); *entry != L'\0';) {
             const std::wstring_view item{entry};
@@ -175,6 +176,9 @@ std::wstring child_environment(const std::vector<std::pair<std::string, std::str
     for (const auto& [name, value] : wide) {
         block += name + L"=" + value;
         block.push_back(L'\0');
+    }
+    if (block.empty()) {
+        block.push_back(L'\0'); // an empty block is still two NULs
     }
     block.push_back(L'\0');
     return block;
@@ -309,12 +313,12 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
         return true;
     }();
     (void)quiet_errors;
-    auto environment = options.env.empty() ? std::wstring{} : child_environment(options.env);
+    const bool own_env = !options.env.empty() || options.clear_env;
+    auto environment = own_env ? child_environment(options.env, options.clear_env) : std::wstring{};
     PROCESS_INFORMATION info{};
-    const BOOL started = ::CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, TRUE,
-                                          options.env.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT,
-                                          options.env.empty() ? nullptr : environment.data(),
-                                          options.cwd ? cwd.c_str() : nullptr, &startup, &info);
+    const BOOL started = ::CreateProcessW(
+        application.c_str(), command_line.data(), nullptr, nullptr, TRUE, own_env ? CREATE_UNICODE_ENVIRONMENT : 0,
+        own_env ? environment.data() : nullptr, options.cwd ? cwd.c_str() : nullptr, &startup, &info);
     out_write.reset(); // the child has its copy; EOF arrives when it exits
     if (started == 0) {
         return fail("failed to run `{}`: {}", argv[0], last_error_message());

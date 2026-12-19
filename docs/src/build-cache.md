@@ -34,10 +34,15 @@ artifact-cache = true     # or CX_ARTIFACT_CACHE=1
   git, with their export headers. They're stored in `~/.cache/cx/artifacts/`
   (`$CX_HOME/artifacts/`).
 - **What is not:** your own packages and workspace members, plain CMake
-  dependencies, header-only libraries (nothing to compile), and anything that
-  depends on a path or system package, whose contents cx can't vouch for.
+  dependencies, header-only libraries (nothing to compile), packages with
+  [resources](package-layout.md#resources), and anything that depends on a
+  path or system package, whose contents cx can't vouch for.
 - **On a hit,** CMake prints `cx: <name> comes from the artifact cache` (see it
-  with `-v`), and the dependency isn't compiled.
+  with `-v`), and the dependency isn't compiled. The [Ninja
+  backend](toolchains.md#build-backends) uses the cache too: cx computes the
+  key itself (the same inputs, with the compilers it probed), so entries of
+  the two backends never mix, and says `` `<name>` comes from the artifact
+  cache`` with `-v`.
 
 ### When an artifact is reused
 
@@ -173,7 +178,9 @@ $ cx clean --gc                    # in a project: stale target/ directories
   ([managed compilers](toolchains.md#managed-compilers)), `install`,
   `scripts` ([single-file programs](scripts.md)), `patched`
   ([patched dependencies](dependencies.md#patching-a-dependency)), `conan`
-  (Conan's home for [Conan dependencies](dependencies.md#conan), one entry).
+  (Conan's home for [Conan dependencies](dependencies.md#conan), one entry),
+  `std-modules` and `runs` (the builds and prebuilt binaries of
+  [`cx x`](installing.md#running-a-tool-without-installing-it)).
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

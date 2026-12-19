@@ -36,6 +36,16 @@ Result<std::string> format_inverted(const Resolution& res, std::string_view name
 /// enabled it. Fails if NAME isn't a dependency (or FEATURE isn't enabled).
 Result<std::string> why(const Resolution& res, std::string_view spec);
 
+/**
+ * @brief What enables a package's feature, as `cx why NAME[FEATURE]` lists it.
+ *
+ * @param res The resolution
+ * @param name The package
+ * @param feature One of its enabled features
+ * @return One line per reason, e.g. "its own feature `full` (full = [\"tls\"])"
+ */
+std::vector<std::string> enabled_by(const Resolution& res, std::string_view name, std::string_view feature);
+
 /// How a dependency is declared, as it reads in cx.toml: `fmt = "^11"`,
 /// `fmt = { git = "...", tag = "11.0.2" }`, `zlib = { system = true }`.
 std::string format_declaration(const Dependency& dep);

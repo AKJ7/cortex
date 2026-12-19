@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/AKJ7/cortex/releas
   `%USERPROFILE%\.local\bin`, which the script adds to your `PATH`). Set
   `CX_INSTALL_DIR` to choose another directory. On Windows,
   `CX_NO_MODIFY_PATH=1` leaves `PATH` alone.
-- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.4.0`.
+- **Which version:** the latest release, or `CX_INSTALL_VERSION=1.5.0`.
 - **What's checked:** the script checks the archive against the SHA-256 in the
   release's `cx-release.toml`.
 - **Platforms:** Linux (x86-64 and aarch64), macOS 13.3 or newer (Intel and
@@ -32,6 +32,36 @@ You can also download an archive from the
 [releases page](https://github.com/AKJ7/cortex/releases) and put its programs
 anywhere. Each release lists the archives' checksums in `SHA256SUMS`, and has
 GitHub build provenance (`gh attestation verify <file> --repo AKJ7/cortex`).
+
+## Package managers
+
+The same release archives are packaged for these package managers, after
+each stable release:
+
+| Package manager | Install | Update |
+| --- | --- | --- |
+| Homebrew (macOS, Linux) | `brew install AKJ7/cx/cx` | `brew upgrade cx` |
+| Scoop (Windows) | `scoop bucket add cx https://github.com/AKJ7/scoop-cx`, then `scoop install cx/cx` | `scoop update cx` |
+| winget (Windows) | `winget install AKJ7.cx` | `winget upgrade AKJ7.cx` |
+| uv, pipx or pip (anywhere Python runs) | `uv tool install cx-bin` or `pipx install cx-bin` | `uv tool upgrade cx-bin` |
+| AUR (Arch Linux) | `paru -S cx-bin` (or another AUR helper) | `paru -Syu` |
+| Nix | `nix run github:AKJ7/cortex`, `nix profile install github:AKJ7/cortex` | `nix profile upgrade cx` |
+| Docker | `docker run --rm -v "$PWD:/src" ghcr.io/akj7/cx cx build` | pull a newer tag |
+
+- **The same program everywhere:** every package installs the release's own
+  `cx` and `cx-registry`, unchanged, so the checksums in `SHA256SUMS` match
+  what a package manager installed.
+- **Names:** on PyPI and the AUR, `cx` is taken, so the package is called
+  `cx-bin`. It still installs a `cx` program.
+- **Completions and man pages:** Homebrew, the AUR and Nix install them where
+  your shell and `man` look. The PyPI package installs the man pages into the
+  environment's `share/man/man1`.
+- **Docker:** the image `ghcr.io/akj7/cx` (tags `<version>` and `latest`) has
+  cx, CMake, Ninja, git and a managed Clang, with `CC` and `CXX` set to that
+  Clang. It's for CI systems other than GitHub Actions, which has
+  [its own action](ci.md).
+- **New releases:** winget and the AUR show a new version once their
+  maintainers or mirrors have picked it up, which can take a few days.
 
 ## Shell completions
 
@@ -57,6 +87,23 @@ the script after updating cx, so new commands and options are in it. External
 `cx-<name>` commands and `[alias]` names are completed too, but not their
 arguments.
 
+## Man pages
+
+`cx completions man <dir>` writes a man page for cx and one for every command
+and subcommand (`cx.1`, `cx-build.1`, `cx-cache-gc.1`, ...) into a directory:
+
+```sh
+cx completions man ~/.local/share/man/man1
+man cx-build
+```
+
+The pages come from the same command table as `--help`: the synopsis, each
+argument and option with its values, and the related pages. For the longer
+explanations they point to this book. The release archives for Linux and
+macOS carry them in `share/man/man1/`, and `install.sh` puts them into
+`~/.local/share/man/man1` (`CX_INSTALL_MAN_DIR` picks another directory,
+`none` skips them). Regenerate them after updating cx.
+
 ## Updating cx
 
 ```sh
@@ -73,8 +120,12 @@ with a release's build:
   `cx-release.toml`, and once releases are signed, `cx-release.toml.sig` must
   be valid for cx's built-in release key. The new `cx` must run and report the
   expected version.
-- **Package managers:** a cx installed by Homebrew, Nix or the system's
-  package manager (`/usr/bin`) is left to that package manager.
+- **Package managers:** a cx installed by a package manager is left to it,
+  and the error names the command that updates it. cx recognizes the
+  packages above by the `share/cx/install-channel` file they install next to
+  `bin/`, and installs from Homebrew, Nix, Scoop, winget, pipx, uv, a Python
+  virtual environment or the system's package manager (`/usr/bin`) by their
+  paths.
 - **Permissions:** cx must be able to write to its own directory.
 - **Network:** it needs the network (`--offline` makes it fail). A proxy or
   mirror with the same layout as GitHub's releases works with
@@ -162,7 +213,7 @@ cx test                 # the unit tests (tests/unit/, one test program)
 
 ```console
 $ cx --version
-cx 1.4.0
+cx 1.5.0
 ```
 
 To run cx's own test suite:

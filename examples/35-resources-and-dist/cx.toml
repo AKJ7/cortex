@@ -1,0 +1,41 @@
+# Shipping a program with its data: [[resource]] files copied next to the program (found at run
+# time with the generated resource_dir()), and `cx dist`, which packs the program and its files
+# into a release archive with checksums, a manifest and an install script.
+#
+#   cx run                          # a quote from assets/quotes/, found next to the program
+#   cx run -- --topic computing     # one from assets/quotes/computing.txt
+#   cx test                         # the test reads a fixture copied next to it
+#   cx why --define QUOTES_DEFAULT_TOPIC
+#                                   # set by [build] defines in this file, line and all
+#   cx why --source src/main.cpp    # every setting that compiles that file
+#   cx dist                         # target/dist/: quotes-0.1.0-<platform>.tar.gz (or .zip), SHA256SUMS,
+#                                   #   dist-manifest.toml and install.sh
+#   tar -tzf target/dist/quotes-0.1.0-*.tar.gz
+#                                   # the program at the top, the quotes in share/quotes/data/
+#   cx install                      # ~/.local/bin/quotes and ~/.local/share/quotes/
+[package]
+name = "quotes"
+version = "0.1.0"
+description = "Prints a quote from the files it ships with"
+license = "MIT"
+language = "c++"
+standard = 23
+
+[build]
+defines = ["QUOTES_DEFAULT_TOPIC=\"science\""]
+
+# Every .txt below assets/quotes/ goes to data/ next to the program (and to share/quotes/data/
+# when installed or packed by cx dist).
+[[resource]]
+files = ["assets/quotes/*.txt"]
+to = "data"
+
+# A fixture only the test gets.
+[[resource]]
+files = ["tests/fixture.txt"]
+targets = ["test:test_quotes"]
+
+[dist]
+include = ["README.md"]
+installers = ["shell"]
+url = "https://github.com/example/quotes/releases"

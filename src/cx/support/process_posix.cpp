@@ -149,10 +149,11 @@ void write_input(int fd, std::string_view text) {
     ::pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
 }
 
-/// cx's environment with `overrides` applied, as "NAME=value" strings.
-std::vector<std::string> child_environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
+/// cx's environment with `overrides` applied (only `overrides` with `clear`), as "NAME=value" strings.
+std::vector<std::string> child_environment(const std::vector<std::pair<std::string, std::string>>& overrides,
+                                           bool clear) {
     std::vector<std::string> out;
-    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    for (char** e = clear ? nullptr : environ; e != nullptr && *e != nullptr; ++e) {
         const std::string_view item{*e};
         const auto name = item.substr(0, item.find('='));
         if (std::ranges::none_of(overrides, [&](const auto& o) { return o.first == name; })) {
@@ -280,8 +281,9 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
 
     std::vector<std::string> env_strings;
     std::vector<char*> c_env;
-    if (!options.env.empty()) {
-        env_strings = child_environment(options.env);
+    const bool own_env = !options.env.empty() || options.clear_env;
+    if (own_env) {
+        env_strings = child_environment(options.env, options.clear_env);
         for (auto& item : env_strings) {
             c_env.push_back(item.data());
         }
@@ -289,8 +291,8 @@ Result<Output> run(const std::vector<std::string>& argv, const Options& options)
     }
 
     pid_t pid = 0;
-    const int rc = ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(),
-                                  options.env.empty() ? environ : c_env.data());
+    const int rc =
+        ::posix_spawnp(&pid, c_argv[0], actions.get(), nullptr, c_argv.data(), own_env ? c_env.data() : environ);
 #ifdef CX_NO_PIPE2
     spawn_lock.unlock();
 #endif

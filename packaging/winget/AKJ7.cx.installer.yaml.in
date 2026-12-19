@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: AKJ7.cx
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: cx-@VERSION@-windows-x86_64\cx.exe
+  PortableCommandAlias: cx
+- RelativeFilePath: cx-@VERSION@-windows-x86_64\cx-registry.exe
+  PortableCommandAlias: cx-registry
+Installers:
+- Architecture: x64
+  InstallerUrl: @URL_WINDOWS_X86_64@
+  InstallerSha256: @SHA256_WINDOWS_X86_64_UPPER@
+ManifestType: installer
+ManifestVersion: 1.6.0

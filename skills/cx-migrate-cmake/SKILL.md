@@ -69,7 +69,7 @@ Read every CMakeLists.txt (and included `.cmake` files) and write down:
 | `add_subdirectory(third_party/x)` | `cx add x --path third_party/x` (`--option KEY=VALUE` for its `set(... CACHE)` options) |
 | `option(WITH_FOO ...)` | a feature: `[features] foo = [...]`; code checks `CX_FEATURE_<PKG>_FOO` |
 | Debug/Release flag tweaks | `[profile.release]` / custom profiles with `inherits` |
-| `configure_file` / `add_custom_command` | `[[generate]]` with `command`, `inputs`, `outputs`, or `build.cmake` |
+| `configure_file` / `add_custom_command` | `[[generate]]` with `command`, `inputs`, `outputs`; a `build.cpp` build script for checks (`check_include_file`, `check_symbol_exists`) and generated config headers; `build.cmake` as a last resort |
 | `add_test(NAME t COMMAND t)` | one file per test in `tests/`, or `tests/<suite>/main.cpp` for a multi-file suite |
 | test framework from FetchContent | a `--dev` dependency |
 

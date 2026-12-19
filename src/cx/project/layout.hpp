@@ -26,6 +26,7 @@
 
 #include "cx/project/manifest.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -52,6 +53,17 @@ struct Target {
 /// "binary", "example", "bench", "test" or "fuzz".
 std::string_view to_string(Target::Kind kind);
 
+/** @brief One file of a `[[resource]]` entry, and where it goes. */
+struct ResourceFile {
+    /** The file, absolute. */
+    std::filesystem::path source;
+    /** Relative to the program's directory, `/`-separated: the entry's `to`, then the path below the glob's directory.
+     */
+    std::string destination;
+    /** The entry's index in `Manifest::resources`. */
+    std::size_t entry = 0;
+};
+
 struct PackageLayout {
     std::vector<std::filesystem::path> library_sources;
     /// C++20 module interface units in src/ (.cppm, .ixx, ...), part of the library.
@@ -65,6 +77,8 @@ struct PackageLayout {
     bool uses_cuda = false;
     /** Whether any source is HIP (`.hip`). */
     bool uses_hip = false;
+    /** The files of `[[resource]]`, sorted by destination. */
+    std::vector<ResourceFile> resources = {};
 
     [[nodiscard]] bool has_library() const {
         return !library_sources.empty() || !module_units.empty() || has_include_dir;
@@ -81,7 +95,8 @@ Result<PackageLayout> scan_layout(const Manifest& manifest);
 /// project being built (`target_dir` is the root's target/).
 std::filesystem::path generated_dir(const std::filesystem::path& target_dir, std::string_view package);
 
-/// Adds the C and C++ sources that `[[generate]]` writes to the library sources.
+/// Adds the C and C++ sources that `[[generate]]` writes, and those a build script added, to the
+/// library sources.
 void add_generated_sources(PackageLayout& layout, const Manifest& manifest, const std::filesystem::path& gen_dir);
 
 /// Whether a file is a C, C++, CUDA or HIP source file (by extension).
@@ -119,6 +134,30 @@ std::vector<std::string> gpu_languages(const PackageLayout& layout);
  */
 void drop_disabled_gpu_sources(PackageLayout& layout, const Manifest& manifest,
                                const std::vector<std::string>& features);
+
+/**
+ * @brief Expands the globs of a package's `[[resource]]` entries.
+ *
+ * A file goes to the entry's `to`, followed by its path below the glob's directory: the
+ * components before the first one with a wildcard, or for a glob without wildcards, the
+ * directory it names or the file's parent. So `assets/` followed by `**` puts
+ * `assets/fonts/a.ttf` at `<to>/fonts/a.ttf`.
+ *
+ * @param manifest The package
+ * @return The files, sorted by destination; an error for a glob without wildcards that
+ *         matches nothing, or for two entries that put different files at the same place for
+ *         the same program
+ */
+Result<std::vector<ResourceFile>> expand_resources(const Manifest& manifest);
+
+/**
+ * @brief Whether a `[[resource]]` entry goes next to a program of its own package.
+ *
+ * @param spec The entry
+ * @param target The program
+ * @return True when the entry has no `targets`, or names this program
+ */
+bool resource_applies(const ResourceSpec& spec, const Target& target);
 
 /// ".exe" on Windows, "" elsewhere.
 std::string_view executable_suffix();

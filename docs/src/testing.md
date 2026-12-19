@@ -52,7 +52,8 @@ members, a case is `<member>/<program>/<case>`.
 - **When cases are listed:** when ctest runs, not when the program is built
   (like CMake's `DISCOVERY_MODE PRE_TEST`), so a build never runs test code.
   The list is kept in the build tree and made again when the program changes.
-  Plain `ctest --test-dir target/debug/build` sees the same cases.
+  Plain `ctest --test-dir target/debug/cx-ninja` (`target/debug/build` with the
+  CMake backend) sees the same cases.
 - **Fallbacks:** a program whose listing fails runs as one test, with a
   warning; so does one that lists no cases. When cross-compiling, cases are
   listed through the target's `runner`; without one, every program runs as

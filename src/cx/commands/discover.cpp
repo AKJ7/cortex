@@ -346,12 +346,20 @@ std::optional<Version> newest(const std::vector<registry::IndexVersion>& version
 
 std::string format_outdated(const std::vector<OutdatedRow>& rows) {
     const bool members = std::ranges::any_of(rows, [](const OutdatedRow& r) { return !r.member.empty(); });
+    const bool held = std::ranges::any_of(rows, [](const OutdatedRow& r) { return r.held_back.has_value(); });
     std::vector<std::vector<std::string>> table;
+    std::vector<std::string> header;
     if (members) {
-        table.push_back({"Member", "Name", "Locked", "Compatible", "Latest", "Kind"});
-    } else {
-        table.push_back({"Name", "Locked", "Compatible", "Latest", "Kind"});
+        header.emplace_back("Member");
     }
+    for (const char* column : {"Name", "Locked", "Compatible", "Latest"}) {
+        header.emplace_back(column);
+    }
+    if (held) {
+        header.emplace_back("Held back");
+    }
+    header.emplace_back("Kind");
+    table.push_back(std::move(header));
     for (const auto& r : rows) {
         std::vector<std::string> line;
         if (members) {
@@ -361,6 +369,9 @@ std::string format_outdated(const std::vector<OutdatedRow>& rows) {
         line.push_back(r.locked.value_or("-"));
         line.push_back(r.compatible.value_or("-"));
         line.push_back(r.latest.value_or("-"));
+        if (held) {
+            line.push_back(r.held_back.value_or("-"));
+        }
         line.push_back(r.kind);
         table.push_back(std::move(line));
     }
@@ -398,6 +409,9 @@ json::Value outdated_message(const OutdatedRow& row) {
     out.set("locked", optional(row.locked));
     out.set("compatible", optional(row.compatible));
     out.set("latest", optional(row.latest));
+    if (row.held_back) {
+        out.set("held_back", *row.held_back);
+    }
     return out;
 }
 
@@ -415,8 +429,9 @@ Result<std::vector<OutdatedRow>> outdated(const Manifest& root, const std::vecto
         return forward_error(compatible);
     }
     std::map<std::string, registry::Index> indexes; // by URL
-    const auto latest = [&](const std::string& name, const std::string& url, const std::optional<std::string>& registry,
-                            bool prerelease) -> Result<std::optional<Version>> {
+    const auto latest =
+        [&](const std::string& name, const std::string& url, const std::optional<std::string>& registry,
+            bool prerelease) -> Result<std::pair<std::optional<Version>, const std::vector<registry::IndexVersion>*>> {
         auto it = indexes.find(url);
         if (it == indexes.end()) {
             auto opened = open_index(url, registry);
@@ -425,8 +440,32 @@ Result<std::vector<OutdatedRow>> outdated(const Manifest& root, const std::vecto
             }
             it = indexes.emplace(url, std::move(*opened)).first;
         }
-        return it->second.versions(name).transform(
-            [&](const std::vector<registry::IndexVersion>* versions) { return newest(*versions, prerelease); });
+        return it->second.versions(name).transform([&](const std::vector<registry::IndexVersion>* versions) {
+            return std::pair{newest(*versions, prerelease), versions};
+        });
+    };
+    // Versions `exclude-newer` or `cooldown` keep out of `cx update`'s choice.
+    const auto dates = DateFilter::of(root, options.resolve);
+    const auto held_back = [&](const std::vector<registry::IndexVersion>& versions, const OutdatedRow& row,
+                               bool prerelease) -> std::optional<std::string> {
+        if (!dates.active()) {
+            return std::nullopt;
+        }
+        std::optional<Version> out;
+        for (const auto& v : versions) {
+            if (v.yanked || (v.version.is_prerelease() && !prerelease) || (out && v.version < *out)) {
+                continue;
+            }
+            const auto text = v.version.to_string();
+            if (dates.excludes(v.published, row.locked == text)) {
+                out = v.version;
+            }
+        }
+        auto chosen = row.compatible ? Version::parse(*row.compatible) : Result<Version>{fail("")};
+        if (!out || (chosen && *out <= *chosen)) {
+            return std::nullopt;
+        }
+        return out->to_string();
     };
 
     std::vector<OutdatedRow> rows;
@@ -473,14 +512,15 @@ Result<std::vector<OutdatedRow>> outdated(const Manifest& root, const std::vecto
                     auto parsed = v ? Version::parse(*v) : Result<Version>{fail("")};
                     return parsed && parsed->is_prerelease();
                 };
-                auto newest_version =
-                    latest(item.name, item.url, item.registry, is_pre(row.locked) || is_pre(row.compatible));
+                const bool prerelease = is_pre(row.locked) || is_pre(row.compatible);
+                auto newest_version = latest(item.name, item.url, item.registry, prerelease);
                 if (!newest_version) {
                     return forward_error(newest_version);
                 }
-                if (*newest_version) {
-                    row.latest = (*newest_version)->to_string();
+                if (newest_version->first) {
+                    row.latest = newest_version->first->to_string();
                 }
+                row.held_back = held_back(*newest_version->second, row, prerelease);
                 rows.push_back(std::move(row));
                 if (locked == nullptr || depth == options.depth) {
                     continue;

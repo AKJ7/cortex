@@ -25,10 +25,10 @@ The steps are the same for both IDEs:
 
 | What | Path |
 | --- | --- |
-| compile database | `compile_commands.json` (a link to `target/<profile>/build/compile_commands.json`; a copy on Windows) |
+| compile database | `compile_commands.json` (a link to the build tree's, `target/<profile>/cx-ninja/compile_commands.json`, or `target/<profile>/build/...` with the CMake backend; a copy on Windows) |
 | the package's binaries | `target/debug/<name>` (`target/release/` with `--release`, `target/<profile>/` for others) |
 | examples, benchmarks | `target/debug/examples/<name>`, `target/debug/benches/<name>` |
-| test programs | `target/debug/build/cx_test_<stem>` (one per file or directory in `tests/`) |
+| test programs | `target/debug/cx-ninja/cx_test_<stem>` (CMake backend: `target/debug/build/`; one per file or directory in `tests/`) |
 | dependencies' sources | cx's cache (`~/.cache/cx`, or `CX_HOME`); path dependencies stay where they are |
 
 With `--target <triple>`, every `target/<profile>/` above is
@@ -106,7 +106,7 @@ Configurations → + → Custom Build Application**):
 
 Run and Debug both work: the `debug` profile builds with debug info. To
 debug a test, use a target that runs `cx build --tests`, and the executable
-`target/debug/build/cx_test_<stem>`.
+`target/debug/cx-ninja/cx_test_<stem>` (`target/debug/build/` with the CMake backend).
 
 ## VS Code
 
@@ -205,7 +205,7 @@ starts the debugger. With CodeLLDB (`vadimcn.vscode-lldb`), use
 `"type": "cppvsdbg"` and `target/debug/demo.exe`.
 
 To debug a test, add a task that runs `cx build --tests` and a
-configuration whose `program` is `target/debug/build/cx_test_<stem>`.
+configuration whose `program` is `target/debug/cx-ninja/cx_test_<stem>`.
 
 ## Opening a workspace
 

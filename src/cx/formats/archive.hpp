@@ -35,8 +35,14 @@ struct File {
     bool executable = false;
 };
 
-/// A POSIX ustar archive of `files`, sorted by path. Fails for paths ustar can't store.
-Result<std::string> tar(std::vector<File> files);
+/**
+ * @brief A POSIX ustar archive of `files`, sorted by path.
+ *
+ * @param files The files
+ * @param mtime Every entry's modification time, in Unix seconds (`SOURCE_DATE_EPOCH` for `cx dist`)
+ * @return The archive, or an error for a path ustar can't store
+ */
+Result<std::string> tar(std::vector<File> files, std::int64_t mtime = 0);
 
 /// Wraps `data` in a gzip member, compressed with deflate.hpp's deterministic encoder.
 std::string gzip(std::string_view data);

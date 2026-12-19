@@ -1,0 +1,44 @@
+# Homebrew formula for cx, written by packaging/render.py from a release's cx-release.toml.
+# It installs the release archives as they are (no build), so `SHA256SUMS` identifies what it installed.
+class Cx < Formula
+  desc "Package manager and build tool for C and C++"
+  homepage "https://github.com/AKJ7/cortex"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "@URL_MACOS_AARCH64@"
+      sha256 "@SHA256_MACOS_AARCH64@"
+    end
+    on_intel do
+      url "@URL_MACOS_X86_64@"
+      sha256 "@SHA256_MACOS_X86_64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@URL_LINUX_AARCH64@"
+      sha256 "@SHA256_LINUX_AARCH64@"
+    end
+    on_intel do
+      url "@URL_LINUX_X86_64@"
+      sha256 "@SHA256_LINUX_X86_64@"
+    end
+  end
+
+  def install
+    bin.install "cx", "cx-registry"
+    bash_completion.install "completions/cx.bash" => "cx"
+    zsh_completion.install "completions/_cx"
+    fish_completion.install "completions/cx.fish"
+    man1.install Dir["share/man/man1/*.1"]
+    # `cx self update` reads this and leaves the update to Homebrew.
+    (pkgshare/"install-channel").write "Homebrew (`brew upgrade cx`)\n"
+  end
+
+  test do
+    assert_equal "cx #{version}", shell_output("#{bin}/cx --version").strip
+  end
+end

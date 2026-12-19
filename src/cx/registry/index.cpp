@@ -17,6 +17,7 @@
 #include "cx/formats/zip.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
+#include "cx/support/time.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -183,6 +184,13 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.description = text("description");
     out.license = text("license");
     out.cx_version = text("cx-version");
+    if (const auto published = text("published")) {
+        auto seconds = time::parse_rfc3339(*published);
+        if (!seconds) {
+            return fail("`{}` {}: `published`: {}", name, out.version, seconds.error().message());
+        }
+        out.published = *seconds;
+    }
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
@@ -191,6 +199,31 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     const auto where = std::format("`{}` {}", name, out.version);
     if (auto seed = parse_seed_fields(entry, where, out); !seed) {
         return forward_error(seed);
+    }
+    if (const auto* binaries = entry.find("binary"); binaries != nullptr) {
+        if (!binaries->is_array()) {
+            return fail("{}: `binary` must be an array of tables (`[[version.binary]]`)", where);
+        }
+        for (const auto& item : binaries->as_array()) {
+            const auto field = [&](std::string_view key) -> std::string {
+                const auto* v = item.is_table() ? item.find(key) : nullptr;
+                return v != nullptr && v->is_string() ? v->as_string() : std::string{};
+            };
+            IndexBinary binary{.platform = field("platform"),
+                               .url = field("url"),
+                               .checksum = field("checksum"),
+                               .bins = item.is_table() ? string_list(item.find("bins")) : std::vector<std::string>{}};
+            if (binary.platform.empty() || binary.url.empty() || !binary.checksum.starts_with("sha256:") ||
+                binary.bins.empty()) {
+                return fail("{}: a `[[version.binary]]` needs `platform`, `url`, `checksum = \"sha256:<hex>\"` and "
+                            "`bins`",
+                            where);
+            }
+            if (std::ranges::contains(out.binaries, binary.platform, &IndexBinary::platform)) {
+                return fail("{}: two `[[version.binary]]` entries for `{}`", where, binary.platform);
+            }
+            out.binaries.push_back(std::move(binary));
+        }
     }
     if (const auto* deps = entry.find("dependencies"); deps != nullptr && deps->is_table()) {
         for (const auto& [dep, value] : deps->as_table()) {
@@ -365,6 +398,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     if (v.cx_version) {
         out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
     }
+    if (v.published) {
+        out += std::format("published = {}\n", toml::quote(time::format_rfc3339(*v.published)));
+    }
     if (v.yanked) {
         out += "yanked = true\n";
     }
@@ -423,6 +459,10 @@ std::string serialize_index_version(const IndexVersion& v) {
         for (const auto& [file, checksum] : v.overlay) {
             out += std::format("{} = {}\n", toml::format_key(file), toml::quote(checksum));
         }
+    }
+    for (const auto& b : v.binaries) {
+        out += std::format("\n[[version.binary]]\nplatform = {}\nurl = {}\nchecksum = {}\nbins = {}\n",
+                           toml::quote(b.platform), toml::quote(b.url), toml::quote(b.checksum), list(b.bins));
     }
     return out;
 }
@@ -646,6 +686,18 @@ std::string Index::archive_location(const std::string& name, const IndexVersion&
         return join(base_, root_, std::format("archives/{}", digest));
     }
     return absolute ? url : join(upstream_base_, upstream_root_, url);
+}
+
+std::string Index::binary_location(const IndexBinary& binary) const {
+    if (binary.url.find("://") != std::string::npos) {
+        return binary.url;
+    }
+    // Relative: a file of the registry, which a mirror serves too.
+    const bool mirrored = mirror_ && mirror_archives_;
+    const auto& base = mirrored ? base_ : upstream_base_;
+    const auto& root = mirrored ? root_ : upstream_root_;
+    return base.empty() ? (root / std::filesystem::path{binary.url}.make_preferred()).string()
+                        : std::format("{}/{}", base, binary.url);
 }
 
 std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {

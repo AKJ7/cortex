@@ -1,3 +1,10 @@
+/**
+ * @file toml.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief The TOML parser and writer helpers.
+ */
 #include "cx/formats/toml.hpp"
 
 #include "cx/support/fs.hpp"
@@ -5,6 +12,7 @@
 
 #include <charconv>
 #include <cstddef>
+#include <initializer_list>
 #include <limits>
 #include <set>
 #include <span>
@@ -37,6 +45,26 @@ std::string_view Value::type_name() const {
 const Value* find(const Table& table, std::string_view key) {
     auto it = table.find(key);
     return it == table.end() ? nullptr : &it->second;
+}
+
+const Value* find_path(const Table& table, std::initializer_list<std::string_view> path) {
+    const Table* current = &table;
+    const Value* found = nullptr;
+    for (const auto key : path) {
+        if (current == nullptr) {
+            return nullptr;
+        }
+        found = find(*current, key);
+        if (found == nullptr) {
+            return nullptr;
+        }
+        if (found->is_array() && !found->as_array().empty() && found->as_array().back().is_table()) {
+            current = &found->as_array().back().as_table();
+        } else {
+            current = found->is_table() ? &found->as_table() : nullptr;
+        }
+    }
+    return found;
 }
 
 namespace {
@@ -205,6 +233,7 @@ private:
         auto it = table.find(key);
         if (it == table.end()) {
             it = table.emplace(key, Value{Table{}}).first;
+            it->second.set_line(line_);
         }
         Value& v = it->second;
         if (v.is_table()) {
@@ -268,6 +297,7 @@ private:
         }
         auto& array = it->second.as_array();
         array.emplace_back(Table{});
+        array.back().set_line(line_);
         return &array.back().as_table();
     }
 
@@ -287,6 +317,7 @@ private:
     }
 
     Result<void> parse_key_value(Table& table) {
+        const auto key_line = line_;
         return parse_dotted_key().and_then([&](std::vector<std::string> path) -> Result<void> {
             skip_whitespace();
             auto target = expect_char('=', "expected '=' after key").and_then([&] {
@@ -298,6 +329,7 @@ private:
                     return error(std::format("duplicate key '{}'", path.back()));
                 }
                 return parse_value().transform([&](Value value) {
+                    value.set_line(key_line);
                     auto [it, _] = t->emplace(path.back(), std::move(value));
                     freeze_inline(it->second);
                 });

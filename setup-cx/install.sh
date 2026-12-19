@@ -7,7 +7,7 @@
 # OpenSSL 3). Nothing is installed before every check passes.
 #
 # Environment (set by action.yml):
-#   SETUP_CX_VERSION     an exact version such as 1.4.0, or empty/"latest"
+#   SETUP_CX_VERSION     an exact version such as 1.5.0, or empty/"latest"
 #   SETUP_CX_RELEASES    where releases are (default: https://github.com/AKJ7/cortex/releases)
 #   SETUP_CX_KEYS        release keys ("ed25519:<base64>", separated by commas or spaces)
 #   SETUP_CX_DIRECTORY   the project directory, for package.cx-version
@@ -25,7 +25,7 @@ version="${SETUP_CX_VERSION:-}"
 version="${version#v}"
 [[ "$version" == latest ]] && version=""
 if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    die "\`version: $version\` is not a cx version; use an exact one such as 1.4.0, or \`latest\`"
+    die "\`version: $version\` is not a cx version; use an exact one such as 1.5.0, or \`latest\`"
 fi
 
 case "${RUNNER_OS:-$(uname -s)}" in
@@ -139,7 +139,7 @@ if [[ -n "${SETUP_CX_KEYS:-}" ]]; then
 fi
 
 # The [[asset]] for this platform (cx-release.toml is written one key per line by
-# .github/scripts/release-manifest.sh).
+# `cx dist --manifest-only` in release.yml).
 asset="$(awk -v p="$platform" '
     /^\[\[asset\]\]/ { if (match_ && file != "") exit; match_ = 0; file = ""; sum = "" }
     /^platform = / { match_ = ($3 == "\"" p "\"") }

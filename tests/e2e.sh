@@ -8,6 +8,8 @@ CX_REGISTRY_BIN="$(dirname "$CX")/cx-registry"
 [[ -x "$CX_REGISTRY_BIN" ]] || CX_REGISTRY_BIN="$CX_REGISTRY_BIN.exe"
 # The example projects in examples/, which the "examples" step builds and runs.
 EXAMPLES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../examples" && pwd)"
+# Test fixtures, resolved now: BASH_SOURCE may be relative, and the steps change directory.
+FIXTURES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/fixtures" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cx-e2e.XXXXXX")"
 # The real path: cx reports canonical paths, and on macOS $TMPDIR is under /var, a symlink
 # to /private/var (and ends with a slash).
@@ -54,6 +56,15 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # Both sides without CRs: on Windows, cx's own output (also when it's the expected value) has CRLF line ends.
 expect_eq() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == "$want" ]] || fail "expected '$want', got '$got'"; }
 expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
+# build_tree DIR: the build tree cx wrote last in DIR (target/<profile>): the Ninja backend's
+# cx-ninja/ (the default for cx packages) or CMake's build/.
+build_tree() {
+    if [[ -e "$1/cx-ninja/compile_commands.json" && ! "$1/build/compile_commands.json" -nt "$1/cx-ninja/compile_commands.json" ]]; then
+        echo "$1/cx-ninja"
+    else
+        echo "$1/build"
+    fi
+}
 # no_tar CMD...: runs CMD with a `tar` that fails first in PATH. cx unpacks archives itself; this
 # script still uses the real `tar` to make them.
 mkdir -p "$WORK/no-tar"
@@ -111,11 +122,12 @@ step "editors: compile_commands.json at the root follows the profile"
 cd app
 grep -qx '/compile_commands.json' .gitignore || fail ".gitignore doesn't ignore /compile_commands.json"
 "$CX" -q build >/dev/null
-cmp -s compile_commands.json target/debug/build/compile_commands.json || fail "the root file isn't the debug one"
+cmp -s compile_commands.json "$(build_tree target/debug)/compile_commands.json" || fail "the root file isn't the debug one"
 "$CX" -q build --release >/dev/null
-cmp -s compile_commands.json target/release/build/compile_commands.json || fail "the root file isn't the release one"
+cmp -s compile_commands.json "$(build_tree target/release)/compile_commands.json" ||
+    fail "the root file isn't the release one"
 if [[ -z "$WINDOWS" ]]; then
-    expect_eq "$(readlink compile_commands.json)" "target/release/build/compile_commands.json"
+    expect_eq "$(readlink compile_commands.json)" "$(build_tree target/release)/compile_commands.json"
 fi
 # The user's own file stays, with one warning.
 rm compile_commands.json
@@ -136,7 +148,7 @@ CX_BUILD_COMPILE_COMMANDS=none "$CX" -q build >/dev/null
 mkdir -p .cx
 printf '[build]\ncompile-commands = "editor"\n' > .cx/config.toml
 "$CX" -q build >/dev/null
-cmp -s editor/compile_commands.json target/debug/build/compile_commands.json || fail "editor/ has no link"
+cmp -s editor/compile_commands.json "$(build_tree target/debug)/compile_commands.json" || fail "editor/ has no link"
 rm -rf .cx editor
 cd ..
 
@@ -258,7 +270,7 @@ expect_contains "$("$CX" tree --message-format json)" '"reason":"resolved"'
 meta="$("$CX" metadata)"
 expect_contains "$meta" '"format_version":1'
 expect_contains "$meta" '"name":"mathlib"'
-expect_contains "$meta" "\"compile_commands\":\"$WORK/jsonapp/target/debug/build/compile_commands.json\""
+expect_contains "$meta" "\"compile_commands\":\"$(build_tree "$WORK/jsonapp/target/debug")/compile_commands.json\""
 printf 'int main() { return undefined_thing; }\n' > src/main.cpp
 if json_out="$("$CX" build --message-format json 2>/dev/null)"; then fail "a broken build succeeded"; fi
 expect_contains "$json_out" '"level":"error"'
@@ -767,6 +779,113 @@ if out="$("$CX" uninstall nope --root "$PREFIX" 2>&1)"; then fail "uninstalling 
 expect_contains "$out" "installed: gittool, installme"
 cd "$WORK"
 
+step "cx dist: release archives, their manifest and checksums, and an install script"
+(
+    cd "$WORK"
+    rm -rf distapp && "$CX" -q new distapp --vcs none
+    cd distapp
+    echo "distapp's readme" > README.md
+    printf '\n[dist]\ninclude = ["README.md", "generated/*"]\ninstallers = ["shell", "powershell"]\nurl = "%s"\nsbom = true\nstrip = true\n' \
+        "${FILE_URL}$WORK/distreleases" >> cx.toml
+    export SOURCE_DATE_EPOCH=1700000000
+    "$CX" -q dist || fail "cx dist failed"
+    ext=tar.gz
+    [[ -n "$WINDOWS" ]] && ext=zip
+    archive="$(cd target/dist && ls distapp-0.1.0-*."$ext")"
+    [[ -n "$archive" ]] || fail "cx dist wrote no archive: $(ls target/dist)"
+    for file in dist-manifest.toml SHA256SUMS install.sh install.ps1 distapp-0.1.0.cdx.json; do
+        [[ -f "target/dist/$file" ]] || fail "cx dist wrote no $file"
+    done
+    expect_eq "$(cat target/dist/SHA256SUMS)" "$(sha256 "target/dist/$archive")  $archive"
+    expect_contains "$(cat target/dist/dist-manifest.toml)" "sha256 = \"$(sha256 "target/dist/$archive")\""
+    [[ ! -f target/dist/dist-manifest.toml.sig ]] || fail "an unsigned run left a signature"
+    # A second run gives the same bytes.
+    before="$(sha256 "target/dist/$archive")"
+    "$CX" -q dist || fail "the second cx dist failed"
+    expect_eq "$(sha256 "target/dist/$archive")" "$before"
+    if [[ -z "$WINDOWS" ]]; then
+        # The archive unpacks to a running program and the included files.
+        mkdir -p unpacked && tar -xzf "target/dist/$archive" -C unpacked
+        top="${archive%.tar.gz}"
+        expect_eq "$(unpacked/"$top"/distapp)" "Hello, world!"
+        expect_eq "$(cat unpacked/"$top"/README.md)" "distapp's readme"
+        # install.sh installs it from a release in GitHub's layout.
+        mkdir -p "$WORK/distreleases/latest/download" "$WORK/distreleases/download/v0.1.0"
+        cp target/dist/* "$WORK/distreleases/latest/download/"
+        cp target/dist/* "$WORK/distreleases/download/v0.1.0/"
+        DISTAPP_INSTALL_DIR="$WORK/distbin" sh target/dist/install.sh 2>/dev/null || fail "install.sh failed"
+        expect_eq "$("$WORK/distbin/distapp")" "Hello, world!"
+        # A tampered archive is refused.
+        printf 'x' >> "$WORK/distreleases/download/v0.1.0/$archive"
+        if out="$(DISTAPP_INSTALL_DIR="$WORK/distbin2" sh target/dist/install.sh 2>&1)"; then
+            fail "install.sh installed a tampered archive"
+        fi
+        expect_contains "$out" "but the release says sha256:"
+    fi
+    # --sign signs the manifest; --manifest-only describes the archives already there.
+    "$CX" -q index keygen --out "$WORK/dist.key" > /dev/null
+    "$CX" -q dist --manifest-only --sign "$WORK/dist.key" || fail "cx dist --manifest-only --sign failed"
+    [[ -s target/dist/dist-manifest.toml.sig ]] || fail "--sign wrote no signature"
+    printf 'other' > target/dist/distapp-0.1.0-x86_64-unknown-other.tar.gz
+    "$CX" -q dist --manifest-only || fail "cx dist --manifest-only failed"
+    expect_contains "$(cat target/dist/dist-manifest.toml)" 'platform = "x86_64-unknown-other"'
+    expect_contains "$(cat target/dist/SHA256SUMS)" "distapp-0.1.0-x86_64-unknown-other.tar.gz"
+    [[ ! -f target/dist/dist-manifest.toml.sig ]] || fail "the signature of the old manifest was kept"
+    if out="$("$CX" dist --manifest-only --target x 2>&1)"; then fail "--manifest-only took --target"; fi
+    # A package without programs has nothing to pack.
+    cd "$WORK" && rm -rf distlib && "$CX" -q new distlib --lib --vcs none && cd distlib
+    if out="$("$CX" dist 2>&1)"; then fail "cx dist packed a library"; fi
+    expect_contains "$out" "has no programs"
+)
+cd "$WORK"
+
+step "cx x and prebuilt binaries: run without installing, install without compiling"
+(
+    cd "$WORK"
+    rm -rf xreg xtool xroot xroot2
+    mkdir -p xreg && printf 'dl = "archives/{name}-{version}.tar.gz"\n' > xreg/config.toml
+    export CX_REGISTRY="${FILE_URL}$WORK/xreg"
+    "$CX" -q new xtool --vcs none
+    cd xtool
+    printf '#include <print>\nint main(int argc, char** argv) { std::println("xtool says {}", argc > 1 ? argv[1] : "-"); }\n' \
+        > src/main.cpp
+    edit 's/^\[package\]$/[package]\ndescription = "A tool"\nlicense = "MIT"/' cx.toml
+    "$CX" -q publish --index "$WORK/xreg" --no-verify --no-semver-check || fail "publishing xtool failed"
+    # Without binaries in the index, cx x builds once and reuses the build.
+    out="$(cd "$WORK" && "$CX" x xtool -- one 2>&1)" || fail "cx x failed: $out"
+    expect_contains "$out" "xtool says one"
+    expect_contains "$out" "Finished"
+    out="$(cd "$WORK" && "$CX" x xtool@0.1 -- two 2>&1)" || fail "the second cx x failed: $out"
+    expect_contains "$out" "xtool says two"
+    [[ "$out" != *"Finished"* ]] || fail "the second cx x built again: $out"
+    expect_contains "$("$CX" cache info 2>&1)" "runs"
+    if out="$("$CX" x --from xtool other 2>&1)"; then fail "cx x ran a program the package doesn't have"; fi
+    expect_contains "$out" "has no program \`other\`"
+    # 0.2.0 comes with the binaries cx dist wrote.
+    edit 's/^version = "0.1.0"$/version = "0.2.0"/' cx.toml
+    "$CX" -q dist || fail "cx dist failed"
+    "$CX" -q publish --index "$WORK/xreg" --binaries target/dist --no-verify --no-semver-check ||
+        fail "publishing with --binaries failed"
+    expect_contains "$(cat "$WORK/xreg/xt/oo/xtool")" "[[version.binary]]"
+    binary="$(cd "$WORK/xreg" && ls binaries/xtool/0.2.0/)"
+    [[ -n "$binary" ]] || fail "the binary archive wasn't copied into the index"
+    cd "$WORK"
+    out="$("$CX" install xtool --root "$WORK/xroot" 2>&1)" || fail "cx install of a prebuilt binary failed: $out"
+    expect_contains "$out" "prebuilt for"
+    [[ "$out" != *"Finished"* ]] || fail "cx install compiled although a prebuilt binary was offered: $out"
+    expect_eq "$("$WORK/xroot/bin/xtool" four)" "xtool says four"
+    out="$("$CX" x xtool -- five 2>&1)" || fail "cx x with a prebuilt binary failed: $out"
+    expect_contains "$out" "prebuilt for"
+    expect_contains "$out" "xtool says five"
+    # --build compiles anyway; a tampered binary is refused.
+    out="$("$CX" install xtool --build --root "$WORK/xroot2" 2>&1)" || fail "cx install --build failed: $out"
+    expect_contains "$out" "Finished"
+    printf 'x' >> "$WORK/xreg/binaries/xtool/0.2.0/$binary"
+    if out="$("$CX" install xtool --root "$WORK/xroot2" 2>&1)"; then fail "a tampered binary was installed"; fi
+    expect_contains "$out" "but the index says"
+)
+cd "$WORK"
+
 step "build scripts: [[generate]] and build.cmake"
 cd "$WORK"
 "$CX" -q new genapp --vcs none
@@ -888,16 +1007,55 @@ step "import std: cx new --modules, one cached module per compiler and standard 
     expect_contains "$out" "Hello, world!"
     [[ "$out" != *"Compiling std module"* ]] || fail "the cached std module was compiled again"
     [[ "$out" != *"std.cc"* && "$out" != *"std.cppm"* ]] || fail "a std module source was compiled: $out"
-    # Another standard is another module.
+    # Another standard is another module (GCC's, cached by the Ninja backend, may be there too).
+    before="$(find "$CX_HOME/std-modules" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
     edit 's/^standard = 23/standard = 26/' stdmods2/cx.toml
     out="$(cd stdmods2 && "$CX" run 2>&1)" || fail "import std with C++26 failed: $out"
     expect_contains "$out" "C++26"
-    expect_eq "$(find "$CX_HOME/std-modules" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" "2"
+    expect_eq "$(find "$CX_HOME/std-modules" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" "$((before + 1))"
     # --std below 23 can't import std.
     if out="$("$CX" new stdold --modules --std 20 --vcs none 2>&1)"; then fail "--modules --std 20 was accepted"; fi
     expect_contains "$out" "needs C++23 or newer"
 )
 cd "$WORK"
+
+# Fails unless two build trees compile every source with the same flags: defines and include
+# directories in the same order, the rest in any; files in a build tree (unity sources,
+# precompiled headers) count by their path below it.
+same_flags() {
+    "$PYTHON" -I - "$1" "$2" <<'PY' || fail "the backends compile differently ($1, $2)"
+import json, os, shlex, sys
+def flags(build):
+    out = {}
+    root = os.path.abspath(build)
+    for e in json.load(open(os.path.join(build, "compile_commands.json"))):
+        args = e.get("arguments") or shlex.split(e["command"])
+        keep, skip = [], False
+        for a in args[1:]:
+            if skip:
+                skip = False
+                continue
+            if a in ("-o", "-MF", "-MT"):
+                skip = True
+                continue
+            if a in ("-c", "-MD", e["file"]):
+                continue
+            keep.append(a.replace(root, "<build>"))
+        ordered = [a for i, a in enumerate(keep) if a.startswith(("-D", "-I")) or (i and keep[i - 1] == "-isystem")]
+        out[os.path.normpath(e["file"]).replace(root, "<build>")] = (sorted(keep), ordered)
+    return out
+cmake, ninja = flags(sys.argv[1]), flags(sys.argv[2])
+bad = [f for f in cmake if f in ninja and cmake[f] != ninja[f]]
+for f in bad:
+    print(f, "cmake:", sorted(set(cmake[f][0]) - set(ninja[f][0])), "ninja:", sorted(set(ninja[f][0]) - set(cmake[f][0])))
+    if cmake[f][1] != ninja[f][1]:
+        print("  defines and includes, in order:", cmake[f][1], ninja[f][1])
+only = sorted(set(cmake) ^ set(ninja))
+if only:
+    print("compiled by one backend only:", only)
+sys.exit(1 if bad or only or not cmake else 0)
+PY
+}
 
 step "build backends: build.backend = \"ninja\" builds without CMake's configure; \"auto\" falls back"
 (
@@ -919,39 +1077,32 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "cx test with the Ninja backend failed"
     expect_eq "$(CX_BUILD_BACKEND=ninja "$CX" -q test --list 2>/dev/null)" "test_nb"
     # The same flags as the CMake backend for every source (order aside).
-    "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
+    CX_BUILD_BACKEND=cmake "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
-    "$PYTHON" -I - target/debug/build target/debug/cx-ninja <<'PY' || fail "the backends compile differently"
-import json, os, shlex, sys
-def flags(build):
-    out = {}
-    for e in json.load(open(os.path.join(build, "compile_commands.json"))):
-        args = e.get("arguments") or shlex.split(e["command"])
-        keep, skip = [], False
-        for a in args[1:]:
-            if skip:
-                skip = False
-                continue
-            if a in ("-o", "-MF", "-MT"):
-                skip = True
-                continue
-            if a in ("-c", "-MD", e["file"]):
-                continue
-            keep.append(a.replace(os.path.abspath(build), "<build>"))
-        out[os.path.normpath(e["file"])] = sorted(keep)
-    return out
-cmake, ninja = flags(sys.argv[1]), flags(sys.argv[2])
-bad = [f for f in cmake if f in ninja and cmake[f] != ninja[f]]
-for f in bad:
-    print(f, "cmake:", sorted(set(cmake[f]) - set(ninja[f])), "ninja:", sorted(set(ninja[f]) - set(cmake[f])))
-sys.exit(1 if bad or not cmake else 0)
-PY
-    # A system dependency: "ninja" says why it can't, "auto" builds with CMake.
+    same_flags target/debug/build target/debug/cx-ninja
+    # The compiler is asked what it is once, then again only when its program changes (as CMake
+    # keeps its compiler identification): a wrapper logs every question.
+    rm -rf ../nb-probe && cp -R . ../nb-probe && rm -rf ../nb-probe/target
+    printf '#!/bin/sh\ncase "$*" in *-dM*) echo probe >> "%s/cxx-probes.log" ;; esac\nexec c++ "$@"\n' "$WORK" \
+        > "$WORK/cxx-probe-wrapper"
+    chmod +x "$WORK/cxx-probe-wrapper"
+    rm -f "$WORK/cxx-probes.log"
+    for i in 1 2; do
+        (cd ../nb-probe && CXX="$WORK/cxx-probe-wrapper" CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null 2>&1) ||
+            fail "the build with a wrapped compiler failed"
+    done
+    expect_eq "$(wc -l < "$WORK/cxx-probes.log" | tr -d ' ')" "1"
+    touch -t 200001010000 "$WORK/cxx-probe-wrapper"
+    (cd ../nb-probe && CXX="$WORK/cxx-probe-wrapper" CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null 2>&1) ||
+        fail "the build with a changed compiler failed"
+    expect_eq "$(wc -l < "$WORK/cxx-probes.log" | tr -d ' ')" "2"
+    rm -rf ../nb-probe
+    # A system dependency: CMake looks for it in the dependencies' project, and a missing one fails
+    # there as it would with the CMake backend.
     edit 's/^\[dependencies\]$/[dependencies]\nnbsys = { system = "NbNoSuchPackage" }/' cx.toml
-    if out="$(CX_BUILD_BACKEND=ninja "$CX" build 2>&1)"; then fail "the Ninja backend accepted a system dependency"; fi
-    expect_contains "$out" "dependency \`nbsys\` is a system dependency"
-    out="$(CX_BUILD_BACKEND=auto "$CX" build -v 2>&1)" || true
-    expect_contains "$out" "building with CMake"
+    if out="$(CX_BUILD_BACKEND=ninja "$CX" build 2>&1)"; then fail "a missing system package was found"; fi
+    expect_contains "$out" "NbNoSuchPackage"
+    edit 's/^nbsys = .*\n//' cx.toml
     mkdir -p .cx && printf '[build]\nbackend = "fast"\n' > .cx/config.toml
     if out="$("$CX" build 2>&1)"; then fail "an unknown backend was accepted"; fi
     expect_contains "$out" "build.backend"
@@ -972,13 +1123,190 @@ PY
     else
         echo "(11-modules: this compiler can't build modules: $out)"
     fi
+    # build.module-scan = "p1689": the compilers' scans decide module edges, so an import in a
+    # false #if doesn't count, and running Ninja by hand after editing imports is enough.
+    rm -rf 11-p1689 && cp -R 11-modules 11-p1689 && rm -rf 11-p1689/target
+    printf '#if 0\nimport nowhere;\n#endif\n' | cat - 11-p1689/src/main.cpp > 11-p1689/main.tmp && mv 11-p1689/main.tmp 11-p1689/src/main.cpp
+    if out="$(cd 11-p1689 && CX_MODULE_SCAN=p1689 "$CX" -q run 2>&1)"; then
+        expect_contains "$out" "area 42, perimeter 26"
+        printf 'export module extra;\nexport int answer() { return 42; }\n' > 11-p1689/src/extra.cppm
+        (cd 11-p1689 && CX_MODULE_SCAN=p1689 "$CX" -q build >/dev/null 2>&1) || fail "11-p1689: the build failed"
+        edit 's/^import shapes;/import shapes;\nimport extra;\nint use_extra() { return answer(); }/' 11-p1689/src/main.cpp
+        ninja -C 11-p1689/target/debug/cx-ninja >/dev/null || fail "Ninja alone didn't follow the new import"
+        if out="$(cd 11-p1689 && "$CX" -q build 2>&1)"; then fail "the textual scan didn't read the import in #if 0"; fi
+        expect_contains "$out" "\`nowhere\`"
+    else
+        echo "(11-p1689: this compiler can't scan modules: $out)"
+    fi
     # cx install copies the program and its shared library.
     (cd 09-shared-library && "$CX" -q install --root "$WORK/nb-install" >/dev/null 2>&1) || fail "cx install failed"
     expect_eq "$("$WORK/nb-install/bin/vecmath")" "|(3, 4)| = 5"
     [[ -f "$WORK/nb-install/lib/libvecmath.so" || -f "$WORK/nb-install/lib/libvecmath.dylib" ]] ||
         fail "the shared library wasn't installed"
-    # "auto" uses CMake where the Ninja backend can't build (precompiled headers here).
-    expect_eq "$(cd 08-profiles && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null)" "profiles: assertions on"
+    # [[generate]] with a build-dependency's program, precompiled headers, unity builds and
+    # test cases: the same commands as with CMake.
+    expect_contains "$(cd 07-codegen && "$CX" -q run 2>/dev/null)" "generated header"
+    [[ -f 07-codegen/target/debug/cx-ninja/cx_tools/embed/embed ]] || fail "07-codegen didn't use Ninja"
+    expect_eq "$(cd 08-profiles && "$CX" -q run 2>/dev/null)" "profiles: assertions on"
+    expect_eq "$(cd 08-profiles && "$CX" -q run --profile ci 2>/dev/null)" "profiles: assertions off"
+    [[ -f 08-profiles/target/ci/cx-ninja/CMakeFiles/cx_profiles.dir/Unity/unity_0_cxx.cxx ]] ||
+        fail "08-profiles' unity build didn't use Ninja"
+    expect_eq "$(cd 22-test-cases-and-baselines && "$CX" -q test --list 2>/dev/null | head -1)" \
+        "checksums/adler32/empty"
+    (cd 22-test-cases-and-baselines && "$CX" -q test fnv1a >/dev/null 2>&1) || fail "22: cx test fnv1a failed"
+    for example in 07-codegen:debug 08-profiles:debug 08-profiles:ci 22-test-cases-and-baselines:debug; do
+        dir="${example%%:*}" profile="${example##*:}"
+        (cd "$dir" && CX_BUILD_BACKEND=cmake "$CX" -q test --profile "$profile" >/dev/null 2>&1) ||
+            fail "$dir: the CMake build failed"
+        same_flags "$dir/target/$profile/build" "$dir/target/$profile/cx-ninja"
+    done
+    # A plain CMake dependency: CMake builds it as an external step, the rest is Ninja's.
+    rm -rf 06-plain && cp -R 06-cmake-interop 06-plain && rm -rf 06-plain/target && edit 's/^Threads = .*\n//' 06-plain/cx.toml
+    expect_eq "$(cd 06-plain && "$CX" -q run --features loud 2>/dev/null)" "HELLO FROM GREET, on 4 threads"
+    expect_eq "$(cd 06-plain && "$CX" -q run 2>/dev/null)" "hello from greet, on 4 threads"
+    [[ -f 06-plain/target/debug/cx-ninja/cmake-deps/build/CMakeCache.txt ]] || fail "06-plain didn't use the Ninja backend"
+    (cd 06-plain && CX_BUILD_BACKEND=cmake "$CX" -q build >/dev/null 2>&1) || fail "06-plain: the CMake build failed"
+    same_flags 06-plain/target/debug/build 06-plain/target/debug/cx-ninja
+    # A system dependency too (CMake finds it in the dependencies' project)...
+    expect_eq "$(cd 06-cmake-interop && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null | head -1)" \
+        "$(cd 06-cmake-interop && CX_BUILD_BACKEND=cmake "$CX" -q run 2>/dev/null | head -1)"
+    [[ -f 06-cmake-interop/target/debug/cx-ninja/build.ninja ]] || fail "06-cmake-interop didn't use the Ninja backend"
+    # CMake builds only what it has to: greet's library, not the found Threads (nothing to build).
+    shim_step="$(grep -A1 '^build cx_cmake_dependencies' 06-cmake-interop/target/debug/cx-ninja/build.ninja)"
+    expect_contains "$shim_step" "cx_probe_greet"
+    [[ "$shim_step" != *cx_probe_Threads* ]] || fail "the found Threads got a build step: $shim_step"
+    # ...but "auto" uses CMake where the Ninja backend can't build (a `build.cmake` script, CMake code).
+    rm -rf nb-script && "$CX" -q new nb-script --vcs none && printf '# build steps in CMake\n' > nb-script/build.cmake
+    out="$(cd nb-script && CX_BUILD_BACKEND=auto "$CX" build -v 2>&1)" || fail "nb-script failed: $out"
+    expect_contains "$out" "has a \`build.cmake\`"
+    [[ ! -e nb-script/target/debug/cx-ninja ]] || fail "a build.cmake package used the Ninja backend"
+)
+cd "$WORK"
+
+step "build scripts: build.cpp under both backends, its stamps and its clean environment"
+(
+    cd "$WORK"
+    rm -rf bsdep bsapp
+    "$CX" -q new --lib bsdep --vcs none
+    # A dependency's script: a generated header in CX_OUT_DIR, passed on to its users.
+    cat > bsdep/build.cpp <<'EOF'
+#include <cx/build.h>
+#include <string>
+int main() {
+    std::string text = "#pragma once\n#define BSDEP_OS \"";
+    text += cx_target_os();
+    text += "\"\n";
+    cx_write_out("include/bsdep_config.h", text.c_str());
+    cx_add_out_include_dir("include");
+    return 0;
+}
+EOF
+    "$CX" -q new bsapp --vcs none
+    cd bsapp
+    edit 's/^\[dependencies\]/[dependencies]\nbsdep = { path = "..\/bsdep" }/' cx.toml
+    printf '\n[features]\ndefault = ["loud"]\nloud = []\n' >> cx.toml
+    echo 7 > version.txt
+    cat > build.cpp <<'EOF'
+#include <cx/build.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+int main() {
+    // A log of the runs, next to the package (the e2e counts them).
+    if (std::FILE* log = std::fopen("runs.log", "a")) {
+        std::fputs("run\n", log);
+        std::fclose(log);
+    }
+    std::string version = "0";
+    if (std::FILE* f = std::fopen("version.txt", "r")) {
+        char line[64] = {};
+        if (std::fgets(line, sizeof line, f) != nullptr) {
+            version = std::string{line}.substr(0, std::string{line}.find('\n'));
+        }
+        std::fclose(f);
+    }
+    std::string source = "int script_version() { return " + version + "; }\n";
+    cx_write_out("gen/version.cpp", source.c_str());
+    cx_add_out_source("gen/version.cpp");
+    cx_add_define(cx_feature("loud") ? "LOUD=1" : "LOUD=0");
+    cx_add_define(std::getenv("BS_SECRET") == nullptr ? "SEES_SECRET=0" : "SEES_SECRET=1");
+    std::string flavor = "FLAVOR=\"" + std::string{cx_env("BS_FLAVOR")} + "\"";
+    cx_add_define(flavor.c_str());
+    cx_rerun_if_changed("version.txt");
+    cx_rerun_if_changed("build.cpp");
+    cx_rerun_if_env_changed("BS_FLAVOR");
+    return 0;
+}
+EOF
+    cat > src/main.cpp <<'EOF'
+#include <bsdep_config.h>
+#include <cstdio>
+int script_version();
+int main() { std::printf("%d %d %d %s [%s]\n", script_version(), LOUD, SEES_SECRET, BSDEP_OS, FLAVOR); }
+EOF
+    printf '/runs.log\n' >> .gitignore
+    # Not a case inside $(...): macOS's bash 3.2 ends the substitution at a pattern's `)`.
+    case "$(uname -s)" in
+        Darwin) os=macos ;;
+        MINGW* | MSYS* | CYGWIN*) os=windows ;;
+        *) os=linux ;;
+    esac
+    # cx's own variables don't reach the script.
+    out="$(BS_SECRET=1 "$CX" run 2>&1)" || fail "a package with build.cpp failed: $out"
+    expect_contains "$out" "Running \`build.cpp\` of bsdep v0.1.0"
+    expect_contains "$out" "Running \`build.cpp\` of bsapp v0.1.0"
+    expect_contains "$out" "7 1 0 $os []"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"
+    # Warm: neither compiled nor run again; an edit the script doesn't list doesn't rerun it.
+    echo '// edited' >> src/main.cpp
+    out="$("$CX" run 2>&1)"
+    [[ "$out" != *"build.cpp"* ]] || fail "an unrelated edit reran a build script: $out"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"
+    # A file it named, and a variable it named (cx passes that one through).
+    echo 8 > version.txt
+    expect_contains "$("$CX" run 2>&1)" "8 1 0 $os []"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "2"
+    expect_contains "$(BS_FLAVOR=spicy "$CX" run 2>&1)" "8 1 0 $os [spicy]"
+    expect_eq "$(wc -l < runs.log | tr -d ' ')" "3"
+    expect_contains "$("$CX" run --no-default-features 2>&1)" "8 0 0 $os []"
+    # `cx why` names the script.
+    expect_contains "$("$CX" why --define LOUD 2>&1)" "set by the build script \`build.cpp\` of \`bsapp\`"
+    # The CMake backend builds the same result with the same flags.
+    "$CX" -q build 2>/dev/null
+    out="$(CX_BUILD_BACKEND=cmake "$CX" run 2>&1)" || fail "the CMake backend failed: $out"
+    expect_contains "$out" "8 1 0 $os []"
+    if [[ -f target/debug/cx-ninja/compile_commands.json && -f target/debug/build/compile_commands.json ]]; then
+        same_flags target/debug/build target/debug/cx-ninja
+    fi
+    # The script is packaged; a dependency's script is pointed out like build.cmake.
+    expect_contains "$("$CX" package --list 2>/dev/null)" "build.cpp"
+    # A failing script stops the build (exit code 6) with its output; so does a result outside the package.
+    printf '#include <cstdio>\nint main() { std::puts("no config found"); return 3; }\n' > build.cpp
+    if out="$("$CX" build 2>&1)"; then fail "a failing build script was accepted"; fi
+    expect_contains "$out" "failed (exit code 3)"
+    expect_contains "$out" "no config found"
+    set +e; "$CX" -q build >/dev/null 2>&1; code=$?; set -e
+    expect_eq "$code" "6"
+    printf '#include <cx/build.h>\nint main() { cx_add_source("/etc/hosts.c"); return 0; }\n' > build.cpp
+    if out="$("$CX" build 2>&1)"; then fail "a source outside the package was accepted"; fi
+    expect_contains "$out" "outside the package and \`CX_OUT_DIR\`"
+)
+cd "$WORK"
+
+step "build backends: the Ninja backend with MSVC on Windows"
+(
+    cd "$WORK"
+    if [[ -z "$WINDOWS" ]] || ! command -v ninja >/dev/null || ! command -v cl >/dev/null || [[ -z "${INCLUDE:-}" ]]; then
+        echo "(skipped: needs Windows, Ninja and MSVC's developer environment)"
+        exit 0
+    fi
+    rm -rf nb-msvc && cp -R "$EXAMPLES" nb-msvc && cd nb-msvc && rm -rf ./*/target ./*/cx.lock
+    export CX_BUILD_BACKEND=ninja CC=cl CXX=cl
+    expect_eq "$(cd 01-hello && "$CX" -q run -- Ada 2>/dev/null)" "Hello, Ada!"
+    (cd 02-library && "$CX" -q test >/dev/null 2>&1) || fail "02-library: cx test failed with MSVC and Ninja"
+    expect_eq "$(cd 09-shared-library && "$CX" -q run 2>/dev/null)" "|(3, 4)| = 5"
+    (cd 09-shared-library && "$CX" -q test >/dev/null 2>&1) || fail "09-shared-library: cx test failed with MSVC"
+    [[ -f 01-hello/target/debug/cx-ninja/build.ninja ]] || fail "01-hello didn't use the Ninja backend"
 )
 cd "$WORK"
 
@@ -997,7 +1325,7 @@ step "lints: [lints] levels, --deny-warnings and CX_DENY_WARNINGS"
     printf '\n[lints]\nlevel = "strict"\nunused-variable = "allow"\nno-such-lint = "warn"\n' >> cx.toml
     out="$("$CX" build --deny-warnings 2>&1)" || fail "unused-variable = \"allow\" didn't silence it: $out"
     expect_contains "$out" "unknown lint \`no-such-lint\`"
-    grep -q -- "-Wshadow" target/debug/build/compile_commands.json || fail "level = \"strict\" didn't add -Wshadow"
+    grep -q -- "-Wshadow" "$(build_tree target/debug)/compile_commands.json" || fail "level = \"strict\" didn't add -Wshadow"
     # deny-warnings in cx.toml, and build.warnings next to [lints].
     edit 's/^level = "strict"$/level = "strict"\ndeny-warnings = true/' cx.toml
     edit 's/^unused-variable = "allow"$/unused-variable = "warn"/' cx.toml
@@ -1049,6 +1377,8 @@ publish() {
     mkdir -p "$(dirname "$file")"
     {
         printf '[[version]]\nversion = "%s"\nbuild = "%s"\nchecksum = "sha256:%s"\n' "$version" "$build" "$sum"
+        # PUBLISHED=<RFC 3339 time>: when the version was published (the index's `published`).
+        if [[ -n "${PUBLISHED:-}" ]]; then printf 'published = "%s"\n' "$PUBLISHED"; fi
         if [[ $# -gt 0 ]]; then
             echo "[version.dependencies]"
             for dep in "$@"; do echo "${dep%%=*} = \"${dep#*=}\""; done
@@ -1234,6 +1564,53 @@ step "resolver: constraints, overrides and cx update --precise"
     expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "2.0.0"'
     expect_contains "$("$CX" tree 2>/dev/null)" "(overridden: ^2)"
     expect_contains "$("$CX" tree --invert mathx 2>/dev/null)" "(overridden: ^2)"
+)
+cd "$WORK"
+
+step "resolver: exclude-newer and a cooldown"
+(
+    cd "$WORK"
+    # datedlib 1.0.0 (January), 1.1.0 (June) and 1.2.0 (just now).
+    for release in "1.0.0 2026-01-01T00:00:00Z" "1.1.0 2026-06-01T00:00:00Z" "1.2.0 $(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
+        set -- $release
+        mkdir -p "$WORK/src/datedlib-$1/include/datedlib"
+        printf '[package]\nname = "datedlib"\nversion = "%s"\n' "$1" > "$WORK/src/datedlib-$1/cx.toml"
+        PUBLISHED="$2" publish datedlib "$1" cx "$WORK/src/datedlib-$1"
+    done
+    rm -rf datedapp && "$CX" -q new datedapp --vcs none
+    cd datedapp
+    printf 'datedlib = "^1"\nmathx = "^1"\n' >> cx.toml
+    printf '\n[resolver]\nexclude-newer = "2026-03-01"\n' >> cx.toml
+    out="$("$CX" lock 2>&1)" || fail "cx lock with exclude-newer failed: $out"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.0.0"'
+    # mathx's index entries have no dates: they count as old enough, and cx says so.
+    expect_contains "$out" "doesn't say when some versions of \`mathx\` were published"
+    expect_contains "$(cat cx.lock)" $'name = "mathx"\nversion = "1.2.0"'
+    "$CX" -q update --exclude-newer 2026-07-01T00:00:00Z || fail "cx update --exclude-newer failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.1.0"'
+    if out="$("$CX" update --exclude-newer yesterday 2>&1)"; then fail "a bad --exclude-newer was accepted"; fi
+    expect_contains "$out" "RFC 3339"
+    # A week's cooldown keeps out the release from just now; cx outdated shows it held back.
+    edit 's/^exclude-newer = .*$/cooldown = "7d"/' cx.toml
+    "$CX" -q update || fail "cx update with a cooldown failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.1.0"'
+    out="$("$CX" outdated 2>/dev/null)"
+    expect_contains "$out" "Held back"
+    expect_contains "$(printf '%s\n' "$out" | grep '^datedlib')" "1.2.0"
+    # --cooldown 0 takes it now, and a later cx update with the cooldown never goes back.
+    "$CX" -q update datedlib --cooldown 0 || fail "cx update --cooldown 0 failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
+    "$CX" -q update || fail "cx update after --cooldown 0 failed"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
+    # Nothing old enough: the report says which version was excluded and why.
+    rm cx.lock
+    edit 's/^datedlib = "\^1"$/datedlib = "^1.2"/' cx.toml
+    if out="$("$CX" lock 2>&1)"; then fail "a requirement only a fresh release meets resolved under a cooldown"; fi
+    expect_contains "$out" "\`datedlib\` 1.2.0 is excluded (published"
+    expect_contains "$out" "cooldown 7d"
+    # SOURCE_DATE_EPOCH pins "now": a week later, the release is old enough.
+    SOURCE_DATE_EPOCH="$(( $(date +%s) + 8 * 86400 ))" "$CX" -q lock || fail "the cooldown ignored SOURCE_DATE_EPOCH"
+    expect_contains "$(cat cx.lock)" $'name = "datedlib"\nversion = "1.2.0"'
 )
 cd "$WORK"
 
@@ -1594,7 +1971,10 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_eq "$(run_in 08-profiles "$CX" -q run --release)" "profiles: assertions off"
     expect_eq "$(run_in 08-profiles "$CX" -q run --profile fast)" "profiles: assertions off, fast path"
     expect_eq "$(run_in 08-profiles "$CX" -q run --profile ci)" "profiles: assertions off"
-    grep -q 'UNITY_BUILD ON' 08-profiles/target/cx/CMakeLists.txt || fail "08-profiles: no unity build"
+    # The ci profile is a unity build: CMake's unity sources, or the Ninja backend's (the same files).
+    unity=CMakeFiles/cx_profiles.dir/Unity/unity_0_cxx.cxx
+    [[ -f 08-profiles/target/ci/build/$unity || -f 08-profiles/target/ci/cx-ninja/$unity ]] ||
+        fail "08-profiles: no unity build"
     # MSVC has no UBSan, and some compilers lack the runtimes (CI's clang-20 has no ASan), as in
     # the profiles step above.
     if [[ -n "$WINDOWS" ]]; then
@@ -1790,7 +2170,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     run_in 32-lints "$CX" -q test --deny-warnings >/dev/null || fail "32-lints: cx test --deny-warnings failed"
     expect_eq "$(run_in 32-lints "$CX" -q run -p summary -- 1 2 3 4)" "mean 2.5, range 3"
     if [[ -z "$WINDOWS" ]]; then
-        grep -q -- "-Wold-style-cast" 32-lints/target/debug/build/compile_commands.json ||
+        grep -q -- "-Wold-style-cast" "$(build_tree 32-lints/target/debug)/compile_commands.json" ||
             fail "32-lints: summary's pedantic level didn't apply"
     fi
     # Constraints, overrides, --precise and cx upgrade, with the registry in the example.
@@ -1804,6 +2184,12 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     out="$(cd 33-upgrade-and-resolver && "$CX" update units --precise 2.0.0 2>&1)" &&
         fail "33-upgrade-and-resolver: --precise 2.0.0 succeeded"
     expect_contains "$out" "\`[resolver.constraints] units\` in cx.toml allows only units >=2.0.1"
+    # Resolving as of a date: the example's index entries are dated.
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker --exclude-newer 2026-11-01 ||
+        fail "33: --exclude-newer failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
+    run_in 33-upgrade-and-resolver "$CX" -q update ticker || fail "33: cx update ticker failed"
+    expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.1.0: 2500 m ##"
     run_in 33-upgrade-and-resolver "$CX" -q update ticker --precise 1.0.0 || fail "33: --precise 1.0.0 failed"
     expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 1.0.0: 2500 m ##"
     out="$(cd 33-upgrade-and-resolver && "$CX" upgrade --dry-run 2>&1)"
@@ -1813,6 +2199,31 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     grep -q '^ticker = { version = "\^2.0.0", registry = "demo" }$' 33-upgrade-and-resolver/cx.toml ||
         fail "33: ticker wasn't upgraded"
     expect_eq "$(run_in 33-upgrade-and-resolver "$CX" -q run)" "units 2.0.1, ticker 2.0.0: 2500 m ##"
+    # A build script: a generated table and header, a feature, a variable it asked for, both backends.
+    expect_eq "$(run_in 34-build-script "$CX" -q run -- 3 mi km)" "3 mi = 4.828 km"
+    expect_contains "$(run_in 34-build-script "$CX" -q run -- --list)" "8 units, table built for "
+    expect_eq "$(run_in 34-build-script "$CX" -q run --features nautical -- 2 nmi km)" "2 nmi = 3.704 km"
+    expect_contains "$(run_in 34-build-script "$CX" why --define CONVERT_NAUTICAL --features nautical)" \
+        "set by the build script \`build.cpp\` of \`convert\`"
+    expect_eq "$(CONVERT_EXTRA_UNITS="league=4828.032" run_in 34-build-script "$CX" -q run -- 1 league mi)" \
+        "1 league = 3.000 mi"
+    expect_eq "$(CX_BUILD_BACKEND=cmake run_in 34-build-script "$CX" -q run -- 3 mi km)" "3 mi = 4.828 km"
+    run_in 34-build-script "$CX" -q test >/dev/null || fail "34-build-script: cx test failed"
+    # Resources next to the programs (and a test's fixture), and a release archive with them.
+    expect_eq "$(run_in 35-resources-and-dist "$CX" -q run)" \
+        "Nothing in life is to be feared, it is only to be understood. (Marie Curie)"
+    expect_eq "$(run_in 35-resources-and-dist "$CX" -q run -- --topic computing)" \
+        "Simplicity is prerequisite for reliability. (Edsger W. Dijkstra)"
+    run_in 35-resources-and-dist "$CX" -q test >/dev/null || fail "35-resources-and-dist: cx test failed"
+    expect_contains "$(run_in 35-resources-and-dist "$CX" why --define QUOTES_DEFAULT_TOPIC)" "(cx.toml:25)"
+    run_in 35-resources-and-dist "$CX" -q dist >/dev/null || fail "35-resources-and-dist: cx dist failed"
+    [[ -f 35-resources-and-dist/target/dist/SHA256SUMS && -f 35-resources-and-dist/target/dist/install.sh ]] ||
+        fail "35-resources-and-dist: cx dist wrote no SHA256SUMS or install.sh"
+    if [[ -z "$WINDOWS" ]]; then
+        listing="$(tar -tzf 35-resources-and-dist/target/dist/quotes-0.1.0-*.tar.gz)"
+        expect_contains "$listing" "share/quotes/data/science.txt"
+        expect_contains "$listing" "README.md"
+    fi
 )
 cd "$WORK"
 
@@ -2127,6 +2538,8 @@ step "publish: into a static index, then install from it"
     # The cx-version `cx new` wrote goes into the index entry.
     grep -q "^cx-version = \"$(sed -n 's/^cx-version = "\(.*\)"/\1/p' cx.toml)\"" "$PUBINDEX/pu/bm/pubmath" ||
         fail "the index entry has no cx-version"
+    grep -q '^published = "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z"$' "$PUBINDEX/pu/bm/pubmath" ||
+        fail "the index entry has no publication time"
     if out="$("$CX" publish 2>&1)"; then fail "publishing the same version twice succeeded"; fi
     expect_contains "$out" "already in the registry"
     cd "$WORK"
@@ -2211,7 +2624,8 @@ cd "$WORK"
 
 step "caches: a dependency built once is reused from the artifact cache"
 (
-    export CX_REGISTRY="${FILE_URL}$PUBINDEX" CX_ARTIFACT_CACHE=1 CX_HOME="$WORK/artifact-home"
+    # CMake's artifact cache first (its message); the Ninja backend's below.
+    export CX_REGISTRY="${FILE_URL}$PUBINDEX" CX_ARTIFACT_CACHE=1 CX_HOME="$WORK/artifact-home" CX_BUILD_BACKEND=cmake
     unset CC CXX
     "$CX" -q new --lib pubcalc --vcs none
     edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "x"\nlicense = "MIT"/' pubcalc/cx.toml
@@ -2243,6 +2657,17 @@ step "caches: a dependency built once is reused from the artifact cache"
     "$CX" -q clean
     out="$(CX_ARTIFACT_CACHE=0 "$CX" -v build 2>&1)"
     expect_contains "$out" "pubcalc.cpp"
+    # The Ninja backend keys entries itself: built once, then reused by the other project.
+    if command -v ninja >/dev/null && [[ -z "$WINDOWS" ]]; then
+        out="$(CX_BUILD_BACKEND=ninja "$CX" -v run 2>&1)" || fail "cache-two failed with the Ninja backend: $out"
+        expect_contains "$out" "pubcalc.cpp"
+        expect_contains "$out" "Storing pubcalc in the artifact cache"
+        cd ../cache-one
+        out="$(CX_BUILD_BACKEND=ninja "$CX" -v run 2>&1)" || fail "cache-one failed with the Ninja backend: $out"
+        expect_contains "$out" "\`pubcalc\` comes from the artifact cache"
+        [[ "$out" != *pubcalc.cpp* ]] || fail "the Ninja backend compiled a cached dependency again"
+        expect_contains "$out" $'\n5'
+    fi
 )
 cd "$WORK"
 
@@ -2407,6 +2832,7 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     [[ "$out" != *"$PUBLISH_TOKEN"* ]] || fail "the token appeared in verbose output"
     grep -q "published pubmath 2.0.0" "$WORK/registry.log" || fail "the server did not receive the package"
     [[ -f "$APIINDEX/pu/bm/pubmath.sig" ]] || fail "the server did not sign the index file"
+    grep -q '^published = "20' "$APIINDEX/pu/bm/pubmath" || fail "the server did not record the publication time"
     if out="$("$CX" publish --registry corp --no-verify 2>&1)"; then fail "a version was published twice"; fi
     expect_contains "$out" "already in the registry"
     # The publish token can't yank; the yank token can.
@@ -2436,6 +2862,63 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     expect_contains "$out" "signature"
 )
 stop_registry
+cd "$WORK"
+
+step "trusted publishing: a CI identity token instead of a stored token"
+# The identity token is a fixture signed with a test key (tests/fixtures/trusted-publishing/), for
+# octo-org/mylib's release.yml in environment `release`, audience cx-registry.test. cx-registry
+# checks RS256 with mbedTLS, which cx doesn't link on Windows.
+if [[ -z "$WINDOWS" ]]; then
+    FIXTURES="$FIXTURES_DIR/trusted-publishing"
+    TPINDEX="$WORK/tpindex"
+    "$CX_REGISTRY_BIN" init "$TPINDEX" 2>/dev/null
+    if out="$("$CX_REGISTRY_BIN" trust add "$TPINDEX" mylib --github octo-org/mylib --workflow release.yml 2>&1)"; then
+        fail "trust add without an audience succeeded"
+    fi
+    expect_contains "$out" "--audience"
+    "$CX_REGISTRY_BIN" trust add "$TPINDEX" mylib --github octo-org/mylib --workflow release.yml \
+        --environment release --audience cx-registry.test --jwks "$FIXTURES/jwks.json" 2>/dev/null
+    expect_contains "$("$CX_REGISTRY_BIN" trust list "$TPINDEX")" "mylib  octo-org/mylib release.yml environment=release"
+    mkdir -p "$WORK/oidc" && cp "$FIXTURES/oidc.json" "$WORK/oidc/token"
+    start_registry "$TPINDEX"
+    CX_TEST_TOKEN=ci-request-token start_server "$WORK/oidc"
+    (
+        export CX_REGISTRY_TP="http://127.0.0.1:$REGISTRY_PORT"
+        export ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:$PORT/token?api-version=2.0"
+        export ACTIONS_ID_TOKEN_REQUEST_TOKEN=ci-request-token
+        unset CX_TOKEN CX_TOKEN_TP
+        for name in mylib other; do
+            rm -rf "$WORK/$name" && "$CX" -q new --lib "$name" --vcs none
+            edit "s/^version = \"0.1.0\"/version = \"1.0.0\"\ndescription = \"d\"\nlicense = \"MIT\"/" "$WORK/$name/cx.toml"
+        done
+        # No stored token anywhere: the CI's identity is traded for one.
+        out="$(cd "$WORK/mylib" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)" ||
+            fail "trusted publishing failed: $out"
+        expect_contains "$out" "Authorized by trusted publishing"
+        expect_contains "$(cat "$TPINDEX/my/li/mylib")" 'version = "1.0.0"'
+        expect_contains "$(cat "$TPINDEX/.cx-registry/log.toml")" "github:octo-org/mylib release.yml (environment release)"
+        grep -q "AUTH /token?api-version=2.0&audience=127.0.0.1%3A$REGISTRY_PORT Bearer ci-request-token" "$WORK/server.log" ||
+            fail "the identity token wasn't requested for the registry: $(cat "$WORK/server.log")"
+        [[ "$(ls "$TPINDEX/.cx-registry")" != *token* ]] || fail "the exchanged token was stored"
+        # The exchanged token may publish only the packages that trust the identity.
+        if out="$(cd "$WORK/other" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)"; then
+            fail "a package that doesn't trust the identity was published"
+        fi
+        expect_contains "$out" "may not publish \`other\`"
+        # Without a trust entry, cx falls back to the credential providers, which have nothing here.
+        "$CX_REGISTRY_BIN" trust remove "$TPINDEX" mylib 2>/dev/null
+        edit 's/^version = "1.0.0"$/version = "1.0.1"/' "$WORK/mylib/cx.toml"
+        if out="$(cd "$WORK/mylib" && "$CX" publish --registry tp --no-verify --no-semver-check 2>&1)"; then
+            fail "publishing without a trust entry succeeded"
+        fi
+        expect_contains "$out" "trusted publishing: the registry refused the identity token (HTTP 403)"
+        expect_contains "$out" "needs a token"
+    )
+    stop_server
+    stop_registry
+else
+    echo "(skipped: cx-registry on Windows can't check RS256 signatures yet)"
+fi
 cd "$WORK"
 
 step "credential providers: cx login and cx logout through a helper"
@@ -2948,8 +3431,8 @@ with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99
     expect_contains "$out" "Downloading clang v99.1.0"
     expect_contains "$out" "Installed clang v99.1.0"
     expect_eq "$(./target/debug/mcapp)" "managed"
-    grep -q "CMAKE_CXX_COMPILER:.*toolchains/clang-99.1.0-.*/bin/clang++" target/debug/build/CMakeCache.txt ||
-        fail "CMake does not use the managed clang++"
+    grep -q "toolchains/clang-99.1.0-.*/bin/clang++" "$(build_tree target/debug)/compile_commands.json" ||
+        fail "the build does not use the managed clang++"
     # Only what a compiler needs is unpacked.
     [[ ! -e "$CX_HOME"/toolchains/clang-99.1.0-*/bin/opt ]] || fail "bin/opt was unpacked"
     # Installed: offline and locked builds work, and no download happens again.
@@ -3088,16 +3571,26 @@ EOF
     expect_eq "$("$CX" -q run 2>/dev/null)" "42"
     expect_contains "$("$CX" tree)" "[build-dependencies]"
     expect_contains "$(cat cx.lock)" 'name = "gentool"'
-    # It's run, never linked.
-    if grep -q 'target_link_libraries(cx_genapp_bin.*gentool' target/cx/CMakeLists.txt; then
-        fail "a build-dependency was linked"
+    # It's run, never linked (by whichever backend built it).
+    if [[ -f target/cx/CMakeLists.txt ]]; then
+        if grep -q 'target_link_libraries(cx_genapp_bin.*gentool' target/cx/CMakeLists.txt; then
+            fail "a build-dependency was linked"
+        fi
+    elif [[ -f target/debug/cx-ninja/build.ninja ]]; then
+        # Only the inputs count: the tool may be an order-only dependency (after `||`).
+        if grep -E '/genapp(\.exe)?: link ' target/debug/cx-ninja/build.ninja | sed 's/||.*//' | grep -q gentool; then
+            fail "a build-dependency was linked"
+        fi
+    else
+        fail "no build files were written"
     fi
     # Cross-compiling (here to a "target" that is the host again): the tool is built for the host first.
     printf '\n[target.fake-linux-gnu]\ncc = "cc"\ncxx = "c++"\n' >> cx.toml
     if [[ -z "$WINDOWS" ]]; then
         out="$("$CX" build --target fake-linux-gnu 2>&1)" || fail "the cross build failed: $out"
         expect_contains "$out" "build-dependencies for the host"
-        [[ -x target/host/debug/build/cx_tools/gentool/gentool ]] || fail "the host tool was not built"
+        [[ -x target/host/debug/build/cx_tools/gentool/gentool || -x target/host/debug/cx-ninja/cx_tools/gentool/gentool ]] ||
+            fail "the host tool was not built"
         expect_eq "$(./target/fake-linux-gnu/debug/genapp)" "42"
     fi
     # Naming a binary the package doesn't have is a clear error.
@@ -3336,7 +3829,7 @@ plain"
     expect_contains "$json" '"name":"unit/math: fails [x]","outcome":"failed"'
     expect_contains "$json" '"name":"unit/text; splits","outcome":"passed"'
     # Plain ctest sees the same cases: they are listed when ctest runs.
-    expect_contains "$(ctest --test-dir target/debug/build -N)" "unit/text; splits"
+    expect_contains "$(ctest --test-dir "$(build_tree target/debug)" -N)" "unit/text; splits"
 )
 cd "$WORK"
 
@@ -3601,7 +4094,13 @@ step "precompiled headers and unity builds"
     printf 'int one();\nint two();\nint main() { return one() + two() == 3 ? 0 : 1; }\n' > tests/sum.cpp
     rm -f tests/pchlib.cpp
     "$CX" -q test >/dev/null 2>&1 || fail "a package with precompiled headers didn't build"
-    grep -q 'target_precompile_headers(cx_pchlib PRIVATE' target/cx/CMakeLists.txt || fail "no PCH in the CMake"
+    # The PCH is in whichever backend's build files were written.
+    if [[ -f target/cx/CMakeLists.txt ]]; then
+        grep -q 'target_precompile_headers(cx_pchlib PRIVATE' target/cx/CMakeLists.txt || fail "no PCH in the CMake"
+    else
+        grep -q 'CMakeFiles/cx_pchlib.dir/cmake_pch.hxx' target/debug/cx-ninja/build.ninja ||
+            fail "no PCH in the Ninja build"
+    fi
     out="$("$CX" test --profile ci 2>&1)" || fail "the unity build failed: $out"
     expect_contains "$out" "[optimized + unity]"
     "$CX" -q check --all-targets >/dev/null 2>&1 || fail "cx check failed with precompiled headers"
@@ -3636,7 +4135,11 @@ step "single-file programs: cx run hello.cpp, a shebang, cx add --script, a lock
     } > hello.cpp
     expect_eq "$("$CX" run hello.cpp -- arg 2>/dev/null)" "1.1.0 arg"
     [[ "$(ls)" == "hello.cpp" ]] || fail "a script run left files next to it: $(ls)"
-    stamp="$(ls "$CX_HOME"/scripts/hello-*/target/debug/build/cx-configure.stamp)"
+    # What a new configure (or a rewritten Ninja build) would touch. Only one of them exists, so `ls`
+    # fails for the other: `|| true` keeps pipefail from stopping the script.
+    stamp="$(ls "$CX_HOME"/scripts/hello-*/target/debug/build/cx-configure.stamp \
+        "$CX_HOME"/scripts/hello-*/target/debug/cx-ninja/build.ninja 2>/dev/null | head -n 1 || true)"
+    [[ -n "$stamp" ]] || fail "the script's build left neither a configure stamp nor a Ninja build"
     touch -t 200001010000 "$stamp"
     expect_eq "$("$CX" run hello.cpp 2>/dev/null)" "1.1.0 -"
     [[ "$(find "$stamp" -newer hello.cpp)" == "" ]] || fail "the second run configured again"
@@ -3884,8 +4387,14 @@ EOF2
     printf '#include <pcapp/pcapp.hpp>\n#include <print>\nint main() { std::println("{} {}", pcapp::answer(), PCDEMO_FROM_PC); }\n' \
         > src/bin/pcmain.cpp
     expect_eq "$("$CX" -q run --bin pcmain 2>/dev/null)" "42 1"
-    expect_contains "$(cat target/cx/CMakeLists.txt)" 'pkg_check_modules(CX_PC_PCDEMO REQUIRED IMPORTED_TARGET "pcdemo>=1.4.0")'
+    # Found by the generated CMake: the CMake backend's, or the Ninja backend's project for what CMake finds.
+    expect_contains "$(cat target/cx/CMakeLists.txt target/debug/cx-ninja/cmake-deps/src/CMakeLists.txt 2>/dev/null)" \
+        'pkg_check_modules(CX_PC_PCDEMO REQUIRED IMPORTED_TARGET "pcdemo>=1.4.0")'
     grep -q pcdemo cx.lock 2>/dev/null && fail "a pkg-config dependency was locked"
+    # Found packages need no build step: a warm Ninja-backend build doesn't run CMake's build.
+    if [[ -f target/debug/cx-ninja/build.ninja ]] && grep -q cx_cmake_dependencies target/debug/cx-ninja/build.ninja; then
+        fail "a pkg-config dependency got a CMake build step"
+    fi
     # The upper bound is checked against the version found.
     edit 's/version = "1.4",/version = "<1.4",/' cx.toml
     if out="$("$CX" build 2>&1)"; then fail "pcdemo 1.4.2 was accepted for <1.4"; fi
@@ -4087,7 +4596,36 @@ step "completions: scripts for bash, zsh, fish and PowerShell, and cx __complete
     expect_eq "$(tab cache "")" "info gc clean"
     expect_eq "$(tab cache gc --kind too)" "tools toolchains"
     expect_eq "$(tab help comp)" "completions"
-    expect_eq "$(tab completions "")" "bash zsh fish powershell"
+    expect_eq "$(tab completions "")" "bash zsh fish powershell man"
+)
+cd "$WORK"
+
+step "man pages: cx completions man writes a page per command and subcommand"
+(
+    cd "$WORK"
+    "$CX" -q completions man man1 || fail "cx completions man failed"
+    [[ -f man1/cx.1 ]] || fail "no cx.1"
+    for command in $("$CX" --help | sed -n '/^Commands:/,/^$/p' | awk 'NR > 1 && NF && $1 != "help" { print $1 }'); do
+        [[ -f "man1/cx-$command.1" ]] || fail "no man page for \`cx $command\`"
+    done
+    [[ -f man1/cx-cache-gc.1 ]] || fail "no man page for the subcommand \`cx cache gc\`"
+    expect_contains "$(cat man1/cx-build.1)" '\fB\-\-release\fR'
+    # Writing them again changes nothing.
+    before="$(ls -l --time-style=full-iso man1/cx-build.1 2>/dev/null || ls -lT man1/cx-build.1)"
+    "$CX" -q completions man man1
+    expect_eq "$(ls -l --time-style=full-iso man1/cx-build.1 2>/dev/null || ls -lT man1/cx-build.1)" "$before"
+    if out="$("$CX" completions man 2>&1)"; then fail "cx completions man without a directory succeeded"; fi
+    expect_contains "$out" "needs a directory"
+    if out="$("$CX" completions bash man1 2>&1)"; then fail "a completion script took a directory"; fi
+    if command -v man >/dev/null && [[ -z "$WINDOWS" ]] && man --warnings -l man1/cx.1 >/dev/null 2>&1; then
+        for page in man1/*.1; do
+            warnings="$(MANWIDTH=80 man --warnings -l "$page" 2>&1 >/dev/null)" || fail "man can't render $page"
+            [[ -z "$warnings" ]] || fail "man warns about $page: $warnings"
+        done
+        expect_contains "$(MANWIDTH=80 man -l man1/cx-build.1 2>/dev/null)" "--release"
+    else
+        echo "(rendering skipped: no man with -l)"
+    fi
 )
 cd "$WORK"
 
@@ -4104,9 +4642,9 @@ step "timings: cx build --timings writes a report and timing-info messages"
     ls target/cx-timings/cx-timing-*Z.html >/dev/null || fail "no time-stamped report"
     report="$(cat target/cx-timings/cx-timing.html)"
     expect_contains "$report" "resolve and fetch"
-    expect_contains "$report" "configure"
+    expect_contains "$report" "generate and prepare"
     [[ "$report" != *"<script"* ]] || fail "the report has a script"
-    if [[ -f target/debug/build/build.ninja ]]; then
+    if [[ -f "$(build_tree target/debug)/build.ninja" ]]; then
         # One message per package that compiled something, the root and its dependency.
         expect_contains "$out" '"reason":"timing-info","format_version":1,"package":"timed"'
         expect_contains "$out" '"package":"timedlib"'
@@ -4525,7 +5063,7 @@ step "firmware: freestanding programs with a linker script, images and sizes; ba
             [[ -s "target/x86_64-unknown-none-elf/debug/$f" ]] || fail "no $f"
         done
         ./target/x86_64-unknown-none-elf/debug/fwhost || fail "the freestanding program failed"
-        grep -q -- "-ffreestanding" target/x86_64-unknown-none-elf/debug/build/compile_commands.json ||
+        grep -q -- "-ffreestanding" "$(build_tree target/x86_64-unknown-none-elf/debug)/compile_commands.json" ||
             fail "freestanding code isn't compiled with -ffreestanding"
         # A dependency must say it can be built freestanding.
         "$CX" -q new --lib fwdep --vcs none && "$CX" -q add fwdep --path fwdep >/dev/null 2>&1
@@ -4706,6 +5244,154 @@ step "A library from Conan and from cx's registry: the warning and the root's ov
     grep -q 'name = "squish"' cx.lock || fail "cx.lock lost squish"
     expect_contains "$("$CX" tree 2>/dev/null)" "zlib (conan: zlib/1.3.1)"
     "$CX" -q build --locked --offline >/dev/null 2>&1 || fail "the locked, offline build with the override failed"
+)
+cd "$WORK"
+
+step "resources: [[resource]] files next to the programs, resource_dir(), cx install and a dependency's files"
+(
+    cd "$WORK"
+    EXE=""
+    [[ -n "$WINDOWS" ]] && EXE=.exe
+    rm -rf resapp resdata && "$CX" -q new resapp --vcs none && "$CX" -q new resdata --lib --vcs none
+    mkdir -p resdata/data resapp/assets/fonts resapp/fixtures
+    echo "theme: dark" > resdata/data/theme.txt
+    printf '\n[[resource]]\nfiles = ["data/*"]\n' >> resdata/cx.toml
+    printf '#pragma once\n#include <string>\nnamespace resdata {\nstd::string theme();\n}\n' > resdata/include/resdata/resdata.hpp
+    cat > resdata/src/resdata.cpp <<'EOF'
+#include <resdata/resdata.hpp>
+#include <resdata/resources.hpp>
+
+#include <fstream>
+#include <string>
+
+namespace resdata {
+std::string theme() {
+    std::ifstream in{resource_dir() / "theme.txt"};
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+} // namespace resdata
+EOF
+    rm -rf resdata/tests
+    cd resapp
+    echo "Hello from a resource" > assets/greeting.txt
+    echo "font" > assets/fonts/mono.ttf
+    echo "fixture" > fixtures/input.txt
+    edit 's|^\[dependencies\]|[dependencies]\nresdata = { path = "../resdata" }|' cx.toml
+    printf '\n[[resource]]\nfiles = ["assets/**"]\nto = "assets"\n\n[[resource]]\nfiles = ["fixtures/*"]\ntargets = ["test:reads"]\n' >> cx.toml
+    cat > src/main.cpp <<'EOF'
+#include <resapp/resources.hpp>
+#include <resdata/resdata.hpp>
+
+#include <fstream>
+#include <iostream>
+#include <string>
+
+int main() {
+    std::ifstream in{resapp::resource_dir() / "assets" / "greeting.txt"};
+    std::string line;
+    std::getline(in, line);
+    std::cout << line << " (" << resdata::theme() << ")\n";
+}
+EOF
+    mkdir -p tests
+    cat > tests/reads.cpp <<'EOF'
+#include <resapp/resources.hpp>
+
+#include <filesystem>
+
+int main() {
+    const auto dir = resapp::resource_dir();
+    return std::filesystem::exists(dir / "input.txt") && std::filesystem::exists(dir / "assets" / "greeting.txt") ? 0
+                                                                                                                   : 1;
+}
+EOF
+    expect_eq "$("$CX" -q run 2>/dev/null)" "Hello from a resource (theme: dark)"
+    [[ -f target/debug/assets/fonts/mono.ttf ]] || fail "the nested resource wasn't copied: $(ls -R target/debug)"
+    [[ -f target/debug/resdata/theme.txt ]] || fail "the dependency's resource isn't in its own directory"
+    [[ ! -f target/debug/input.txt ]] || fail "the test's fixture was copied next to the binary"
+    "$CX" -q test >/dev/null 2>&1 || fail "the test didn't find its resources"
+    # A changed resource is copied again, without relinking the program.
+    program="target/debug/resapp$EXE"
+    before="$(cksum < "$program")"
+    sleep 1
+    echo "Changed greeting" > assets/greeting.txt
+    expect_eq "$("$CX" -q run 2>/dev/null)" "Changed greeting (theme: dark)"
+    expect_eq "$(cksum < "$program")" "$before"
+    # Installed: the files go to share/<package>/ and the program finds them from anywhere.
+    "$CX" -q install --root "$WORK/resprefix" >/dev/null 2>&1 || fail "cx install failed"
+    [[ -f "$WORK/resprefix/share/resapp/assets/greeting.txt" && -f "$WORK/resprefix/share/resdata/theme.txt" ]] ||
+        fail "cx install left out resources: $(find "$WORK/resprefix" -type f)"
+    expect_eq "$(cd / && "$WORK/resprefix/bin/resapp$EXE")" "Changed greeting (theme: dark)"
+    # <PACKAGE>_RESOURCE_DIR moves them.
+    mkdir -p "$WORK/resmoved/assets" && echo "Moved" > "$WORK/resmoved/assets/greeting.txt"
+    expect_eq "$(RESAPP_RESOURCE_DIR="$WORK/resmoved" "$WORK/resprefix/bin/resapp$EXE")" "Moved (theme: dark)"
+    "$CX" -q uninstall resapp --root "$WORK/resprefix" >/dev/null 2>&1 || fail "cx uninstall failed"
+    [[ ! -e "$WORK/resprefix/share/resapp" ]] || fail "cx uninstall left the resources"
+    # A cx dist archive keeps them next to the program.
+    if [[ -z "$WINDOWS" ]]; then
+        printf '\n[dist]\n' >> cx.toml
+        "$CX" -q dist >/dev/null 2>&1 || fail "cx dist failed"
+        mkdir -p unpacked && tar -xzf target/dist/resapp-0.1.0-*.tar.gz -C unpacked
+        expect_eq "$(cd / && "$WORK"/resapp/unpacked/resapp-0.1.0-*/resapp)" "Changed greeting (theme: dark)"
+    fi
+    # cx package keeps resources that `exclude` would drop.
+    edit 's|^\[package\]|[package]\nexclude = ["data/*"]|' ../resdata/cx.toml
+    expect_contains "$(cd ../resdata && "$CX" package --list 2>/dev/null)" "data/theme.txt"
+    # The Ninja backend copies them the same way, and installs them too.
+    if command -v ninja >/dev/null && [[ -z "$WINDOWS" ]]; then
+        rm -rf target
+        expect_eq "$(CX_BUILD_BACKEND=ninja "$CX" -q run 2>/dev/null)" "Changed greeting (theme: dark)"
+        [[ -f target/debug/cx-ninja/build.ninja ]] || fail "resources sent the build to CMake"
+        [[ -f target/debug/assets/fonts/mono.ttf && -f target/debug/resdata/theme.txt ]] ||
+            fail "the Ninja backend didn't copy the resources: $(ls -R target/debug | head -20)"
+        CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null 2>&1 || fail "the test didn't find its resources (Ninja)"
+        CX_BUILD_BACKEND=ninja "$CX" -q install --root "$WORK/resprefix-ninja" >/dev/null 2>&1 ||
+            fail "cx install failed (Ninja)"
+        [[ -f "$WORK/resprefix-ninja/share/resapp/assets/greeting.txt" ]] || fail "the Ninja install left out resources"
+    fi
+    # Two files at one place are an error naming both entries.
+    printf '\n[[resource]]\nfiles = ["fixtures/input.txt"]\nto = "assets"\n' >> cx.toml
+    mv fixtures/input.txt fixtures/greeting.txt && edit 's|fixtures/input.txt|fixtures/greeting.txt|' cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "two resources at one place built"; fi
+    expect_contains "$out" "both put a file at \`assets/greeting.txt\`"
+)
+cd "$WORK"
+
+step "cx why for build settings: --flag, --define, --toolchain and --source"
+(
+    cd "$WORK"
+    rm -rf whyapp && "$CX" -q new whyapp --vcs none && cd whyapp
+    printf '\n[features]\ndefault = ["tls"]\ntls = []\n\n[profile.asan]\ninherits = "debug"\nsanitizers = ["address"]\n\n[profile.ci]\ninherits = "asan"\ndefines = ["CI_BUILD=1"]\n' >> cx.toml
+    asan_line="$(grep -n '^sanitizers' cx.toml | cut -d: -f1)"
+    ci_line="$(grep -n '^inherits = "asan"' cx.toml | cut -d: -f1)"
+    out="$("$CX" why --profile ci --flag -fsanitize=address 2>&1)" || fail "cx why --flag failed: $out"
+    expect_contains "$out" "set by [profile.asan] sanitizers = [\"address\"]  (cx.toml:$asan_line)"
+    expect_contains "$out" "inherited by [profile.ci] inherits = \"asan\"  (cx.toml:$ci_line)"
+    expect_contains "$out" "applies to: every package (members and dependencies)"
+    expect_contains "$("$CX" why --release --define NDEBUG 2>&1)" "chosen by profile \`release\`"
+    expect_contains "$("$CX" why --define CX_FEATURE_WHYAPP_TLS 2>&1)" "enabled by its own feature \`default\`"
+    if out="$("$CX" why --define NOT_DEFINED_ANYWHERE 2>&1)"; then fail "an unknown define was explained"; fi
+    expect_contains "$out" "no setting of this build (profile \`debug\`) adds the define"
+    # The environment wins, and says what it overrides (Windows has no gcc and cc to name).
+    if [[ -z "$WINDOWS" ]]; then
+        mkdir -p .cx && printf '[toolchain]\ncc = "cc"\n' > .cx/config.toml
+        out="$(CC=gcc "$CX" why --toolchain 2>&1)" || fail "cx why --toolchain failed: $out"
+        expect_contains "$out" "chosen by CC=gcc  (environment)"
+        expect_contains "$out" "overrides toolchain.cc = \"cc\"  (.cx/config.toml:2)"
+        rm -rf .cx
+    fi
+    # --source: before a build without, after it with the command line.
+    expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "compiled by the binary \`whyapp\` of \`whyapp\`"
+    "$CX" -q build >/dev/null 2>&1 || fail "the build failed"
+    expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "command ($(build_tree target/debug)/compile_commands.json):"
+    json="$("$CX" why --define CX_FEATURE_WHYAPP_TLS --message-format json 2>/dev/null | head -n 1)"
+    expect_contains "$json" '"reason":"why-setting"'
+    expect_contains "$json" '"location":"cx.toml:'
+    # One question at a time.
+    if out="$("$CX" why whyapp --toolchain 2>&1)"; then fail "cx why took two questions"; fi
+    expect_contains "$out" "one thing at a time"
 )
 cd "$WORK"
 

@@ -12,7 +12,8 @@ keys with the wrong type, so a typo shows up as `warning: unused manifest key`.
 - [lib, bin, example, bench](#targets)
 - [profile](#profiles)
 - [toolchain and target](#toolchains)
-- [generate and build.cmake](#generated-code)
+- [generate, build.cpp and build.cmake](#generated-code)
+- [resource](#resources)
 - [workspace](#workspaces)
 
 ## package
@@ -187,10 +188,52 @@ inputs = ["proto/*.proto"]          # globs; changes re-run it
 outputs = ["api.pb.h", "api.pb.cc"] # relative to {out}; .c/.cc/.cpp become library sources
 ```
 
-Outputs go to `target/cx/gen/<package>/`, which is on the include path. A
-`build.cmake` next to cx.toml is included after the package's targets with
+Outputs go to `target/cx/gen/<package>/`, which is on the include path.
+
+A build script `build.cpp` (or `build.c`) next to cx.toml is compiled with the
+host compiler and run before the build, in a clean environment (`CX_OUT_DIR`,
+`CX_PACKAGE_NAME`, `CX_PROFILE`, `CX_TARGET_OS`/`ARCH`/`ENV`/`FAMILY`,
+`CX_CC`/`CX_CXX`, `CX_FEATURE_<NAME>`, `PATH`). It reports through
+`<cx/build.h>`, which writes the TOML result file (`CX_RESULT_FILE`):
+
+```cpp
+#include <cx/build.h>
+#include <string>
+int main() {
+    cx_write_out("gen/version.cpp", "int build_number() { return 42; }\n"); // only if changed
+    cx_add_out_source("gen/version.cpp");        // sources: inside the package or CX_OUT_DIR
+    cx_add_out_include_dir("");                   // passed on to users
+    if (cx_feature("zlib")) { cx_pkg_config("zlib"); cx_add_define("HAVE_ZLIB=1"); }
+    if (std::string{cx_target_os()} == "linux") cx_link_library("rt");
+    cx_rerun_if_changed("version.txt");           // else: any package file reruns it
+    cx_rerun_if_env_changed("MYLIB_ROOT");        // cx passes this variable through
+}
+```
+
+It can't add dependencies or arbitrary flags, and links only the standard
+library. Both backends build its result.
+
+A `build.cmake` next to cx.toml is included after the package's targets with
 `CX_PACKAGE_NAME`, `CX_PACKAGE_DIR`, `CX_LIB_TARGET`, `CX_GEN_DIR`,
-`CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those.
+`CX_FEATURES` and `CX_FEATURE_<NAME>`; use only those. It needs the CMake
+backend.
+
+## resources
+
+```toml
+[[resource]]
+files = ["assets/**"]     # globs relative to the package; a path without wildcards must exist
+to = "assets"             # below the program's directory; default "."
+targets = ["bin:editor"]  # bin:/example:/bench:/test:<name>; default: every program of the package
+```
+
+A file lands at `to` + its path below the glob's directory (`assets/**` →
+below `assets/`). `cx build` copies them next to the programs (tests: in the
+build tree), a dependency's below `<dependency>/`; `cx install` into
+`<prefix>/share/<package>/`. `<package>/resources.hpp` (`.h` in C) has
+`<id>::resource_dir()` (C: `<id>_resource_dir(char*, size_t)`), which checks
+`<ID>_RESOURCE_DIR`, then the install and `cx dist` layouts, then the program's
+directory. Not with the Ninja backend; never artifact-cached.
 
 ## Modules
 
@@ -202,11 +245,18 @@ Clang 19+ or GCC 15+ (libstdc++ 15+), or MSVC 19.35+, and caches Clang's in
 
 ## Build backends
 
-`[build] backend = "ninja"` (or `"auto"`, or `CX_BUILD_BACKEND`) builds a graph
-of cx packages without CMake's configure step, into `target/<profile>/cx-ninja/`.
-`"ninja"` fails naming what it can't build (system, CMake, vcpkg, Conan, xmake
-dependencies, `build.cmake`, `[[generate]]`, PCH, coverage, ...); `"auto"`
-falls back to CMake (`-v` says why).
+`[build] backend` (or `CX_BUILD_BACKEND`) is `"auto"` by default: cx writes the
+Ninja build itself into `target/<profile>/cx-ninja/` (no CMake configure step)
+and uses CMake only for packages with `build.cmake`, `cx install --lib`, CUDA
+`separable-compilation`, fuzzing without Clang, and MSVC with sanitizers other
+than ASan or coverage. System, pkg-config, vcpkg, Conan, xmake, plain CMake,
+configure and SCons dependencies, toolchain files and presets, and CUDA/HIP
+toolkits are still found by CMake, in a small project under
+`cx-ninja/cmake-deps/`. `"cmake"` always builds with CMake
+(`target/<profile>/build/`); `"ninja"` fails naming what it can't build.
+`[build] module-scan = "p1689"` (or `CX_MODULE_SCAN`) makes the Ninja backend
+scan modules with the compilers (`clang-scan-deps`, GCC 14+, MSVC) instead of
+reading `import` lines.
 
 ## Firmware
 

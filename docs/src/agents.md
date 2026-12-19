@@ -74,6 +74,7 @@ or in an `.mcp.json` (Claude Code, and other clients that read one):
 | `metadata` | `cx metadata` | `release`, `profile`, `target`, `features`, `all_features`, `package` |
 | `tree` | `cx tree` | `invert`, `depth`, `features`, `package` |
 | `why` | `cx why` | `name` |
+| `why_setting` | `cx why` | one of `define`, `flag`, `toolchain`, `source`; plus `release`, `profile`, `target`, `features`, `package` |
 | `info` | `cx info` | `name`, `usage` |
 | `search` | `cx search` | `query` |
 | `help` | `cx help --format markdown` | `command` (e.g. `["cache", "gc"]`) |
@@ -84,7 +85,7 @@ or in an `.mcp.json` (Claude Code, and other clients that read one):
   end), followed by `[cx exited with code 6 (build-failed)]`. A non-zero
   code marks the result as an error (`isError`), so the agent sees what
   failed without a second call.
-- **Read-only tools** (`metadata`, `tree`, `why`, `info`, `search`, `help`)
+- **Read-only tools** (`metadata`, `tree`, `why`, `why_setting`, `info`, `search`, `help`)
   say so (`readOnlyHint`), so clients can allow them without asking.
 - **One call at a time.** The protocol's messages are JSON-RPC 2.0, one per
   line (MCP's stdio transport, protocol versions 2024-11-05 to 2025-06-18).

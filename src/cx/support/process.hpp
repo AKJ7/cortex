@@ -38,6 +38,8 @@ struct Options {
     bool forward_interrupt = false;
     /** Variables set in the child's environment (replacing cx's values), as (name, value) pairs. */
     std::vector<std::pair<std::string, std::string>> env = {};
+    /** Start the child with only `env`, none of cx's own variables (build scripts). */
+    bool clear_env = false;
 };
 
 struct Output {

@@ -1,4 +1,5 @@
-# Choosing versions from the root: constraints, overrides, `cx upgrade` and `--precise`.
+# Choosing versions from the root: constraints, overrides, `cx upgrade`, `--precise`, and
+# resolving as of a date (the index entries say when each version was published).
 # The registry (in registry/, see .cx/config.toml) has units 1.0.0, 1.1.0, 2.0.0 and 2.0.1,
 # ticker 1.0.0, 1.1.0 and 2.0.0, report 1.0.0 (needs units ^1.0.0) and chart 1.0.0 (needs units ^2.0.0).
 #
@@ -6,6 +7,9 @@
 #   cx tree                                  # units under report: (overridden: ^2)
 #   cx tree --invert units                   # who depends on units, and which edge is overridden
 #   cx update units --precise 2.0.0          # fails: the constraint below allows only >=2.0.1
+#   cx update ticker --exclude-newer 2026-11-01
+#                                            # ticker 1.0.0: what it resolved to on November 1st
+#   cx update ticker                         # back to the newest, 1.1.0
 #   cx update ticker --precise 1.0.0         # steps ticker back one release, cx.toml untouched
 #   cx upgrade --dry-run                     # ticker ^1.0 -> ^1.1.0; ^2.0.0 is held back
 #   cx upgrade --incompatible                # ticker's version = "^2.0.0" in this file, then cx.lock

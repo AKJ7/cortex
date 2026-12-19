@@ -205,21 +205,80 @@ TEST_CASE("gpu: Clang compiling CUDA, and HIP") {
     CHECK(!text->contains("enable_language(CUDA)"));
 }
 
-TEST_CASE("gpu: the Ninja backend leaves GPU sources to CMake") {
+TEST_CASE("gpu: the plan's GPU targets, and what the Ninja backend writes for them") {
     TempDir dir;
-    const auto m = package(dir, "");
+    const auto m = package(dir, "standard = 23\n");
     REQUIRE_OK(m);
     Resolution res;
     res.root = *m;
     const auto layouts = build_model::scan_layouts(res);
     REQUIRE_OK(layouts);
-    Profile debug;
-    debug.name = "debug";
-    const auto reason = ninja_gen::unsupported(res, *layouts, debug, Toolchain{}, {});
-    REQUIRE(reason.has_value());
+    const auto plan = build_model::plan(res, *layouts, {.warn = false});
+    REQUIRE_OK(plan);
+    // CUDA at most C++20, and the runtime linked publicly by the library (CMake provides it).
+    const auto lib = plan->find("cx_gpu");
+    REQUIRE(lib.has_value());
+    CHECK(lib->get().settings.cuda_standard == std::optional<int>{20});
+    CHECK(std::ranges::any_of(lib->get().settings.links, [](const build_model::Scoped<build_model::Link>& l) {
+        return l.value.name == "CUDA::cudart_static" && l.scope == build_model::Scope::Public;
+    }));
+    CHECK_EQ(plan->gpu_runtimes, (std::vector<std::string>{"CUDA::cudart_static"}));
+    CHECK(!ninja_gen::unsupported(*plan, {}).has_value());
 #ifndef _WIN32
-    CHECK_EQ(*reason, std::string{"`gpu` has CUDA sources"});
+    // nvcc's rule and command: the probe's architecture flags, the standard, -fPIC through
+    // -Xcompiler, and no warnings; the runtime's libraries on the link line.
+    ninja_gen::Settings s{.profile = {},
+                          .build_dir = dir.path / "target" / "debug" / "cx-ninja",
+                          .output_dir = dir.path / "target" / "debug",
+                          .cxx = {.program = "/usr/bin/g++", .kind = std_module::Kind::Gcc, .version = "15"},
+                          .ar = "/usr/bin/ar"};
+    s.profile.name = "debug";
+    s.gpu["CUDA"] = {.compiler = "/usr/local/cuda/bin/nvcc",
+                     .id = "NVIDIA",
+                     .flags = {"-g", "--generate-code=arch=compute_86,code=[compute_86,sm_86]"}};
+    s.external_packages["CUDA::cudart_static"] = {.includes = {{.dir = "/usr/local/cuda/include", .system = true}},
+                                                  .defines = {},
+                                                  .flags = {},
+                                                  .libraries = {"/usr/local/cuda/lib64/libcudart_static.a"},
+                                                  .link_items = {"-ldl", "-lrt"}};
+    const auto out = ninja_gen::generate(*plan, s);
+    REQUIRE_OK(out);
+    const auto& n = out->build_ninja;
+    CHECK(n.contains("command = $cuda_compiler -forward-unknown-to-host-compiler $flags -MD -MT $out -MF $out.d -x cu "
+                     "-c $in -o $out"));
+    CHECK(n.contains("build obj/cx_gpu.dir/src/kernel.cu.o: cuda"));
+    CHECK(n.contains("-g '--generate-code=arch=compute_86,code=[compute_86,sm_86]' -std=c++20 -Xcompiler=-fPIC"));
+    const auto kernel = n.find("src/kernel.cu.o: cuda");
+    const auto kernel_flags = n.substr(kernel, n.find('\n', n.find("  flags", kernel)) - kernel);
+    CHECK(!kernel_flags.contains("-Wall"));
+    // Host code of the library sees the toolkit's headers, and programs link the runtime.
+    CHECK(n.contains("-isystem /usr/local/cuda/include"));
+    CHECK(n.contains("/usr/local/cuda/lib64/libcudart_static.a"));
+    CHECK(n.contains("libs = -ldl -lrt"));
+    // Each framework keeps its -framework; repeated items appear once.
+    s.external_packages["CUDA::cudart_static"].link_items = {"-framework", "A", "-framework", "B", "-ldl",
+                                                             "-framework", "A"};
+    const auto frameworks = ninja_gen::generate(*plan, s);
+    REQUIRE_OK(frameworks);
+    CHECK(frameworks->build_ninja.contains("libs = -framework A -framework B -ldl\n"));
+    s.external_packages["CUDA::cudart_static"].link_items = {"-ldl", "-lrt"};
+    // Clang compiling CUDA: its own rule.
+    s.gpu["CUDA"].id = "Clang";
+    s.gpu["CUDA"].compiler = "/usr/bin/clang++";
+    const auto clang = ninja_gen::generate(*plan, s);
+    REQUIRE_OK(clang);
+    CHECK(clang->build_ninja.contains("-x cuda -c $in -o $out"));
+    CHECK(clang->build_ninja.contains("-std=c++20 -fPIC"));
 #endif
+    // Separable compilation needs a device link step, which CMake does.
+    const auto separable = package(dir, "standard = 23\n[build.cuda]\nseparable-compilation = true\n");
+    REQUIRE_OK(separable);
+    res.root = *separable;
+    const auto separable_plan = build_model::plan(res, *layouts, {.warn = false});
+    REQUIRE_OK(separable_plan);
+    const auto reason = ninja_gen::unsupported(*separable_plan, {});
+    REQUIRE(reason.has_value());
+    CHECK(reason->contains("separable compilation"));
 }
 
 TEST_CASE("gpu: index entries list the GPU languages") {
@@ -328,4 +387,32 @@ TEST_CASE("gpu: [build.sycl]") {
     });
     REQUIRE_OK(off);
     CHECK(!off->contains("-fsycl"));
+}
+
+TEST_CASE("gpu: [build.sycl] in the plan: -fsycl and the targets, compiling and linking, passed on by the library") {
+    TempDir dir;
+    const auto m = package(dir, "[build.sycl]\ntargets = [\"spir64\", \"nvptx64-nvidia-cuda\"]\n",
+                           {"src/lib.cpp", "src/main.cpp", "include/s.hpp"});
+    REQUIRE_OK(m);
+    Resolution res;
+    res.root = *m;
+    const auto layouts = build_model::scan_layouts(res);
+    REQUIRE_OK(layouts);
+    const auto plan = build_model::plan(res, *layouts, {.warn = false});
+    REQUIRE_OK(plan);
+    const auto lib = plan->find("cx_gpu");
+    REQUIRE(lib.has_value());
+    const auto has = [](const std::vector<build_model::Scoped<std::string>>& list, std::string_view value) {
+        return std::ranges::any_of(list, [&](const build_model::Scoped<std::string>& s) {
+            return s.value == value && s.scope == build_model::Scope::Public;
+        });
+    };
+    CHECK(has(lib->get().settings.flags, "-fsycl"));
+    CHECK(has(lib->get().settings.flags, "-fsycl-targets=spir64,nvptx64-nvidia-cuda"));
+    CHECK(has(lib->get().settings.link_options, "-fsycl"));
+    // The program gets them from the library too.
+    const auto bin = plan->find("cx_gpu_bin");
+    REQUIRE(bin.has_value());
+    CHECK(std::ranges::contains(build_model::usage(*plan, bin->get()).flags, std::string{"-fsycl"}));
+    CHECK(!ninja_gen::unsupported(*plan, {}).has_value());
 }
