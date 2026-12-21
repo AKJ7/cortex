@@ -37,6 +37,25 @@ inline constexpr std::string_view kCProbe = "cx_probe__c";
 inline constexpr std::string_view kSharedProbe = "cx_probe__shared";
 
 /**
+ * @brief The command-line rules a fragment is written for.
+ *
+ * CMake quotes the file API's command fragments for the shell of the platform it runs on.
+ */
+enum class Shell {
+    /** Quotes and backslash escapes, as a POSIX shell reads them. */
+    Posix,
+    /** Windows' command-line rules: backslashes are literal except before a double quote. */
+    Windows,
+};
+
+/** @brief The shell of the platform cx runs on, which is CMake's too. */
+#ifdef _WIN32
+inline constexpr Shell kHostShell = Shell::Windows;
+#else
+inline constexpr Shell kHostShell = Shell::Posix;
+#endif
+
+/**
  * @brief The probe executable of a plain CMake dependency.
  *
  * @param package The dependency's name
@@ -141,17 +160,23 @@ Result<BuildStep> build_step(const std::filesystem::path& build_dir, const std::
  * @param probe The dependency's probe (`target-*.json`)
  * @param base The base probe
  * @param build_dir Where relative link-line paths start
+ * @param shell The rules CMake quoted the fragments with
  * @return The usage
  */
-Usage difference(const json::Value& probe, const json::Value& base, const std::filesystem::path& build_dir);
+Usage difference(const json::Value& probe, const json::Value& base, const std::filesystem::path& build_dir,
+                 Shell shell = kHostShell);
 
 /**
- * @brief Splits a command-line fragment into words, as a POSIX shell would (quotes and backslashes).
+ * @brief Splits a command-line fragment into words.
+ *
+ * POSIX: quotes and backslash escapes, as a shell reads them. Windows: as `CommandLineToArgvW`
+ * reads them, so `_deps\curl-build\lib\libcurl.lib` keeps its backslashes.
  *
  * @param fragment The text
+ * @param shell The rules the text is written for
  * @return The words
  */
-std::vector<std::string> split_fragment(std::string_view fragment);
+std::vector<std::string> split_fragment(std::string_view fragment, Shell shell = Shell::Posix);
 
 /**
  * @brief Groups link-line words into items, each option with the argument it takes.

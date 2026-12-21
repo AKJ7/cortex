@@ -44,13 +44,13 @@ const json::Value& compile_group(const json::Value& target) {
     return groups.empty() ? none : groups.front();
 }
 
-std::vector<std::string> fragments(const json::Array& items, std::string_view role = {}) {
+std::vector<std::string> fragments(const json::Array& items, Shell shell, std::string_view role = {}) {
     std::vector<std::string> out;
     for (const auto& item : items) {
         if (!role.empty() && string_of(item, "role") != role) {
             continue;
         }
-        const auto words = split_fragment(string_of(item, "fragment"));
+        const auto words = split_fragment(string_of(item, "fragment"), shell);
         out.insert(out.end(), words.begin(), words.end());
     }
     return out;
@@ -100,7 +100,61 @@ std::vector<std::vector<std::string>> link_items(const std::vector<std::string>&
     return out;
 }
 
-std::vector<std::string> split_fragment(std::string_view fragment) {
+namespace {
+
+/// Windows' rules (`CommandLineToArgvW`): backslashes are literal unless a double quote follows them;
+/// then each pair is one backslash, and an odd one escapes the quote.
+std::vector<std::string> split_windows(std::string_view fragment) {
+    std::vector<std::string> out;
+    std::string word;
+    bool in_word = false;
+    bool quoted = false;
+    for (std::size_t i = 0; i < fragment.size(); ++i) {
+        const char c = fragment[i];
+        if (c == '\\') {
+            std::size_t n = 0;
+            while (i < fragment.size() && fragment[i] == '\\') {
+                ++n;
+                ++i;
+            }
+            in_word = true;
+            if (i < fragment.size() && fragment[i] == '"') {
+                word.append(n / 2, '\\');
+                if (n % 2 == 1) {
+                    word += '"';
+                } else {
+                    quoted = !quoted;
+                }
+            } else {
+                word.append(n, '\\');
+                --i;
+            }
+        } else if (c == '"') {
+            quoted = !quoted;
+            in_word = true;
+        } else if (!quoted && (c == ' ' || c == '\t' || c == '\n')) {
+            if (in_word) {
+                out.push_back(std::move(word));
+                word.clear();
+                in_word = false;
+            }
+        } else {
+            word += c;
+            in_word = true;
+        }
+    }
+    if (in_word) {
+        out.push_back(std::move(word));
+    }
+    return out;
+}
+
+} // namespace
+
+std::vector<std::string> split_fragment(std::string_view fragment, Shell shell) {
+    if (shell == Shell::Windows) {
+        return split_windows(fragment);
+    }
     std::vector<std::string> out;
     std::string word;
     bool in_word = false;
@@ -138,7 +192,7 @@ std::vector<std::string> split_fragment(std::string_view fragment) {
     return out;
 }
 
-Usage difference(const json::Value& probe, const json::Value& base, const path& build_dir) {
+Usage difference(const json::Value& probe, const json::Value& base, const path& build_dir, Shell shell) {
     Usage out;
     const auto& group = compile_group(probe);
     const auto& base_group = compile_group(base);
@@ -156,8 +210,8 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
             out.defines.push_back(std::move(define));
         }
     }
-    for (auto& flag : minus(fragments(array_of(group, "compileCommandFragments")),
-                            fragments(array_of(base_group, "compileCommandFragments")))) {
+    for (auto& flag : minus(fragments(array_of(group, "compileCommandFragments"), shell),
+                            fragments(array_of(base_group, "compileCommandFragments"), shell))) {
         if (!flag.starts_with("-std=")) {
             out.flags.push_back(std::move(flag));
         }
@@ -167,8 +221,8 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
     static const json::Value none;
     const auto& link_value = link != nullptr ? *link : none;
     const auto& base_link_value = base_link != nullptr ? *base_link : none;
-    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), "libraries")),
-                            link_items(fragments(array_of(base_link_value, "commandFragments"), "libraries")))) {
+    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), shell, "libraries")),
+                            link_items(fragments(array_of(base_link_value, "commandFragments"), shell, "libraries")))) {
         if (item.size() > 1 || item.front().starts_with('-')) {
             out.link_items.insert(out.link_items.end(), item.begin(), item.end());
         } else {
@@ -176,8 +230,8 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
             out.libraries.push_back(file.is_absolute() ? file : (build_dir / file).lexically_normal());
         }
     }
-    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), "flags")),
-                            link_items(fragments(array_of(base_link_value, "commandFragments"), "flags")))) {
+    for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), shell, "flags")),
+                            link_items(fragments(array_of(base_link_value, "commandFragments"), shell, "flags")))) {
         out.link_items.insert(out.link_items.end(), item.begin(), item.end());
     }
     return out;
@@ -351,7 +405,7 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
         const auto language = language_of(string_of(group, "language"));
         if (language) {
             // A target's standard is its own (the probe has none, so CMake chose one for it).
-            auto flags = fragments(array_of(group, "compileCommandFragments"));
+            auto flags = fragments(array_of(group, "compileCommandFragments"), kHostShell);
             std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std=") || f.starts_with("-std:"); });
             out.compile_flags[*language] = std::move(flags);
         }
@@ -371,18 +425,19 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
     }
     static const json::Value none;
     const auto* link = base.find("link");
-    out.executable_link_flags = fragments(array_of(link != nullptr ? *link : none, "commandFragments"), "flags");
+    out.executable_link_flags =
+        fragments(array_of(link != nullptr ? *link : none, "commandFragments"), kHostShell, "flags");
     const auto shared = reply->probes.find(std::string{kSharedProbe});
     out.shared_libraries = shared != reply->probes.end() && string_of(shared->second, "type") == "SHARED_LIBRARY";
     if (out.shared_libraries) {
         const auto* shared_link = shared->second.find("link");
         out.shared_link_flags =
-            fragments(array_of(shared_link != nullptr ? *shared_link : none, "commandFragments"), "flags");
+            fragments(array_of(shared_link != nullptr ? *shared_link : none, "commandFragments"), kHostShell, "flags");
     }
     // The GPU probes' flags; a target's GPU standard is its own.
     for (const auto& [language, probe] : {std::pair{"CUDA", "cx_probe__cuda"}, std::pair{"HIP", "cx_probe__hip"}}) {
         if (const auto it = reply->probes.find(probe); it != reply->probes.end()) {
-            auto flags = fragments(array_of(compile_group(it->second), "compileCommandFragments"));
+            auto flags = fragments(array_of(compile_group(it->second), "compileCommandFragments"), kHostShell);
             std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std="); });
             out.gpu[language].flags = std::move(flags);
         }

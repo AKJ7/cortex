@@ -141,6 +141,10 @@ All notable changes to cx are listed here. The format follows
   (git's `core.autocrlf`, the default on Windows), and cx no longer rewrites
   such a file when only its line endings differ.
   ([In CI](docs/src/lockfile.md#in-ci))
+- **Plain CMake dependencies link on Windows with the Ninja backend.** cx
+  read the link line CMake reported with POSIX quoting rules, which dropped
+  the backslashes of paths such as `_deps\curl-build\lib\libcurl.lib`.
+  ([Build backends](docs/src/toolchains.md#build-backends))
 
 ## [1.4.0] - 2026-12-18
 

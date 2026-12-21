@@ -30,6 +30,29 @@ TEST_CASE("cmake_external: fragments split as a shell would") {
     CHECK_EQ(cmake_external::probe_target("my-lib"), std::string{"cx_probe_my_lib"});
 }
 
+TEST_CASE("cmake_external: Windows fragments keep their backslashes") {
+    using cmake_external::Shell;
+    // CMake on Windows writes the file API's fragments for Windows' command line, as `CommandLineToArgvW` reads it.
+    CHECK_EQ(cmake_external::split_fragment(R"(_deps\curl-build\lib\libcurl.lib ws2_32.lib)", Shell::Windows),
+             (std::vector<std::string>{R"(_deps\curl-build\lib\libcurl.lib)", "ws2_32.lib"}));
+    CHECK_EQ(cmake_external::split_fragment(R"("C:\Program Files\x.lib"  /DNAME=\"v\" 'a b')", Shell::Windows),
+             (std::vector<std::string>{R"(C:\Program Files\x.lib)", R"(/DNAME="v")", "'a", "b'"}));
+    // Backslashes before a quote: each pair is one, an odd one escapes the quote.
+    CHECK_EQ(cmake_external::split_fragment(R"("C:\dir\\" a\\\"b)", Shell::Windows),
+             (std::vector<std::string>{R"(C:\dir\)", R"(a\"b)"}));
+    CHECK(cmake_external::split_fragment("", Shell::Windows).empty());
+
+    const auto base = json::parse(R"({"link": {"commandFragments": []}})");
+    const auto probe = json::parse(R"({"link": {"commandFragments": [
+        {"fragment": "_deps\\curl-build\\lib\\libcurl.lib", "role": "libraries"}]}})");
+    REQUIRE_OK(base);
+    REQUIRE_OK(probe);
+    const auto used = cmake_external::difference(*probe, *base, "/build", Shell::Windows);
+    CHECK_EQ(used.libraries,
+             (std::vector<std::filesystem::path>{
+                 (std::filesystem::path{"/build"} / R"(_deps\curl-build\lib\libcurl.lib)").lexically_normal()}));
+}
+
 TEST_CASE("cmake_external: a probe's usage is what it gets beyond the base probe") {
     const auto base = json::parse(R"({
       "compileGroups": [{"compileCommandFragments": [{"fragment": "-g"}, {"fragment": "-fno-diagnostics-color"}],
