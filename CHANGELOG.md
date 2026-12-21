@@ -131,6 +131,13 @@ All notable changes to cx are listed here. The format follows
   `cx why --define`/`--source`); 33 also resolves as of a date
   (`cx update --exclude-newer`). ([examples](examples/README.md))
 
+### Fixed
+
+- **The Ninja backend works with samurai** (Alpine's `ninja`, which reports
+  version 1.9). The generated `build.ninja` asks for Ninja 1.10 only when
+  `build.module-scan = "p1689"` needs dyndep, else 1.7
+  ([Build backends](docs/src/toolchains.md#build-backends)).
+
 ## [1.4.0] - 2026-12-18
 
 ### Added

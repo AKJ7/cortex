@@ -197,6 +197,8 @@ TEST_CASE("ninja_gen: cx check waits for the dependencies CMake builds") {
     const auto plain = generate_ninja(*res, *layouts, s);
     REQUIRE_OK(plain);
     CHECK(!plain->build_ninja.contains("cx_cmake_dependencies"));
+    // Only dyndep needs Ninja 1.10; asking for less keeps samurai (which reports 1.9) working.
+    CHECK(plain->build_ninja.contains("ninja_required_version = 1.7\n"));
     // A configure dependency installs its headers only when CMake builds it, so checking must wait for that.
     s.cmake_build = {"cmake", "--build", "cmake-deps"};
     const auto out = generate_ninja(*res, *layouts, s);
@@ -669,6 +671,7 @@ TEST_CASE("ninja_gen: P1689 scans, the dyndep file and module maps") {
     CHECK(n.contains("build obj/cx_m.dir/src/shapes.cppm.o.ddi: scan_cxx"));
     CHECK(n.contains("build obj/cx_m.dir/src/shapes.cppm.o: cxx_dyndep"));
     CHECK(n.contains("  dyndep = cx-modules.dd"));
+    CHECK(n.contains("ninja_required_version = 1.10\n"));
     CHECK(n.contains("  x = -x c++-module"));
     CHECK(n.contains("@obj/cx_m_bin.dir/src/main.cpp.o.modmap"));
     CHECK(n.contains(
