@@ -70,7 +70,8 @@ Result<Resolution> write_lockfile(const Manifest& root, const Lockfile& before, 
     const auto path = root.lockfile_path();
     const auto text = serialize_lockfile(resolution.lockfile);
     const auto current = fs::exists(path) ? fs::read_file(path) : Result<std::string>{""};
-    if (current && *current == text) {
+    // Only line endings differing (CRLF from git's autocrlf) is no change: neither `--locked` nor rewriting the file.
+    if (current && same_lockfile_text(*current, text)) {
         return resolution;
     }
     if (current && has_conflict_markers(*current) && locked) {

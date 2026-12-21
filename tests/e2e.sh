@@ -4690,6 +4690,12 @@ step "cx lock: --check, a conflicted cx.lock, and the git merge driver"
     expect_contains "$out" "--locked"
     cmp -s cx.lock cx.lock.before || fail "cx lock --check changed cx.lock"
     git checkout -q -- cx.toml && rm cx.lock.before
+    # A CRLF checkout (git's autocrlf on Windows) is the same cx.lock: --check passes, and nothing rewrites it.
+    sed 's/$/\r/' cx.lock > cx.lock.crlf && cp cx.lock.crlf cx.lock
+    "$CX" -q lock --check
+    "$CX" -q lock
+    cmp -s cx.lock cx.lock.crlf || fail "cx lock rewrote a CRLF cx.lock whose entries are current"
+    git checkout -q -- cx.lock && rm cx.lock.crlf
     # Branch a updates lockalpha to 1.1.0 and adds lockbeta; branch b updates lockalpha to 1.2.0.
     git checkout -qb a
     lockpkg lockalpha 1.1.0
