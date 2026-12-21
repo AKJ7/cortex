@@ -1,4 +1,21 @@
 {
-  "version": null,
-  "assets": {}
+  "version": "1.5.0",
+  "assets": {
+    "linux-aarch64": {
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.5.0/cx-1.5.0-linux-aarch64.tar.gz",
+      "sha256": "095821e8215119b2e1c270ffee19a88b6e53af88ab27ace8cdce753798d07f73"
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.5.0/cx-1.5.0-linux-x86_64.tar.gz",
+      "sha256": "a45a589f1ff30786b62c09885cac291170ad60ffc5992b5b72dd56acf13b0200"
+    },
+    "macos-aarch64": {
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.5.0/cx-1.5.0-macos-aarch64.tar.gz",
+      "sha256": "25b248a470598e6a8ed27b2595aa48c5af0e2fbd083ff05d568cd1ad6ed195d2"
+    },
+    "macos-x86_64": {
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.5.0/cx-1.5.0-macos-x86_64.tar.gz",
+      "sha256": "c06bb6aaf7c5f8525b8f3c67b4d5b468fdb12d5d3dd047e88c4f52d539c9c01c"
+    }
+  }
 }
