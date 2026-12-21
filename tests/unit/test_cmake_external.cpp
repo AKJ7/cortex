@@ -43,14 +43,20 @@ TEST_CASE("cmake_external: Windows fragments keep their backslashes") {
     CHECK(cmake_external::split_fragment("", Shell::Windows).empty());
 
     const auto base = json::parse(R"({"link": {"commandFragments": []}})");
+    // A bare name is a library the linker searches for (`bcrypt.lib`), unless the build tree makes it.
     const auto probe = json::parse(R"({"link": {"commandFragments": [
-        {"fragment": "_deps\\curl-build\\lib\\libcurl.lib", "role": "libraries"}]}})");
+        {"fragment": "_deps\\curl-build\\lib\\libcurl.lib", "role": "libraries"},
+        {"fragment": "bcrypt.lib", "role": "libraries"}, {"fragment": "top.lib", "role": "libraries"}]}})");
     REQUIRE_OK(base);
     REQUIRE_OK(probe);
-    const auto used = cmake_external::difference(*probe, *base, "/build", Shell::Windows);
+    const auto used = cmake_external::difference(*probe, *base, "/build", Shell::Windows, {"top.lib"});
     CHECK_EQ(used.libraries,
              (std::vector<std::filesystem::path>{
-                 (std::filesystem::path{"/build"} / R"(_deps\curl-build\lib\libcurl.lib)").lexically_normal()}));
+                 (std::filesystem::path{"/build"} / R"(_deps\curl-build\lib\libcurl.lib)").lexically_normal(),
+                 std::filesystem::path{"/build/top.lib"}}));
+    CHECK_EQ(used.link_items, (std::vector<std::string>{"bcrypt.lib"}));
+    // POSIX link lines name searched libraries `-lname`, so a bare word stays a file there.
+    CHECK_EQ(cmake_external::difference(*probe, *base, "/build", Shell::Posix).link_items, std::vector<std::string>{});
 }
 
 TEST_CASE("cmake_external: a probe's usage is what it gets beyond the base probe") {
