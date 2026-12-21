@@ -1080,6 +1080,19 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     CX_BUILD_BACKEND=cmake "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
     same_flags target/debug/build target/debug/cx-ninja
+    # CFLAGS, CXXFLAGS and LDFLAGS reach every compile and link, as CMake applies them (a fresh copy:
+    # CMake reads them on its first configure only).
+    rm -rf ../nb-env && cp -R . ../nb-env && rm -rf ../nb-env/target
+    (
+        cd ../nb-env
+        export CXXFLAGS=-DCX_FROM_ENV=1 LDFLAGS=-Wl,-rpath,/cx-from-env
+        CX_BUILD_BACKEND=cmake "$CX" -q build >/dev/null 2>&1 || fail "the CMake build with CXXFLAGS failed"
+        CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null || fail "the Ninja build with CXXFLAGS failed"
+        grep -q -- "-DCX_FROM_ENV=1" target/debug/cx-ninja/compile_commands.json || fail "CXXFLAGS didn't reach Ninja"
+        grep -q -- "-Wl,-rpath,/cx-from-env" target/debug/cx-ninja/build.ninja || fail "LDFLAGS didn't reach Ninja"
+        same_flags target/debug/build target/debug/cx-ninja
+    )
+    rm -rf ../nb-env
     # The compiler is asked what it is once, then again only when its program changes (as CMake
     # keeps its compiler identification): a wrapper logs every question.
     rm -rf ../nb-probe && cp -R . ../nb-probe && rm -rf ../nb-probe/target
@@ -2679,6 +2692,9 @@ cp -r "$PUBINDEX" "$WORK/signedindex"
 pubkey="$(cat "$WORK/index.pub")"
 expect_contains "$pubkey" "ed25519:"
 "$CX" -q index sign --key "$WORK/index.key" "$WORK/signedindex"
+# A key file named without a directory goes into the current one.
+(cd "$WORK" && rm -f bare.key && "$CX" -q index keygen --out bare.key > /dev/null) || fail "keygen --out bare.key failed"
+[[ -f "$WORK/bare.key" ]] || fail "keygen --out bare.key wrote no file" && rm -f "$WORK/bare.key"
 [[ -f "$WORK/signedindex/pu/bm/pubmath.sig" && -f "$WORK/signedindex/config.toml.sig" ]] || fail "index files were not signed"
 (
     unset CX_REGISTRY

@@ -118,6 +118,9 @@ Result<void> create_symlink(const path& target, const path& link) {
 }
 
 Result<void> create_directories(const path& dir) {
+    if (dir.empty()) {
+        return {};
+    }
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) {

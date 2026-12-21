@@ -225,7 +225,10 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
 - **What CMake still provides:** dependencies cx doesn't build itself
   (system, pkg-config, vcpkg, Conan, xmake, plain CMake, configure and SCons),
   toolchain files and `cmake-defines` cx can't apply itself (the Android, iOS
-  and WebAssembly presets), the CUDA and HIP toolkits, and the GPU runtimes.
+  and WebAssembly presets), the `CFLAGS`, `CXXFLAGS`, `CUDAFLAGS`, `HIPFLAGS`
+  and `LDFLAGS` environment variables (which CMake reads on a build tree's
+  first configure, as the CMake backend does), the CUDA and HIP toolkits, and
+  the GPU runtimes.
   cx writes a small CMake project in `cx-ninja/cmake-deps/` that adds them as
   the CMake backend would (same options, features and global settings),
   reads what CMake made of them through its file API (include directories,

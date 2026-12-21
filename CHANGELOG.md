@@ -146,6 +146,14 @@ All notable changes to cx are listed here. The format follows
   the backslashes of paths such as `_deps\curl-build\lib\libcurl.lib`, and
   took system libraries such as `bcrypt.lib` for files in CMake's build tree.
   ([Build backends](docs/src/toolchains.md#build-backends))
+- **The Ninja backend applies `CFLAGS`, `CXXFLAGS` and `LDFLAGS`** (and
+  `CUDAFLAGS`, `HIPFLAGS`) as the CMake backend does: with one of them set,
+  the compilers and every flag come from CMake, as with a toolchain file.
+  Before, they were ignored, so `LDFLAGS=-static` built a dynamic program.
+  ([Build backends](docs/src/toolchains.md#build-backends))
+- **A file name without a directory works where cx writes a file**, such as
+  `cx index keygen --out release.key`, which failed with "could not create
+  directory ``".
 
 ## [1.4.0] - 2026-12-18
 

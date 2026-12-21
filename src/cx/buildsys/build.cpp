@@ -30,6 +30,7 @@
 #include "cx/support/term.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -397,6 +398,10 @@ std::optional<std::string> environment(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr ? std::optional<std::string>{value} : std::nullopt;
 }
+
+/// The environment variables CMake initializes a language's flags (`CMAKE_<LANG>_FLAGS`) and the linker
+/// flags (`CMAKE_<EXE|SHARED|MODULE>_LINKER_FLAGS`) from on its first configure.
+constexpr std::array kCMakeFlagVariables{"CFLAGS", "CXXFLAGS", "CUDAFLAGS", "HIPFLAGS", "LDFLAGS"};
 
 /// cx's cache directory, if it can be found (a reproducible build maps it to `/cx`).
 std::optional<path> cache_dir_or_none() {
@@ -773,7 +778,12 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
     // compilers and flags replace cx's own (cmake_external::Toolchain).
     std::optional<path> toolchain_cxx = toolchain.cxx;
     std::optional<path> toolchain_cc = toolchain.cc;
-    if (toolchain.toolchain_file ||
+    // So do the flag variables CMake starts CMAKE_<LANG>_FLAGS and the linker flags from (`LDFLAGS=-static`).
+    const bool env_flags = std::ranges::any_of(kCMakeFlagVariables, [](const char* name) {
+        const auto value = environment(name);
+        return value && !value->empty();
+    });
+    if (toolchain.toolchain_file || env_flags ||
         std::holds_alternative<std::string>(ninja_gen::target_flags(toolchain.cmake_defines))) {
         const auto output_dir = toolchain.output_dir(resolution.root.target_dir(), profile.name);
         auto probed = configure_shim(resolution, profile, toolchain, options, output_dir / ninja_gen::kBuildDir,

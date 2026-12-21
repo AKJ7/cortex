@@ -154,6 +154,10 @@ struct UtcOnlyClock {
 } // namespace
 #endif
 
+TEST_CASE("fs: the empty parent of a bare file name needs no directory") {
+    CHECK_OK(fs::create_directories(std::filesystem::path{"release.key"}.parent_path()));
+}
+
 TEST_CASE("fs: file times in Unix seconds, with to_sys() or only to_utc()") {
     // 2023-11-14T22:13:20Z, after many leap seconds: to_utc and back must cancel out.
     constexpr std::int64_t kWhen = 1'700'000'000;
