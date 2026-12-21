@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -192,7 +193,8 @@ std::vector<std::string> split_fragment(std::string_view fragment, Shell shell) 
     return out;
 }
 
-Usage difference(const json::Value& probe, const json::Value& base, const path& build_dir, Shell shell) {
+Usage difference(const json::Value& probe, const json::Value& base, const path& build_dir, Shell shell,
+                 const std::set<std::string>& built) {
     Usage out;
     const auto& group = compile_group(probe);
     const auto& base_group = compile_group(base);
@@ -223,7 +225,10 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
     const auto& base_link_value = base_link != nullptr ? *base_link : none;
     for (auto& item : minus(link_items(fragments(array_of(link_value, "commandFragments"), shell, "libraries")),
                             link_items(fragments(array_of(base_link_value, "commandFragments"), shell, "libraries")))) {
-        if (item.size() > 1 || item.front().starts_with('-')) {
+        // Windows: a bare name the build tree doesn't make is a library for the linker to search (`bcrypt.lib`).
+        const bool searched = shell == Shell::Windows && item.size() == 1 &&
+                              item.front().find_first_of("/\\:") == std::string::npos && !built.contains(item.front());
+        if (item.size() > 1 || item.front().starts_with('-') || searched) {
             out.link_items.insert(out.link_items.end(), item.begin(), item.end());
         } else {
             const path file{item.front()};
@@ -244,10 +249,12 @@ struct Reply {
     path dir;
     json::Value index;
     std::map<std::string, json::Value> probes;
+    /** Every other target's artifacts, relative to the build tree, `/`-separated. */
+    std::set<std::string> artifacts;
 };
 
 Result<Reply> load_reply(const path& build_dir) {
-    Reply out{.dir = build_dir / ".cmake" / "api" / "v1" / "reply", .index = {}, .probes = {}};
+    Reply out{.dir = build_dir / ".cmake" / "api" / "v1" / "reply", .index = {}, .probes = {}, .artifacts = {}};
     auto files = fs::list_files(out.dir, false);
     if (!files) {
         return fail("CMake wrote no file-API reply in `{}`", out.dir.string());
@@ -288,6 +295,14 @@ Result<Reply> load_reply(const path& build_dir) {
                 return forward_error(target);
             }
             out.probes.emplace(name, std::move(*target));
+        } else {
+            auto target = load(out.dir / string_of(t, "jsonFile"));
+            if (!target) {
+                return forward_error(target);
+            }
+            for (const auto& artifact : array_of(*target, "artifacts")) {
+                out.artifacts.insert(path{string_of(artifact, "path")}.generic_string());
+            }
         }
     }
     if (!out.probes.contains(std::string{kBaseProbe})) {
@@ -310,7 +325,7 @@ Result<std::map<std::string, Usage>> read(const path& build_dir, const std::vect
         if (probe == reply->probes.end()) {
             return fail("CMake's codemodel in `{}` has no `{}` target", reply->dir.string(), probe_target(package));
         }
-        out.emplace(package, difference(probe->second, base, build_dir));
+        out.emplace(package, difference(probe->second, base, build_dir, kHostShell, reply->artifacts));
     }
     return out;
 }

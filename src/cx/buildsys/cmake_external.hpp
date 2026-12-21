@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,7 +73,7 @@ struct Usage {
     std::vector<std::string> flags;
     /** Library files on the link line, absolute. */
     std::vector<std::filesystem::path> libraries;
-    /** Other words of the link line: `-lm`, `-pthread`, link options. */
+    /** Other words of the link line: `-lm`, `-pthread`, link options, Windows' `bcrypt.lib`. */
     std::vector<std::string> link_items;
 };
 
@@ -157,14 +158,19 @@ Result<BuildStep> build_step(const std::filesystem::path& build_dir, const std::
 /**
  * @brief What a probe gets beyond the base probe, from two file-API target objects.
  *
+ * A link-line word is a library file below `build_dir`, except on Windows, where CMake names the
+ * libraries the linker searches for (`bcrypt.lib`) without a directory: such a word is a file only
+ * when it's in `built`.
+ *
  * @param probe The dependency's probe (`target-*.json`)
  * @param base The base probe
  * @param build_dir Where relative link-line paths start
  * @param shell The rules CMake quoted the fragments with
+ * @param built The artifacts of the build tree's targets, relative to `build_dir` as `/`-separated paths
  * @return The usage
  */
 Usage difference(const json::Value& probe, const json::Value& base, const std::filesystem::path& build_dir,
-                 Shell shell = kHostShell);
+                 Shell shell = kHostShell, const std::set<std::string>& built = {});
 
 /**
  * @brief Splits a command-line fragment into words.

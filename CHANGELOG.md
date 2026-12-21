@@ -143,7 +143,8 @@ All notable changes to cx are listed here. The format follows
   ([In CI](docs/src/lockfile.md#in-ci))
 - **Plain CMake dependencies link on Windows with the Ninja backend.** cx
   read the link line CMake reported with POSIX quoting rules, which dropped
-  the backslashes of paths such as `_deps\curl-build\lib\libcurl.lib`.
+  the backslashes of paths such as `_deps\curl-build\lib\libcurl.lib`, and
+  took system libraries such as `bcrypt.lib` for files in CMake's build tree.
   ([Build backends](docs/src/toolchains.md#build-backends))
 
 ## [1.4.0] - 2026-12-18
