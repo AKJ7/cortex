@@ -77,6 +77,18 @@ struct ConflictedLockfile {
 bool has_conflict_markers(std::string_view text);
 
 /**
+ * @brief Tells whether a lockfile's contents equal what cx would write, apart from line endings.
+ *
+ * Git checks text files out with CRLF line endings where `core.autocrlf` is on (as on GitHub's Windows
+ * runners), so a current `cx.lock` may differ from cx's output only in its `\r` characters.
+ *
+ * @param file The contents of the lockfile on disk
+ * @param serialized What `serialize_lockfile` writes, with LF line endings
+ * @return True if the two are equal once every CRLF in `file` is read as LF
+ */
+bool same_lockfile_text(std::string_view file, std::string_view serialized);
+
+/**
  * @brief Splits a conflicted lockfile into its sides and parses each one.
  *
  * @param text The contents of a `cx.lock` with `<<<<<<<`, `=======` and `>>>>>>>` markers (and

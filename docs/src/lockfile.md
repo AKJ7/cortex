@@ -98,7 +98,9 @@ $ cx build --locked
 
 `--locked` fails if `cx.lock` would change. That catches a `cx.toml` that
 was edited without updating the lockfile. `cx lock --check` does the same
-check on its own, in a job that doesn't build.
+check on its own, in a job that doesn't build. Line endings don't count: a `cx.lock`
+checked out with CRLF (git's `core.autocrlf`, the default on Windows) passes,
+and cx leaves it as it is.
 
 ## Merge conflicts
 

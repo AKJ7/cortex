@@ -137,6 +137,10 @@ All notable changes to cx are listed here. The format follows
   version 1.9). The generated `build.ninja` asks for Ninja 1.10 only when
   `build.module-scan = "p1689"` needs dyndep, else 1.7
   ([Build backends](docs/src/toolchains.md#build-backends)).
+- **`--locked` accepts a `cx.lock` checked out with CRLF line endings**
+  (git's `core.autocrlf`, the default on Windows), and cx no longer rewrites
+  such a file when only its line endings differ.
+  ([In CI](docs/src/lockfile.md#in-ci))
 
 ## [1.4.0] - 2026-12-18
 

@@ -146,6 +146,20 @@ bool has_conflict_markers(std::string_view text) {
     return false;
 }
 
+bool same_lockfile_text(std::string_view file, std::string_view serialized) {
+    std::size_t i = 0;
+    for (const char c : serialized) {
+        if (c == '\n' && i + 1 < file.size() && file[i] == '\r' && file[i + 1] == '\n') {
+            ++i;
+        }
+        if (i == file.size() || file[i] != c) {
+            return false;
+        }
+        ++i;
+    }
+    return i == file.size();
+}
+
 Result<ConflictedLockfile> parse_conflicted_lockfile(std::string_view text) {
     enum class State { Shared, Ours, Base, Theirs };
     State state = State::Shared;

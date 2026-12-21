@@ -69,6 +69,24 @@ TEST_CASE("lockfile: conflict markers are detected") {
     CHECK(!has_conflict_markers("name = \"<<<<<<<x\"\n"));
 }
 
+TEST_CASE("lockfile: a CRLF checkout is the same lockfile") {
+    const auto text = kHeader + entry("fmt", "1.0.0");
+    std::string crlf;
+    for (const char c : text) {
+        crlf += c == '\n' ? std::string{"\r\n"} : std::string{c};
+    }
+    CHECK(same_lockfile_text(text, text));
+    CHECK(same_lockfile_text(crlf, text));
+    auto parsed = parse_lockfile_text(crlf);
+    REQUIRE_OK(parsed);
+    CHECK(same_lockfile_text(crlf, serialize_lockfile(*parsed)));
+    // Anything else still differs: content, a lone CR, a missing or extra end.
+    CHECK(!same_lockfile_text(kHeader + entry("fmt", "1.0.1"), text));
+    CHECK(!same_lockfile_text("version = 2\r", "version = 2\n"));
+    CHECK(!same_lockfile_text("version = 2", "version = 2\n"));
+    CHECK(!same_lockfile_text("version = 2\n\n", "version = 2\n"));
+}
+
 TEST_CASE("lockfile: two-way conflicts across entries") {
     // Each branch added a package next to the same neighbour.
     const auto text = kHeader + entry("a", "1.0.0") + "<<<<<<< HEAD\n" + entry("b", "1.0.0") + "=======\n" +
