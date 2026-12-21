@@ -52,6 +52,15 @@ Result<path> read_symlink(const path& link);
 /// Creates a symbolic link `link` to the file `target` (stored as given).
 Result<void> create_symlink(const path& target, const path& link);
 
+/**
+ * @brief Creates a directory and its missing parents.
+ *
+ * An empty path is the current directory, which exists: `file.parent_path()` of a bare file name
+ * (`release.key`) needs no directory.
+ *
+ * @param dir The directory
+ * @return Nothing, or an error when a directory can't be created
+ */
 Result<void> create_directories(const path& dir);
 Result<void> remove_file(const path& file);
 /// Moves a file or directory (`to` must not exist, or be a file or empty directory).
