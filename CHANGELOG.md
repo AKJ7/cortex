@@ -7,6 +7,33 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`standard` in profiles.** `[profile.cxx23] standard = 23` builds the
+  package (in a workspace, the members) with a newer standard than
+  `package.standard`, on GCC, Clang and MSVC alike; lowering it is an error.
+  `cx metadata` reports each package's `language` and `standard`. See
+  [Profiles](docs/src/profiles.md#testing-another-standard).
+- **Optional module units.** `[lib] modules = { files = ["modules/*.cppm"],
+  required-features = ["module"] }` builds module units outside `src/` only
+  when the feature is on, so a header-only package can offer `import name;`
+  without requiring module support from every user. See
+  [C++20 modules](docs/src/modules.md#optional-module-units).
+- **`cx bench --release` and `--debug`.** `--release` is accepted as for
+  `build`, `run` and `test` (it is already the default); `--debug` benchmarks
+  the debug profile.
+
+### Fixed
+
+- **MSVC: a CMake dependency's standard no longer overrides the package's.**
+  A dependency that declares `cxx_std_17` added `-std:c++17` after the
+  package's `-std:c++20` with the Ninja backend; every spelling (`-std=`,
+  `-std:`, `/std:`) is now left out of dependencies' usage requirements.
+- **`cx bench --help`** names `release` as the default profile.
+- **`uses: AKJ7/cortex/setup-cx@v1` resolves.** Each stable release moves the
+  `v1` tag, as the docs and the action promise.
+- **The modules chapter asks for GCC 15,** and names what GCC 14 fails on.
+
 ## [1.5.0] - 2026-12-19
 
 ### Changed

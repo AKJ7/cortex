@@ -580,13 +580,26 @@ std::vector<Explanation> all_flags(const Context& context) {
         {
             Explanation e{.subject = standard_flag(*m), .steps = {}, .applies_to = {}, .packages = {name}};
             const auto* written = locator.find(m->manifest_path(), {"package", "standard"});
-            e.steps.push_back(
+            if (m->standard_profile) {
+                const auto root = context.resolution.root.manifest_path();
+                const std::string_view section = *m->standard_profile;
+                e.steps.push_back(
+                    {.relation = "set by",
+                     .text = std::format("profile.{}.standard = {}", section, m->standard),
+                     .location = locator.where(root, {"profile", section, "standard"})});
+                e.steps.push_back({.relation = "instead of",
+                                   .text = written != nullptr
+                                               ? std::format("package.standard of `{}`", name)
+                                               : std::format("the default standard of `{}`", name)});
+            } else {
+                e.steps.push_back(
                 {.relation = "set by",
                  .text = written != nullptr ? std::format("package.standard = {} of `{}`", m->standard, name)
                                             : std::format("the default standard of `{}` ({} {})", name,
                                                           m->language == Language::C ? "C" : "C++", m->standard),
                  .location =
                      written != nullptr ? locator.where(m->manifest_path(), {"package", "standard"}) : std::string{}});
+            }
             e.steps.push_back({.relation = "through",
                                .text = "CMake's compile features, which add it only when the compiler's default is "
                                        "older"});

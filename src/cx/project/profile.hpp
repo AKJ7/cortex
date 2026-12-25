@@ -14,6 +14,7 @@
 
 #include "cx/project/manifest.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,10 @@ struct Profile {
     int unity_batch_size = 0;
     /** Reproducible output; applies to every package, like `sanitizers`. */
     bool reproducible = false;
+    /** The members' standard instead of `package.standard`; nullopt: theirs. */
+    std::optional<int> standard;
+    /** The `[profile.<name>]` section that set `standard`, for messages and `cx why`. */
+    std::string standard_section;
     // Root package only, after [build]'s.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
@@ -72,5 +77,29 @@ bool is_valid_profile_name(std::string_view name);
 
 /// The sanitizers cx knows how to enable.
 bool is_known_sanitizer(std::string_view name);
+
+/**
+ * @brief Checks a profile's `standard` against a member's language and `package.standard`.
+ *
+ * A profile may raise the standard (to test a newer one), never lower it: the package's code
+ * says what it needs with `package.standard`.
+ *
+ * @param member A member of the build (the root package, or a workspace's member)
+ * @param profile The resolved profile
+ * @return Nothing, or an error naming the section to change
+ */
+Result<void> check_profile_standard(const Manifest& member, const Profile& profile);
+
+/**
+ * @brief Gives a member the profile's `standard`, after check_profile_standard().
+ *
+ * Both backends, `import std` and the module checks read `Manifest::standard`, so they all see
+ * the profile's; `Manifest::standard_profile` names the profile for `cx why`.
+ *
+ * @param member A member of the build, changed in place
+ * @param profile The resolved profile
+ * @return Nothing, or the error of check_profile_standard()
+ */
+Result<void> apply_profile_standard(Manifest& member, const Profile& profile);
 
 } // namespace cx

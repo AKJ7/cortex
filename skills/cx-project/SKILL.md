@@ -47,6 +47,7 @@ src/main.cpp              the binary named after the package
 src/bin/<name>.cpp        more binaries (or src/bin/<name>/main.cpp + helpers)
 src/**.cpp                everything else: library sources
 src/**.cppm               C++20 module units of the library (needs Ninja)
+                          optional ones elsewhere: [lib] modules = { files = ["modules/*.cppm"], required-features = ["module"] }
 src/**.cu, src/**.hip     CUDA / HIP sources (needs the toolkit; see below)
 examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
 benches/<name>.cpp        benchmarks: cx bench
@@ -155,6 +156,9 @@ For every key, read `references/manifest.md`.
   does `reproducible = true` (maps paths to `.`/`/cx`, fixes the date with
   `SOURCE_DATE_EPOCH`, writes `target/<profile>/cx-outputs.sha256`; check it
   with `cx verify --rebuild --release`).
+  `standard = 23` in a profile tests a newer standard than
+  `package.standard` (on every compiler, unlike `flags = ["-std=c++23"]`;
+  never lower). `cx bench` uses `release` (`--debug` or `--profile` change it).
 - Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
   "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
   unity build fails when two files define `static` helpers with one name.

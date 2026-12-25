@@ -1,7 +1,9 @@
 # Tests the setup-cx action on Linux, macOS and Windows: the first job
 # installs the latest release, builds two examples and fills the cache; the second
 # restores that cache (an exact hit) and builds them again with `--locked --offline`,
-# which must make no requests (CLAUDE.md, "Network use"). The examples' cx.lock files
+# which must make no requests (CLAUDE.md, "Network use"). A third job uses the published
+# action as the docs spell it (`AKJ7/cortex/setup-cx@v1`), so a missing `v1` tag fails here.
+# The examples' cx.lock files
 # are git-ignored, so each job writes them with `cx update` first (the examples have no
 # registry or git dependencies, so that needs no network).
 #
@@ -136,3 +138,15 @@ jobs:
           for example in 01-hello 02-library; do
             (cd "examples/$example" && rm -rf target && cx update --offline && cx build --locked --offline)
           done
+
+  # The tag the docs name: `v1` must exist (release.yml moves it on every stable release).
+  published:
+    name: published-v1
+    runs-on: ubuntu-24.04
+    steps:
+      - id: cx
+        uses: AKJ7/cortex/setup-cx@v1
+      - name: Check the outputs
+        shell: bash
+        run: |
+          [[ "$(cx --version)" == "cx ${{ steps.cx.outputs.cx-version }}" ]]

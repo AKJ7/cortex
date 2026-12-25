@@ -201,11 +201,7 @@ Result<int> parse_standard(const toml::Value& value, Language language) {
     } else {
         return fail("`package.standard` must be a number like 23 or a string like \"c++23\"");
     }
-    constexpr std::array kCxx{98, 11, 14, 17, 20, 23, 26};
-    constexpr std::array kC{90, 99, 11, 17, 23};
-    const bool valid = language == Language::Cxx ? std::ranges::contains(kCxx, standard)
-                                                 : std::ranges::contains(kC, standard);
-    if (!valid) {
+    if (!is_known_standard(language, standard)) {
         return fail("unsupported {} standard {}", to_string(language), standard);
     }
     return standard;
@@ -979,6 +975,7 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"unity", Kind::Bool},
                                             {"unity-batch-size", Kind::Integer},
                                             {"reproducible", Kind::Bool},
+                                            {"standard", Kind::Any},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
@@ -1003,6 +1000,18 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         spec.lto = view->boolean("lto");
         spec.unity = view->boolean("unity");
         spec.reproducible = view->boolean("reproducible");
+        if (const auto* standard = view->get("standard")) {
+            // A virtual workspace's members may use either language; each member checks it again.
+            auto parsed = manifest.is_virtual ? parse_standard(*standard, Language::Cxx).or_else([&](const Error&) {
+                return parse_standard(*standard, Language::C);
+            })
+                                              : parse_standard(*standard, manifest.language);
+            if (!parsed) {
+                auto described = parsed.transform_error(context(std::format("in `{}.standard`", where)));
+                return forward_error(described);
+            }
+            spec.standard = *parsed;
+        }
         if (const auto batch = view->integer("unity-batch-size")) {
             if (*batch < 1 || *batch > 1000) {
                 return fail("`{}.unity-batch-size` must be between 1 and 1000, not {}", where, *batch);
@@ -1020,10 +1029,17 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         spec.link_flags = view->strings("link-flags");
         manifest.profiles.emplace(name, std::move(spec));
     }
-    // Missing parents and inheritance cycles are errors in the manifest itself.
+    // Missing parents and inheritance cycles are errors in the manifest itself, and so is a
+    // standard below the package's own.
     for (const auto& [name, _] : manifest.profiles) {
-        if (auto resolved = resolve_profile(manifest, name); !resolved) {
+        auto resolved = resolve_profile(manifest, name);
+        if (!resolved) {
             return forward_error(resolved);
+        }
+        if (!manifest.is_virtual) {
+            if (auto checked = check_profile_standard(manifest, *resolved); !checked) {
+                return checked;
+            }
         }
     }
     return {};
@@ -1331,8 +1347,35 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
     }
-    return TableView::validate(*table, "lib", {{"kind", Kind::String}})
+    return TableView::validate(*table, "lib", {{"kind", Kind::String}, {"modules", Kind::Table}})
         .and_then([&](const TableView& lib) -> Result<void> {
+            if (const auto* modules = lib.get("modules")) {
+                auto view = TableView::validate(modules->as_table(), "lib.modules",
+                                                {{"files", Kind::StringArray}, {"required-features", Kind::StringArray}});
+                if (!view) {
+                    return forward_error(view);
+                }
+                ModuleUnitsSpec spec{.files = view->strings("files"),
+                                     .required_features = view->strings("required-features")};
+                if (spec.files.empty()) {
+                    return fail("`lib.modules` needs `files`, the module units to build, such as "
+                                "`modules = {{ files = [\"modules/*.cppm\"], required-features = [\"module\"] }}`");
+                }
+                for (const auto& file : spec.files) {
+                    const std::filesystem::path p{file};
+                    if (p.is_absolute() || std::ranges::contains(p, std::filesystem::path{".."})) {
+                        return fail("`lib.modules` files `{}` must be a path inside the package, relative to its "
+                                    "cx.toml",
+                                    file);
+                    }
+                    if (*p.begin() == "src") {
+                        return fail("`lib.modules` files `{}` is in `src/`, whose module units are always part of "
+                                    "the library; move the optional ones out of `src/` (e.g. to `modules/`)",
+                                    file);
+                    }
+                }
+                manifest.lib_modules = std::move(spec);
+            }
             const auto kind = lib.string("kind").value_or("static");
             if (kind == "static") {
                 manifest.library_kind = LibraryKind::Static;
@@ -1430,6 +1473,17 @@ Result<void> check_required_features(const Manifest& manifest) {
                 return fail("`build.{}.required-features` names the feature `{}`, which is not defined in "
                             "[features]; add `{} = []` to [features]",
                             lang, feature, feature);
+            }
+        }
+    }
+    if (manifest.lib_modules) {
+        for (const auto& feature : manifest.lib_modules->required_features) {
+            const bool optional_dep = std::ranges::any_of(
+                manifest.dependencies, [&](const Dependency& d) { return d.optional && d.name == feature; });
+            if (!manifest.features.contains(feature) && !optional_dep) {
+                return fail("`lib.modules.required-features` names the feature `{}`, which is not defined in "
+                            "[features]; add `{} = []` to [features]",
+                            feature, feature);
             }
         }
     }
@@ -2499,6 +2553,10 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"profile.<name>.reproducible",
               {1, 3, 0, {}, {}},
               std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},
+        Entry{"lib.modules", {1, 6, 0, {}, {}}, m.lib_modules.has_value()},
+        Entry{"profile.<name>.standard",
+              {1, 6, 0, {}, {}},
+              std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.standard.has_value(); })},
         Entry{"package.metadata", {1, 3, 0, {}, {}}, m.metadata.has_value()},
         Entry{"package.build", {1, 3, 0, {}, {}}, m.cmake_build},
         Entry{"dependencies.<name>.conan",
@@ -2549,6 +2607,12 @@ LintsSpec effective_lints(const Manifest& manifest) {
         return *manifest.lints;
     }
     return LintsSpec{.level = manifest.build.warnings ? LintsSpec::Level::Default : LintsSpec::Level::None};
+}
+
+bool is_known_standard(Language language, int standard) {
+    constexpr std::array kCxx{98, 11, 14, 17, 20, 23, 26};
+    constexpr std::array kC{90, 99, 11, 17, 23};
+    return language == Language::Cxx ? std::ranges::contains(kCxx, standard) : std::ranges::contains(kC, standard);
 }
 
 int standard_year(Language language, int standard) {

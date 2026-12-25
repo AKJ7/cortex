@@ -467,6 +467,17 @@ expect_contains "$out" "no example named \`nope\` (available: demo, other)"
 expect_eq "$("$CX" -q run --example demo 2>/dev/null)" "examples/demo 2"
 expect_eq "$("$CX" -q bench 2>/dev/null)" "benches/speed 2"
 [[ -x target/release/benches/speed ]] || fail "cx bench did not use the release profile"
+# `--release` is accepted (and a no-op) as for build/run/test; `--debug` picks the debug profile.
+expect_eq "$("$CX" -q bench --release 2>/dev/null)" "benches/speed 2"
+expect_eq "$("$CX" -q bench --debug 2>/dev/null)" "benches/speed 2"
+[[ -x target/debug/benches/speed ]] || fail "cx bench --debug did not use the debug profile"
+if out="$("$CX" bench --release --profile debug 2>&1)"; then fail "cx bench --release --profile debug succeeded"; fi
+expect_contains "$out" "cannot be combined with \`--profile debug\`"
+if out="$("$CX" bench --debug --release 2>&1)"; then fail "cx bench --debug --release succeeded"; fi
+expect_contains "$out" "choose different profiles"
+out="$("$CX" bench --help)"
+expect_contains "$out" "(default: \`release\`)"
+[[ "$out" != *"(default: \`debug\`)"* ]] || fail "cx bench --help names debug as the default profile"
 edit 's/^name = "multi"$/name = "multi"\ndefault-run = "small"/' cx.toml
 expect_eq "$("$CX" -q run 2>/dev/null)" "bin/small 2"
 cd "$WORK"
@@ -931,6 +942,89 @@ if out="$("$CX" build 2>&1)"; then fail "a generator with a missing tool was acc
 expect_contains "$out" "the generator \`no-such-generator-tool\` of package 'genapp'"
 expect_contains "$out" "which was not found"
 cd "$WORK"
+
+step "profiles: a profile's standard replaces package.standard for the members"
+cd "$WORK"
+"$CX" -q new stdprof --vcs none
+cd stdprof
+edit 's/^standard = 23/standard = 20/' cx.toml
+cat >> cx.toml <<'EOF'
+
+[profile.cxx23]
+inherits = "debug"
+standard = 23
+EOF
+cat > src/main.cpp <<'EOF'
+#include <cstdio>
+int main() { std::printf("%s\n", __cplusplus > 202002L ? "c++23" : "c++20"); }
+EOF
+expect_eq "$("$CX" -q run 2>/dev/null)" "c++20"
+expect_eq "$("$CX" -q run --profile cxx23 2>/dev/null)" "c++23"
+expect_contains "$("$CX" metadata --profile cxx23)" '"standard":23'
+expect_contains "$("$CX" metadata)" '"standard":20'
+expect_contains "$("$CX" why --profile cxx23 --flag -std=c++23 2>&1)" "profile.cxx23.standard = 23"
+printf '\n[profile.old]\ninherits = "debug"\nstandard = 17\n' >> cx.toml
+if out="$("$CX" build --profile old 2>&1)"; then fail "a profile lowering the standard was accepted"; fi
+expect_contains "$out" "a profile may only raise the standard"
+cd "$WORK"
+
+step "modules: optional module units behind a feature"
+cd "$WORK"
+"$CX" -q new --lib optmod --vcs none
+rm -rf optmod/src optmod/tests
+mkdir -p optmod/modules
+cat > optmod/include/optmod/optmod.hpp <<'EOF'
+#pragma once
+namespace optmod {
+inline int twice(int x) { return 2 * x; }
+}
+EOF
+cat > optmod/modules/optmod.cppm <<'EOF'
+module;
+#include <optmod/optmod.hpp>
+export module optmod;
+export namespace optmod {
+using optmod::twice;
+}
+EOF
+cat >> optmod/cx.toml <<'EOF'
+
+[features]
+module = []
+
+[lib]
+modules = { files = ["modules/*.cppm"], required-features = ["module"] }
+EOF
+expect_contains "$(cd optmod && "$CX" package --list 2>/dev/null)" "modules/optmod.cppm"
+# Without the feature: a header-only library that needs no module support.
+"$CX" -q new usehdr --vcs none
+cd usehdr
+"$CX" -q add optmod --path ../optmod
+printf '#include <optmod/optmod.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", optmod::twice(21)); }\n' > src/main.cpp
+out="$(CX_BUILD_BACKEND=cmake "$CX" -q build 2>&1)" || fail "the header-only use of an optional module failed: $out"
+grep -q 'VERSION 3.25' target/cx/CMakeLists.txt || fail "an optional module that is off required CMake 3.28"
+if grep -q 'CXX_MODULES' target/cx/CMakeLists.txt; then fail "an optional module that is off was built"; fi
+expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+cd "$WORK"
+# With the feature: a dependent imports it.
+"$CX" -q new usemod --vcs none
+cd usemod
+"$CX" -q add optmod --path ../optmod --features module
+printf 'import optmod;\n#include <cstdio>\nint main() { std::printf("%%d\\n", optmod::twice(21)); }\n' > src/main.cpp
+if out="$("$CX" -q run 2>&1)"; then
+    expect_contains "$out" "42"
+else
+    case "$out" in
+        *"C++20 modules, which need the Ninja generator"*) ;;
+        *"Clang builds with \`clang-scan-deps\`, but there is none"*) echo "(optional modules: no clang-scan-deps)" ;;
+        *"C++20 modules, which CMake can't build with"*) echo "(optional modules: the compiler can't build them)" ;;
+        *) fail "an optional modules build failed without saying why: $out" ;;
+    esac
+fi
+cd "$WORK"
+edit 's/required-features = \["module"\]/required-features = ["nope"]/' optmod/cx.toml
+if out="$(cd optmod && "$CX" build 2>&1)"; then fail "an undefined module feature was accepted"; fi
+expect_contains "$out" "\`lib.modules.required-features\` names the feature \`nope\`"
 
 step "modules: a library exports a module and a binary imports it (needs Ninja)"
 cd "$WORK"

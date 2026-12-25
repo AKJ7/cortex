@@ -59,6 +59,25 @@ TEST_CASE("cmake_external: Windows fragments keep their backslashes") {
     CHECK_EQ(cmake_external::difference(*probe, *base, "/build", Shell::Posix).link_items, std::vector<std::string>{});
 }
 
+TEST_CASE("cmake_external: every spelling of a standard flag is a standard flag") {
+    CHECK(cmake_external::is_standard_flag("-std=c++17"));
+    CHECK(cmake_external::is_standard_flag("-std=gnu++17"));
+    CHECK(cmake_external::is_standard_flag("-std:c++17"));
+    CHECK(cmake_external::is_standard_flag("/std:c++17"));
+    CHECK(!cmake_external::is_standard_flag("-stdlib=libc++"));
+    CHECK(!cmake_external::is_standard_flag("/stdlib"));
+    CHECK(!cmake_external::is_standard_flag("-fopenmp"));
+
+    // MSVC: a dependency's `cxx_std_17` never lands after its user's `-std:c++20`.
+    const auto base = json::parse(R"({"compileGroups": [{"compileCommandFragments": [{"fragment": "/nologo"}]}]})");
+    const auto probe = json::parse(R"({"compileGroups": [{"compileCommandFragments": [
+        {"fragment": "/nologo"}, {"fragment": "-std:c++17 /std:c++17 /EHsc"}]}]})");
+    REQUIRE_OK(base);
+    REQUIRE_OK(probe);
+    const auto used = cmake_external::difference(*probe, *base, "/build", cmake_external::Shell::Windows);
+    CHECK_EQ(used.flags, (std::vector<std::string>{"/EHsc"}));
+}
+
 TEST_CASE("cmake_external: a probe's usage is what it gets beyond the base probe") {
     const auto base = json::parse(R"({
       "compileGroups": [{"compileCommandFragments": [{"fragment": "-g"}, {"fragment": "-fno-diagnostics-color"}],

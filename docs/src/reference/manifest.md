@@ -78,6 +78,7 @@ flags = ["-Wno-maybe-uninitialized"]
 
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
+modules = { files = ["modules/*.cppm"], required-features = ["module"] }   # optional module units; see C++20 modules
 
 [[bin]]                         # also [[example]], [[bench]] and [[fuzz]]; see Package layout
 name = "tool"
@@ -123,6 +124,10 @@ lto = true
 [profile.asan]
 inherits = "debug"
 sanitizers = ["address", "undefined"]
+
+[profile.cxx26]
+inherits = "debug"
+standard = 26                   # the members' standard in this profile; never lower than package.standard
 
 [resolver]                      # see Dependencies
 incompatible-standards = "fallback"   # "fallback" (default), "deny" or "allow"
@@ -304,8 +309,8 @@ these fit together.
 ## Profile keys
 
 `[profile.<name>]` takes `inherits`, `opt-level`, `debug`, `lto`,
-`sanitizers`, `unity`, `unity-batch-size`, `reproducible`, `defines`, `flags`
-and `link-flags`. See
+`sanitizers`, `unity`, `unity-batch-size`, `reproducible`, `standard`,
+`defines`, `flags` and `link-flags`. See
 [Profiles](../profiles.md). Profile names follow the rules for package names;
 `cx` and `package` are reserved. `debug`, `release`, `coverage` and `fuzz`
 are built in; a section with one of their names adjusts it.

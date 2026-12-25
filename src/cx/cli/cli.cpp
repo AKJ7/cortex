@@ -1879,6 +1879,16 @@ Result<int> cmd_bench(const Matches& m) {
         }
         threshold = *parsed;
     }
+    if (m.flag("debug")) {
+        if (m.flag("release")) {
+            return fail_kind(ErrorKind::Usage, "`--debug` and `--release` choose different profiles; pass one");
+        }
+        if (const auto profile = m.value("profile"); profile && *profile != "debug") {
+            return fail_kind(ErrorKind::Usage,
+                             "`--debug` is the same as `--profile debug`; it cannot be combined with `--profile {}`",
+                             *profile);
+        }
+    }
     for (const auto& name : {save, baseline}) {
         if (name) {
             if (auto checked = bench::check_baseline_name(*name); !checked) {
@@ -1895,7 +1905,9 @@ Result<int> cmd_bench(const Matches& m) {
         }
         return context_build_options(m, ctx).and_then([&](BuildOptions options) {
             // Benchmarks measure optimized code unless a profile is given explicitly.
-            if (!m.value("profile")) {
+            if (m.flag("debug")) {
+                options.profile = "debug";
+            } else if (!m.value("profile")) {
                 options.profile = "release";
             }
             options.build_benches = true;
@@ -3273,6 +3285,9 @@ Result<int> why_setting(const Matches& m, const Context& ctx) {
                         json::Value{});
         }
         return resolve(ctx.root, options).and_then([&](Resolution res) -> Result<int> {
+            if (auto applied = apply_profile_standard(res, *profile); !applied) {
+                return forward_error(applied);
+            }
             // What the build scripts reported when they last ran, so `cx why` can name them.
             build_script::apply_stored(res, toolchain->output_dir(ctx.root.target_dir(), profile->name));
             auto layouts = build_model::scan_layouts(res);
@@ -3369,6 +3384,13 @@ Result<int> cmd_generate(const Matches& m) {
         })
         .and_then([&](Resolution resolution) -> Result<path> {
             // The build scripts run as for a debug build, so the project has their sources and settings.
+            auto applied =
+                resolve_profile(resolution.root, "debug").and_then([&](const Profile& debug) {
+                    return apply_profile_standard(resolution, debug);
+                });
+            if (!applied) {
+                return forward_error(applied);
+            }
             auto toolchain = resolve_toolchain(resolution.root, config::current(), std::nullopt);
             if (!toolchain) {
                 return forward_error(toolchain);
@@ -3485,7 +3507,15 @@ Result<int> cmd_metadata(const Matches& m) {
         return build_options(m)
             .and_then([&](const BuildOptions& build) { return resolve_profile(ctx.root, build.profile); })
             .and_then([&](const Profile& profile) {
-                return resolve(ctx.root, options).and_then([&](const Resolution& res) -> Result<int> {
+                return resolve(ctx.root, options).and_then([&](Resolution res) -> Result<int> {
+                    // The members' standard is the profile's, as a build would use it.
+                    if (auto applied = apply_profile_standard(res, profile); !applied) {
+                        return forward_error(applied);
+                    }
+                    const auto set_language = [](json::Value& entry, const Manifest& manifest) {
+                        entry.set("language", manifest.language == Language::Cxx ? "c++" : "c");
+                        entry.set("standard", manifest.standard);
+                    };
                     json::Array packages;
                     std::vector<std::string> members = ctx.root.workspace_members;
                     if (!ctx.is_workspace()) {
@@ -3506,6 +3536,7 @@ Result<int> cmd_metadata(const Matches& m) {
                         root.set("dev_dependencies", json::strings(res.root_dev_dependencies));
                         root.set("targets", targets_json(*layout));
                         root.set("metadata", metadata_json(ctx.root.metadata));
+                        set_language(root, res.root);
                         packages.push_back(std::move(root));
                         members = {ctx.root.name};
                     }
@@ -3519,6 +3550,7 @@ Result<int> cmd_metadata(const Matches& m) {
                             entry.set("targets", targets_json(*layout));
                             entry.set("authors", authors_json(pkg.manifest->authors));
                             entry.set("metadata", metadata_json(pkg.manifest->metadata));
+                            set_language(entry, *pkg.manifest);
                         }
                         packages.push_back(std::move(entry));
                     }
@@ -6573,7 +6605,10 @@ const std::vector<Entry>& commands() {
           "Build the benchmarks in benches/ (release profile) and run them",
           {},
           with_common(with_features(
-              {kProfile,
+              {kRelease,
+               {"debug", 0, "", "Build with the `debug` profile instead of `release`"},
+               completing({"profile", 0, "NAME", "Build with the given profile (default: `release`)"},
+                          Complete::Profile),
                kPlatform,
                kJobs,
                kLocked,

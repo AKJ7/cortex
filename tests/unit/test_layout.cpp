@@ -187,6 +187,50 @@ TEST_CASE("layout: module interface units") {
     CHECK(modules->library_sources.empty());
 }
 
+TEST_CASE("layout: optional module units only with their features") {
+    TempDir dir;
+    for (const auto* f : {"include/pkg/pkg.hpp", "src/always.cppm", "modules/pkg.cppm", "modules/sub/part.ixx"}) {
+        touch(dir, f);
+    }
+    const std::string spec = "[features]\nmodule = []\n[lib]\nmodules = { files = [\"modules/**\"], "
+                             "required-features = [\"module\"] }\n";
+    auto m = fs::write_file(dir.path / "cx.toml", "[package]\nname = \"pkg\"\n" + spec).and_then([&] {
+        return load_manifest(dir.path);
+    });
+    REQUIRE_OK(m);
+    auto layout = scan_layout(*m);
+    REQUIRE_OK(layout);
+    CHECK_EQ(layout->module_units, (std::vector<std::filesystem::path>{dir.path / "src/always.cppm"}));
+    CHECK_EQ(layout->optional_module_units.size(), 2u);
+    auto off = *layout;
+    add_optional_module_units(off, *m, {});
+    CHECK_EQ(off.module_units.size(), 1u);
+    auto on = *layout;
+    add_optional_module_units(on, *m, {"module"});
+    CHECK_EQ(on.module_units.size(), 3u);
+    // src/ for its units, and the outermost directory of the others.
+    CHECK_EQ(module_base_dirs(on, dir.path),
+             (std::vector<std::filesystem::path>{dir.path / "modules", dir.path / "src"}));
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"lib.modules"});
+
+    // A glob that matches nothing, or something that isn't a module unit, and files in src/.
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [\"nowhere/*.cppm\"] }\n"));
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [\"include/**\"] }\n"));
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [\"src/always.cppm\"] }\n"));
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [] }\n"));
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [\"../x.cppm\"] }\n"));
+    CHECK_ERR(scan(dir, "[lib]\nmodules = { files = [\"modules/*.cppm\"], required-features = [\"nope\"] }\n"));
+    // Without required-features, they are always built.
+    auto always = fs::write_file(dir.path / "cx.toml",
+                                 "[package]\nname = \"pkg\"\n[lib]\nmodules = { files = [\"modules/pkg.cppm\"] }\n")
+                      .and_then([&] { return load_manifest(dir.path); });
+    REQUIRE_OK(always);
+    auto plain = scan_layout(*always);
+    REQUIRE_OK(plain);
+    add_optional_module_units(*plain, *always, {});
+    CHECK_EQ(plain->module_units.size(), 2u);
+}
+
 TEST_CASE("layout: fuzz targets, without the corpus") {
     TempDir dir;
     for (const auto* f : {"src/lib.cpp", "fuzz/parse.cpp", "fuzz/big/main.cpp", "fuzz/big/helper.cpp",

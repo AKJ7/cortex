@@ -292,6 +292,61 @@ const Target* PackageLayout::find(Target::Kind kind, std::string_view name) cons
     return it == targets.end() ? nullptr : &*it;
 }
 
+namespace {
+
+/** `[lib] modules`' files: every glob must match a module unit, and nothing else. */
+Result<std::vector<path>> expand_module_units(const Manifest& m) {
+    std::vector<path> out;
+    if (!m.lib_modules) {
+        return out;
+    }
+    for (const auto& glob : m.lib_modules->files) {
+        // Only the directory before the first wildcard is listed, never the whole package.
+        path base;
+        for (const auto& part : path{glob}) {
+            if (part.string().find_first_of("*?[") != std::string::npos) {
+                break;
+            }
+            base /= part;
+        }
+        std::vector<path> candidates;
+        if (fs::is_regular_file(m.root / base)) {
+            candidates.push_back(m.root / base);
+        } else if (fs::is_directory(m.root / base)) {
+            auto listed = fs::list_files(m.root / base, true);
+            if (!listed) {
+                return forward_error(listed);
+            }
+            candidates = std::move(*listed);
+        }
+        bool matched = false;
+        for (const auto& file : candidates) {
+            const auto relative = file.lexically_relative(m.root).generic_string();
+            if (relative.starts_with("target/") || relative.starts_with(".git/") ||
+                !fs::glob_match(glob, relative)) {
+                continue;
+            }
+            if (!is_module_unit(file)) {
+                return fail("`lib.modules` files `{}` matches `{}`, which is not a module unit (expected one of "
+                            ".cppm, .ixx, .mpp, .cxxm, .c++m)",
+                            glob, relative);
+            }
+            matched = true;
+            if (!std::ranges::contains(out, file)) {
+                out.push_back(file);
+            }
+        }
+        if (!matched) {
+            return fail("`lib.modules` files `{}` matches nothing in `{}`; fix the path in cx.toml", glob,
+                        m.root.string());
+        }
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
+} // namespace
+
 Result<PackageLayout> scan_layout(const Manifest& m) {
     const auto& root = m.root;
     PackageLayout layout;
@@ -407,7 +462,48 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
         return forward_error(resources);
     }
     layout.resources = std::move(*resources);
+    auto optional_modules = expand_module_units(m);
+    if (!optional_modules) {
+        return forward_error(optional_modules);
+    }
+    layout.optional_module_units = std::move(*optional_modules);
     return layout;
+}
+
+void add_optional_module_units(PackageLayout& layout, const Manifest& manifest,
+                               const std::vector<std::string>& features) {
+    if (!manifest.lib_modules || layout.optional_module_units.empty() ||
+        !std::ranges::all_of(manifest.lib_modules->required_features,
+                             [&](const std::string& f) { return std::ranges::contains(features, f); })) {
+        return;
+    }
+    for (const auto& unit : layout.optional_module_units) {
+        if (!std::ranges::contains(layout.module_units, unit)) {
+            layout.module_units.push_back(unit);
+        }
+    }
+    layout.uses_cxx = true;
+}
+
+std::vector<path> module_base_dirs(const PackageLayout& layout, const path& root) {
+    const auto src = root / "src";
+    std::vector<path> dirs;
+    for (const auto& unit : layout.module_units) {
+        const auto relative = unit.lexically_relative(src);
+        auto dir = !relative.empty() && *relative.begin() != ".." ? src : unit.parent_path();
+        if (!std::ranges::contains(dirs, dir)) {
+            dirs.push_back(std::move(dir));
+        }
+    }
+    const auto inside = [](const path& dir, const path& other) {
+        const auto relative = dir.lexically_relative(other);
+        return dir != other && !relative.empty() && *relative.begin() != "..";
+    };
+    std::erase_if(dirs, [&](const path& dir) {
+        return std::ranges::any_of(dirs, [&](const path& other) { return inside(dir, other); });
+    });
+    std::ranges::sort(dirs);
+    return dirs;
 }
 
 bool resource_applies(const ResourceSpec& spec, const Target& target) {

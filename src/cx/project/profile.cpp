@@ -34,7 +34,11 @@ std::optional<ProfileSpec> builtin_spec(std::string_view name) {
     return spec;
 }
 
-void apply(Profile& profile, const ProfileSpec& s) {
+void apply(Profile& profile, const ProfileSpec& s, std::string_view section) {
+    if (s.standard) {
+        profile.standard = *s.standard;
+        profile.standard_section = std::string{section};
+    }
     if (s.opt_level) {
         profile.opt_level = *s.opt_level;
     }
@@ -93,7 +97,34 @@ std::string Profile::describe() const {
     if (reproducible) {
         out += " + reproducible";
     }
+
     return out;
+}
+
+Result<void> check_profile_standard(const Manifest& member, const Profile& profile) {
+    if (!profile.standard) {
+        return {};
+    }
+    const auto lang = member.language == Language::Cxx ? "C++" : "C";
+    if (!is_known_standard(member.language, *profile.standard)) {
+        return fail("`profile.{}.standard = {}` is not a {} standard, and `{}` is written in {}", profile.standard_section,
+                    *profile.standard, lang, member.name, lang);
+    }
+    if (standard_year(member.language, *profile.standard) < standard_year(member.language, member.standard)) {
+        return fail("`profile.{0}.standard = {1}` is older than `package.standard = {2}` of `{3}`; a profile may only "
+                    "raise the standard: set `standard` to {2} or newer, or lower `package.standard`",
+                    profile.standard_section, *profile.standard, member.standard, member.name);
+    }
+    return {};
+}
+
+Result<void> apply_profile_standard(Manifest& member, const Profile& profile) {
+    return check_profile_standard(member, profile).transform([&] {
+        if (profile.standard) {
+            member.standard = *profile.standard;
+            member.standard_profile = profile.standard_section;
+        }
+    });
 }
 
 bool is_known_sanitizer(std::string_view name) { return std::ranges::contains(kSanitizers, name); }
@@ -161,10 +192,10 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
     // then its [profile.<name>] section.
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
         if (const auto builtin = builtin_spec(*it)) {
-            apply(profile, *builtin);
+            apply(profile, *builtin, *it);
         }
         if (auto spec = manifest.profiles.find(*it); spec != manifest.profiles.end()) {
-            apply(profile, spec->second);
+            apply(profile, spec->second, *it);
         }
     }
     return profile;

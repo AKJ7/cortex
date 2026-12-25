@@ -79,6 +79,17 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
 /// tests, examples or benches when requested.
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace);
 
+/**
+ * @brief Gives the root package, or every workspace member, the profile's `standard`.
+ *
+ * Dependencies keep their own `package.standard`, as with the other root-only settings.
+ *
+ * @param resolution The resolution, whose members' manifests change in place
+ * @param profile The resolved profile
+ * @return Nothing, or an error if the standard is older than a member's or not of its language
+ */
+Result<void> apply_profile_standard(Resolution &resolution, const Profile &profile);
+
 /// Writes the generated CMake project for a resolution; returns its directory.
 Result<std::filesystem::path> generate(const Resolution &resolution);
 

@@ -64,6 +64,7 @@ ones. A cycle in `inherits` is an error.
 | `unity` | boolean | root package | unity builds (default: `[build] unity`); see [Build caches](build-cache.md#precompiled-headers-and-unity-builds) |
 | `unity-batch-size` | 1 to 1000 | root package | sources per unity file (default: CMake's, 8) |
 | `reproducible` | boolean | every package | the same bytes from every build directory and machine; see [Reproducible builds](#reproducible-builds) |
+| `standard` | as `package.standard` | root package | the language standard instead of `package.standard`; see [Testing another standard](#testing-another-standard) |
 | `defines` | list | root package | added to `[build] defines` |
 | `flags` | list | root package | added to `[build] flags` |
 | `link-flags` | list | root package | added to `[build] link-flags` |
@@ -73,6 +74,35 @@ CMake build type of the profile (`Debug` or `Release`). Sanitizers, LTO and
 `reproducible` are different: they apply to every package, including plain CMake ones,
 because a sanitizer build with uninstrumented dependencies gives false
 results.
+
+## Testing another standard
+
+A package that supports C++20 and C++23 builds with `package.standard = 20`
+and tests the newer standard in a profile:
+
+```toml
+[package]
+standard = 20
+
+[profile.cxx23]
+inherits = "debug"
+standard = 23
+```
+
+```console
+$ cx test --profile cxx23
+```
+
+- **Every compiler:** the profile's standard reaches both backends the way
+  `package.standard` does (`-std=c++23`, MSVC's `-std:c++latest`), so one
+  profile works on GCC, Clang and MSVC, unlike `flags = ["-std=c++23"]`.
+- **Members only:** dependencies keep their own `package.standard`, and
+  dependency resolution (`[resolver] max-standard`) still uses the package's.
+- **Only raising:** a profile older than `package.standard` is an error when
+  cx.toml is read (in a workspace, when a member is built). The package's
+  code says what it needs with `package.standard`.
+- **Shown** by `cx metadata` (each package's `standard`) and by `cx why
+  --flag -std=c++23`.
 
 ## Reproducible builds
 

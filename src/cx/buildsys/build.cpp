@@ -1361,6 +1361,25 @@ std::vector<std::string> member_targets(const BuiltPackage &package, const Build
     return out;
 }
 
+Result<void> apply_profile_standard(Resolution &resolution, const Profile &profile) {
+    if (!profile.standard) {
+        return {};
+    }
+    if (!resolution.root.is_workspace_resolution()) {
+        if (auto applied = apply_profile_standard(resolution.root, profile); !applied) {
+            return applied;
+        }
+    }
+    for (auto &pkg : resolution.packages) {
+        if (pkg.manifest && std::ranges::contains(resolution.root.workspace_members, pkg.name)) {
+            if (auto applied = apply_profile_standard(*pkg.manifest, profile); !applied) {
+                return applied;
+            }
+        }
+    }
+    return {};
+}
+
 Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options) {
     const auto start = std::chrono::steady_clock::now();
     auto resolved_profile = resolve_profile(manifest, options.profile);
@@ -1411,6 +1430,10 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
             return resolution;
         })
         .and_then([&](Resolution resolution) -> Result<BuildResult> {
+            // A profile's `standard` replaces the members' before anything reads it.
+            if (auto applied = apply_profile_standard(resolution, profile); !applied) {
+                return forward_error(applied);
+            }
             // Build scripts first: what they report joins the packages' settings for both backends.
             note_build_scripts(resolution);
             phase_start = Clock::now();

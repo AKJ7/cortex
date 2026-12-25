@@ -216,6 +216,9 @@ also store the results and compare later runs with them.
 
 | Option | Meaning |
 | --- | --- |
+| `--profile <NAME>` | build with this profile (default: `release`) |
+| `-r`, `--release` | the `release` profile (the default, accepted as for `build`, `run` and `test`) |
+| `--debug` | the `debug` profile, for a benchmark run of unoptimized code |
 | `--bench <NAME>` | only run this benchmark |
 | `--save-baseline <NAME>` | store the results as the baseline `NAME`, in `target/bench/<NAME>/` |
 | `--baseline <NAME>` | compare the results with the baseline `NAME` and print a table |

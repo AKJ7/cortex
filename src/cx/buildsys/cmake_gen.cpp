@@ -1622,8 +1622,12 @@ private:
         if (layout.module_units.empty()) {
             return;
         }
+        std::string base_dirs;
+        for (const auto& dir : module_base_dirs(layout, m.root)) {
+            base_dirs += (base_dirs.empty() ? "" : " ") + q(dir);
+        }
         line("target_sources({} PUBLIC FILE_SET cx_modules TYPE CXX_MODULES BASE_DIRS {} FILES{})", lib,
-             q(m.root / "src"), join_quoted([&] {
+             base_dirs, join_quoted([&] {
                  std::vector<std::string> files;
                  for (const auto& f : layout.module_units) {
                      files.push_back(f.generic_string());

@@ -141,6 +141,10 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
                 target_paths.push_back(path{g.command.front()}.lexically_normal().generic_string());
             }
         }
+        // `[lib] modules` are part of the package whether or not their feature is on.
+        if (m.lib_modules) {
+            target_paths.insert(target_paths.end(), m.lib_modules->files.begin(), m.lib_modules->files.end());
+        }
         constexpr std::array kDirs{"include", "src", "tests", "examples", "benches", "fuzz"};
         std::vector<std::string> out;
         for (const auto& file : all) {

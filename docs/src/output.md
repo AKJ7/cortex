@@ -127,7 +127,7 @@ integration:
      "source": "path+.", "kind": "cx", "features": [],
      "dependencies": ["fmt"], "dev_dependencies": [],
      "targets": [{"kind": "bin", "name": "app", "sources": ["/home/me/app/src/main.cpp"], "required_features": []}],
-     "metadata": {"cx-bloat": {"ignore": ["third_party/*"]}}}
+     "metadata": {"cx-bloat": {"ignore": ["third_party/*"]}}, "language": "c++", "standard": 23}
   ],
   "workspace_metadata": null
 }
@@ -136,7 +136,10 @@ integration:
 (It prints on one line; shown formatted here.) The packages are the ones the
 resolution uses, with the same fields as in `resolved`, plus `targets` and
 `authors` for cx packages (`lib` with its sources, and every binary, example,
-bench and test; `authors` as in cx.toml, each with `name` and/or `email`). `--profile` or `--release` change the directories. In a workspace,
+bench and test; `authors` as in cx.toml, each with `name` and/or `email`;
+`language`, `c` or `c++`, and `standard`, the one the build uses: a profile's
+`standard` for the members, else `package.standard`). `--profile` or
+`--release` change the directories. In a workspace,
 `members` lists the members, and the workspace's root is the root.
 `metadata` is a cx package's `[package.metadata]` and `workspace_metadata`
 the workspace's `[workspace.metadata]`, as JSON objects (`null` when there is

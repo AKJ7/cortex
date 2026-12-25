@@ -507,6 +507,27 @@ struct PolicySpec {
 /// Orders language standards: C++98 < C++11 < ... and C90 < C99 < C11 ...
 int standard_year(Language language, int standard);
 
+/**
+ * @brief Tells whether cx knows a standard of a language.
+ *
+ * @param language The language
+ * @param standard The standard's short year (`23`, `98`)
+ * @return Whether `package.standard` may be `standard` for `language`
+ */
+bool is_known_standard(Language language, int standard);
+
+/**
+ * @brief `[lib] modules`: optional C++ module units of the library.
+ *
+ * A header-only package can offer `import name;` without making every user build modules.
+ */
+struct ModuleUnitsSpec {
+    /** Globs relative to the package root, outside `src/` (whose module units always count). */
+    std::vector<std::string> files;
+    /** The features that must all be on for the units to be built. */
+    std::vector<std::string> required_features = {};
+};
+
 /// One `[profile.<name>]` section as written. Unset fields are inherited.
 struct ProfileSpec {
     std::optional<std::string> inherits;
@@ -519,6 +540,8 @@ struct ProfileSpec {
     std::optional<int> unity_batch_size = std::nullopt;
     /** Reproducible output: mapped paths, a fixed date, deterministic archives and links. */
     std::optional<bool> reproducible = std::nullopt;
+    /** The members' language standard instead of `package.standard` (never lower than it). */
+    std::optional<int> standard = std::nullopt;
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
@@ -580,6 +603,11 @@ struct Manifest {
     std::optional<std::string> default_run;
     Language language = Language::Cxx;
     int standard = 23; // C++ standard, or C standard when language == C
+    /**
+     * The profile whose `standard` replaced `package.standard` in this build (members only, set by
+     * apply_profile_standard()); nullopt: `standard` is `package.standard`.
+     */
+    std::optional<std::string> standard_profile;
     /** `package.cx-version`: the oldest cx that can build the package. */
     std::optional<Version> cx_version;
     /**
@@ -600,6 +628,11 @@ struct Manifest {
     /** `[lints]` as written (or inherited with `workspace = true`); nullopt: none. See effective_lints(). */
     std::optional<LintsSpec> lints = std::nullopt;
     LibraryKind library_kind = LibraryKind::Static;
+    /**
+     * `[lib] modules`: module units outside `src/` (globs relative to the package), part of the
+     * library only while all of `required_features` are enabled; nullopt: none.
+     */
+    std::optional<ModuleUnitsSpec> lib_modules = std::nullopt;
     std::vector<TargetSpec> bins;
     std::vector<TargetSpec> examples;
     std::vector<TargetSpec> benches;
