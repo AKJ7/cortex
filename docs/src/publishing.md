@@ -73,23 +73,68 @@ $ cx publish --no-semver-check        # skip the check
   into a JSON AST (`-Xclang -ast-dump=json`), once for each version; the
   baseline's archive comes from the registry like a dependency's. Clang is
   the project's compiler if it is Clang, else `clang++` in PATH. Dependencies'
-  headers come from the current resolution, and cx writes stand-ins for the
-  generated `<name>/export.h(pp)`.
+  headers, those of dev-dependencies included, come from the current
+  resolution, and cx writes stand-ins for the generated
+  `<name>/export.h(pp)`. When a header doesn't compile with the usual include
+  directories, cx configures the CMake dependencies once to learn which ones
+  their targets really export.
 - **What counts:** removed functions, types, variables and enumerators;
   changed parameter or return types; lost default arguments; class layout
   (members added before others, reordered or retyped; new bases; virtual
-  functions added or reordered) and enumerator values. Template definitions,
-  function bodies and anything in a `detail` or anonymous namespace are not
-  compared; templates count by name. Macros are not compared yet.
+  functions added or reordered) and enumerator values. Function bodies, macros
+  and anything in a `detail` or anonymous namespace are not compared.
+- **Class templates** count with their public and protected members, by name
+  and signature, and so do their partial specializations:
+
+  ```
+  removed:  `mylib::Box<>::get() const` (include/mylib/box.hpp)
+  ```
+
+  Renaming a template parameter is no change. Layout, private members,
+  `noexcept` and `requires` clauses aren't compared, nor are the members of
+  full specializations (`template <> class Box<int>`), which Clang's AST
+  doesn't tell apart from instantiations.
+- **Lambdas and unnamed types** are compared without their source location, so
+  a function that returns a lambda doesn't change when it moves.
 - **API and ABI:** layout and enumerator values only change the ABI. That
   only counts for `[lib] kind = "shared"` or `"both"`: a static library is
   rebuilt by its users. For shared libraries, cx also builds both versions
   and runs libabigail's `abidiff` on them when it is installed: removed or
   changed functions and variables (such as one that takes a struct whose
   layout changed) are an ABI break, added ones an addition.
-- **Not a hard gate:** when the check can't run (no Clang, no registry, the
-  baseline's headers don't compile on their own, offline), `cx package` and
-  `cx publish` warn and go on. `cx semver-check` itself fails then.
+- **When the check can't run** for a reason outside the package (no Clang, no
+  registry, offline, a baseline whose headers don't compile), `cx package`
+  and `cx publish` warn and go on. `cx semver-check` itself fails then.
+- **Headers that don't compile:** when it's this version's headers that don't
+  compile on their own, all three fail, since nothing was compared. Fix the
+  header, or leave it out (see below).
+
+### Leaving headers out
+
+A header that needs something cx doesn't manage (a platform's SDK, another
+compiler) can be left out of the check, by its path from the package's root.
+Globs work too:
+
+```toml
+[package.metadata.cx]
+semver-check-exclude = ["include/mylib/win32.hpp"]
+```
+
+It applies to both versions, and always comes from the current `cx.toml`. A
+pattern that matches no header is a warning.
+
+## Checking a release without a registry
+
+`cx publish --dry-run` runs every check and uploads nothing. Without a
+configured registry it still checks the metadata and the dependencies'
+sources, packages, and builds the archive, then says what it left out:
+
+```
+warning: no registry is configured: the version, the dependencies' registry and the API were not checked
+```
+
+With `--registry` or `--index`, and for a real `cx publish`, the registry is
+needed.
 
 ## What a registry requires
 

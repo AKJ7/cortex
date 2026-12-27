@@ -16,6 +16,7 @@
 #include "cx/formats/toml.hpp"
 #include "cx/formats/zip.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/lock.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/time.hpp"
 
@@ -1024,6 +1025,14 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& [name, version] = requests[i];
         const auto& dir = dirs[i];
+        if (fs::exists(dir / ".cx-ok")) {
+            continue;
+        }
+        // Another cx may be unpacking the same version: wait for it, and use what it unpacked.
+        auto lock = FileLock::acquire(cache::registry_lock_file(dir), std::format("the registry cache of `{}`", name));
+        if (!lock) {
+            return forward_error(lock);
+        }
         if (fs::exists(dir / ".cx-ok")) {
             continue;
         }

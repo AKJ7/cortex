@@ -22,6 +22,9 @@ server (API registry).
   newest older version in the registry and refuse a bump that's too small
   (`has breaking changes for a patch release`; `--no-semver-check` skips it).
   `cx semver-check` shows the changes on their own (`--baseline 1.4.0`).
+  Class templates' public members count too. Every header must compile on its
+  own (dev-dependencies are available), else publishing fails; leave one out
+  with `[package.metadata.cx] semver-check-exclude = ["include/x/win32.hpp"]`.
 - Usage notes for coding agents: a `## Usage` section in the README, or
   `usage = "AGENTS.md"` in `[package]` (packaged; `cx info <name> --usage`
   prints it).
@@ -36,7 +39,7 @@ server (API registry).
 $ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, fuzz/, LICENSE*, README*)
 $ cx semver-check            # API changes since the last published version, and whether the bump allows them
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
-$ cx publish --dry-run       # all checks, no upload
+$ cx publish --dry-run       # all checks, no upload (without a registry: those that need none)
 $ cx publish                 # to the default registry (or --registry NAME)
 ```
 

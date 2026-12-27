@@ -2078,8 +2078,19 @@ Result<void> parse_metadata_cx(Manifest& manifest) {
         return fail("`package.metadata.cx` must be a table, found {}", cx->type_name());
     }
     return TableView::validate(cx->as_table(), "package.metadata.cx",
-                               {{"used-dependencies", Kind::StringArray}, {"skip-feature-sets", Kind::Any}})
+                               {{"used-dependencies", Kind::StringArray},
+                                {"skip-feature-sets", Kind::Any},
+                                {"semver-check-exclude", Kind::StringArray}})
         .and_then([&](const TableView& t) -> Result<void> {
+            for (const auto& header : t.strings("semver-check-exclude")) {
+                if (!header.starts_with("include/")) {
+                    return fail("`package.metadata.cx.semver-check-exclude` lists `{0}`, but only headers in "
+                                "`include/` are checked; write their path from the package's root, e.g. "
+                                "`include/{1}/testing.hpp`",
+                                header, manifest.name);
+                }
+                manifest.metadata_cx.semver_check_exclude.push_back(header);
+            }
             for (const auto& name : t.strings("used-dependencies")) {
                 const auto declared = [&](const std::vector<Dependency>& deps) {
                     return std::ranges::contains(deps, name, &Dependency::name);

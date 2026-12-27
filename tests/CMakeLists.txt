@@ -31,6 +31,7 @@ add_executable(cx_unit_tests
     unit/test_importer.cpp
     unit/test_layout.cpp
     unit/test_lints.cpp
+    unit/test_lock.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp

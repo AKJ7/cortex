@@ -23,9 +23,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <iterator>
-#include <memory>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -144,8 +145,8 @@ std::pair<std::string, std::string> type_of(const json::Value& node) {
     }
     const auto* written = text_of(*type, "qualType");
     const auto* desugared = text_of(*type, "desugaredQualType");
-    const std::string shown = written != nullptr ? *written : "";
-    return {shown, desugared != nullptr ? *desugared : shown};
+    const std::string shown = without_locations(written != nullptr ? *written : "");
+    return {shown, desugared != nullptr ? without_locations(*desugared) : shown};
 }
 
 std::string qualify(const std::string& scope, std::string_view name) {
@@ -160,9 +161,38 @@ std::string join(const std::vector<std::string>& items) {
     return out;
 }
 
+bool is_header(const path& file) {
+    constexpr std::array kHeaders{".h", ".hh", ".hpp", ".hxx", ".h++"};
+    return std::ranges::contains(kHeaders, file.extension().string());
+}
+
+/// A function type up to `what` (" noexcept", " -> ") outside of parentheses.
+std::string_view cut_at(std::string_view function_type, std::string_view what) {
+    int depth = 0;
+    for (std::size_t i = 0; i < function_type.size(); ++i) {
+        depth += function_type[i] == '(' ? 1 : function_type[i] == ')' ? -1 : 0;
+        if (depth == 0 && function_type.substr(i).starts_with(what)) {
+            return function_type.substr(0, i);
+        }
+    }
+    return function_type;
+}
+
+/// A function type without its exception specification, which stands before a trailing return type.
+std::string without_noexcept(std::string_view function_type) {
+    const auto head = cut_at(function_type, " noexcept");
+    if (head.size() == function_type.size()) {
+        return std::string{function_type};
+    }
+    const auto before_return = cut_at(function_type, " -> ");
+    return std::string{head} + std::string{function_type.substr(before_return.size())};
+}
+
 /// The qualifiers after a function type's parameters that change the signature: `const`,
 /// `volatile`, `&` and `&&` (not `noexcept`).
 std::string method_suffix(std::string_view function_type) {
+    // A trailing return type and a `noexcept(...)` may have parentheses of their own.
+    function_type = cut_at(cut_at(function_type, " -> "), " noexcept");
     const auto close = function_type.rfind(')');
     if (close == std::string_view::npos) {
         return "";
@@ -191,6 +221,39 @@ Access access_of(std::string_view text) {
     return text == "private" ? Access::Private : text == "protected" ? Access::Protected : Access::Public;
 }
 
+bool is_identifier(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/// Replaces whole identifiers in a type, but not the ones a `::` or `.` puts in another scope
+/// (`typename T::type`).
+std::string replace_names(std::string_view text, const std::map<std::string, std::string, std::less<>>& names) {
+    if (names.empty()) {
+        return std::string{text};
+    }
+    std::string out;
+    for (std::size_t i = 0; i < text.size();) {
+        if (!is_identifier(text[i])) {
+            out += text[i++];
+            continue;
+        }
+        const auto start = i;
+        while (i < text.size() && is_identifier(text[i])) {
+            ++i;
+        }
+        const auto word = text.substr(start, i - start);
+        const bool member = start > 0 && (text[start - 1] == ':' || text[start - 1] == '.');
+        const auto found = member ? names.end() : names.find(word);
+        out += found != names.end() ? std::string_view{found->second} : word;
+    }
+    return out;
+}
+
+bool is_function(std::string_view kind) {
+    return kind == "FunctionDecl" || kind == "CXXMethodDecl" || kind == "CXXConstructorDecl" ||
+           kind == "CXXDestructorDecl" || kind == "CXXConversionDecl";
+}
+
 /// Builds the API from parsed declarations, following the location files in order.
 class Walker {
 public:
@@ -206,6 +269,74 @@ private:
     std::string include_;
     path root_;
     std::string current_;
+
+    using Names = std::map<std::string, std::string, std::less<>>;
+    /// The template parameters in scope, by name: `T` is `type-parameter-0-0`, as Clang names it
+    /// in canonical types. So renaming one is no change.
+    Names parameters_;
+    /// The class being read is a template, or inside one.
+    bool in_class_template_ = false;
+
+    /// Adds a template's parameters to the scope until it's destroyed.
+    class TemplateScope {
+    public:
+        TemplateScope(Walker& walker, const json::Value& node) : walker_(walker), saved_(walker.parameters_) {
+            const auto* inner = node.find("inner");
+            if (inner == nullptr || inner->as_array() == nullptr) {
+                return;
+            }
+            for (const auto& child : *inner->as_array()) {
+                const auto* kind = text_of(child, "kind");
+                const auto* name = text_of(child, "name");
+                const auto* depth = child.find("depth");
+                const auto* index = child.find("index");
+                if (kind == nullptr || name == nullptr || depth == nullptr || index == nullptr ||
+                    (*kind != "TemplateTypeParmDecl" && *kind != "NonTypeTemplateParmDecl" &&
+                     *kind != "TemplateTemplateParmDecl")) {
+                    continue;
+                }
+                walker.parameters_.insert_or_assign(*name,
+                                                    std::format("type-parameter-{}-{}", depth->as_integer().value_or(0),
+                                                                index->as_integer().value_or(0)));
+            }
+        }
+        ~TemplateScope() { walker_.get().parameters_ = std::move(saved_); }
+        TemplateScope(const TemplateScope&) = delete;
+        TemplateScope& operator=(const TemplateScope&) = delete;
+        TemplateScope(TemplateScope&&) = delete;
+        TemplateScope& operator=(TemplateScope&&) = delete;
+
+    private:
+        std::reference_wrapper<Walker> walker_;
+        Names saved_;
+    };
+
+    /// A type or name as compared: template parameters by position.
+    [[nodiscard]] std::string canonical(std::string_view text) const { return replace_names(text, parameters_); }
+
+    /// The same for people: positions Clang wrote itself get the parameters' names back.
+    [[nodiscard]] std::string readable(std::string text) const {
+        for (const auto& [name, position] : parameters_) {
+            for (auto at = text.find(position); at != std::string::npos; at = text.find(position, at + name.size())) {
+                const auto end = at + position.size();
+                if (end == text.size() || !is_identifier(text[end])) {
+                    text.replace(at, position.size(), name);
+                }
+            }
+        }
+        return text;
+    }
+
+    /// An alias, variable or data member whose type is its detail.
+    [[nodiscard]] Entity typed_entity(std::string kind, const json::Value& node) const {
+        const auto type = type_of(node).second;
+        auto compared = canonical(type);
+        const bool same = compared == type;
+        return Entity{.kind = std::move(kind),
+                      .detail = std::move(compared),
+                      .file = relative_file(),
+                      .shown_detail = same ? std::nullopt : std::optional{type}};
+    }
 
     /// Follows every location in `v`, in order.
     void scan(const json::Value& v, bool included_from = false) {
@@ -239,7 +370,8 @@ private:
     }
 
     /// Parameters of a function: (keys, shown types, default arguments).
-    static std::tuple<std::vector<std::string>, std::vector<std::string>, std::size_t> params(const json::Value& fn) {
+    [[nodiscard]] std::tuple<std::vector<std::string>, std::vector<std::string>, std::size_t>
+    params(const json::Value& fn) const {
         std::vector<std::string> keys;
         std::vector<std::string> shown;
         std::size_t defaults = 0;
@@ -248,8 +380,8 @@ private:
                 if (const auto* kind = text_of(child, "kind"); kind == nullptr || *kind != "ParmVarDecl") {
                     continue;
                 }
-                auto [written, canonical] = type_of(child);
-                keys.push_back(std::move(canonical));
+                auto [written, resolved] = type_of(child);
+                keys.push_back(canonical(resolved));
                 shown.push_back(std::move(written));
                 defaults += child.find("init") != nullptr ? 1 : 0;
             }
@@ -257,48 +389,75 @@ private:
         return {keys, shown, defaults};
     }
 
+    /// The class whose members are read.
     struct Class {
         Record record;
+        /// Its name without scope and template arguments: what its constructors are called.
         std::string name;
     };
 
     void function(const json::Value& node, const std::string& scope, Class* cls, Access access, bool templated) {
-        const auto* name = text_of(node, "name");
-        const auto fn_type = type_of(node);
-        if (name == nullptr || flag_of(node, "isImplicit")) {
+        const auto* declared_name = text_of(node, "name");
+        const auto* kind = text_of(node, "kind");
+        // A member defined outside of its class was read inside of it.
+        const bool out_of_class = cls == nullptr && kind != nullptr && *kind != "FunctionDecl";
+        if (declared_name == nullptr || flag_of(node, "isImplicit") || out_of_class) {
             scan_key(node, "inner");
             return;
         }
+        auto fn_type = type_of(node);
+        if (in_class_template_) {
+            // It often depends on the parameters, spelled as the expression it was written as.
+            fn_type = {without_noexcept(fn_type.first), without_noexcept(fn_type.second)};
+        }
+        // Clang names a class template's constructors with the parameters: `Result<T, E>`.
+        std::string name = *declared_name;
+        if (cls != nullptr && *kind == "CXXConstructorDecl") {
+            name = cls->name;
+        } else if (cls != nullptr && *kind == "CXXDestructorDecl") {
+            name = "~" + cls->name;
+        }
         auto [keys, shown, defaults] = params(node);
         const auto suffix = method_suffix(fn_type.first);
-        const auto signature = std::format("{}({}){}", *name, join(shown), suffix);
+        const auto signature = std::format("{}({}){}", name, join(shown), suffix);
         if (cls != nullptr && flag_of(node, "virtual")) {
             cls->record.virtuals.push_back(signature); // private ones have vtable slots too
         }
         if (access != Access::Private && ours()) {
             const auto prefix = templated ? std::string{"template "} : std::string{};
-            const auto key = prefix + std::format("{}({}){}", qualify(scope, *name), join(keys), suffix);
-            api_.functions.try_emplace(key, Function{.display = prefix + qualify(scope, signature),
-                                                     .type = templated ? "" : fn_type.second,
-                                                     .defaults = defaults,
-                                                     .file = relative_file()});
+            // A conversion function's name is a type.
+            const auto key_name = *kind == "CXXConversionDecl" ? canonical(name) : name;
+            const auto key = prefix + std::format("{}({}){}", qualify(scope, key_name), join(keys), suffix);
+            const auto type = templated ? std::string{} : fn_type.second;
+            const auto [it, added] =
+                api_.functions.try_emplace(key, Function{.display = readable(prefix + qualify(scope, signature)),
+                                                         .name = prefix + qualify(scope, key_name),
+                                                         .types = {{canonical(type), type}},
+                                                         .defaults = defaults,
+                                                         .file = relative_file()});
+            if (!added && in_class_template_) {
+                // Overloads that only their `requires` clauses tell apart, in any order.
+                it->second.types.try_emplace(canonical(type), type);
+                it->second.defaults = std::max(it->second.defaults, defaults);
+            }
         }
         scan_key(node, "inner");
     }
 
     void enumeration(const json::Value& node, const std::string& scope, Access access) {
         const auto* name = text_of(node, "name");
-        const bool named = name != nullptr && !name->empty();
-        const auto key = named ? qualify(scope, *name) : scope;
+        const bool has_name = name != nullptr && !name->empty();
+        const auto key = has_name ? qualify(scope, *name) : scope;
         const bool visible = access != Access::Private && ours();
-        if (named && visible) {
+        if (has_name && visible) {
             std::string underlying;
             if (const auto* fixed = node.find("fixedUnderlyingType")) {
                 if (const auto* t = text_of(*fixed, "qualType")) {
                     underlying = *t;
                 }
             }
-            api_.types.try_emplace(key, Entity{.kind = "enum", .detail = underlying, .file = relative_file()});
+            api_.types.try_emplace(key,
+                                   named(Entity{.kind = "enum", .detail = underlying, .file = relative_file()}, key));
         }
         std::optional<std::int64_t> next = 0;
         const auto* inner = node.find("inner");
@@ -335,37 +494,43 @@ private:
                 next = next ? std::optional{*next + 1} : std::nullopt;
             }
             if (visible) {
-                api_.enumerators.try_emplace(qualify(key, *constant),
-                                             Entity{.kind = "enumerator", .detail = value, .file = relative_file()});
+                const auto constant_key = qualify(key, *constant);
+                api_.enumerators.try_emplace(
+                    constant_key,
+                    named(Entity{.kind = "enumerator", .detail = value, .file = relative_file()}, constant_key));
             }
             scan_key(child, "inner");
         }
     }
 
-    void record(const json::Value& node, const std::string& scope, Access access) {
+    /// A class, or with `arguments` (`<>`, `<T, void>`) the pattern of a class template or of a
+    /// partial specialization, whose own entry the caller makes.
+    void record(const json::Value& node, const std::string& scope, Access access,
+                const std::optional<std::string>& arguments = std::nullopt) {
         const auto* name = text_of(node, "name");
         if (name == nullptr || name->empty() || flag_of(node, "isImplicit") || access == Access::Private) {
             scan_key(node, "inner");
             return;
         }
-        const auto key = qualify(scope, *name);
+        const auto key = qualify(scope, *name) + arguments.value_or("");
         const auto* tag = text_of(node, "tagUsed");
         const std::string kind = tag != nullptr ? *tag : "struct";
         const bool visible = ours();
         if (!flag_of(node, "completeDefinition")) {
-            if (visible) {
-                api_.types.try_emplace(key, Entity{.kind = kind, .detail = "", .file = relative_file()});
+            if (visible && !arguments) {
+                api_.types.try_emplace(key, class_entity(kind, key, relative_file()));
             }
             scan_key(node, "inner");
             return;
         }
-        Class cls{.record = Record{.kind = kind, .file = relative_file()}, .name = key};
+        const bool was_in_template = std::exchange(in_class_template_, in_class_template_ || arguments.has_value());
+        Class cls{.record = Record{.kind = kind, .file = relative_file()}, .name = *name};
         if (const auto* bases = node.find("bases"); bases != nullptr && bases->as_array()) {
             for (const auto& base : *bases->as_array()) {
                 const auto* how = text_of(base, "access");
-                const auto [written, canonical] = type_of(base);
+                const auto resolved = type_of(base).second;
                 cls.record.bases.push_back(std::format("{}{}{}", how != nullptr ? *how : "public",
-                                                       flag_of(base, "isVirtual") ? " virtual " : " ", canonical));
+                                                       flag_of(base, "isVirtual") ? " virtual " : " ", resolved));
             }
         }
         Access current = kind == "class" ? Access::Private : Access::Public;
@@ -382,6 +547,10 @@ private:
                     scan(child);
                     const auto* field = text_of(child, "name");
                     if (field != nullptr && !flag_of(child, "isImplicit")) {
+                        if (in_class_template_ && current != Access::Private && ours()) {
+                            api_.variables.try_emplace(qualify(key, *field),
+                                                       named(typed_entity("member", child), qualify(key, *field)));
+                        }
                         cls.record.fields.push_back(
                             {.name = *field, .type = type_of(child).second, .is_public = current != Access::Private});
                     }
@@ -390,10 +559,87 @@ private:
                 }
             }
         }
-        if (visible) {
-            api_.types.insert_or_assign(key, Entity{.kind = kind, .detail = "", .file = cls.record.file});
-            api_.records.insert_or_assign(key, std::move(cls.record));
+        // Without a layout in templates: it depends on the arguments.
+        if (visible && !arguments) {
+            api_.types.insert_or_assign(key, class_entity(kind, key, cls.record.file));
+            if (!in_class_template_) {
+                api_.records.insert_or_assign(key, std::move(cls.record));
+            }
         }
+        in_class_template_ = was_in_template;
+    }
+
+    /// Shows an entity by `key` with the template parameters' names.
+    [[nodiscard]] Entity named(Entity entity, const std::string& key) const {
+        if (auto shown = readable(key); shown != key) {
+            entity.shown_name = std::move(shown);
+        }
+        return entity;
+    }
+
+    [[nodiscard]] Entity class_entity(const std::string& kind, const std::string& key, std::string file) const {
+        return named(Entity{.kind = kind, .detail = "", .file = std::move(file)}, key);
+    }
+
+    /// A class template: the members of its pattern. The specializations Clang lists in it are
+    /// instantiations, which depend on what the headers happen to use.
+    void class_template(const json::Value& node, const std::string& scope, Access access) {
+        const TemplateScope parameters{*this, node};
+        const auto* inner = node.find("inner");
+        if (inner == nullptr || inner->as_array() == nullptr) {
+            return;
+        }
+        bool found = false;
+        for (const auto& child : *inner->as_array()) {
+            const auto* kind = text_of(child, "kind");
+            if (!found && kind != nullptr && *kind == "CXXRecordDecl") {
+                found = true;
+                scan_key(child, "loc");
+                scan_key(child, "range");
+                record(child, scope, access, "<>");
+            } else {
+                scan(child);
+            }
+        }
+    }
+
+    /// A partial specialization, by the arguments it's for: `ns::Result<T, void>`.
+    void partial_specialization(const json::Value& node, const std::string& scope, Access access) {
+        const TemplateScope parameters{*this, node};
+        std::vector<std::string> arguments;
+        if (const auto* inner = node.find("inner"); inner != nullptr && inner->as_array()) {
+            for (const auto& child : *inner->as_array()) {
+                if (const auto* kind = text_of(child, "kind"); kind != nullptr && *kind == "TemplateArgument") {
+                    arguments.push_back(template_argument(child));
+                }
+            }
+        }
+        const auto* name = text_of(node, "name");
+        // An expression as an argument has no text in the dump, so such specializations can't be told apart.
+        if (name == nullptr || arguments.empty() || std::ranges::contains(arguments, std::string{})) {
+            scan_key(node, "inner");
+            return;
+        }
+        const auto list = std::format("<{}>", join(arguments));
+        if (access != Access::Private && ours()) {
+            const auto key = qualify(scope, *name) + list;
+            api_.types.try_emplace(key, class_entity("class template specialization", key, relative_file()));
+        }
+        record(node, scope, access, list);
+    }
+
+    /// A template argument as text, or "" when the dump doesn't have it.
+    [[nodiscard]] std::string template_argument(const json::Value& argument) const {
+        if (argument.find("type") != nullptr) {
+            return canonical(type_of(argument).second);
+        }
+        if (const auto* value = argument.find("value")) {
+            if (const auto* text = value->as_string()) {
+                return *text;
+            }
+            return value->as_integer() ? std::to_string(*value->as_integer()) : std::string{};
+        }
+        return {};
     }
 
     void handle(const json::Value& node, const std::string& scope, Class* cls, Access access) {
@@ -411,23 +657,21 @@ private:
             children(node, qualify(scope, *name));
         } else if (kind == "LinkageSpecDecl" || kind == "ExportDecl") {
             children(node, scope);
-        } else if (kind == "FunctionDecl" || kind == "CXXMethodDecl" || kind == "CXXConstructorDecl" ||
-                   kind == "CXXDestructorDecl" || kind == "CXXConversionDecl") {
+        } else if (is_function(kind)) {
             function(node, scope, cls, access, false);
         } else if (kind == "FunctionTemplateDecl") {
             // Template definitions are not compared, only the declaration's signature.
+            const TemplateScope parameters{*this, node};
             const auto* inner = node.find("inner");
             bool found = false;
             if (inner != nullptr && inner->as_array()) {
                 for (const auto& child : *inner->as_array()) {
                     const auto* child_kind = text_of(child, "kind");
-                    if (!found && child_kind != nullptr &&
-                        (*child_kind == "FunctionDecl" || *child_kind == "CXXMethodDecl" ||
-                         *child_kind == "CXXConstructorDecl" || *child_kind == "CXXConversionDecl")) {
+                    if (!found && child_kind != nullptr && is_function(*child_kind)) {
                         found = true;
                         scan_key(child, "loc");
                         scan_key(child, "range");
-                        function(child, scope, nullptr, access, true);
+                        function(child, scope, cls, access, true);
                     } else {
                         scan(child);
                     }
@@ -435,6 +679,8 @@ private:
             }
         } else if (kind == "CXXRecordDecl" || kind == "RecordDecl") {
             record(node, scope, access);
+        } else if (kind == "ClassTemplatePartialSpecializationDecl") {
+            partial_specialization(node, scope, access);
         } else if (kind == "EnumDecl") {
             enumeration(node, scope, access);
         } else if ((kind == "ClassTemplateDecl" || kind == "TypeAliasTemplateDecl" || kind == "ConceptDecl" ||
@@ -445,22 +691,24 @@ private:
                                   : kind == "TypeAliasTemplateDecl" ? "alias template"
                                   : kind == "ConceptDecl"           ? "concept"
                                                                     : "variable template";
-                api_.types.try_emplace(qualify(scope, *name) + (kind == "ConceptDecl" ? "" : "<>"),
-                                       Entity{.kind = what, .detail = "", .file = relative_file()});
+                const auto key = qualify(scope, *name) + (kind == "ConceptDecl" ? "" : "<>");
+                api_.types.try_emplace(key, class_entity(what, key, relative_file()));
             }
-            scan_key(node, "inner");
+            if (kind == "ClassTemplateDecl") {
+                class_template(node, scope, access);
+            } else {
+                scan_key(node, "inner");
+            }
         } else if ((kind == "TypedefDecl" || kind == "TypeAliasDecl") && name != nullptr) {
             if (!flag_of(node, "isImplicit") && access != Access::Private && ours()) {
-                api_.types.try_emplace(
-                    qualify(scope, *name),
-                    Entity{.kind = "alias", .detail = type_of(node).second, .file = relative_file()});
+                const auto key = qualify(scope, *name);
+                api_.types.try_emplace(key, named(typed_entity("alias", node), key));
             }
             scan_key(node, "inner");
         } else if (kind == "VarDecl" && name != nullptr) {
             if (access != Access::Private && ours()) {
-                api_.variables.try_emplace(
-                    qualify(scope, *name),
-                    Entity{.kind = "variable", .detail = type_of(node).second, .file = relative_file()});
+                const auto key = qualify(scope, *name);
+                api_.variables.try_emplace(key, named(typed_entity("variable", node), key));
             }
             scan_key(node, "inner");
         } else {
@@ -602,44 +850,87 @@ void compare_records(const std::string& name, const Record& before, const Record
 /// Entities that are only compared by name and detail.
 void compare_entities(const std::map<std::string, Entity>& before, const std::map<std::string, Entity>& after,
                       Level detail_level, std::vector<Change>& out) {
+    const auto detail = [](const Entity& e) { return e.shown_detail.value_or(e.detail); };
     for (const auto& [key, old] : before) {
         const auto now = after.find(key);
+        const auto name = old.shown_name.value_or(key);
         if (now == after.end()) {
             out.push_back({.level = Level::Api,
                            .what = "removed",
-                           .text = std::format("{} `{}`", old.kind, key),
+                           .text = std::format("{} `{}`", old.kind, name),
                            .file = old.file});
         } else if (now->second.kind != old.kind) {
             out.push_back(
                 {.level = Level::Api,
                  .what = "changed",
                  .text = std::format(
-                     "`{}` is now {} {} (was {} {})", key,
+                     "`{}` is now {} {} (was {} {})", name,
                      now->second.kind.starts_with('a') || now->second.kind.starts_with('e') ? "an" : "a",
                      now->second.kind, old.kind.starts_with('a') || old.kind.starts_with('e') ? "an" : "a", old.kind),
                  .file = now->second.file});
         } else if (now->second.detail != old.detail && old.detail != "?" && now->second.detail != "?") {
-            out.push_back(
-                {.level = detail_level,
-                 .what = "changed",
-                 .text = std::format("{} `{}` is now `{}` (was `{}`)", old.kind, key, now->second.detail, old.detail),
-                 .file = now->second.file});
+            out.push_back({.level = detail_level,
+                           .what = "changed",
+                           .text = std::format("{} `{}` is now `{}` (was `{}`)", old.kind, name, detail(now->second),
+                                               detail(old)),
+                           .file = now->second.file});
         }
     }
     for (const auto& [key, now] : after) {
         if (!before.contains(key)) {
             out.push_back({.level = Level::Addition,
                            .what = "added",
-                           .text = std::format("{} `{}`", now.kind, key),
+                           .text = std::format("{} `{}`", now.kind, now.shown_name.value_or(key)),
                            .file = now.file});
         }
     }
 }
 
-/// The qualified name of a function key: "ns::f(int)" -> "ns::f".
-std::string function_name(std::string_view key) { return std::string{key.substr(0, key.find('('))}; }
-
 } // namespace
+
+std::string without_locations(std::string_view type) {
+    // "(lambda at <path>:<line>:<column>)". The path may have spaces and parentheses, so the end is
+    // the first `:<line>:<column>)`, not the first `)`; a type may have several.
+    const auto location_end = [&](std::size_t from) {
+        const auto digits = [&](std::size_t i) {
+            while (i < type.size() && type[i] >= '0' && type[i] <= '9') {
+                ++i;
+            }
+            return i;
+        };
+        for (auto colon = type.find(':', from); colon != std::string_view::npos; colon = type.find(':', colon + 1)) {
+            const auto line = digits(colon + 1);
+            if (line == colon + 1 || line >= type.size() || type[line] != ':') {
+                continue;
+            }
+            const auto column = digits(line + 1);
+            if (column > line + 1 && column < type.size() && type[column] == ')') {
+                return column;
+            }
+        }
+        return std::string_view::npos;
+    };
+    std::string out;
+    std::size_t i = 0;
+    while (i < type.size()) {
+        const auto rest = type.substr(i);
+        if (rest.starts_with("(lambda at ") || rest.starts_with("(unnamed ") || rest.starts_with("(anonymous ")) {
+            // " at " right after "(lambda", or after the kind: "(unnamed struct at ".
+            const auto at = rest.find(" at ");
+            const auto end =
+                at == std::string_view::npos || rest.substr(1, at - 1).find_first_of("()") != std::string_view::npos
+                    ? std::string_view::npos
+                    : location_end(i + at + 4);
+            if (end != std::string_view::npos) {
+                out += rest.substr(0, at);
+                i = end; // the closing parenthesis
+                continue;
+            }
+        }
+        out += type[i++];
+    }
+    return out;
+}
 
 struct AstReader::State {
     std::string include;
@@ -753,12 +1044,12 @@ std::vector<Change> compare(const Api& before, const Api& after) {
     std::map<std::string, std::vector<std::string>> added_by_name;
     for (const auto& [key, fn] : before.functions) {
         if (!after.functions.contains(key)) {
-            removed_by_name[function_name(key)].push_back(key);
+            removed_by_name[fn.name].push_back(key);
         }
     }
     for (const auto& [key, fn] : after.functions) {
         if (!before.functions.contains(key)) {
-            added_by_name[function_name(key)].push_back(key);
+            added_by_name[fn.name].push_back(key);
         }
     }
     for (const auto& [name, removed] : removed_by_name) {
@@ -793,12 +1084,31 @@ std::vector<Change> compare(const Api& before, const Api& after) {
         if (now == after.functions.end()) {
             continue;
         }
-        if (now->second.type != old.type) {
-            out.push_back({.level = Level::Api,
-                           .what = "changed",
-                           .text = std::format("the type of `{}` is now `{}` (was `{}`)", old.display, now->second.type,
-                                               old.type),
-                           .file = now->second.file});
+        if (now->second.types.size() == 1 && old.types.size() == 1) {
+            if (now->second.types.begin()->first != old.types.begin()->first) {
+                out.push_back({.level = Level::Api,
+                               .what = "changed",
+                               .text = std::format("the type of `{}` is now `{}` (was `{}`)", old.display,
+                                                   now->second.types.begin()->second, old.types.begin()->second),
+                               .file = now->second.file});
+            }
+        } else {
+            for (const auto& [type, shown] : old.types) {
+                if (!now->second.types.contains(type)) {
+                    out.push_back({.level = Level::Api,
+                                   .what = "removed",
+                                   .text = std::format("the overload of `{}` with the type `{}`", old.display, shown),
+                                   .file = now->second.file});
+                }
+            }
+            for (const auto& [type, shown] : now->second.types) {
+                if (!old.types.contains(type)) {
+                    out.push_back({.level = Level::Addition,
+                                   .what = "added",
+                                   .text = std::format("an overload of `{}` with the type `{}`", old.display, shown),
+                                   .file = now->second.file});
+                }
+            }
         }
         if (now->second.defaults < old.defaults) {
             out.push_back({.level = Level::Api,
@@ -904,6 +1214,17 @@ Result<path> find_clang(Language language, const std::optional<path>& compiler) 
                 name);
 }
 
+std::vector<std::string> unmatched_excludes(const Manifest& package) {
+    std::vector<std::string> out = package.metadata_cx.semver_check_exclude;
+    const auto files = fs::list_files(package.root / "include", true);
+    std::erase_if(out, [&](const std::string& glob) {
+        return files && std::ranges::any_of(*files, [&](const path& f) {
+                   return is_header(f) && fs::glob_match(glob, f.lexically_relative(package.root).generic_string());
+               });
+    });
+    return out;
+}
+
 Result<Api> extract(const Manifest& package, const std::vector<std::string>& features, const HeaderSetup& setup,
                     const path& work_dir) {
     const auto include = package.root / "include";
@@ -911,10 +1232,14 @@ Result<Api> extract(const Manifest& package, const std::vector<std::string>& fea
     if (!files) {
         return forward_error(files);
     }
-    constexpr std::array kHeaders{".h", ".hh", ".hpp", ".hxx", ".h++"};
     std::string tu;
+    const auto excluded = [&](const path& f) {
+        const auto relative = f.lexically_relative(package.root).generic_string();
+        return std::ranges::any_of(setup.exclude,
+                                   [&](const std::string& glob) { return fs::glob_match(glob, relative); });
+    };
     for (const auto& f : *files) {
-        if (std::ranges::contains(kHeaders, f.extension().string())) {
+        if (is_header(f) && !excluded(f)) {
             tu += std::format("#include \"{}\"\n", f.generic_string());
         }
     }

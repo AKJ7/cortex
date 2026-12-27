@@ -5311,6 +5311,8 @@ struct SemverOutcome {
     std::vector<semver_check::Change> changes;
     semver_check::Verdict verdict;
     bool abi_matters = false;
+    /** The package's own headers don't compile, so nothing was compared: the only failure that is its fault. */
+    std::optional<Error> broken_headers = std::nullopt;
 };
 
 /// Builds a shared library for `abidiff`: the package at `manifest`, debug profile.
@@ -5420,7 +5422,11 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
     if (!clang) {
         return forward_error(clang);
     }
-    semver_check::HeaderSetup setup{.clang = *clang};
+    for (const auto& pattern : semver_check::unmatched_excludes(manifest)) {
+        term::warn(std::format("`semver-check-exclude` lists `{}`, but no header matches it", pattern));
+    }
+    semver_check::HeaderSetup setup{.clang = *clang, .exclude = manifest.metadata_cx.semver_check_exclude};
+    std::vector<path> native_dirs; // cx packages' include/, which is what their users get
     std::vector<std::string> current_features = res.root_features;
     for (const auto& p : res.packages) {
         if (p.name == manifest.name) {
@@ -5428,12 +5434,14 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
             continue;
         }
         if (!p.source_dir.empty()) {
+            // A guess for the others: CMake is only asked when it isn't enough.
             setup.include_dirs.push_back(fs::is_directory(p.source_dir / "include") ||
                                                  p.kind == ResolvedPackage::Kind::Native
                                              ? p.source_dir / "include"
                                              : p.source_dir);
         }
         if (p.kind == ResolvedPackage::Kind::Native) {
+            native_dirs.push_back(p.source_dir / "include");
             setup.export_headers.push_back(p.name);
         }
         for (const auto& f : p.features) {
@@ -5451,11 +5459,46 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
         }
     }
     const auto work = target_dir / "semver-check";
-    return semver_check::extract(*baseline_manifest, baseline_features, setup, work / chosen->version.to_string())
-        .and_then([&](const semver_check::Api& before) {
-            return semver_check::extract(manifest, current_features, setup, work / manifest.version)
-                .transform([&](const semver_check::Api& after) { return semver_check::compare(before, after); });
-        })
+    const auto extract_both = [&] {
+        return std::pair{
+            semver_check::extract(*baseline_manifest, baseline_features, setup, work / chosen->version.to_string()),
+            semver_check::extract(manifest, current_features, setup, work / manifest.version)};
+    };
+    auto apis = extract_both();
+    std::string no_usage; // why CMake couldn't say what the dependencies export
+    if ((!apis.first || !apis.second) &&
+        std::ranges::any_of(res.packages, [](const auto& p) { return p.kind != ResolvedPackage::Kind::Native; })) {
+        // A header may need one of a dependency (or dev-dependency) that keeps them elsewhere, as googletest.
+        auto usage = toolchain ? dependency_usage(res, *toolchain, work / "dependencies")
+                               : Result<std::map<std::string, cmake_external::Usage>>{forward_error(toolchain)};
+        if (usage) {
+            setup.include_dirs = native_dirs;
+            for (const auto& [name, used] : *usage) {
+                for (const auto& include : used.includes) {
+                    setup.include_dirs.push_back(include.dir);
+                }
+                for (const auto& define : used.defines) {
+                    setup.defines.push_back("-D" + define);
+                }
+            }
+            apis = extract_both();
+        } else {
+            no_usage = std::format("\n  (the dependencies' include directories are only guessed: {})",
+                                   usage.error().message());
+        }
+    }
+    auto& [before, after] = apis;
+    if (!after) {
+        SemverOutcome broken;
+        broken.baseline = chosen->version;
+        broken.broken_headers =
+            Error{std::format("{}{}\n  help: fix the header, or leave it out of the check with\n"
+                              "        `[package.metadata.cx] semver-check-exclude = [\"include/<header>\"]`",
+                              after.error().message(), no_usage)};
+        return std::optional{std::move(broken)};
+    }
+    return std::move(before)
+        .transform([&](const semver_check::Api& baseline_api) { return semver_check::compare(baseline_api, *after); })
         .and_then([&](std::vector<semver_check::Change> changes) -> Result<std::optional<SemverOutcome>> {
             const bool abi_matters = manifest.library_kind != LibraryKind::Static;
             if (abi_matters) {
@@ -5475,7 +5518,8 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
 }
 
 /// `cx package` and `cx publish`: refuses a version whose API changes need a
-/// bigger version bump. A check that can't run is a warning.
+/// bigger version bump, and headers that don't compile. A check that can't run for another
+/// reason (no Clang, offline, a baseline that doesn't compile) is a warning.
 Result<void> check_semver(const Matches& m, const Manifest& manifest, registry::Index& index, const path& target_dir) {
     if (m.flag("no-semver-check")) {
         return {};
@@ -5496,6 +5540,9 @@ Result<void> check_semver(const Matches& m, const Manifest& manifest, registry::
         return {};
     }
     const auto& o = **outcome;
+    if (o.broken_headers) {
+        return fail("{}\n  (or skip this check with `--no-semver-check`)", o.broken_headers->message());
+    }
     if (!o.verdict.ok) {
         return fail("{}\n  (or skip this check with `--no-semver-check`)", o.verdict.message);
     }
@@ -5523,6 +5570,9 @@ Result<int> cmd_semver_check(const Matches& m) {
                     term::status("Checked", "`{}` has no published version older than v{}: nothing to compare",
                                  manifest.name, manifest.version);
                     return 0;
+                }
+                if (outcome->broken_headers) {
+                    return std::unexpected(*outcome->broken_headers);
                 }
                 for (const auto& line : semver_check::describe(outcome->changes, outcome->abi_matters)) {
                     std::println("{}", line);
@@ -5599,6 +5649,35 @@ Result<registry::Index> target_index(const Matches& m) {
     });
 }
 
+/// Says which `package.cx-version` the index entry gets when the manifest sets none.
+void warn_cx_version(const Manifest& manifest, const registry::IndexVersion& entry) {
+    if (!manifest.cx_version) {
+        term::warn(std::format("`package.cx-version` is not set; the index entry says cx {0} (the newest key this "
+                               "cx.toml uses); add `cx-version = \"{0}\"` to [package] to choose it yourself",
+                               *entry.cx_version));
+    }
+}
+
+/// `cx publish --binaries <DIR>`: `cx dist`'s archives of this version, checked against the package's programs.
+Result<std::pair<std::vector<registry::IndexBinary>, std::vector<registry::BinaryArchive>>>
+prebuilt_binaries(const Project& project, const Manifest& manifest, const std::string& dir) {
+    auto layout = scan_layout(manifest);
+    if (!layout) {
+        return forward_error(layout);
+    }
+    std::vector<std::string> bins;
+    for (const auto* target : layout->of(Target::Kind::Bin)) {
+        bins.push_back(target->name);
+    }
+    if (bins.empty()) {
+        return fail("`--binaries`: `{}` has no programs", manifest.name);
+    }
+    const path from = path{dir}.is_absolute() ? path{dir} : project.root_manifest().root / dir;
+    const auto manifest_name =
+        manifest.dist && manifest.dist->manifest ? *manifest.dist->manifest : std::string{dist::kManifestFile};
+    return registry::dist_binaries(from, manifest.name, manifest.version, bins, manifest_name);
+}
+
 Result<int> cmd_publish(const Matches& m) {
     return load_project().and_then([&](const Project& project) -> Result<int> {
         auto current = current_package(project, "publish");
@@ -5607,6 +5686,32 @@ Result<int> cmd_publish(const Matches& m) {
         }
         const Manifest& manifest = *current;
         const auto registry = m.value("registry");
+        // `--dry-run` without any registry still checks everything that doesn't need one.
+        const bool without_registry =
+            m.flag("dry-run") && !registry && !m.value("index") && !registry::registry_url(std::nullopt);
+        if (without_registry) {
+            return registry::check_publishable(manifest)
+                .and_then([&] {
+                    // Every registry counts as the right one; git and path dependencies are still refused.
+                    return registry::make_index_entry(
+                        manifest, "", "", [](const std::optional<std::string>&) { return Result<std::string>{""}; });
+                })
+                .and_then([&](const registry::IndexVersion& entry) {
+                    warn_cx_version(manifest, entry);
+                    return make_package(project, manifest, !m.flag("no-verify"));
+                })
+                .and_then([&](const registry::PackageArchive&) {
+                    const auto dir = m.value("binaries");
+                    return dir ? prebuilt_binaries(project, manifest, *dir).transform([](const auto&) {})
+                               : Result<void>{};
+                })
+                .transform([] {
+                    term::warn("no registry is configured: the version, the dependencies' registry and the API were "
+                               "not checked");
+                    term::warn("aborting the upload because of --dry-run");
+                    return 0;
+                });
+        }
         return registry::check_publishable(manifest).and_then([&] { return target_index(m); })
             .and_then([&](registry::Index index) -> Result<int> {
                 // Dependencies must come from the registry the package goes to. With `--index`,
@@ -5640,33 +5745,11 @@ Result<int> cmd_publish(const Matches& m) {
                         if (!entry) {
                             return forward_error(entry);
                         }
-                        if (!manifest.cx_version) {
-                            term::warn(std::format("`package.cx-version` is not set; the index entry says cx {} "
-                                                   "(the newest key this cx.toml uses); add `cx-version = \"{}\"` to "
-                                                   "[package] to choose it yourself",
-                                                   *entry->cx_version, *entry->cx_version));
-                        }
+                        warn_cx_version(manifest, *entry);
                         // `--binaries`: `cx dist`'s archives of this version go along, for `cx install` and `cx x`.
                         auto upload = archive;
                         if (const auto dir = m.value("binaries")) {
-                            auto layout = scan_layout(manifest);
-                            if (!layout) {
-                                return forward_error(layout);
-                            }
-                            std::vector<std::string> bins;
-                            for (const auto* target : layout->of(Target::Kind::Bin)) {
-                                bins.push_back(target->name);
-                            }
-                            if (bins.empty()) {
-                                return fail("`--binaries`: `{}` has no programs", manifest.name);
-                            }
-                            const path from =
-                                path{*dir}.is_absolute() ? path{*dir} : project.root_manifest().root / *dir;
-                            const auto manifest_name = manifest.dist && manifest.dist->manifest
-                                                           ? *manifest.dist->manifest
-                                                           : std::string{dist::kManifestFile};
-                            auto binaries =
-                                registry::dist_binaries(from, manifest.name, manifest.version, bins, manifest_name);
+                            auto binaries = prebuilt_binaries(project, manifest, *dir);
                             if (!binaries) {
                                 return forward_error(binaries);
                             }

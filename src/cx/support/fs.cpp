@@ -8,17 +8,37 @@
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <sstream>
 #include <system_error>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace cx::fs {
 namespace {
 
 std::unexpected<Error> fs_error(std::string_view action, const path& p, const std::error_code& ec) {
     return fail("could not {} `{}`: {}", action, p.string(), ec.message());
+}
+
+/// A suffix no other process or thread uses now: two that write the same file (in the shared cache)
+/// must not rename each other's half-written one.
+std::string temporary_suffix() {
+    static std::atomic<unsigned> count{0};
+#ifdef _WIN32
+    const auto pid = ::_getpid();
+#else
+    const auto pid = ::getpid();
+#endif
+    return std::format(".cx-tmp-{}-{}", pid, count++);
 }
 
 } // namespace
@@ -40,17 +60,22 @@ Result<void> write_file(const path& file, std::string_view content) {
     const auto prepare = file.has_parent_path() ? fs::create_directories(file.parent_path()) : Result<void>{};
     return prepare.and_then([&]() -> Result<void> {
         auto tmp = file;
-        tmp += ".cx-tmp";
+        tmp += temporary_suffix();
         {
             std::ofstream out{tmp, std::ios::binary | std::ios::trunc};
             out.write(content.data(), static_cast<std::streamsize>(content.size()));
             if (!out) {
+                out.close();
+                std::error_code ignored;
+                std::filesystem::remove(tmp, ignored);
                 return fail("could not write `{}`", file.string());
             }
         }
         std::error_code ec;
         std::filesystem::rename(tmp, file, ec);
         if (ec) {
+            std::error_code ignored;
+            std::filesystem::remove(tmp, ignored);
             return fs_error("write", file, ec);
         }
         return {};

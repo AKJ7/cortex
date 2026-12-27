@@ -149,6 +149,8 @@ add_library(cx_core STATIC
     src/cx/solver/pubgrub.cpp
     src/cx/solver/report.cpp
     src/cx/support/fs.cpp
+    src/cx/support/lock_posix.cpp
+    src/cx/support/lock_win.cpp
     src/cx/support/net_posix.cpp
     src/cx/support/net_win.cpp
     src/cx/support/number.cpp

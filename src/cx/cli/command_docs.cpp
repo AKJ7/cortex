@@ -434,11 +434,24 @@ Publishes into a local static index, or through the registry's API. It needs `de
 replaces a version. Without `package.cx-version`, the index entry gets the version of the newest
 `cx.toml` key the manifest uses, with a warning (see [cx.toml](manifest.md#minimum-cx-version)).
 In CI, it can exchange the job's identity for a token (see [Publishing](../publishing.md)).
+
+`--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
+that need it (the version, the dependencies' registry, the API) with a warning.
 )md"},
 {"semver-check", R"md(
 Compares the public API (`include/`) with the newest older version in the registry, prints the
 changes, and fails when the version bump is too small for them. Needs Clang. `cx package` and
-`cx publish` run the same check (`--no-semver-check` skips it). See
+`cx publish` run the same check (`--no-semver-check` skips it).
+
+Every header has to compile on its own, with the dependencies and dev-dependencies. To leave one
+out, list it in `cx.toml`:
+
+```toml
+[package.metadata.cx]
+semver-check-exclude = ["include/mylib/win32.hpp"]
+```
+
+See
 [Publishing](../publishing.md#api-checks-cx-semver-check).
 )md"},
 {"yank", R"md(

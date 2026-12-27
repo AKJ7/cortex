@@ -710,7 +710,6 @@ std::optional<path> find_archiver(const std_module::Compiler& compiler, bool lto
     return std::nullopt;
 }
 
-/// The Ninja backend's plan for a build, or (second) why it can't build it.
 /// The CMake project of a Ninja-backend build's dependencies cx doesn't build and of its toolchain
 /// (cmake_gen's generate_external_cmake()), configured in `<build_dir>/cmake-deps/` with the
 /// file-API queries, as the CMake backend would configure (cmake_external.hpp). Returns its build tree.
@@ -748,6 +747,7 @@ Result<path> configure_shim(const Resolution& resolution, const Profile& profile
         .transform([&] { return deps_build; });
 }
 
+/// The Ninja backend's plan for a build, or (second) why it can't build it.
 Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolution& resolution,
                                                                     const Profile& profile, const Toolchain& toolchain,
                                                                     const BuildOptions& options,
@@ -1378,6 +1378,23 @@ Result<void> apply_profile_standard(Resolution &resolution, const Profile &profi
         }
     }
     return {};
+}
+
+Result<std::map<std::string, cmake_external::Usage>>
+dependency_usage(const Resolution& resolution, const Toolchain& toolchain, const path& work_dir) {
+    std::vector<std::string> packages;
+    for (const auto& pkg : resolution.packages) {
+        if (pkg.kind != ResolvedPackage::Kind::Native) { // the ones the project has probes for
+            packages.push_back(pkg.name);
+        }
+    }
+    if (packages.empty()) {
+        return std::map<std::string, cmake_external::Usage>{};
+    }
+    return resolve_profile(resolution.root, "debug").and_then([&](const Profile& profile) {
+        return configure_shim(resolution, profile, toolchain, {}, work_dir, work_dir, {})
+            .and_then([&](const path& dir) { return cmake_external::read(dir, packages); });
+    });
 }
 
 Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options) {

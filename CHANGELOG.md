@@ -29,8 +29,31 @@ All notable changes to cx are listed here. The format follows
 - **`cx bench --release` and `--debug`.** `--release` is accepted as for
   `build`, `run` and `test` (it is already the default); `--debug` benchmarks
   the debug profile.
+- **`semver-check-exclude`** in `[package.metadata.cx]` leaves headers out of
+  `cx semver-check`. See
+  [Leaving headers out](docs/src/publishing.md#leaving-headers-out).
+- **`cx publish --dry-run` works without a registry,** and says which checks it
+  skipped.
+
+### Changed
+
+- **`cx semver-check` compares the members of class templates.** Public and
+  protected members of class templates and their partial specializations count
+  by name and signature, so a release that passed before can now be refused
+  for removing or changing one. See
+  [API checks](docs/src/publishing.md#api-checks-cx-semver-check).
+- **`cx package` and `cx publish` fail when the package's own headers don't
+  compile** in the API check, instead of warning and publishing unchecked.
 
 ### Fixed
+
+- **`cx semver-check` no longer reports a function that returns a lambda** as
+  changed in every release: source locations aren't part of a type.
+- **`cx semver-check` finds the headers of CMake dependencies** that keep them
+  in other places than `include/`, such as GoogleTest, by asking CMake.
+- **Several cx processes can share a cache.** Fetching the same git dependency
+  or unpacking the same package at once made some of them fail; now one does
+  it while the others wait, and `cx cache gc` waits too.
 
 - **MSVC: a CMake dependency's standard no longer overrides the package's.**
   A dependency that declares `cxx_std_17` added `-std:c++17` after the

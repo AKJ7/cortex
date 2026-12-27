@@ -3353,7 +3353,9 @@ step "cache: cx cache info, gc and clean; cx clean --gc; cache.auto-gc"
     [[ ! -d "$CX_HOME/artifacts/stale-key" ]] || fail "cache.auto-gc did not remove a stale entry"
     [[ -f "$CX_HOME/.last-gc" ]] || fail "cache.auto-gc left no stamp"
     "$CX" -q cache clean
-    [[ -z "$(find "$CX_HOME/git" -mindepth 2 -maxdepth 2 2>/dev/null)" ]] || fail "cx cache clean kept git entries"
+    # (The empty lock files in git/locks/ stay: another cx may be waiting for one.)
+    [[ -z "$(find "$CX_HOME/git/db" "$CX_HOME/git/checkouts" -mindepth 1 -maxdepth 1 2>/dev/null)" ]] ||
+        fail "cx cache clean kept git entries"
 )
 cd "$WORK"
 
@@ -4165,6 +4167,173 @@ step "cx semver-check: a removed function needs a major version"
     edit 's/^version = "1.0.1"/version = "2.0.0"/' cx.toml
     out="$("$CX" -q publish 2>&1)" || fail "publishing svlib 2.0.0 failed: $out"
     [[ -f "$SVINDEX/archives/svlib-2.0.0.tar.gz" ]] || fail "svlib 2.0.0 was not published"
+)
+cd "$WORK"
+
+step "cx semver-check: lambdas, class templates and headers that don't compile"
+(
+    if ! command -v clang++ >/dev/null; then
+        echo "(skipped: Clang is not installed)"
+        exit 0
+    fi
+    # A CMake dependency that keeps its headers where cx can't guess, as googletest does.
+    mkdir -p "$WORK/svtool/mock/headers/svtool"
+    printf '#pragma once\n#ifndef SVTOOL_READY\n#error "SVTOOL_READY is missing"\n#endif\nnamespace svtool { struct Case {}; }\n' \
+        > "$WORK/svtool/mock/headers/svtool/svtool.hpp"
+    printf 'cmake_minimum_required(VERSION 3.20)\nproject(svtool CXX)\nadd_library(svtool INTERFACE)\ntarget_include_directories(svtool INTERFACE mock/headers)\ntarget_compile_definitions(svtool INTERFACE SVTOOL_READY=1)\n' \
+        > "$WORK/svtool/CMakeLists.txt"
+    TPLINDEX="$WORK/tplindex"
+    rm -rf "$TPLINDEX" "$WORK/tpl"
+    mkdir -p "$TPLINDEX"
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$TPLINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$TPLINDEX"
+    cd "$WORK"
+    "$CX" -q new --lib tpl --vcs none
+    cd tpl
+    rm -rf src tests
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "Templates"\nlicense = "MIT"/' cx.toml
+    printf '\n[dev-dependencies]\nsvtool = { path = "../svtool" }\n' >> cx.toml
+    cat > include/tpl/tpl.hpp <<'HPP'
+#pragma once
+#include <string>
+#include <utility>
+namespace tpl {
+inline auto context(std::string text) {
+    return [text = std::move(text)](int n) { return text.size() + static_cast<unsigned>(n); };
+}
+template <typename T>
+class Box {
+public:
+    explicit Box(T value) : value_(std::move(value)) {}
+    const T& get() const { return value_; }
+    template <typename F>
+    bool matches(F&& f) const& { return std::forward<F>(f)(value_); }
+
+private:
+    T value_;
+};
+inline Box<int> one() { return Box<int>{1}; }
+}
+HPP
+    # A header for the users' tests: it needs a dev-dependency.
+    printf '#pragma once\n#include <svtool/svtool.hpp>\nnamespace tpl { inline svtool::Case test_case() { return {}; } }\n' \
+        > include/tpl/testing.hpp
+    out="$("$CX" publish 2>&1)" || fail "publishing tpl 1.0.0 failed: $out"
+    # A minor release: the lambda moved, a template parameter has another name, and there's a new member.
+    edit 's/^version = "1.0.0"/version = "1.1.0"/' cx.toml
+    edit 's/^#pragma once$/#pragma once\n\/\/ A line more.\n/; s/typename T>/typename Value>/; s/\bT\b/Value/g; s/^(    const Value& get.*)$/$1\n    Value take() \&\& { return std::move(value_); }/' \
+        include/tpl/tpl.hpp
+    out="$("$CX" semver-check 2>&1)" || fail "a compatible minor release of templates was refused: $out"
+    expect_contains "$out" "added:    \`tpl::Box<>::take() &&\` (include/tpl/tpl.hpp)"
+    [[ "$out" != *"changed:"* && "$out" != *"removed:"* ]] || fail "unexpected changes: $out"
+    # testing.hpp was really compared.
+    edit 's/test_case/other_case/' include/tpl/testing.hpp
+    if out="$("$CX" semver-check 2>&1)"; then fail "a removed function next to a dev-dependency's header passed"; fi
+    expect_contains "$out" "removed:  \`tpl::test_case()\` (include/tpl/testing.hpp)"
+    edit 's/other_case/test_case/' include/tpl/testing.hpp
+    edit 's/bool matches/bool fits/' include/tpl/tpl.hpp
+    if out="$("$CX" publish --dry-run 2>&1)"; then fail "a removed member of a class template passed"; fi
+    expect_contains "$out" "removed:  \`template tpl::Box<>::matches(F &&) const &\` (include/tpl/tpl.hpp)"
+    edit 's/bool fits/bool matches/' include/tpl/tpl.hpp
+
+    # A header that doesn't compile stops the release, until it's left out.
+    printf '#pragma once\n#include <no/such/header.hpp>\n' > include/tpl/platform.hpp
+    if out="$("$CX" publish --dry-run --no-verify 2>&1)"; then fail "cx publish went on with a broken header: $out"; fi
+    expect_contains "$out" "no/such/header.hpp"
+    expect_contains "$out" 'semver-check-exclude = ["include/<header>"]'
+    expect_contains "$out" "--no-semver-check"
+    if out="$("$CX" package --no-verify 2>&1)"; then fail "cx package went on with a broken header: $out"; fi
+    out="$("$CX" publish --dry-run --no-verify --no-semver-check 2>&1)" || fail "--no-semver-check did not help: $out"
+    # Without Clang, the check can't run, which is not the package's fault. (On macOS the compiler is Clang.)
+    if [[ "$(uname -s)" == Linux ]] && command -v g++ >/dev/null; then
+        mkdir -p "$WORK/no-clang"
+        IFS=: read -ra dirs <<< "$PATH"
+        for dir in "${dirs[@]}"; do
+            ln -s "$dir"/* "$WORK/no-clang/" 2>/dev/null || true # the first of a name wins
+        done
+        rm -f "$WORK/no-clang"/*clang*
+        out="$(PATH="$WORK/no-clang" CC=gcc CXX=g++ "$CX" publish --dry-run --no-verify 2>&1)" ||
+            fail "cx publish failed without Clang: $out"
+        expect_contains "$out" "Clang"
+    fi
+    printf '\n[package.metadata.cx]\nsemver-check-exclude = ["include/tpl/platform.hpp", "include/tpl/gone.hpp"]\n' >> cx.toml
+    out="$("$CX" publish --dry-run --no-verify 2>&1)" || fail "the excluded header was still compiled: $out"
+    expect_contains "$out" "\`semver-check-exclude\` lists \`include/tpl/gone.hpp\`, but no header matches it"
+    [[ "$out" != *"lists \`include/tpl/platform.hpp\`"* ]] || fail "a used pattern was reported: $out"
+)
+cd "$WORK"
+
+step "cx publish --dry-run without a registry"
+(
+    unset CX_REGISTRY
+    cd "$WORK"
+    rm -rf dryrun
+    "$CX" -q new --lib dryrun --vcs none
+    cd dryrun
+    if out="$("$CX" publish --dry-run 2>&1)"; then fail "a dry run without metadata succeeded"; fi
+    expect_contains "$out" "description"
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "Dry"\nlicense = "MIT"/' cx.toml
+    out="$("$CX" publish --dry-run 2>&1)" || fail "a dry run without a registry failed: $out"
+    expect_contains "$out" "no registry is configured: the version, the dependencies' registry and the API were not checked"
+    expect_contains "$out" "Verifying"
+    [[ -f target/package/dryrun-1.0.0.tar.gz ]] || fail "the dry run packaged nothing"
+    if out="$("$CX" publish 2>&1)"; then fail "cx publish without a registry succeeded"; fi
+    expect_contains "$out" "no package registry is configured"
+    if out="$("$CX" publish --dry-run --registry nowhere 2>&1)"; then fail "a dry run for an unknown registry succeeded"; fi
+    expect_contains "$out" "nowhere"
+    # What needs no registry is still checked.
+    edit 's/^\[dependencies\]$/[dependencies]\ndryrun_dep = { path = "..\/dryrun_dep" }/' cx.toml
+    if out="$("$CX" publish --dry-run 2>&1)"; then fail "a dry run with a path dependency succeeded"; fi
+    expect_contains "$out" "dryrun_dep"
+)
+cd "$WORK"
+
+step "several cx processes share one git cache"
+(
+    cd "$WORK"
+    "$CX" -q new --lib shared --vcs none
+    git -C shared init -q -b main
+    git -C shared add -A
+    git -C shared commit -qm v1
+    git -C shared tag v1
+    for i in 1 2 3 4 5 6; do
+        "$CX" -q new "sharer$i" --vcs none
+        edit "s|^\\[dependencies\\]\$|[dependencies]\\nshared = { git = \"${FILE_URL}$WORK/shared\", tag = \"v1\" }|" "sharer$i/cx.toml"
+    done
+    export CX_HOME="$WORK/shared-home"
+    all() { # all CMD...: runs cx CMD in every project at the same time
+        local pids=() i failed=""
+        for i in 1 2 3 4 5 6; do
+            (cd "sharer$i" && exec "$CX" "$@") > "sharer$i.log" 2>&1 &
+            pids+=($!)
+        done
+        for i in 1 2 3 4 5 6; do
+            wait "${pids[$((i - 1))]}" || failed="$failed $i"
+        done
+        [[ -z "$failed" ]] || fail "\`cx $*\` failed in$failed: $(cat sharer*.log)"
+    }
+    # First with an empty cache, then with a filled one, then with a new commit to fetch.
+    for _ in 1 2 3; do
+        rm -rf "$CX_HOME"
+        all lock
+    done
+    all tree
+    all update
+    git -C shared commit -q --allow-empty -m v2
+    git -C shared tag -f v1 >/dev/null
+    all update
+    commit="$(git -C shared rev-parse HEAD)"
+    for i in 1 2 3 4 5 6; do expect_contains "$(cat "sharer$i/cx.lock")" "$commit"; done
+    # A process that waits says for what; gc takes the same lock.
+    if command -v flock >/dev/null; then
+        lock="$(echo "$CX_HOME"/git/locks/*.lock)"
+        flock "$lock" sleep 2 &
+        sleep 0.5
+        rm -rf "$CX_HOME/git/checkouts"
+        out="$(cd sharer1 && "$CX" tree 2>&1)" || fail "cx tree failed after waiting: $out"
+        expect_contains "$out" "Blocking waiting for the git cache of \`shared\`"
+        wait
+    fi
 )
 cd "$WORK"
 

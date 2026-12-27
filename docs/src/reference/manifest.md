@@ -27,6 +27,7 @@ ignore = ["third_party/*"]
 [package.metadata.cx]     # optional: cx's opt-outs from optional checks
 used-dependencies = ["spdlog"]      # `--unused-deps` treats these as used
 skip-feature-sets = [["json"], []]  # `--each-feature`/`--feature-powerset` skip these sets
+semver-check-exclude = ["include/a/win32.hpp"]  # headers `cx semver-check` leaves out (globs)
 
 [dependencies]
 # name = <dependency>, see below
@@ -233,8 +234,9 @@ never interprets and never warns about, at any depth. `cx metadata` reports
 them (as `metadata` per package and `workspace_metadata`), and `cx package`
 keeps them in the archive's `cx.toml`; index entries leave them out.
 `[package.metadata.cx]` is cx's own and its keys are checked:
-`used-dependencies` (names of dependencies) and `skip-feature-sets` (lists of
-the package's features). See
+`used-dependencies` (names of dependencies), `skip-feature-sets` (lists of
+the package's features) and `semver-check-exclude` (globs of headers, starting
+with `include/`). See
 [Settings for tools](../extending.md#settings-for-tools-packagemetadata).
 
 ## `build = "cmake"`

@@ -181,6 +181,10 @@ $ cx clean --gc                    # in a project: stale target/ directories
   (Conan's home for [Conan dependencies](dependencies.md#conan), one entry),
   `std-modules` and `runs` (the builds and prebuilt binaries of
   [`cx x`](installing.md#running-a-tool-without-installing-it)).
+- **Several cx processes** can share the cache. Only one at a time fetches a
+  git repository or unpacks a package; the others wait
+  (`Blocking waiting for the git cache of ...`) and use what it got. `gc` and
+  `clean` wait for them too.
 - **Automatically:** `cache.auto-gc = "90d"` in config.toml (or
   `CX_CACHE_AUTO_GC`) runs the age-based cleanup after a successful command,
   at most once a day and never offline.

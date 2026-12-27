@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "cx/buildsys/cmake_external.hpp"
 #include "cx/buildsys/timings.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/project/layout.hpp"
@@ -15,7 +16,9 @@
 #include "cx/resolve/resolver.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace cx {
@@ -89,6 +92,21 @@ std::vector<std::string> member_targets(const BuiltPackage &package, const Build
  * @return Nothing, or an error if the standard is older than a member's or not of its language
  */
 Result<void> apply_profile_standard(Resolution &resolution, const Profile &profile);
+
+/**
+ * @brief What users of the dependencies cx doesn't build itself get, asked from CMake.
+ *
+ * Configures the dependencies with their targets, as the Ninja backend does, but builds nothing.
+ * The first time is slow.
+ *
+ * @param resolution The resolution; the root's dev-dependencies count too
+ * @param toolchain The toolchain to configure with
+ * @param work_dir The directory for the project and its build tree
+ * @return Each such dependency's usage by name (none: nothing is configured), or an error when CMake is
+ *         missing or fails
+ */
+Result<std::map<std::string, cmake_external::Usage>>
+dependency_usage(const Resolution& resolution, const Toolchain& toolchain, const std::filesystem::path& work_dir);
 
 /// Writes the generated CMake project for a resolution; returns its directory.
 Result<std::filesystem::path> generate(const Resolution &resolution);

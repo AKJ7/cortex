@@ -241,6 +241,8 @@ struct MetadataCx {
     std::vector<std::string> used_dependencies = {};
     /** Feature sets `--each-feature`/`--feature-powerset` skip, each sorted. */
     std::vector<std::vector<std::string>> skip_feature_sets = {};
+    /** Public headers `cx semver-check` leaves out: globs relative to the package's root. */
+    std::vector<std::string> semver_check_exclude = {};
 };
 
 /**
