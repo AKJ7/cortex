@@ -3047,7 +3047,8 @@ Result<int> cmd_info(const Matches& m) {
                     if (messages::json_mode()) {
                         messages::emit(discover::info_message(name, *versions, *shown, source, index.url()));
                     } else {
-                        std::print("{}", discover::format_info(name, *versions, *shown, source, index.url()));
+                        std::print("{}", discover::format_info(name, *versions, *shown, source, index.url(),
+                                                               m.value("registry")));
                     }
                     return 0;
                 });

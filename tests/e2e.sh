@@ -2481,6 +2481,9 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_eq "$(run_in 36-scoped-packages "$CX" -q run --features title,frame -- hello big world)" \
         "[ Hello Big World (3 words) ]"
     expect_contains "$(run_in 36-scoped-packages "$CX" tree)" "acme/text v1.0.0"
+    # The line to add names the registry it was looked up in.
+    expect_contains "$(run_in 36-scoped-packages "$CX" info acme/text --registry demo)" \
+        '"acme/text" = { version = "^1.0.0", registry = "demo" }'
     expect_contains "$(run_in 36-scoped-packages "$CX" tree)" "text v2.1.0"
     # A program with a source file per platform; the Windows one where MinGW-w64 is installed.
     if [[ -n "$WINDOWS" ]]; then joined='docs\src\main.cpp'; else joined="docs/src/main.cpp"; fi

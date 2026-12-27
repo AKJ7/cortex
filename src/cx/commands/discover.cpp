@@ -129,7 +129,7 @@ Result<const registry::IndexVersion*> pick_version(const std::string& name,
 
 std::string format_info(const std::string& name, const std::vector<registry::IndexVersion>& versions,
                         const registry::IndexVersion& shown, const std::string& source_url,
-                        const std::string& registry_url) {
+                        const std::string& registry_url, const std::optional<std::string>& registry) {
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
     const auto label = [](std::string_view text) { return term::paint_padded(text, 13, Style::Header, kOut); };
@@ -156,8 +156,10 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     }
     out += std::format("{}{}\n", label("source:"), source_url);
     out += std::format("{}{}\n", label("registry:"), registry_url);
+    const auto requirement = toml::quote("^" + shown.version.to_string());
     out += std::format("{}{} = {}\n", label("add with:"), toml::format_key(name),
-                       toml::quote("^" + shown.version.to_string()));
+                       registry ? std::format("{{ version = {}, registry = {} }}", requirement, toml::quote(*registry))
+                                : requirement);
     if (!shown.features.empty()) {
         out += "\n" + term::paint("features:", Style::Header, kOut) + "\n";
         for (const auto& [feature, enables] : shown.features) {

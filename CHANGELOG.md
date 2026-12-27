@@ -65,6 +65,8 @@ All notable changes to cx are listed here. The format follows
 
 - **Windows: writing a file another thread or process has open** (the shared
   cache, a virus scanner) failed at once; cx now tries again for a second.
+- **`cx info --registry <name>`** suggested a dependency line without the
+  registry, which would have looked in the default one.
 - **clang-cl: reproducible builds** passed MSVC's `/pathmap`, which clang-cl
   rejects.
 - **A MinGW DLL with the Ninja backend** was named and linked like a Linux

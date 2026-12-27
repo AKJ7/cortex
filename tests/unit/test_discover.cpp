@@ -134,6 +134,11 @@ TEST_CASE("discover: cx search lines, versions for cx info, and the outdated tab
 
     const std::vector<IndexVersion> versions{version("1.0.0"), version("1.5.0"), version("2.0.0", true),
                                              version("2.1.0-beta.1")};
+    // The line to add names a registry that isn't the default one.
+    CHECK(discover::format_info("p", versions, versions[1], "source", "url").contains("p = \"^1.5.0\"\n"));
+    CHECK(discover::format_info("acme/p", versions, versions[1], "source", "url", "demo")
+              .contains("\"acme/p\" = { version = \"^1.5.0\", registry = \"demo\" }\n"));
+
     const auto pick = [&](std::optional<std::string> req) -> std::string {
         auto r = discover::pick_version("p", versions, req);
         return r ? (*r)->version.to_string() : "error";
