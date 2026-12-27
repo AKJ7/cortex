@@ -131,6 +131,12 @@ TEST_CASE("discover: cx search lines, versions for cx info, and the outdated tab
              "fmt = \"11.1.4\"            # Formatting\n"
              "nlohmann_json = \"3.11.3\"  # JSON\n"
              "zlib = \"1.3.1\"\n");
+    // With `--registry`, the lines name it.
+    CHECK_EQ(discover::format_search({{.name = "acme/fmt", .version = "11.1.4", .description = "Formatting"},
+                                      {.name = "zlib", .version = "1.3.1", .description = "Compression"}},
+                                     "corp"),
+             "\"acme/fmt\" = { version = \"11.1.4\", registry = \"corp\" }  # Formatting\n"
+             "zlib = { version = \"1.3.1\", registry = \"corp\" }         # Compression\n");
 
     const std::vector<IndexVersion> versions{version("1.0.0"), version("1.5.0"), version("2.0.0", true),
                                              version("2.1.0-beta.1")};

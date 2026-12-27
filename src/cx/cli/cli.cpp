@@ -2967,7 +2967,7 @@ Result<int> cmd_search(const Matches& m) {
                     term::note(std::format("no packages match `{}`", query));
                     return 0;
                 }
-                std::print("{}", discover::format_search(found));
+                std::print("{}", discover::format_search(found, m.value("registry")));
                 if (found.size() == limit) {
                     term::note(std::format("showing the first {} matches; see more with `--limit`", limit));
                 }

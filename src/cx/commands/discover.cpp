@@ -54,6 +54,15 @@ int kind_order(std::string_view kind) {
     return static_cast<int>(std::ranges::find(kOrder, kind) - kOrder.begin());
 }
 
+/// `name = "requirement"` for `[dependencies]`, naming the registry when it isn't the default one.
+std::string dependency_line(const std::string& name, const std::string& requirement,
+                            const std::optional<std::string>& registry) {
+    const auto version = toml::quote(requirement);
+    return std::format("{} = {}", toml::format_key(name),
+                       registry ? std::format("{{ version = {}, registry = {} }}", version, toml::quote(*registry))
+                                : version);
+}
+
 } // namespace
 
 Result<registry::Index> open_index(const std::string& url, const std::optional<std::string>& name) {
@@ -69,11 +78,12 @@ Result<registry::Index> open_index(const std::string& url, const std::optional<s
     return registry::Index::open(url, name, config::token_source(name), std::move(keys));
 }
 
-std::string format_search(const std::vector<registry::SearchEntry>& entries) {
+std::string format_search(const std::vector<registry::SearchEntry>& entries,
+                          const std::optional<std::string>& registry) {
     std::vector<std::string> lefts;
     std::size_t width = 0;
     for (const auto& e : entries) {
-        lefts.push_back(std::format("{} = {}", toml::format_key(e.name), toml::quote(e.version)));
+        lefts.push_back(dependency_line(e.name, e.version, registry));
         width = std::max(width, lefts.back().size());
     }
     std::string out;
@@ -156,10 +166,7 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     }
     out += std::format("{}{}\n", label("source:"), source_url);
     out += std::format("{}{}\n", label("registry:"), registry_url);
-    const auto requirement = toml::quote("^" + shown.version.to_string());
-    out += std::format("{}{} = {}\n", label("add with:"), toml::format_key(name),
-                       registry ? std::format("{{ version = {}, registry = {} }}", requirement, toml::quote(*registry))
-                                : requirement);
+    out += std::format("{}{}\n", label("add with:"), dependency_line(name, "^" + shown.version.to_string(), registry));
     if (!shown.features.empty()) {
         out += "\n" + term::paint("features:", Style::Header, kOut) + "\n";
         for (const auto& [feature, enables] : shown.features) {

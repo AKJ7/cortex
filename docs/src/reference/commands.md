@@ -1016,7 +1016,8 @@ Search the registry for packages by name and description
 
 Prints the matches as lines to paste into `[dependencies]`, best first: the exact name, then names
 that start with `QUERY`, names that contain it, and descriptions that contain it. Case and `-`/`_`
-don't matter; `cx search ""` lists every package. With `--message-format json`, it writes one
+don't matter; `cx search ""` lists every package. With `--registry <NAME>`, the lines name that
+registry (`fmt = { version = "11.1.4", registry = "corp" }`). With `--message-format json`, it writes one
 `search-result` message per package.
 
 ```console

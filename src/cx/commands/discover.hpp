@@ -22,9 +22,15 @@ namespace cx::discover {
 /// Opens the registry at `url`, with its configured name's token and signing keys.
 Result<registry::Index> open_index(const std::string& url, const std::optional<std::string>& name);
 
-/// `cx search` output: `name = "version"  # description` lines, ready for cx.toml, with
-/// the comments aligned.
-std::string format_search(const std::vector<registry::SearchEntry>& entries);
+/**
+ * @brief `cx search` output: `name = "version"  # description` lines, ready for cx.toml, with the comments aligned.
+ *
+ * @param entries The matches, in the order to print them
+ * @param registry The registry's name with `--registry`, written into every line; none for the default one
+ * @return The lines
+ */
+std::string format_search(const std::vector<registry::SearchEntry>& entries,
+                          const std::optional<std::string>& registry = std::nullopt);
 
 /// The version `cx info NAME[@REQ]` shows: the exact version, else the newest matching
 /// the requirement (or any, without one) that isn't yanked, preferring releases.

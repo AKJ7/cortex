@@ -3136,7 +3136,8 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     "$CX" -q add pubmath --registry corp
     expect_eq "$("$CX" -q run 2>/dev/null)" "2.0.0"
     # Search through the server's API; it keeps a signed search.toml for static mirrors too.
-    expect_eq "$("$CX" search pubm --registry corp 2>/dev/null)" 'pubmath = "2.0.0"  # Math for tests'
+    expect_eq "$("$CX" search pubm --registry corp 2>/dev/null)" \
+        'pubmath = { version = "2.0.0", registry = "corp" }  # Math for tests'
     [[ -f "$APIINDEX/search.toml.sig" ]] || fail "the server did not sign search.toml"
     # A locked build with a warm cache makes no requests, so it never runs the credential provider.
     printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = "%s/no-such-provider"\n' \
