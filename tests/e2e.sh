@@ -1475,6 +1475,8 @@ step "Windows: MSVC is found without a Developer Prompt"
 
 step "MinGW-w64: --target x86_64-w64-mingw32 uses the cross compiler in PATH"
 (
+    # CC and CXX win over --target's compilers, and CI sets them to the host's.
+    unset CC CXX
     cd "$WORK"
     rm -rf mingw && mkdir -p mingw/include/mingw mingw/src && cd mingw
     printf '[package]\nname = "mingw"\nstandard = 20\n' > cx.toml
@@ -2504,7 +2506,8 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     expect_eq "$(run_in 37-windows-programs "$CX" -q run -- docs src main.cpp)" "$joined"
     run_in 37-windows-programs "$CX" -q test >/dev/null || fail "37-windows-programs: cx test failed"
     if command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-gcc >/dev/null; then
-        run_in 37-windows-programs "$CX" -q build --deny-warnings --target x86_64-w64-mingw32 >/dev/null ||
+        # Without CC and CXX, which win over --target's compilers.
+        (unset CC CXX && run_in 37-windows-programs "$CX" -q build --deny-warnings --target x86_64-w64-mingw32 >/dev/null) ||
             fail "37-windows-programs: the MinGW build failed"
         [[ "$(head -c 2 37-windows-programs/target/x86_64-w64-mingw32/debug/pathkit.exe)" == MZ ]] ||
             fail "37-windows-programs: pathkit.exe is not a Windows program"

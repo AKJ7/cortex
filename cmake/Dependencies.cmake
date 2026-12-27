@@ -94,8 +94,9 @@ set_target_properties(cx_monocypher PROPERTIES C_STANDARD 99 POSITION_INDEPENDEN
 # mbedTLS isn't built, it is empty and CX_HAVE_MBEDTLS is unset.
 add_library(cx_crypto INTERFACE)
 if(MSVC)
-    # cx's sources are UTF-8 (CMakeLists.txt sets this too); a cx.toml has no per-compiler flags.
-    target_compile_options(cx_crypto INTERFACE /utf-8)
+    # cx's sources are UTF-8, and cli.cpp needs more sections than an object file may have by
+    # default. CMakeLists.txt sets both too; this is how `cx build` of cortex gets them.
+    target_compile_options(cx_crypto INTERFACE /utf-8 /bigobj)
 endif()
 if(NOT WIN32)
     target_link_libraries(cx_crypto INTERFACE mbedcrypto)

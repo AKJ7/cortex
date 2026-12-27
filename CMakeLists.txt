@@ -183,7 +183,8 @@ target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto)
 
 if(MSVC)
     # /utf-8: the sources are UTF-8 (e.g. the box-drawing characters of `cx tree`).
-    target_compile_options(cx_core PUBLIC /utf-8 PRIVATE /W4)
+    # /bigobj: a debug build of cli.cpp has more sections than an object file may have by default.
+    target_compile_options(cx_core PUBLIC /utf-8 /bigobj PRIVATE /W4)
     # getenv() and friends are fine for cx; their _s variants are not portable.
     target_compile_definitions(cx_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
