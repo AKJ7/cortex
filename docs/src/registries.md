@@ -161,6 +161,7 @@ language = "c++"                # with standard: what its cx.toml asks for (cx p
 standard = 20
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 published = "2026-11-30T12:00:00Z"   # when it was published (RFC 3339, UTC), for exclude-newer and cooldown
+links = "z"                     # the native library it provides, from `[lib] links`
 languages = ["cuda"]            # GPU languages of its sources ("cuda", "hip"): it needs that toolkit
 
 [version.dependencies]

@@ -18,6 +18,7 @@
  */
 #pragma once
 
+#include "cx/formats/limits.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest.hpp"
 #include "cx/support/error.hpp"
@@ -119,6 +120,12 @@ struct Config {
 
     /// `net.offline`, with `$CX_OFFLINE` applied. nullopt when neither is set.
     [[nodiscard]] std::optional<bool> offline() const;
+    /**
+     * @brief `archive.*`: what unpacking a package, prebuilt binary or artifact may use.
+     *
+     * @return The limits, with the defaults for keys that aren't set
+     */
+    [[nodiscard]] archive::Limits archive_limits() const;
     /// `net.retries`: how often a failed request is retried (default 2).
     [[nodiscard]] unsigned retries() const;
     /// `build.jobs`, if set.

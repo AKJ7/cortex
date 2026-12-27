@@ -79,6 +79,8 @@ struct IndexVersion {
     ///. Unset in older entries.
     std::optional<std::string> description = std::nullopt;
     std::optional<std::string> license = std::nullopt;
+    /** `links`: the native library it provides (`[lib] links`), also for plain CMake packages. */
+    std::optional<std::string> links = std::nullopt;
     // Seed indexes of upstream libraries; usable by any registry.
     /// `url`: where the archive is (absolute, or relative to the index), instead of `dl`.
     std::optional<std::string> url = std::nullopt;
@@ -128,6 +130,26 @@ struct IndexMirror {
     bool archives = true;
     /** The mirror's own token, sent only to the mirror's host. */
     TokenSource token = {};
+};
+
+/** @brief A version that is about to be published, and its unpacked sources. */
+struct StagedPackage {
+    std::string name;
+    IndexVersion version;
+    /** The unpacked archive (the directory with its cx.toml). */
+    std::filesystem::path dir;
+};
+
+/**
+ * @brief Versions laid over a registry's index, as if they were published already.
+ *
+ * `cx publish --workspace` builds each member against the members before it this way: their source ids are
+ * the registry's, so the check resolves what the package's users will.
+ */
+struct Staging {
+    /** The registry's index URL. */
+    std::string url;
+    std::vector<StagedPackage> packages;
 };
 
 class Index {
@@ -191,6 +213,16 @@ public:
     [[nodiscard]] Error status_error(long status, const std::string& url) const;
     [[nodiscard]] std::string source_id() const { return "registry+" + url_; }
 
+    /**
+     * @brief Lays unpublished versions over the index, for this object only.
+     *
+     * A staged version replaces a published one with the same number. Their sources are used where they
+     * are, so nothing of them reaches the registry's cache. Call it before the first versions().
+     *
+     * @param packages The versions
+     */
+    void stage(std::vector<StagedPackage> packages) { staged_ = std::move(packages); }
+
     /// All versions of a package, oldest first. A package that is not in the index has none.
     /// With `allow_cached`, an HTTP index answers from its disk cache without asking the
     /// server (used for locked packages, so a fully locked build needs no network).
@@ -247,6 +279,11 @@ private:
     Result<const std::vector<IndexVersion>*> parse_and_store(const std::string& name,
                                                              const std::optional<std::string>& text);
 
+    /** The staged version of a package, if there is one. */
+    [[nodiscard]] std::optional<std::reference_wrapper<const StagedPackage>> staged(const std::string& name,
+                                                                                    const Version& version) const;
+
+    std::vector<StagedPackage> staged_;
     std::string url_;
     std::optional<std::string> name_;  // configured registry name
     /// The token for the index host, asked for when the first request needs it.

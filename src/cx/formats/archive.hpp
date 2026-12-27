@@ -16,6 +16,7 @@
 // .tar.xz reading for managed compilers, streamed, since those archives
 // are several gigabytes.
 
+#include "cx/formats/limits.hpp"
 #include "cx/formats/xz.hpp"
 #include "cx/support/error.hpp"
 
@@ -54,6 +55,15 @@ std::uint32_t crc32(std::string_view data);
 /// and size. Fails when the output would grow past `limit` bytes.
 Result<std::string> gunzip(std::string_view data, std::size_t limit = SIZE_MAX);
 
+/**
+ * @brief Decompresses gzip data as the other `gunzip` does, within an archive's limits.
+ *
+ * @param data The gzip data
+ * @param limits Its `max_size` and `max_ratio` count
+ * @return The decompressed bytes, or an error for invalid data or one that names the limit
+ */
+Result<std::string> gunzip(std::string_view data, const Limits& limits);
+
 struct ExtractOptions {
     /// Leading path components to drop, as `tar --strip-components`. Entries with no
     /// more components than that are skipped.
@@ -61,8 +71,8 @@ struct ExtractOptions {
     /// When not empty, only these entries (paths as stored, before stripping) are
     /// unpacked, and each of them must be in the archive.
     std::vector<std::string> only = {};
-    /// The most bytes the decompressed archive may have (against gzip bombs).
-    std::size_t limit = SIZE_MAX;
+    /** What unpacking may use (against decompression bombs). */
+    Limits limits = {};
     /** When not empty, only paths (after stripping) matching one of these `fs::glob_match` globs are unpacked. */
     std::vector<std::string> keep = {};
 };
@@ -108,7 +118,8 @@ private:
 /// and symbolic links. Keeps executable bits, but not owners or timestamps (files get
 /// the time they were unpacked, so builds see a changed file as newer). Fails for
 /// names that would leave `dest` (absolute, `..`, `\`, `:`) and for symbolic links
-/// pointing outside it; links are made last, so no file is written through one.
+/// pointing outside it; links are made last, so no file is written through one, and
+/// never below another link.
 /// Devices and FIFOs are skipped.
 Result<void> untar(std::string_view tar, const std::filesystem::path& dest, const ExtractOptions& options = {});
 
@@ -121,7 +132,7 @@ Result<void> extract_tar_gz(std::string_view data, const std::filesystem::path& 
  *
  * @param source Where the compressed bytes come from
  * @param dest The destination directory
- * @param options As for `untar`; `limit` caps the decompressed size
+ * @param options As for `untar`
  * @return Nothing, or an error for invalid xz or tar data
  */
 Result<void> extract_tar_xz(const xz::Source& source, const std::filesystem::path& dest,

@@ -56,6 +56,7 @@ TEST_CASE("spdx: parsing and normalized text") {
     CHECK_ERR(spdx::parse("(MIT"));
     CHECK_ERR(spdx::parse("MIT Apache-2.0"));
     CHECK_ERR(spdx::parse("(MIT OR Zlib) WITH x"));
+    CHECK_ERR(spdx::parse("(MIT WITH x) WITH y")); // found by fuzzing: its text didn't parse again
     CHECK_ERR(spdx::parse("MIT/Apache-2.0"));
     CHECK_ERR(spdx::parse("MIT And Zlib")); // mixed-case operators aren't operators
 }

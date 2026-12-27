@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -147,7 +148,9 @@ bool checksum_ok(std::string_view header) {
 /// name that would leave the destination: absolute, with `..`, or with a separator or
 /// drive letter Windows would honour.
 std::optional<std::vector<std::string_view>> components(std::string_view name) {
-    if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos) {
+    // The operating system ends a name at a NUL, so what follows one would escape the check below.
+    if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos ||
+        name.find('\0') != std::string_view::npos) {
         return std::nullopt;
     }
     std::vector<std::string_view> parts;
@@ -194,7 +197,7 @@ std::filesystem::path to_path(std::span<const std::string_view> parts) {
 /// `target` stays inside the destination.
 bool link_stays_inside(std::span<const std::string_view> link, std::string_view target) {
     if (target.empty() || target.front() == '/' || target.find('\\') != std::string_view::npos ||
-        target.find(':') != std::string_view::npos) {
+        target.find(':') != std::string_view::npos || target.find('\0') != std::string_view::npos) {
         return false;
     }
     std::size_t depth = link.size() - 1; // the link's directory
@@ -358,7 +361,10 @@ std::string gzip(std::string_view data) {
     return out;
 }
 
-Result<std::string> gunzip(std::string_view data, std::size_t limit) {
+namespace {
+
+/// gunzip() that says through `exceeded` whether `limit` is why it failed.
+Result<std::string> gunzip_within(std::string_view data, std::size_t limit, bool& exceeded) {
     constexpr unsigned kExtra = 4;
     constexpr unsigned kName = 8;
     constexpr unsigned kComment = 16;
@@ -395,10 +401,11 @@ Result<std::string> gunzip(std::string_view data, std::size_t limit) {
         }
         auto inflated = zip::inflate_prefix(data.substr(at), limit - out.size());
         if (!inflated) {
-            if (limit != SIZE_MAX) {
-                return fail("invalid gzip data, or larger than {} bytes: {}", limit, inflated.error().message());
-            }
             return fail("invalid gzip data: {}", inflated.error().message());
+        }
+        if (inflated->exceeded) {
+            exceeded = true;
+            return fail("the gzip data decompresses to more than {} bytes", limit);
         }
         at += inflated->consumed;
         if (data.size() - at < 8) {
@@ -420,6 +427,25 @@ Result<std::string> gunzip(std::string_view data, std::size_t limit) {
     return out;
 }
 
+} // namespace
+
+Result<std::string> gunzip(std::string_view data, std::size_t limit) {
+    bool exceeded = false;
+    return gunzip_within(data, limit, exceeded);
+}
+
+Result<std::string> gunzip(std::string_view data, const Limits& limits) {
+    const auto limit = static_cast<std::size_t>(std::min<std::uint64_t>(limits.size_for(data.size()), SIZE_MAX));
+    bool exceeded = false;
+    auto out = gunzip_within(data, limit, exceeded);
+    if (exceeded && limit < UINT64_MAX) {
+        if (auto named = limits.check_size(std::uint64_t{limit} + 1, data.size()); !named) {
+            return forward_error(named);
+        }
+    }
+    return out;
+}
+
 /// The state of a tar archive being unpacked as its bytes arrive.
 struct Untar::State {
     std::filesystem::path dest;
@@ -435,6 +461,8 @@ struct Untar::State {
     std::uint64_t padding = 0;   // then this many bytes up to the next block
     bool done = false;           // the end-of-archive marker was seen
     bool any_header = false;
+    std::uint64_t entries = 0;
+    std::uint64_t written = 0; // bytes of files, copies made for hard links included
 
     /// What happens to the current entry's data.
     enum class Mode { Skip, Meta, File } mode = Mode::Skip;
@@ -445,6 +473,8 @@ struct Untar::State {
     bool executable = false;
 
     Result<void> begin_entry();
+    Result<void> add_written(std::uint64_t bytes);
+    Result<void> make_symlinks();
     Result<void> data(std::string_view bytes);
     Result<void> end_entry();
     [[nodiscard]] bool excluded(std::span<const std::string_view> kept) const;
@@ -457,6 +487,58 @@ bool Untar::State::excluded(std::span<const std::string_view> kept) const {
     const auto name = join(kept);
     return std::ranges::none_of(options.keep,
                                 [&](const std::string& pattern) { return fs::glob_match(pattern, name); });
+}
+
+/// Counts bytes written to disk. The ratio is checked where the data is decompressed.
+Result<void> Untar::State::add_written(std::uint64_t bytes) {
+    written = bytes > UINT64_MAX - written ? UINT64_MAX : written + bytes;
+    return written > options.limits.max_size ? options.limits.check_size(written, UINT64_MAX) : Result<void>{};
+}
+
+/// Makes the symbolic links. `link_stays_inside` checked each target as text, which only holds while the
+/// path to the link and the part of the target before a `..` go through no other link: `c -> a/b/../..`
+/// leaves the destination when `a/b` is itself a link.
+Result<void> Untar::State::make_symlinks() {
+    std::set<std::filesystem::path> links;
+    for (const auto& link : symlinks) {
+        links.insert(link.at);
+    }
+    const auto is_link = [&](const std::filesystem::path& p) {
+        std::error_code ec;
+        return links.contains(p) || std::filesystem::is_symlink(std::filesystem::symlink_status(p, ec));
+    };
+    for (const auto& link : symlinks) {
+        const auto shown = link.at.lexically_relative(dest).generic_string();
+        auto at = dest;
+        for (const auto& part : link.at.parent_path().lexically_relative(dest)) {
+            at /= part;
+            if (is_link(at)) {
+                return fail("the tar archive contains `{}` below the symbolic link `{}`", shown,
+                            at.lexically_relative(dest).generic_string());
+            }
+        }
+        auto step = link.at.parent_path();
+        bool through_link = false;
+        for (const auto& part : std::filesystem::path{link.target}) {
+            if (part == "..") {
+                if (through_link) {
+                    return fail("the tar archive contains a symbolic link `{}` to `{}`, which goes up again after "
+                                "another link, so it can leave the archive",
+                                shown, link.target);
+                }
+                step = step.parent_path();
+            } else if (!part.empty() && part != ".") {
+                step /= part;
+                through_link = through_link || is_link(step);
+            }
+        }
+    }
+    for (const auto& link : symlinks) {
+        if (auto r = make_symlink(link); !r) {
+            return r;
+        }
+    }
+    return {};
 }
 
 Result<void> Untar::State::begin_entry() {
@@ -472,6 +554,9 @@ Result<void> Untar::State::begin_entry() {
         return fail("the tar archive is damaged (a header's checksum is wrong)");
     }
     any_header = true;
+    if (auto ok = options.limits.check_entries(++entries); !ok) {
+        return ok;
+    }
     const std::string_view h{header};
     const char type = h[156];
     const auto stored_name = text_field(h, 0, 100);
@@ -513,6 +598,9 @@ Result<void> Untar::State::begin_entry() {
     long_name.reset();
     long_link.reset();
 
+    if (auto ok = options.limits.check_path(name).and_then([&] { return options.limits.check_path(link); }); !ok) {
+        return ok;
+    }
     const auto parts = components(name);
     if (!parts) {
         return fail("the tar archive contains `{}`, which would be unpacked outside its directory", name);
@@ -575,7 +663,15 @@ Result<void> Untar::State::begin_entry() {
         if (auto r = fs::create_directories(target.parent_path()); !r) {
             return r;
         }
+        // Each copy takes disk space the archive's own size says nothing about.
         std::error_code ec;
+        const auto bytes = std::filesystem::file_size(from, ec);
+        if (ec) {
+            return fail("could not read `{}`: {}", from.string(), ec.message());
+        }
+        if (auto ok = add_written(bytes); !ok) {
+            return ok;
+        }
         std::filesystem::copy_file(from, target, std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
             return fail("could not copy `{}` to `{}`: {}", from.string(), target.string(), ec.message());
@@ -600,6 +696,9 @@ Result<void> Untar::State::data(std::string_view bytes) {
     if (mode == Mode::Meta) {
         meta += bytes;
     } else if (mode == Mode::File) {
+        if (auto ok = add_written(bytes.size()); !ok) {
+            return ok;
+        }
         file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         if (!file) {
             return fail("could not write `{}`", file_path.string());
@@ -695,10 +794,8 @@ Result<void> Untar::finish() {
         return fail("the tar archive ends early");
     }
     // Last, so no file of the archive is written through one of them.
-    for (const auto& link : s.symlinks) {
-        if (auto r = make_symlink(link); !r) {
-            return r;
-        }
+    if (auto r = s.make_symlinks(); !r) {
+        return r;
     }
     for (const auto& [name, found] : s.wanted) {
         if (!found) {
@@ -714,14 +811,27 @@ Result<void> untar(std::string_view tar, const std::filesystem::path& dest, cons
 }
 
 Result<void> extract_tar_gz(std::string_view data, const std::filesystem::path& dest, const ExtractOptions& options) {
-    return gunzip(data, options.limit).and_then([&](const std::string& tar) { return untar(tar, dest, options); });
+    return gunzip(data, options.limits).and_then([&](const std::string& tar) { return untar(tar, dest, options); });
 }
 
 Result<void> extract_tar_xz(const xz::Source& source, const std::filesystem::path& dest,
                             const ExtractOptions& options) {
     Untar extractor{dest, options};
-    return xz::decode(source, [&](std::string_view bytes) { return extractor.feed(bytes); },
-                      {.limit = options.limit, .max_dictionary = std::uint64_t{1} << 30})
+    std::uint64_t packed = 0;
+    std::uint64_t unpacked = 0;
+    const xz::Source counted = [&]() -> Result<std::string_view> {
+        return source().transform([&](std::string_view bytes) {
+            packed += bytes.size();
+            return bytes;
+        });
+    };
+    return xz::decode(
+               counted,
+               [&](std::string_view bytes) {
+                   unpacked += bytes.size();
+                   return options.limits.check_size(unpacked, packed).and_then([&] { return extractor.feed(bytes); });
+               },
+               {.limit = UINT64_MAX, .max_dictionary = std::uint64_t{1} << 30})
         .and_then([&] { return extractor.finish(); });
 }
 

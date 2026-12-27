@@ -167,6 +167,8 @@ struct Dependency {
     std::optional<std::string> platform;
     /** `license`: the SPDX expression of a source without a cx.toml, for `cx sbom`. */
     std::optional<std::string> license;
+    /** `links`: the native library the package provides (`z` for zlib), when it doesn't say so itself. */
+    std::optional<std::string> links = std::nullopt;
 
     /// System, vcpkg, Conan and xmake packages are found outside cx's solver: they never
     /// enter it or cx.lock.
@@ -630,6 +632,8 @@ struct Manifest {
     /** `[lints]` as written (or inherited with `workspace = true`); nullopt: none. See effective_lints(). */
     std::optional<LintsSpec> lints = std::nullopt;
     LibraryKind library_kind = LibraryKind::Static;
+    /** `[lib] links`: the native library this package is (`z` for zlib); one build has at most one of each. */
+    std::optional<std::string> links = std::nullopt;
     /**
      * `[lib] modules`: module units outside `src/` (globs relative to the package), part of the
      * library only while all of `required_features` are enabled; nullopt: none.
@@ -648,6 +652,8 @@ struct Manifest {
     std::map<std::string, PlatformSpec> platforms; // [target.<triple>]
     /** `[target.<key>.build]`, in key order. */
     std::vector<TargetBuildSpec> target_builds = {};
+    /** `package.publish`: false keeps `cx publish` (and `--workspace`) from publishing the package. */
+    bool publish = true;
     /** `package.freestanding`: the package builds without a hosted C or C++ library. */
     bool freestanding = false;
     std::vector<GeneratorSpec> generators;          // [[generate]]

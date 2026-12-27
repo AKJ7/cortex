@@ -8,6 +8,7 @@ new resolutions skip it.
 $ cx package                          # target/package/mylib-1.2.0.tar.gz, built once to check it
 $ cx publish                          # package and publish to the default registry
 $ cx publish --registry internal --dry-run
+$ cx publish --workspace              # every member, in dependency order
 $ cx yank mylib@1.2.0                 # and `cx yank mylib@1.2.0 --undo`
 $ cx semver-check                     # compare the API with the last published version
 ```
@@ -135,6 +136,44 @@ warning: no registry is configured: the version, the dependencies' registry and 
 
 With `--registry` or `--index`, and for a real `cx publish`, the registry is
 needed.
+
+## Publishing a workspace
+
+`cx publish --workspace` publishes every member of a
+[workspace](workspaces.md), and `-p A -p B` the members named. `cx package`
+takes the same options.
+
+```console
+$ cx publish --workspace --dry-run    # package and check every member, upload nothing
+$ cx publish --workspace
+$ cx publish -p core -p cli
+```
+
+Members that are published must depend on each other by **version**, since a
+path means nothing outside the workspace:
+
+```toml
+# cli/cx.toml
+[dependencies]
+core = "^1.2"      # inside the workspace this is still the member `core`
+```
+
+- **Order:** a member comes after the members it depends on. A cycle between
+  members is an error.
+- **Everything is checked first:** cx packages, compares the API of and builds
+  every member before it uploads the first one. A member is built against the
+  packages just made of the members before it, as if they were already in the
+  registry. When one fails, nothing was uploaded.
+- **Versions already in the registry** are skipped with a note, so running the
+  command again after an interrupted upload goes on where it stopped. Bump the
+  versions of the members you want to release.
+- **Members that aren't for publishing** say so with `publish = false` in
+  `[package]`. `--workspace` skips them, and naming one with `-p` is an error,
+  as is publishing a member that depends on one.
+- **A member left out:** when `-p` names a member whose dependency is another
+  member that the registry doesn't have yet, cx says to publish that one too.
+
+`--binaries` takes one package at a time.
 
 ## What a registry requires
 

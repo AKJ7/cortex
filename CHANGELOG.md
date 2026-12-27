@@ -13,6 +13,20 @@ All notable changes to cx are listed here. The format follows
   `acme/zlib`, and only the scope's owners publish into it. `cx-registry scope
   add|list|remove` manages scopes. Names without a scope work as before. See
   [Scoped packages](docs/src/publishing.md#scoped-packages).
+- **Publishing a workspace.** `cx publish --workspace` (or `-p A -p B`)
+  publishes the members in dependency order: all of them are packaged, checked
+  and built against each other before the first upload, and versions the
+  registry already has are skipped. `cx package` takes the same options, and
+  `package.publish = false` keeps a member out. See
+  [Publishing a workspace](docs/src/publishing.md#publishing-a-workspace).
+- **`links`.** `[lib] links = "z"` (or `links` on a dependency) says which
+  native library a package provides, and two packages in one build that provide
+  the same one are an error that names both. See
+  [One copy of a native library](docs/src/dependencies.md#one-copy-of-a-native-library).
+- **Limits for archives.** Packages that unpack to more than
+  `archive.max-size`, `max-entries`, `max-ratio` or `max-path` allow are
+  refused; nesting in TOML, SPDX expressions and conditions is limited too. See
+  [Hostile archives](docs/src/security.md#hostile-archives).
 - **`cx fetch`** downloads and checks everything `cx.lock` names, for every
   platform or one `--target`, without building; `--tools` adds the compiler,
   CMake and Ninja. `cx build --offline` then works. See
@@ -61,8 +75,26 @@ All notable changes to cx are listed here. The format follows
 - **`cx package` and `cx publish` fail when the package's own headers don't
   compile** in the API check, instead of warning and publishing unchecked.
 
+### Security
+
+- **Archives could create symbolic links outside the destination** by making
+  one link through another. Links below a link, and links that go up again after
+  one, are refused now, as are names with a NUL byte.
+- **Small archives could use up memory or disk:** a zip entry's claimed size was
+  reserved in memory before reading it, and copies made for hard links weren't
+  counted.
+- **Deeply nested TOML, SPDX expressions and `cfg(...)` conditions** could
+  overflow the stack.
+
 ### Fixed
 
+- **A dependency's `license`** was ignored unless it was declared with
+  `workspace = true`, so `cx sbom` and `[policy]` never saw it.
+- **TOML numbers:** `+-5`, `--1.5` and `0x-5` are errors, and the lowest 64-bit
+  integer is read.
+- **SPDX expressions with two exceptions,** `(MIT WITH a) WITH b`, are errors.
+- **Short `cx fuzz` runs** spent most of their time looking up function names
+  for libFuzzer's log.
 - **Windows: writing a file another thread or process has open** (the shared
   cache, a virus scanner) failed at once; cx now tries again for a second.
 - **`cx info` and `cx search` with `--registry <name>`** suggested dependency

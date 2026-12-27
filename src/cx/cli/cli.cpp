@@ -95,6 +95,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -198,6 +199,13 @@ const Option kAllFeatures{"all-features", 0, "", "Enable every feature"};
 const Option kPackage =
     detailed(completing({"package", 'p', "NAME", "In a workspace: only this member"}, Complete::Member),
              "See [Workspaces](../workspaces.md).");
+/// `cx package` and `cx publish`: several members, in dependency order.
+const Option kPackages =
+    detailed(completing({"package", 'p', "NAME", "In a workspace: this member (repeatable)", true}, Complete::Member),
+             "Several members are taken in dependency order. See "
+             "[Publishing a workspace](../publishing.md#publishing-a-workspace).");
+const Option kPublishWorkspace{"workspace", 0, "",
+                               "In a workspace: every member, without those with `publish = false`"};
 const Option kWorkspace{"workspace", 0, "", "In a workspace: every member, even inside a member's directory"};
 
 /// Options of commands that build or inspect the package with a feature selection.
@@ -1849,6 +1857,9 @@ Result<int> cmd_fuzz(const Matches& m) {
                     }
                     // run
                     argv.push_back(std::format("-artifact_prefix={}/", artifacts.generic_string()));
+                    // Naming each newly reached function runs the symbolizer, which takes seconds a time with a
+                    // program's debug information: a short run would do little else. `-- -print_funcs=2` wins.
+                    argv.emplace_back("-print_funcs=0");
                     if (*time > 0) {
                         argv.push_back(std::format("-max_total_time={}", *time));
                     }
@@ -4266,6 +4277,7 @@ Result<std::size_t> audit_policy(const Project& project, const PolicySpec& spec)
     ResolveOptions options;
     options.locked = true;        // a report: never change cx.lock
     options.all_platforms = true; // every platform's dependencies, and every feature's
+    options.check_links = false;
     options.features.all_features = !project.workspace;
     return resolve(root, options)
         .transform_error(context("the policy is checked against cx.lock as it is; run `cx lock` first"))
@@ -5237,6 +5249,7 @@ Result<int> cmd_vendor(const Matches& m) {
         options.locked = m.flag("locked");
         options.features.all_features = true;
         options.all_platforms = true;
+        options.check_links = false;
         auto resolved = project.workspace
                             ? resolve(workspace_root_manifest(*project.workspace, {.features = {.all_features = true}}),
                                       options)
@@ -5311,6 +5324,7 @@ Result<int> cmd_fetch(const Matches& m) {
         options.platform = triple;
         options.all_platforms = !triple;
         options.features.all_features = true;
+        options.check_links = false;
         auto resolved =
             project.workspace
                 ? resolve(workspace_root_manifest(*project.workspace, {.features = {.all_features = true}}), options)
@@ -5352,8 +5366,10 @@ Result<int> cmd_fetch(const Matches& m) {
 // --- package / publish / yank ---------------------------------------------
 
 /// Unpacks the archive and builds it as a dependent would: against the registry, without
-/// dev-dependencies (they are not part of a registry package's dependencies).
-Result<void> verify_package(const Manifest& manifest, const registry::PackageArchive& archive) {
+/// dev-dependencies (they are not part of a registry package's dependencies). `staging`: the
+/// members published before it in the same run, which the registry doesn't have yet.
+Result<void> verify_package(const Manifest& manifest, const registry::PackageArchive& archive,
+                            const std::shared_ptr<const registry::Staging>& staging) {
     const auto dir =
         archive.path.parent_path() / std::format("{}-{}", package_file_name(manifest.name), manifest.version);
     term::status("Verifying", "{} v{} ({})", manifest.name, manifest.version, archive.path.string());
@@ -5362,21 +5378,25 @@ Result<void> verify_package(const Manifest& manifest, const registry::PackageArc
         .and_then([&] {
             return fs::read_file(archive.path)
                 .and_then([&](const std::string& bytes) {
-                    return archive::extract_tar_gz(bytes, dir, {.strip_components = 1});
+                    return archive::extract_tar_gz(
+                        bytes, dir, {.strip_components = 1, .limits = config::current().archive_limits()});
                 })
                 .transform_error(context(std::format("could not unpack `{}`", archive.path.string())));
         })
         .and_then([&] { return load_manifest(dir); })
-        .and_then([](Manifest unpacked) {
+        .and_then([&](Manifest unpacked) {
             unpacked.dev_dependencies.clear();
-            return build(unpacked, {}).transform([](const BuildResult&) {});
+            BuildOptions options;
+            options.resolve.staging = staging;
+            return build(unpacked, options).transform([](const BuildResult&) {});
         })
         .transform_error(context(std::format("the package `{}` v{} does not build on its own (use `--no-verify` "
                                              "to skip this check)",
                                              manifest.name, manifest.version)));
 }
 
-Result<registry::PackageArchive> make_package(const Project& project, const Manifest& manifest, bool verify) {
+Result<registry::PackageArchive> make_package(const Project& project, const Manifest& manifest, bool verify,
+                                              const std::shared_ptr<const registry::Staging>& staging = nullptr) {
     term::status("Packaging", "{} v{} ({})", manifest.name, manifest.version, manifest.root.string());
     // An older cx would pick this version and then fail on keys it doesn't know.
     if (const auto [needed, key] = needed_cx_version(manifest); manifest.cx_version && *manifest.cx_version < needed) {
@@ -5391,7 +5411,7 @@ Result<registry::PackageArchive> make_package(const Project& project, const Mani
             if (!verify) {
                 return archive;
             }
-            return verify_package(manifest, archive).transform([&] { return std::move(archive); });
+            return verify_package(manifest, archive, staging).transform([&] { return std::move(archive); });
         })
         .transform([](registry::PackageArchive archive) {
             term::status("Packaged", "{} files, {:.1f} KiB ({})", archive.files,
@@ -5688,36 +5708,179 @@ Result<int> cmd_semver_check(const Matches& m) {
     });
 }
 
-Result<int> cmd_package(const Matches& m) {
-    return load_project().and_then([&](const Project& project) -> Result<int> {
-        auto current = current_package(project, "package");
-        if (!current) {
-            return forward_error(current);
+/// What `cx package` and `cx publish` work on: the current package, or the members that `-p` (repeatable)
+/// or `--workspace` choose, each after the members it depends on.
+struct PackageSelection {
+    std::vector<Manifest> packages = {};
+    /** Chosen with `-p` or `--workspace`: versions the registry has are skipped, not an error. */
+    bool members = false;
+};
+
+Result<PackageSelection> select_packages(const Matches& m, const Project& project, std::string_view command) {
+    const auto names = m.values("package");
+    const bool all = m.flag("workspace");
+    if (names.empty() && !all) {
+        if (!project.package) {
+            return fail("`cx {}` works on one package, and `{}` is a virtual workspace; run it in a member's "
+                        "directory, or choose members with `-p <NAME>` or `--workspace`",
+                        command, project.workspace->root.string());
         }
-        const Manifest& manifest = *current;
-        if (m.flag("list")) {
-            return registry::package_files(manifest).transform([](const std::vector<std::string>& files) {
-                for (const auto& file : files) {
-                    std::println("{}", file);
-                }
-                return 0;
-            });
-        }
-        // Against the default registry's versions, if there is one.
-        if (!m.flag("no-semver-check")) {
-            auto url = registry::registry_url(std::nullopt);
-            auto index = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
-                             : Result<registry::Index>{std::unexpected(url.error())};
-            if (!index) {
-                term::note("no registry to compare the API with; set `CX_REGISTRY` or `registries.default`");
-            } else if (auto checked = check_semver(m, manifest, *index, project.root_manifest().target_dir());
-                       !checked) {
-                return forward_error(checked);
+        return PackageSelection{.packages = {*project.package}};
+    }
+    if (!names.empty() && all) {
+        return fail_kind(ErrorKind::Usage, "use either `-p <NAME>` or `--workspace`, not both");
+    }
+    if (!project.workspace) {
+        for (const auto& name : names) {
+            if (name != project.package->name) {
+                return fail("`-p {}`: this is the package `{}`, not a workspace", name, project.package->name);
             }
         }
-        return make_package(project, manifest, !m.flag("no-verify")).transform([](const registry::PackageArchive&) {
+        return PackageSelection{.packages = {*project.package}, .members = true};
+    }
+    std::vector<Manifest> chosen;
+    for (const auto& member : project.workspace->members) {
+        if (all && !member.publish) {
+            term::note(std::format("skipping `{}`, which has `publish = false`", member.name));
+        } else if (all || std::ranges::contains(names, member.name)) {
+            chosen.push_back(member);
+        }
+    }
+    for (const auto& name : names) {
+        if (project.workspace->find(name) == nullptr) {
+            std::string available;
+            for (const auto& member : project.workspace->members) {
+                available += (available.empty() ? "" : ", ") + member.name;
+            }
+            return fail("`{}` is not a member of the workspace (members: {})", name, available);
+        }
+    }
+    return registry::publish_order(chosen).transform([&](const std::vector<std::size_t>& order) {
+        PackageSelection selection{.members = true};
+        for (const auto i : order) {
+            selection.packages.push_back(std::move(chosen[i]));
+        }
+        return selection;
+    });
+}
+
+/// An index with no packages, which stands in for the registry when none is configured: members packaged
+/// together still find each other.
+Result<std::string> empty_index(const path& target_dir) {
+    const auto dir = target_dir / "package" / ".no-registry";
+    return fs::write_if_changed(dir / "config.toml", "dl = \"archives/{name}-{version}.tar.gz\"\n")
+        .transform([&](auto) { return dir.string(); });
+}
+
+/// The members packaged so far, as the registry will have them.
+class StagedMembers {
+public:
+    StagedMembers(path target_dir, std::string url) : dir_{std::move(target_dir) / "package" / ".staged"} {
+        staging_.url = std::move(url);
+    }
+
+    /// Adds a member's archive, unpacked next to the archives (its verification build has its own copy).
+    Result<void> add(const Manifest& manifest, const registry::PackageArchive& archive, registry::IndexVersion entry) {
+        const auto dir = dir_ / std::format("{}-{}", package_file_name(manifest.name), manifest.version);
+        return fs::remove_all(dir)
+            .and_then([&](std::uintmax_t) { return fs::create_directories(dir); })
+            .and_then([&] {
+                return archive::extract_tar_gz(archive.bytes, dir,
+                                               {.strip_components = 1, .limits = config::current().archive_limits()});
+            })
+            .transform([&] { add(manifest.name, std::move(entry), dir); });
+    }
+
+    /// Adds a version whose sources are at `dir`.
+    void add(const std::string& name, registry::IndexVersion entry, path dir) {
+        staging_.packages.push_back({.name = name, .version = std::move(entry), .dir = std::move(dir)});
+    }
+
+    [[nodiscard]] std::shared_ptr<const registry::Staging> snapshot() const {
+        return staging_.packages.empty() ? nullptr : std::make_shared<const registry::Staging>(staging_);
+    }
+
+private:
+    path dir_;
+    registry::Staging staging_;
+};
+
+/// Whether a package after `packages[i]` depends on it, so that its verification build needs it.
+bool needed_later(const std::vector<Manifest>& packages, std::size_t i) {
+    return std::ranges::any_of(packages | std::views::drop(i + 1), [&](const Manifest& later) {
+        return std::ranges::contains(later.dependencies, packages[i].name, &Dependency::name) ||
+               std::ranges::contains(later.build_dependencies, packages[i].name, &Dependency::name);
+    });
+}
+
+Result<int> cmd_package(const Matches& m) {
+    return load_project().and_then([&](const Project& project) -> Result<int> {
+        auto selection = select_packages(m, project, "package");
+        if (!selection) {
+            return forward_error(selection);
+        }
+        const auto& packages = selection->packages;
+        if (m.flag("list")) {
+            for (const auto& manifest : packages) {
+                auto files = registry::package_files(manifest);
+                if (!files) {
+                    return forward_error(files);
+                }
+                // Several packages: each file below the directory it has in its archive.
+                const auto prefix = packages.size() > 1
+                                        ? std::format("{}-{}/", package_file_name(manifest.name), manifest.version)
+                                        : std::string{};
+                for (const auto& file : *files) {
+                    std::println("{}{}", prefix, file);
+                }
+            }
             return 0;
-        });
+        }
+        const auto target_dir = project.root_manifest().target_dir();
+        const bool verify = !m.flag("no-verify");
+        const auto url = registry::registry_url(std::nullopt);
+        // Against the default registry's versions, if there is one.
+        std::optional<registry::Index> index;
+        if (!m.flag("no-semver-check")) {
+            auto opened = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
+                              : Result<registry::Index>{std::unexpected(url.error())};
+            if (opened) {
+                index = std::move(*opened);
+            } else {
+                term::note("no registry to compare the API with; set `CX_REGISTRY` or `registries.default`");
+            }
+        }
+        auto staging_url = url ? Result<std::string>{*url} : empty_index(target_dir);
+        if (!staging_url) {
+            return forward_error(staging_url);
+        }
+        StagedMembers staged{target_dir, *staging_url};
+        for (std::size_t i = 0; i < packages.size(); ++i) {
+            const auto& manifest = packages[i];
+            if (index) {
+                if (auto checked = check_semver(m, manifest, *index, target_dir); !checked) {
+                    return forward_error(checked);
+                }
+            }
+            auto archive = make_package(project, manifest, verify, staged.snapshot());
+            if (!archive) {
+                return forward_error(archive);
+            }
+            if (verify && needed_later(packages, i)) {
+                // Packaging alone allows git and path dependencies, which an index can't hold: such a
+                // member isn't laid over the registry, and publishing refuses it.
+                auto entry =
+                    registry::make_index_entry(manifest, archive->checksum, "", [](const std::optional<std::string>&) {
+                        return Result<std::string>{""};
+                    });
+                if (entry) {
+                    if (auto added = staged.add(manifest, *archive, std::move(*entry)); !added) {
+                        return forward_error(added);
+                    }
+                }
+            }
+        }
+        return 0;
     });
 }
 
@@ -5777,124 +5940,247 @@ prebuilt_binaries(const Project& project, const Manifest& manifest, const std::s
     return registry::dist_binaries(from, manifest.name, manifest.version, bins, manifest_name);
 }
 
+/// A package that passed every check, ready to upload.
+struct ReadyPackage {
+    Manifest manifest;
+    registry::PackageArchive archive;
+    registry::IndexVersion entry;
+};
+
+/// Uploads one package. `trusted` is the token from trusted publishing, if there is one.
+Result<void> upload_package(const Matches& m, const registry::Index& index, ReadyPackage& ready,
+                            const std::optional<std::string>& trusted) {
+    const auto& manifest = ready.manifest;
+    term::status("Uploading", "{} v{} to `{}`", manifest.name, manifest.version, index.url());
+    Result<void> published;
+    if (!index.local_root().empty()) {
+        // An `api` registry records the time itself; a static index gets it from here.
+        ready.entry.published = time::system_now();
+        published = registry::publish_static(index, manifest.name, ready.archive, ready.entry).and_then([&] {
+            return resign(m, index, manifest.name);
+        });
+    } else if (index.api()) {
+        published = registry::publish_api(index, manifest.name, ready.archive, ready.entry, trusted);
+    } else {
+        published = fail("the registry at `{}` is static (its config.toml has no `api`); publish into a local "
+                         "checkout of it with `cx publish --index <DIR>`",
+                         index.url());
+    }
+    return published.transform([&] { term::status("Published", "{} v{}", manifest.name, manifest.version); });
+}
+
+/// Leaves out the packages whose version the registry has: a note for members chosen with `-p` or
+/// `--workspace`, so the command can be repeated after a failure, else an error.
+Result<std::vector<Manifest>> without_published(const PackageSelection& selection, registry::Index& index) {
+    std::vector<Manifest> out;
+    for (const auto& manifest : selection.packages) {
+        auto existing = index.refresh(manifest.name);
+        if (!existing) {
+            return forward_error(existing);
+        }
+        if (!registry::has_version(**existing, manifest.version)) {
+            out.push_back(manifest);
+        } else if (selection.members) {
+            term::note(
+                std::format("skipping `{}` v{}, which is already in the registry", manifest.name, manifest.version));
+        } else {
+            return fail("`{}` v{} is already in the registry at `{}`; versions can't be replaced, so bump "
+                        "`package.version` in cx.toml",
+                        manifest.name, manifest.version, index.url());
+        }
+    }
+    return out;
+}
+
 Result<int> cmd_publish(const Matches& m) {
     return load_project().and_then([&](const Project& project) -> Result<int> {
-        auto current = current_package(project, "publish");
-        if (!current) {
-            return forward_error(current);
+        auto selection = select_packages(m, project, "publish");
+        if (!selection) {
+            return forward_error(selection);
         }
-        const Manifest& manifest = *current;
+        const auto binaries = m.value("binaries");
+        if (binaries && (m.flag("workspace") || selection->packages.size() > 1)) {
+            return fail_kind(ErrorKind::Usage, "`--binaries` belongs to one package; publish that member on its own "
+                                               "with `-p <NAME> --binaries <DIR>`");
+        }
+        for (const auto& manifest : selection->packages) {
+            if (!manifest.publish) {
+                return fail("`{}` has `publish = false` in its cx.toml; remove it to publish the package",
+                            manifest.name);
+            }
+            if (auto checked = registry::check_publishable(manifest); !checked) {
+                return forward_error(checked);
+            }
+        }
         const auto registry = m.value("registry");
+        const auto target_dir = project.root_manifest().target_dir();
+        const bool verify = !m.flag("no-verify");
+        const bool dry_run = m.flag("dry-run");
         // `--dry-run` without any registry still checks everything that doesn't need one.
         const bool without_registry =
-            m.flag("dry-run") && !registry && !m.value("index") && !registry::registry_url(std::nullopt);
+            dry_run && !registry && !m.value("index") && !registry::registry_url(std::nullopt);
+
+        std::optional<registry::Index> index;
+        std::string target_url; // where dependencies must come from
+        std::string staging_url;
+        std::vector<Manifest> packages;
+        // Without a registry, every registry counts as the right one; git and path dependencies are still refused.
+        std::function<Result<std::string>(const std::optional<std::string>&)> url_of =
+            [](const std::optional<std::string>&) { return Result<std::string>{""}; };
         if (without_registry) {
-            return registry::check_publishable(manifest)
-                .and_then([&] {
-                    // Every registry counts as the right one; git and path dependencies are still refused.
-                    return registry::make_index_entry(
-                        manifest, "", "", [](const std::optional<std::string>&) { return Result<std::string>{""}; });
-                })
-                .and_then([&](const registry::IndexVersion& entry) {
-                    warn_cx_version(manifest, entry);
-                    return make_package(project, manifest, !m.flag("no-verify"));
-                })
-                .and_then([&](const registry::PackageArchive&) {
-                    const auto dir = m.value("binaries");
-                    return dir ? prebuilt_binaries(project, manifest, *dir).transform([](const auto&) {})
-                               : Result<void>{};
-                })
-                .transform([] {
-                    term::warn("no registry is configured: the version, the dependencies' registry and the API were "
-                               "not checked");
-                    term::warn("aborting the upload because of --dry-run");
-                    return 0;
-                });
+            packages = selection->packages;
+            auto url = empty_index(target_dir);
+            if (!url) {
+                return forward_error(url);
+            }
+            staging_url = std::move(*url);
+        } else {
+            auto opened = target_index(m);
+            if (!opened) {
+                return forward_error(opened);
+            }
+            index = std::move(*opened);
+            // Dependencies must come from the registry the package goes to. With `--index`,
+            // that is the configured registry the directory is a checkout of.
+            const auto configured = registry::registry_url(registry);
+            target_url = m.value("index") && !configured ? index->url() : configured.value_or(index->url());
+            staging_url = target_url;
+            url_of = registry::registry_url;
+            auto remaining = without_published(*selection, *index);
+            if (!remaining) {
+                return forward_error(remaining);
+            }
+            packages = std::move(*remaining);
+            if (packages.empty()) {
+                term::status("Finished", "nothing to publish: every chosen version is in the registry");
+                return 0;
+            }
         }
-        return registry::check_publishable(manifest).and_then([&] { return target_index(m); })
-            .and_then([&](registry::Index index) -> Result<int> {
-                // Dependencies must come from the registry the package goes to. With `--index`,
-                // that is the configured registry the directory is a checkout of.
-                const auto configured = registry::registry_url(registry);
-                const auto target_url =
-                    m.value("index") && !configured ? index.url() : configured.value_or(index.url());
-                auto existing = index.refresh(manifest.name);
-                if (!existing) {
-                    return forward_error(existing);
+
+        // Fail on dependencies a registry can't hold before building anything.
+        StagedMembers staged{target_dir, staging_url};
+        if (selection->members && project.workspace) {
+            std::vector<std::string> names;
+            for (const auto& manifest : packages) {
+                names.push_back(manifest.name);
+            }
+            const auto published = [&](const std::string& name) -> Result<std::vector<Version>> {
+                if (!index) {
+                    return std::vector<Version>{};
                 }
-                for (const auto& v : **existing) {
-                    if (v.version.to_string() == manifest.version) {
-                        return fail("`{}` v{} is already in the registry at `{}`; versions can't be replaced, so bump "
-                                    "`package.version` in cx.toml",
-                                    manifest.name, manifest.version, index.url());
+                return index->refresh(name).transform([](const std::vector<registry::IndexVersion>* versions) {
+                    std::vector<Version> out;
+                    for (const auto& v : *versions) {
+                        if (!v.yanked) {
+                            out.push_back(v.version);
+                        }
+                    }
+                    return out;
+                });
+            };
+            for (const auto& manifest : packages) {
+                auto checked =
+                    registry::check_member_dependencies(manifest, project.workspace->members, names, published);
+                if (!checked) {
+                    return forward_error(checked);
+                }
+            }
+            // `--index` is a checkout: members published into it earlier may not be in the registry itself yet.
+            if (index && verify && index->url() != staging_url) {
+                for (const auto& member : project.workspace->members) {
+                    auto versions = index->refresh(member.name);
+                    if (!versions || std::ranges::contains(names, member.name)) {
+                        continue;
+                    }
+                    for (const auto& v : **versions) {
+                        if (v.version.to_string() != member.version) {
+                            continue;
+                        }
+                        auto dir = index->fetch(member.name, v);
+                        if (!dir) {
+                            return forward_error(dir);
+                        }
+                        staged.add(member.name, v, std::move(*dir));
                     }
                 }
-                // Fail on dependencies a registry can't hold before building anything.
-                if (auto checked = registry::make_index_entry(manifest, "", target_url, registry::registry_url);
-                    !checked) {
+            }
+        }
+        for (const auto& manifest : packages) {
+            if (auto checked = registry::make_index_entry(manifest, "", target_url, url_of); !checked) {
+                return forward_error(checked);
+            }
+        }
+
+        // Everything is packaged, checked and built before the first upload.
+        std::vector<ReadyPackage> ready;
+        for (std::size_t i = 0; i < packages.size(); ++i) {
+            const auto& manifest = packages[i];
+            if (index) {
+                if (auto checked = check_semver(m, manifest, *index, target_dir); !checked) {
                     return forward_error(checked);
                 }
-                if (auto checked = check_semver(m, manifest, index, project.root_manifest().target_dir()); !checked) {
-                    return forward_error(checked);
+            }
+            auto archive = make_package(project, manifest, verify, staged.snapshot());
+            if (!archive) {
+                return forward_error(archive);
+            }
+            auto entry = registry::make_index_entry(manifest, archive->checksum, target_url, url_of);
+            if (!entry) {
+                return forward_error(entry);
+            }
+            warn_cx_version(manifest, *entry);
+            if (verify && needed_later(packages, i)) {
+                if (auto added = staged.add(manifest, *archive, *entry); !added) {
+                    return forward_error(added);
                 }
-                return make_package(project, manifest, !m.flag("no-verify"))
-                    .and_then([&](const registry::PackageArchive& archive) -> Result<int> {
-                        auto entry = registry::make_index_entry(manifest, archive.checksum, target_url,
-                                                                registry::registry_url);
-                        if (!entry) {
-                            return forward_error(entry);
-                        }
-                        warn_cx_version(manifest, *entry);
-                        // `--binaries`: `cx dist`'s archives of this version go along, for `cx install` and `cx x`.
-                        auto upload = archive;
-                        if (const auto dir = m.value("binaries")) {
-                            auto binaries = prebuilt_binaries(project, manifest, *dir);
-                            if (!binaries) {
-                                return forward_error(binaries);
-                            }
-                            entry->binaries = std::move(binaries->first);
-                            upload.binaries = std::move(binaries->second);
-                            term::status("Including", "prebuilt binaries for {} platform{}", entry->binaries.size(),
-                                         entry->binaries.size() == 1 ? "" : "s");
-                        }
-                        if (m.flag("dry-run")) {
-                            term::warn("aborting the upload because of --dry-run");
-                            return 0;
-                        }
-                        term::status("Uploading", "{} v{} to `{}`", manifest.name, manifest.version, index.url());
-                        Result<void> published;
-                        if (!index.local_root().empty()) {
-                            // An `api` registry records the time itself; a static index gets it from here.
-                            entry->published = time::system_now();
-                            published = registry::publish_static(index, manifest.name, upload, *entry).and_then([&] {
-                                return resign(m, index, manifest.name);
-                            });
-                        } else if (index.api()) {
-                            // From CI: trade its identity for a short-lived token, else the usual providers.
-                            std::optional<std::string> trusted;
-                            if (registry::trusted::enabled(m.value("registry"))) {
-                                auto exchanged = registry::trusted::exchange(index);
-                                if (exchanged) {
-                                    trusted = std::move(*exchanged);
-                                    term::status("Authorized", "by trusted publishing");
-                                } else {
-                                    term::note(std::format("trusted publishing: {}; using the registry's credential "
-                                                           "providers instead",
-                                                           exchanged.error().message()));
-                                }
-                            }
-                            published = registry::publish_api(index, manifest.name, upload, *entry, trusted);
-                        } else {
-                            published = fail("the registry at `{}` is static (its config.toml has no `api`); "
-                                             "publish into a local checkout of it with `cx publish --index <DIR>`",
-                                             index.url());
-                        }
-                        return published.transform([&] {
-                            term::status("Published", "{} v{}", manifest.name, manifest.version);
-                            return 0;
-                        });
-                    });
-            });
+            }
+            // `--binaries`: `cx dist`'s archives of this version go along, for `cx install` and `cx x`.
+            if (binaries) {
+                auto built = prebuilt_binaries(project, manifest, *binaries);
+                if (!built) {
+                    return forward_error(built);
+                }
+                entry->binaries = std::move(built->first);
+                archive->binaries = std::move(built->second);
+                term::status("Including", "prebuilt binaries for {} platform{}", entry->binaries.size(),
+                             entry->binaries.size() == 1 ? "" : "s");
+            }
+            ready.push_back({.manifest = manifest, .archive = std::move(*archive), .entry = std::move(*entry)});
+        }
+        if (without_registry) {
+            term::warn("no registry is configured: the version, the dependencies' registry and the API were "
+                       "not checked");
+        }
+        if (dry_run) {
+            term::warn("aborting the upload because of --dry-run");
+            return 0;
+        }
+
+        // From CI: trade its identity for a short-lived token, else the usual providers.
+        std::optional<std::string> trusted;
+        if (index->local_root().empty() && index->api() && registry::trusted::enabled(registry)) {
+            auto exchanged = registry::trusted::exchange(*index);
+            if (exchanged) {
+                trusted = std::move(*exchanged);
+                term::status("Authorized", "by trusted publishing");
+            } else {
+                term::note(std::format("trusted publishing: {}; using the registry's credential providers instead",
+                                       exchanged.error().message()));
+            }
+        }
+        std::string done;
+        for (auto& package : ready) {
+            if (auto uploaded = upload_package(m, *index, package, trusted); !uploaded) {
+                if (done.empty()) {
+                    return forward_error(uploaded);
+                }
+                return std::unexpected(std::move(uploaded).error().with_context(std::format(
+                    "`{}` was not published ({} already {}; run the same command again to publish the rest)",
+                    package.manifest.name, done, ready.front().manifest.name == done ? "was" : "were")));
+            }
+            done += (done.empty() ? "" : ", ") + package.manifest.name;
+        }
+        return 0;
     });
 }
 
@@ -7259,7 +7545,9 @@ const std::vector<Entry>& commands() {
           {},
           with_common({{"no-verify", 0, "", "Don't build the unpacked archive"},
                        {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
-                       {"list", 0, "", "Print the files that would be packaged, and stop"}}),
+                       {"list", 0, "", "Print the files that would be packaged, and stop"},
+                       kPackages,
+                       kPublishWorkspace}),
           std::nullopt},
          cmd_package},
         {{"semver-check",
@@ -7279,6 +7567,8 @@ const std::vector<Entry>& commands() {
               {{"registry", 0, "NAME", "Registry to publish to (default: the default registry)"},
                completing({"index", 0, "DIR", "Publish into this local index directory (a static registry)"},
                           Complete::Dir),
+               kPackages,
+               kPublishWorkspace,
                {"dry-run", 0, "", "Do everything except uploading"},
                {"no-verify", 0, "", "Don't build the unpacked archive"},
                {"no-semver-check", 0, "", "Don't compare the API with the last published version"},

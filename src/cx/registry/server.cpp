@@ -857,8 +857,8 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
         return text(500, cleared.error().message());
     }
     // An upload is untrusted: a small archive mustn't unpack into gigabytes.
-    const auto unpacked =
-        archive::extract_tar_gz(archive, tmp.get(), {.limit = kMaxUnpackedRatio * options_.max_upload});
+    const auto unpacked = archive::extract_tar_gz(
+        archive, tmp.get(), {.limits = {.max_size = kMaxUnpackedRatio * options_.max_upload, .configurable = false}});
     if (!unpacked) {
         return text(400, std::format("the archive could not be unpacked: {}", unpacked.error().message()));
     }

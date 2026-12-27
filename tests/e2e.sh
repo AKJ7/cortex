@@ -3354,6 +3354,155 @@ step "workspace: publishing a member writes out inherited dependencies"
 )
 cd "$WORK"
 
+step "publish: a workspace in dependency order (--workspace and -p)"
+(
+    mkdir -p "$WORK/wspub/index" && cd "$WORK/wspub"
+    printf 'dl = "archives/{name}-{version}.tar.gz"\n' > index/config.toml
+    export CX_REGISTRY="${FILE_URL}$WORK/wspub/index"
+    mkdir ws && cd ws
+    printf '[workspace]\nmembers = ["*"]\nexclude = ["target"]\n' > cx.toml
+    # Sorted by name, the members come in the wrong order: app needs lib_http, which needs wscore.
+    member() { # NAME DEPENDENCIES
+        mkdir -p "$1/include/$1" "$1/src"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\ndescription = "x"\nlicense = "MIT"\ncx-version = "1.0"\n\n[dependencies]\n%b' \
+            "$1" "$2" > "$1/cx.toml"
+    }
+    member wscore ''
+    member lib_http 'wscore = "^1.0"\n'
+    member app 'lib_http = "^1.0"\n'
+    printf '#pragma once\nint wscore_value();\n' > wscore/include/wscore/wscore.hpp
+    printf '#include <wscore/wscore.hpp>\nint wscore_value() { return 41; }\n' > wscore/src/wscore.cpp
+    printf '#pragma once\nint http_value();\n' > lib_http/include/lib_http/lib_http.hpp
+    printf '#include <lib_http/lib_http.hpp>\n#include <wscore/wscore.hpp>\nint http_value() { return wscore_value() + 1; }\n' \
+        > lib_http/src/lib_http.cpp
+    printf '#include <lib_http/lib_http.hpp>\n#include <print>\nint main() { std::println("{}", http_value()); }\n' \
+        > app/src/main.cpp
+    # A member that stays private.
+    member internal ''
+    edit 's/^license = "MIT"/license = "MIT"\npublish = false/' internal/cx.toml
+    printf 'int main() {}\n' > internal/src/main.cpp
+
+    if out="$("$CX" publish 2>&1)"; then fail "publishing a virtual workspace without choosing members succeeded"; fi
+    expect_contains "$out" "\`-p <NAME>\` or \`--workspace\`"
+    if out="$("$CX" publish --workspace -p app 2>&1)"; then fail "--workspace and -p were accepted together"; fi
+    expect_contains "$out" "not both"
+    if out="$("$CX" publish -p internal 2>&1)"; then fail "a member with publish = false was published"; fi
+    expect_contains "$out" "publish = false"
+    # A dependency that is in neither the registry nor the run is named before anything is built.
+    if out="$("$CX" publish -p app 2>&1)"; then fail "app was published without lib_http"; fi
+    expect_contains "$out" "\`app\` depends on the member \`lib_http\` ^1.0, which the registry doesn't have; publish it too"
+    [[ "$out" != *Packaging* ]] || fail "app was packaged before its dependencies were checked"
+
+    # A dry run needs no registry: every member is built against the ones before it.
+    out="$(env -u CX_REGISTRY "$CX" publish --workspace --dry-run --no-semver-check 2>&1)" || fail "the dry run failed: $out"
+    expect_eq "$(printf '%s\n' "$out" | sed -n 's/^ *Verifying \([a-z_]*\) .*/\1/p' | xargs)" "wscore lib_http app"
+    expect_contains "$out" "skipping \`internal\`, which has \`publish = false\`"
+    [[ ! -e "$WORK/wspub/index/archives" ]] || fail "a dry run published something"
+
+    # One member that doesn't build stops the run before the first upload.
+    cp app/src/main.cpp "$WORK/wspub/main.cpp"
+    echo 'int broken = no_such_name;' >> app/src/main.cpp
+    if out="$("$CX" publish --workspace --no-semver-check 2>&1)"; then fail "a member that doesn't build was published"; fi
+    expect_contains "$out" "the package \`app\` v1.0.0 does not build on its own"
+    [[ "$out" != *Uploading* && ! -e "$WORK/wspub/index/archives" ]] || fail "something was uploaded before the failure"
+    cp "$WORK/wspub/main.cpp" app/src/main.cpp
+
+    # A checkout (--index) holds members the registry itself doesn't have yet: they count too.
+    mkdir "$WORK/wspub/checkout" && cp "$WORK/wspub/index/config.toml" "$WORK/wspub/checkout/"
+    "$CX" -q publish -p wscore --index "$WORK/wspub/checkout"
+    "$CX" -q publish -p lib_http --index "$WORK/wspub/checkout" 2>/dev/null ||
+        fail "a member published into the checkout before was not found"
+    [[ -f "$WORK/wspub/checkout/archives/lib_http-1.0.0.tar.gz" ]] || fail "lib_http is not in the checkout"
+
+    # -p twice, in any order, then the rest; a version in the registry is skipped.
+    out="$("$CX" publish -p lib_http -p wscore 2>&1)" || fail "publishing two members failed: $out"
+    expect_eq "$(printf '%s\n' "$out" | sed -n 's/^ *Published \([a-z_]*\) .*/\1/p' | xargs)" "wscore lib_http"
+    out="$("$CX" publish --workspace 2>&1)" || fail "publishing the rest failed: $out"
+    expect_contains "$out" "skipping \`wscore\` v1.0.0, which is already in the registry"
+    expect_eq "$(printf '%s\n' "$out" | sed -n 's/^ *Published \([a-z_]*\) .*/\1/p' | xargs)" "app"
+    out="$("$CX" publish --workspace 2>&1)" || fail "repeating a finished publish failed: $out"
+    expect_contains "$out" "nothing to publish"
+    [[ ! -e "$WORK/wspub/index/in" ]] || fail "the private member reached the index"
+
+    # What was checked before the upload never reached the registry's cache: a user gets the published archives.
+    cd "$WORK/wspub"
+    "$CX" -q install app --root "$WORK/wspub/root" 2>/dev/null
+    expect_eq "$("$WORK/wspub/root/bin/app")" "42"
+
+    # A path dependency on a member is refused, with the line to write.
+    cd ws
+    edit 's/^version = "1.0.0"/version = "1.1.0"/' lib_http/cx.toml
+    edit 's/^wscore = .*/wscore = { path = "..\/wscore" }/' lib_http/cx.toml
+    if out="$("$CX" publish --workspace 2>&1)"; then fail "a path dependency on a member was published"; fi
+    expect_contains "$out" "write \`wscore = \"^1.0.0\"\` in its cx.toml instead"
+    edit 's/^wscore = .*/wscore = "^1.0"/' lib_http/cx.toml
+
+    # cx package takes the same members, in the same order.
+    out="$("$CX" package --workspace --no-semver-check 2>&1)" || fail "cx package --workspace failed: $out"
+    expect_eq "$(printf '%s\n' "$out" | sed -n 's/^ *Packaging \([a-z_]*\) .*/\1/p' | xargs)" "wscore lib_http app"
+    expect_contains "$("$CX" package --list -p app -p wscore)" "app-1.0.0/cx.toml"
+)
+cd "$WORK"
+
+step "links: two packages that provide the same native library"
+(
+    unset CX_REGISTRY
+    mkdir -p "$WORK/linksws" && cd "$WORK/linksws"
+    provider() { # DIR NAME
+        mkdir -p "$1/include" "$1/src"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\n\n[lib]\nlinks = "z"\n' "$2" > "$1/cx.toml"
+        printf 'int %s_z() { return 1; }\n' "$2" > "$1/src/z.cpp"
+    }
+    provider zlib zlib
+    provider zlib-ng zlib_ng
+    mkdir -p app/src tool/src
+    printf '[workspace]\nmembers = ["app", "tool"]\nexclude = ["zlib", "zlib-ng"]\n' > cx.toml
+    printf '[package]\nname = "app"\n\n[dependencies]\nzlib = { path = "../zlib" }\n' > app/cx.toml
+    printf '[package]\nname = "tool"\n\n[dependencies]\nzlib_ng = { path = "../zlib-ng" }\n' > tool/cx.toml
+    printf 'int main() {}\n' | tee app/src/main.cpp > tool/src/main.cpp
+    if out="$("$CX" build 2>&1)"; then fail "two packages with links = \"z\" were built together"; fi
+    expect_contains "$out" "\`z\` may be linked twice: \`zlib\` 1.0.0 from the path"
+    expect_contains "$out" "(app -> zlib), and \`zlib_ng\` 1.0.0 from the path"
+    expect_contains "$out" "(tool -> zlib_ng)"
+    [[ ! -e target/debug/app ]] || fail "something was built before the check"
+    # One provider is fine, and a system package can claim a name on its declaration.
+    edit 's/^zlib_ng = .*/zlib = { path = "..\/zlib" }/' tool/cx.toml
+    "$CX" -q build 2>/dev/null || fail "one package with links = \"z\" did not build"
+    printf 'threads = { system = "Threads", links = "z" }\n' >> tool/cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "a system package with the same links was accepted"; fi
+    expect_contains "$out" "the system package \`Threads\` (tool -> threads)"
+    # cx add notices it before anything is built, and leaves the manifest as it was.
+    cd app
+    before="$(cat cx.toml)"
+    edit 's/^threads.*\n//' ../tool/cx.toml
+    if out="$("$CX" add zlib_ng --path ../zlib-ng 2>&1)"; then fail "cx add accepted a second provider"; fi
+    expect_contains "$out" "\`z\` may be linked twice"
+    expect_eq "$(cat cx.toml)" "$before"
+)
+cd "$WORK"
+
+step "limits: a package past archive.max-* is refused, with the setting to raise"
+(
+    unset CX_REGISTRY
+    mkdir -p "$WORK/limits/index" "$WORK/limits/lib/src" "$WORK/limits/app/src" "$WORK/limits/app/.cx"
+    cd "$WORK/limits"
+    printf 'dl = "archives/{name}-{version}.tar.gz"\n' > index/config.toml
+    printf '[package]\nname = "limited"\nversion = "1.0.0"\ndescription = "d"\nlicense = "MIT"\n' > lib/cx.toml
+    printf 'int limited() { return 1; }\n' > lib/src/limited.cpp
+    (cd lib && "$CX" -q publish --index ../index --no-verify --no-semver-check 2>/dev/null) || fail "publishing failed"
+    printf '[package]\nname = "app"\n\n[dependencies]\nlimited = "^1"\n' > app/cx.toml
+    printf 'int limited();\nint main() { return limited() - 1; }\n' > app/src/main.cpp
+    printf '[registries]\ndefault = "../index"\n' > app/.cx/config.toml
+    cd app
+    "$CX" config set archive.max-entries 1 --project 2>/dev/null
+    expect_contains "$("$CX" config list 2>/dev/null)" "archive.max-entries = 1"
+    if out="$("$CX" build 2>&1)"; then fail "an archive past archive.max-entries was unpacked"; fi
+    expect_contains "$out" "more entries than the limit of 1; if you trust it, raise \`archive.max-entries\` in config.toml"
+    "$CX" config set archive.max-entries 100 --project 2>/dev/null
+    "$CX" -q run 2>/dev/null || fail "the package did not build with a higher limit"
+)
+cd "$WORK"
+
 step "tools: cx tools list, configured programs, and pinned downloads (offline, local and HTTP mirrors)"
 (
     export CX_HOME="$WORK/tools-home"

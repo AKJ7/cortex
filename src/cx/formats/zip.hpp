@@ -5,6 +5,7 @@
 // (.tar.gz files are archive.hpp's). Only what those archives use:
 // stored and deflated entries, no encryption, no ZIP64, no multi-disk archives.
 
+#include "cx/formats/limits.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -23,10 +24,12 @@ Result<std::string> inflate(std::string_view data, std::size_t limit = SIZE_MAX)
 struct Inflated {
     std::string data;
     std::size_t consumed = 0; // bytes of the input the deflate stream used
+    /** The output reached `limit` before the stream ended; `data` is what fit. */
+    bool exceeded = false;
 };
 
 /// Like `inflate`, for a deflate stream followed by other data (a gzip trailer): says
-/// where the stream ended.
+/// where the stream ended. Output past `limit` is no error here, but sets `exceeded`.
 Result<Inflated> inflate_prefix(std::string_view data, std::size_t limit = SIZE_MAX);
 
 struct Entry {
@@ -70,7 +73,8 @@ struct File {
 Result<std::string> write(std::vector<File> files, std::int64_t mtime = 0);
 
 /// Unpacks every entry below `dest`, keeping Unix executable bits. Fails for entries
-/// whose names would leave `dest` (absolute paths, `..`) and for symbolic links.
-Result<void> extract(std::string_view archive, const std::filesystem::path& dest);
+/// whose names would leave `dest` (absolute paths, `..`), for symbolic links, and past `limits`,
+/// which are checked before anything is unpacked.
+Result<void> extract(std::string_view archive, const std::filesystem::path& dest, const archive::Limits& limits = {});
 
 } // namespace cx::zip

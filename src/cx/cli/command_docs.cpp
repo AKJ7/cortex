@@ -446,6 +446,9 @@ Writes `target/package/<name>-<version>.tar.gz` (reproducible: sorted, times and
 builds the unpacked archive without its dev-dependencies, to check it. It also compares the API
 with the default registry's last version (see [`cx semver-check`](#cx-semver-check)). See
 [Publishing](../publishing.md).
+
+In a workspace, `--workspace` packages every member and `-p` the ones named, in dependency order;
+each is built against the packages of the members before it.
 )md"},
 {"publish", R"md(
 Publishes into a local static index, or through the registry's API. It needs `description` and
@@ -453,6 +456,11 @@ Publishes into a local static index, or through the registry's API. It needs `de
 replaces a version. Without `package.cx-version`, the index entry gets the version of the newest
 `cx.toml` key the manifest uses, with a warning (see [cx.toml](manifest.md#minimum-cx-version)).
 In CI, it can exchange the job's identity for a token (see [Publishing](../publishing.md)).
+
+In a workspace, `--workspace` publishes every member and `-p` the ones named, in dependency order.
+Versions already in the registry are skipped, and nothing is uploaded before every member was
+packaged and checked. Members must depend on each other by version. See
+[Publishing a workspace](../publishing.md#publishing-a-workspace).
 
 `--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
 that need it (the version, the dependencies' registry, the API) with a warning.
@@ -503,7 +511,7 @@ Each setting comes with the file or environment variable it came from.
 {"config set", R"md(
 Edits `~/.config/cx/config.toml`, or with `--project` the project's `.cx/config.toml`. Keys:
 `registries.<name>`, `net.offline`, `net.retries`, `build.jobs`, `term.color`, `tools.<name>`,
-`tools.mirror`, `alias.<name>`, and the others in [Configuration](../configuration.md). A list
+`tools.mirror`, `alias.<name>`, `archive.max-size`, and the others in [Configuration](../configuration.md). A list
 (`build.artifact-keys`) is given comma-separated or as a TOML list. A registry's mirror settings
 are edited in the file.
 )md"},

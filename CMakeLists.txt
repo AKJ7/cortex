@@ -118,6 +118,7 @@ add_library(cx_core STATIC
     src/cx/formats/diff.cpp
     src/cx/formats/json.cpp
     src/cx/formats/jwt.cpp
+    src/cx/formats/limits.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
     src/cx/formats/spdx.cpp
@@ -143,6 +144,7 @@ add_library(cx_core STATIC
     src/cx/registry/search.cpp
     src/cx/registry/server.cpp
     src/cx/registry/trusted_publishing.cpp
+    src/cx/resolve/links.cpp
     src/cx/resolve/lockfile.cpp
     src/cx/resolve/resolver.cpp
     src/cx/resolve/semver.cpp

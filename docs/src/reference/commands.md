@@ -1596,6 +1596,9 @@ builds the unpacked archive without its dev-dependencies, to check it. It also c
 with the default registry's last version (see [`cx semver-check`](#cx-semver-check)). See
 [Publishing](../publishing.md).
 
+In a workspace, `--workspace` packages every member and `-p` the ones named, in dependency order;
+each is built against the packages of the members before it.
+
 **Options:**
 
 | Option | Description |
@@ -1603,6 +1606,8 @@ with the default registry's last version (see [`cx semver-check`](#cx-semver-che
 | `--no-verify` | Don't build the unpacked archive |
 | `--no-semver-check` | Don't compare the API with the last published version |
 | `--list` | Print the files that would be packaged, and stop |
+| `-p, --package <NAME>` | In a workspace: this member (repeatable). Several members are taken in dependency order. See [Publishing a workspace](../publishing.md#publishing-a-workspace). |
+| `--workspace` | In a workspace: every member, without those with `publish = false` |
 
 ## cx semver-check
 
@@ -1645,6 +1650,11 @@ replaces a version. Without `package.cx-version`, the index entry gets the versi
 `cx.toml` key the manifest uses, with a warning (see [cx.toml](manifest.md#minimum-cx-version)).
 In CI, it can exchange the job's identity for a token (see [Publishing](../publishing.md)).
 
+In a workspace, `--workspace` publishes every member and `-p` the ones named, in dependency order.
+Versions already in the registry are skipped, and nothing is uploaded before every member was
+packaged and checked. Members must depend on each other by version. See
+[Publishing a workspace](../publishing.md#publishing-a-workspace).
+
 `--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
 that need it (the version, the dependencies' registry, the API) with a warning.
 
@@ -1654,6 +1664,8 @@ that need it (the version, the dependencies' registry, the API) with a warning.
 | --- | --- |
 | `--registry <NAME>` | Registry to publish to (default: the default registry) |
 | `--index <DIR>` | Publish into this local index directory (a static registry) |
+| `-p, --package <NAME>` | In a workspace: this member (repeatable). Several members are taken in dependency order. See [Publishing a workspace](../publishing.md#publishing-a-workspace). |
+| `--workspace` | In a workspace: every member, without those with `publish = false` |
 | `--dry-run` | Do everything except uploading |
 | `--no-verify` | Don't build the unpacked archive |
 | `--no-semver-check` | Don't compare the API with the last published version |
@@ -1809,7 +1821,7 @@ Change a setting in the user's config.toml (or the project's)
 
 Edits `~/.config/cx/config.toml`, or with `--project` the project's `.cx/config.toml`. Keys:
 `registries.<name>`, `net.offline`, `net.retries`, `build.jobs`, `term.color`, `tools.<name>`,
-`tools.mirror`, `alias.<name>`, and the others in [Configuration](../configuration.md). A list
+`tools.mirror`, `alias.<name>`, `archive.max-size`, and the others in [Configuration](../configuration.md). A list
 (`build.artifact-keys`) is given comma-separated or as a TOML list. A registry's mirror settings
 are edited in the file.
 

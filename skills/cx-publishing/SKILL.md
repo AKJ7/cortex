@@ -41,7 +41,14 @@ $ cx semver-check            # API changes since the last published version, and
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
 $ cx publish --dry-run       # all checks, no upload (without a registry: those that need none)
 $ cx publish                 # to the default registry (or --registry NAME)
+$ cx publish --workspace     # every member, in dependency order (or -p A -p B)
 ```
+
+- **Workspaces:** members to be published depend on each other by version
+  (`core = "^1.2"`, still the member inside the workspace), never by `path`.
+  cx packages and builds all of them before the first upload and skips versions
+  the registry has, so a rerun continues an interrupted release. Keep a member
+  out with `publish = false` in its `[package]`.
 
 - Adjust files with `[package] include = ["data/**"]` / `exclude = [...]`.
   Generator inputs, `build.c`/`build.cpp` and `build.cmake` are included
@@ -163,6 +170,7 @@ download them instead of compiling (`--build` forces a source build).
 | --- | --- |
 | `needs a description and a license` | add both to `[package]` |
 | `is a path dependency` / `git dependency` | publish that dependency first, then depend on its version |
+| `depends on the member ... by path` | write the version requirement the message gives; it still builds the member |
 | `comes from the registry at ..., but the package is published to ...` | all dependencies must come from the target registry |
 | `already in the registry` | bump `package.version` |
 | `HTTP 401` / `403` | `cx login --registry NAME` or set `CX_TOKEN_<NAME>` |

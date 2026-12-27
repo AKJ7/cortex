@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -99,6 +100,43 @@ Result<void> check_publishable(const Manifest& manifest);
 Result<IndexVersion> make_index_entry(
     const Manifest& manifest, const std::string& checksum, const std::string& index_url,
     const std::function<Result<std::string>(const std::optional<std::string>&)>& registry_url_of);
+
+/**
+ * @brief The order to publish packages in: each one after the packages of the list it depends on.
+ *
+ * Normal and build-dependencies count, on any platform; dev-dependencies aren't part of a published
+ * package. Packages that don't depend on each other are in the list's order.
+ *
+ * @param packages The packages, such as a workspace's members
+ * @return Indexes into `packages`, or an error that shows a dependency cycle
+ */
+Result<std::vector<std::size_t>> publish_order(std::span<const Manifest> packages);
+
+/**
+ * @brief Whether the registry has a version already, so that it can't be published (again).
+ *
+ * @param versions The package's versions in the registry
+ * @param version The version as cx.toml writes it
+ * @return True when it's there, yanked or not
+ */
+bool has_version(const std::vector<IndexVersion>& versions, std::string_view version);
+
+/**
+ * @brief Checks that a member's dependencies on other members can be met from the registry.
+ *
+ * A dependency on a member must be a version requirement, and that version must be in the registry already or
+ * be published before it.
+ *
+ * @param package The member to publish
+ * @param members Every member of the workspace
+ * @param publishing The names of the members published in the same run
+ * @param published The versions of a package the registry has
+ * @return Nothing, or an error that says what to change or to publish too
+ */
+Result<void>
+check_member_dependencies(const Manifest& package, std::span<const Manifest> members,
+                          const std::vector<std::string>& publishing,
+                          const std::function<Result<std::vector<Version>>(const std::string&)>& published);
 
 /// Publishes into a local (static) index: copies the archive to where `dl` points (and the
 /// binaries to their paths), then appends the entry to the package's index file.

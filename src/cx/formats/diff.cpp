@@ -85,6 +85,11 @@ std::optional<std::pair<std::size_t, std::size_t>> range(std::string_view text) 
             return std::nullopt;
         }
     }
+    // More lines than any file has: refused here, so the arithmetic on them can't overflow.
+    constexpr std::size_t kMaxLine = 1'000'000'000;
+    if (start > kMaxLine || count > kMaxLine) {
+        return std::nullopt;
+    }
     return std::pair{start, count};
 }
 

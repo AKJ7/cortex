@@ -255,7 +255,8 @@ What Conan and xmake packages have in common:
   After installing, cx compares the packages in `cx-conan.lock` (all of
   Conan's, transitive ones included) and `cx-xmake.lock` (the declared
   packages; xrepo doesn't name its dependencies) with the rest of the build,
-  and warns about every name in both, ignoring case and `-`/`_`:
+  and warns about every name in both, ignoring case and `-`/`_` (a package's
+  [`links`](#one-copy-of-a-native-library) counts as a name of it):
 
   ```text
   warning: `zlib` may be linked twice: `zlib` 1.3.0 from the registry, and `zlib/1.3.1` from Conan (in `cx-conan.lock`); [...] add `zlib = { conan = "zlib/1.3.1" }` to the root's cx.toml
@@ -347,6 +348,39 @@ Set `public = false` to keep such a dependency private anyway. The package's
 own binaries, tests, examples and benches always get every dependency.
 Header-only (`INTERFACE`) libraries pass all of their dependencies on. `cx add
 --public` writes `public = true`.
+
+### One copy of a native library
+
+Two packages with different names can bring the same C library, for example
+`zlib` and `zlib-ng`, or a package that bundles its own copy. Linked into one
+program, the copies clash at link time or, worse, mix silently. A package says
+which library it provides with `links`:
+
+```toml
+[lib]
+links = "z"        # by convention the name after `-l`: libz
+```
+
+After resolving, cx refuses a build with two packages that say the same, and
+names both and how they got there:
+
+```text
+error: `z` may be linked twice: `zlib` 1.3.1 from the registry (app -> png -> zlib), and `zlib-ng` 2.2.4 from the registry (app -> zlib-ng); two copies of a library in one program can fail to link or misbehave; they all say `links = "z"`, so keep only one of them
+```
+
+- **Sources without a `cx.toml`** (system, vcpkg, Conan, xmake and plain CMake
+  dependencies) get it on their declaration:
+  `zlib = { system = "ZLIB", links = "z" }`. A package's own `[lib] links`
+  wins over it.
+- **What counts as one build:** everything the project's programs link,
+  dev-dependencies included. Build-dependencies run on the host and are checked
+  on their own, so a generator may use another copy.
+- **Workspaces** are resolved as one graph, so two members can't use different
+  providers either.
+- **Published packages** carry `links` in their index entry, and
+  [`cx info`](reference/commands.md#cx-info) shows it.
+- **Conan's and xmake's packages** are compared with it as well, as a
+  [warning](#xmake).
 
 ### Versions of plain CMake projects
 

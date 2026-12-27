@@ -25,11 +25,14 @@ add_executable(cx_unit_tests
     unit/test_external.cpp
     unit/test_firmware.cpp
     unit/test_foreign.cpp
+    unit/test_fuzz_corpus.cpp
     unit/test_gpu.cpp
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
     unit/test_layout.cpp
+    unit/test_limits.cpp
+    unit/test_links.cpp
     unit/test_lints.cpp
     unit/test_lock.cpp
     unit/test_lockfile.cpp

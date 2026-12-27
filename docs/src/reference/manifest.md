@@ -19,6 +19,7 @@ freestanding = false      # optional: works without a hosted C/C++ library (see 
 cx-version = "1.2"        # optional: the oldest cx that can build this package (see below)
 include = ["data/**"]     # optional: extra files for `cx package`
 exclude = ["tests/big/**"] # optional: files to leave out of `cx package`
+publish = true            # optional: `false` keeps `cx publish` from publishing it (default true)
 build = "cx"              # optional: "cmake" when the package's own CMakeLists.txt builds it (see below)
 
 [package.metadata.cx-bloat]  # optional: settings for other tools, never checked by cx (see below)
@@ -80,6 +81,7 @@ flags = ["-Wno-maybe-uninitialized"]
 [lib]
 kind = "static"                 # "static" (default), "shared" or "both"; see Package layout
 modules = { files = ["modules/*.cppm"], required-features = ["module"] }   # optional module units; see C++20 modules
+links = "z"                     # the native library this package provides (libz); see Dependencies
 
 [[bin]]                         # also [[example]], [[bench]] and [[fuzz]]; see Package layout
 name = "tool"
@@ -226,6 +228,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
 | `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
 | `resolver.exclude-newer`, `resolver.cooldown`, `[dist]`, `[[resource]]`, `build.module-scan` | 1.5 |
+| `package.publish`, `lib.links`, a dependency's `links` | 1.6 |
 
 ## Metadata for other tools
 
@@ -301,6 +304,7 @@ authors = [
 | `public` | all but dev | `true`: part of the library's interface, so its users get the dependency's headers too; `false`: private. Unset: public only if the package's `include/` headers include it |
 | `workspace` | members | `true`: use the declaration from `[workspace.dependencies]`; only `features`, `optional`, `default-features` and `public` may be added |
 | `license` | all | the SPDX license expression `cx sbom` reports, for sources without a `cx.toml` (a cx package's own `license` is used otherwise) |
+| `links` | all | the native library it provides, for sources whose own `cx.toml` doesn't say so with `[lib] links` (see [One copy of a native library](../dependencies.md#one-copy-of-a-native-library)) |
 
 `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
 take the same keys. `<platform>` is a `cfg(...)` condition or a target triple;

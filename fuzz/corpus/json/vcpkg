@@ -1,0 +1,1 @@
+{"name":"app","dependencies":["fmt",{"name":"curl","features":["ssl"],"platform":"!windows"}]}

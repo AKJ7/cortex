@@ -442,10 +442,10 @@ Result<void> unpack(std::string_view archive, const Download& download, std::str
         });
     }
     if (url.ends_with(".zip") || url.ends_with(".whl")) {
-        return zip::extract(archive, into);
+        return zip::extract(archive, into, archive::Limits::unlimited()); // its pinned SHA-256 was checked
     }
     // .tar.gz: CMake on Linux and macOS, Doxygen on Linux, Python.
-    archive::ExtractOptions options;
+    archive::ExtractOptions options{.limits = archive::Limits::unlimited()};
     if (download.program_only) {
         options.only.emplace_back(download.program);
     }

@@ -451,7 +451,7 @@ Result<std::uintmax_t> parse_size(std::string_view text) {
     if (ec != std::errc{} || it == units.end()) {
         return fail("invalid size `{}`: use a number and B, KiB, MiB or GiB (or KB, MB, GB), e.g. `10GiB`", text);
     }
-    return n * it->second;
+    return n > UINTMAX_MAX / it->second ? UINTMAX_MAX : n * it->second;
 }
 
 std::string format_size(std::uintmax_t bytes) {

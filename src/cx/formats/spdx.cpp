@@ -7,6 +7,8 @@
  */
 #include "cx/formats/spdx.hpp"
 
+#include "cx/formats/limits.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -87,6 +89,7 @@ public:
 private:
     std::vector<Token> tokens_;
     std::size_t pos_ = 0;
+    std::size_t depth_ = 0; // of parentheses, each of which recurses
 
     [[nodiscard]] const Token& peek() const { return tokens_[pos_]; }
 
@@ -131,6 +134,9 @@ private:
             if ((*primary)->kind != Expression::Kind::License) {
                 return fail("`WITH` must follow a license, not a parenthesized expression");
             }
+            if ((*primary)->license.contains(' ')) { // `(MIT WITH a) WITH b`
+                return fail("`{}` already has an exception", (*primary)->license);
+            }
             ++pos_;
             if (peek().kind != Token::Kind::Word || operator_word(peek())) {
                 return unexpected();
@@ -144,7 +150,12 @@ private:
     Result<std::unique_ptr<Expression>> parse_primary() {
         if (peek().kind == Token::Kind::Open) {
             ++pos_;
+            if (depth_ >= archive::kMaxNesting) {
+                return fail("the parentheses are nested more than {} levels deep", archive::kMaxNesting);
+            }
+            ++depth_;
             auto inner = parse_or();
+            --depth_;
             if (!inner) {
                 return inner;
             }

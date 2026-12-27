@@ -14,6 +14,7 @@
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/project/profile.hpp"
+#include "cx/resolve/links.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/time.hpp"
@@ -390,6 +391,13 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
         return fail("dependency `{}` sets `registry`, which is only valid for registry dependencies", name);
     }
 
+    const auto links_name = t.string("links");
+    if (links_name && !links::is_valid_name(*links_name)) {
+        return fail("`{}.links` must name a native library, e.g. \"z\" for zlib (letters, digits, `.`, `_`, `+` "
+                    "and `-`)",
+                    t.context());
+    }
+
     const auto finish = [&](Dependency dep) -> Dependency {
         dep.targets = t.strings("targets");
         dep.options = t.strings("options");
@@ -400,6 +408,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
         dep.libs = t.strings("libs");
         dep.include_dirs = t.strings("include-dirs");
         dep.build_system = chosen_build.value_or(BuildSystem::Auto);
+        dep.license = t.string("license");
+        dep.links = links_name;
         return dep;
     };
 
@@ -569,7 +579,6 @@ Result<Dependency> inherited_dependency(const std::string& name, const toml::Tab
                 if (auto is_public = t.boolean("public")) {
                     dep.is_public = is_public;
                 }
-                dep.license = t.string("license");
                 return dep;
             });
         });
@@ -617,6 +626,7 @@ Result<Dependency> parse_dependency(const std::string& name, const toml::Value& 
                                    {"default-features", Kind::Bool},
                                    {"public", Kind::Bool},
                                    {"license", Kind::String},
+                                   {"links", Kind::String},
                                })
         .and_then([&](const TableView& t) { return parse_dependency_table(name, t, root); });
 }
@@ -761,6 +771,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                                    {"default-run", Kind::String},
                                    {"import-std", Kind::Bool},
                                    {"freestanding", Kind::Bool},
+                                   {"publish", Kind::Bool},
                                    {"cx-version", Kind::String},
                                    {"include", Kind::StringArray},
                                    {"exclude", Kind::StringArray},
@@ -819,6 +830,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             manifest.default_run = package.string("default-run");
             manifest.import_std = package.boolean("import-std").value_or(false);
             manifest.freestanding = package.boolean("freestanding").value_or(false);
+            manifest.publish = package.boolean("publish").value_or(true);
             manifest.include = package.strings("include");
             manifest.exclude = package.strings("exclude");
 
@@ -1409,8 +1421,14 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return {};
     }
-    return TableView::validate(*table, "lib", {{"kind", Kind::String}, {"modules", Kind::Table}})
+    return TableView::validate(*table, "lib",
+                               {{"kind", Kind::String}, {"links", Kind::String}, {"modules", Kind::Table}})
         .and_then([&](const TableView& lib) -> Result<void> {
+            manifest.links = lib.string("links");
+            if (manifest.links && !links::is_valid_name(*manifest.links)) {
+                return fail("`lib.links` must name a native library, e.g. \"z\" for zlib (letters, digits, `.`, "
+                            "`_`, `+` and `-`)");
+            }
             if (const auto* modules = lib.get("modules")) {
                 auto view = TableView::validate(modules->as_table(), "lib.modules",
                                                 {{"files", Kind::StringArray}, {"required-features", Kind::StringArray}});
@@ -2633,6 +2651,15 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
               {1, 3, 0, {}, {}},
               std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.reproducible.has_value(); })},
         Entry{"lib.modules", {1, 6, 0, {}, {}}, m.lib_modules.has_value()},
+        Entry{"lib.links", {1, 6, 0, {}, {}}, m.links.has_value()},
+        Entry{"dependencies.<name>.links",
+              {1, 6, 0, {}, {}},
+              std::ranges::any_of(std::array{&m.dependencies, &m.dev_dependencies, &m.build_dependencies},
+                                  [](const std::vector<Dependency>* list) {
+                                      return std::ranges::any_of(
+                                          *list, [](const Dependency& d) { return d.links.has_value(); });
+                                  })},
+        Entry{"package.publish", {1, 6, 0, {}, {}}, !m.publish},
         Entry{"a scoped package name (<scope>/<name>)",
               {1, 6, 0, {}, {}},
               !package_scope(m.name).empty() ||

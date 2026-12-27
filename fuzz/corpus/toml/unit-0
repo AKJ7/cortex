@@ -1,0 +1,16 @@
+
+# comment
+title = "hello" # trailing comment
+count = 42
+hex = 0xff
+neg = -1_000
+pi = 3.14
+on = true
+literal = 'C:\path'
+
+[package]
+name = "demo"
+nested.key = "x"
+
+[a.b.c]
+d = 1

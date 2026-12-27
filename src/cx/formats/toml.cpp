@@ -7,6 +7,7 @@
  */
 #include "cx/formats/toml.hpp"
 
+#include "cx/formats/limits.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/number.hpp"
 
@@ -121,6 +122,8 @@ private:
     std::size_t pos_ = 0;
     std::size_t line_ = 1;
     std::size_t line_start_ = 0;
+    // How deep the value being parsed is nested: reading (and later destroying) it recurses.
+    std::size_t depth_ = 0;
     // Tables created by an explicit [header] (to reject duplicate headers).
     std::set<const Table*> explicit_tables_;
     // Inline tables and static arrays may not be extended later. Tables and arrays
@@ -226,6 +229,9 @@ private:
                 return forward_error(part);
             }
             parts.push_back(std::move(*part));
+            if (parts.size() > archive::kMaxNesting) {
+                return error(std::format("the key has more than {} parts", archive::kMaxNesting));
+            }
             skip_whitespace();
             if (peek() != '.') {
                 return parts;
@@ -335,7 +341,11 @@ private:
                 if (t->contains(path.back())) {
                     return error(std::format("duplicate key '{}'", path.back()));
                 }
-                return parse_value().transform([&](Value value) {
+                // Each part of a dotted key is a table of its own.
+                depth_ += path.size() - 1;
+                auto parsed = parse_value();
+                depth_ -= path.size() - 1;
+                return std::move(parsed).transform([&](Value value) {
                     value.set_line(key_line);
                     auto [it, _] = t->emplace(path.back(), std::move(value));
                     freeze_inline(it->second);
@@ -361,6 +371,18 @@ private:
 
     // --- values -----------------------------------------------------------
 
+    /// Parses an array or inline table, one level deeper.
+    template <typename F>
+    Result<Value> nested(F parse) {
+        if (depth_ >= archive::kMaxNesting) {
+            return error(std::format("arrays and tables are nested more than {} levels deep", archive::kMaxNesting));
+        }
+        ++depth_;
+        auto value = parse();
+        --depth_;
+        return value;
+    }
+
     Result<Value> parse_value() {
         const char c = peek();
         if (c == '"') {
@@ -370,10 +392,10 @@ private:
             return parse_literal_string().transform(to_value);
         }
         if (c == '[') {
-            return parse_array();
+            return nested([&] { return parse_array(); });
         }
         if (c == '{') {
-            return parse_inline_table();
+            return nested([&] { return parse_inline_table(); });
         }
         if (starts_with("true")) {
             pos_ += 4;
@@ -467,6 +489,10 @@ private:
         if (digits.front() == '+' || digits.front() == '-') {
             negative = digits.front() == '-';
             digits.remove_prefix(1);
+            // std::from_chars takes a sign of its own.
+            if (digits.empty() || digits.front() == '+' || digits.front() == '-') {
+                return error(std::format("invalid value '{}'", token));
+            }
         }
         int base = 10;
         if (digits.size() > 2 && digits[0] == '0') {
@@ -487,12 +513,14 @@ private:
             }
             return Value{negative ? -*d : *d};
         }
-        std::int64_t i = 0;
-        auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), i, base);
-        if (ec != std::errc{} || ptr != digits.data() + digits.size()) {
+        // Unsigned: the lowest integer's magnitude doesn't fit a signed one, and `0x-5` is no number.
+        std::uint64_t magnitude = 0;
+        auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), magnitude, base);
+        const auto highest = static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0);
+        if (ec != std::errc{} || ptr != digits.data() + digits.size() || magnitude > highest) {
             return error(std::format("invalid value '{}'", token));
         }
-        return Value{negative ? -i : i};
+        return Value{static_cast<std::int64_t>(negative ? 0 - magnitude : magnitude)};
     }
 
     Result<std::uint32_t> parse_hex(int count) {

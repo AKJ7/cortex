@@ -239,7 +239,7 @@ fmt = "^11"
 ```
 
 Members use `fmt = { workspace = true }` and depend on each other with
-`path`. At the root, commands work on every member; inside a member, on that
+`path`, or by version (`core = "^1.2"`) if they're published. At the root, commands work on every member; inside a member, on that
 member; `-p <name>` picks one. A package inside the tree that isn't listed is
 an error: add it to `members` or `exclude`.
 

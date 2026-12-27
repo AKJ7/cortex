@@ -290,6 +290,13 @@ TEST_CASE("conan_xmake: libraries that come from two sources") {
     const auto odd = conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "zlib", .version = "cci.2024"}});
     REQUIRE(odd.size() == 1);
     CHECK(odd[0].ends_with("keep only one of them"));
+    // A package known under another name: `links` says what it provides.
+    auto ng = package("deflate-ng", ResolvedPackage::Kind::Native, Dependency::Kind::Registry);
+    ng.links = "z";
+    res.packages.push_back(ng);
+    const auto by_links = conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "z", .version = "1.3.1"}});
+    REQUIRE(by_links.size() == 1);
+    CHECK(by_links[0].find("`deflate-ng`") != std::string::npos);
     res.root.workspace_members = {"a"};
     const auto in_workspace = conan_xmake::overlaps(res, {{.tool = Tool::Conan, .name = "zlib", .version = "1.3.1"}});
     REQUIRE(in_workspace.size() == 1);

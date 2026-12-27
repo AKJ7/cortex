@@ -107,6 +107,8 @@ registry (`cx config get registries.default`).
 | `doesn't say it works without a hosted C or C++ library` | a freestanding build's dependency needs `freestanding = true` in its `[package]` |
 | `has no signature` / `doesn't match cx's toolchain keys` | a managed GCC or sysroot archive isn't signed by the cx project; never install it by hand |
 | generator tool `was not found` | install the tool named in `[[generate]]`, or fix its path |
+| `may be linked twice` (error) | two packages say `links` with the same library: drop one, or make both dependents use the same package |
+| `the archive unpacks to more than` / `has more entries than` | a limit against hostile archives; if you trust the package, `cx config set` the `archive.*` key it names |
 | vendored file `was modified` | don't patch `vendor/`; use a `path` override, or re-run `cx vendor` |
 | inside a workspace: `doesn't list it` | add the package to `workspace.members` (or `exclude`) |
 

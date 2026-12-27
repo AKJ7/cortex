@@ -140,7 +140,8 @@ Result<void> unpack(std::string_view entry, const path& dir) {
     auto unpacked =
         fs::remove_all(tmp)
             .and_then([&](std::uintmax_t) { return fs::create_directories(tmp); })
-            .and_then([&] { return archive::extract_tar_gz(entry, tmp); })
+            .and_then(
+                [&] { return archive::extract_tar_gz(entry, tmp, {.limits = config::current().archive_limits()}); })
             .and_then([&] { return toml::parse_file(tmp / kManifest); })
             .and_then([&](const toml::Table& manifest) -> Result<void> {
                 const auto* listed_files = toml::find(manifest, "files");

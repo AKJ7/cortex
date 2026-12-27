@@ -1,0 +1,9 @@
+
+basic = "tab\tquote\"\u00e9"
+multi = """
+line1
+line2"""
+trimmed = """a \
+    b"""
+lit = '''
+raw\n'''

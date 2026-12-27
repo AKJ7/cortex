@@ -273,6 +273,12 @@ Result<std::string> inline_dependency(const Dependency& dep) {
     if (dep.is_public) {
         fields.push_back(std::format("public = {}", *dep.is_public ? "true" : "false"));
     }
+    if (dep.license) {
+        fields.push_back("license = " + toml::quote(*dep.license));
+    }
+    if (dep.links) {
+        fields.push_back("links = " + toml::quote(*dep.links));
+    }
     std::string out = "{ ";
     for (std::size_t i = 0; i < fields.size(); ++i) {
         out += (i == 0 ? "" : ", ") + fields[i];
@@ -447,6 +453,7 @@ Result<IndexVersion> make_index_entry(
     }
     entry.description = m.description;
     entry.license = m.license;
+    entry.links = m.links;
     // Without `package.cx-version`, the newest key the manifest uses says.
     entry.cx_version = cx_version_text(m.cx_version.value_or(needed_cx_version(m).first));
     std::vector<std::pair<const Dependency*, bool>> declared; // (dependency, is a build-dependency)
@@ -488,6 +495,87 @@ Result<IndexVersion> make_index_entry(
                                       .build = is_build});
     }
     return entry;
+}
+
+Result<std::vector<std::size_t>> publish_order(std::span<const Manifest> packages) {
+    std::vector<std::size_t> order;
+    std::vector<std::size_t> stack;
+    const std::function<Result<void>(std::size_t)> visit = [&](std::size_t i) -> Result<void> {
+        if (std::ranges::contains(order, i)) {
+            return {};
+        }
+        if (const auto start = std::ranges::find(stack, i); start != stack.end()) {
+            std::string cycle;
+            for (auto it = start; it != stack.end(); ++it) {
+                cycle += packages[*it].name + " -> ";
+            }
+            return fail("the members depend on each other in a cycle, so none of them can be published first: {}{}",
+                        cycle, packages[i].name);
+        }
+        stack.push_back(i);
+        for (std::size_t j = 0; j < packages.size(); ++j) {
+            const auto needs = [&](const std::vector<Dependency>& deps) {
+                return std::ranges::contains(deps, packages[j].name, &Dependency::name);
+            };
+            if (needs(packages[i].dependencies) || needs(packages[i].build_dependencies)) {
+                if (auto r = visit(j); !r) {
+                    return r;
+                }
+            }
+        }
+        stack.pop_back();
+        order.push_back(i);
+        return {};
+    };
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (auto r = visit(i); !r) {
+            return forward_error(r);
+        }
+    }
+    return order;
+}
+
+bool has_version(const std::vector<IndexVersion>& versions, std::string_view version) {
+    return std::ranges::any_of(versions, [&](const IndexVersion& v) { return v.version.to_string() == version; });
+}
+
+Result<void>
+check_member_dependencies(const Manifest& package, std::span<const Manifest> members,
+                          const std::vector<std::string>& publishing,
+                          const std::function<Result<std::vector<Version>>(const std::string&)>& published) {
+    for (const auto* list : {&package.dependencies, &package.build_dependencies}) {
+        for (const auto& dep : *list) {
+            const auto member = std::ranges::find(members, dep.name, &Manifest::name);
+            if (member == members.end()) {
+                continue;
+            }
+            if (dep.kind == Dependency::Kind::Path) {
+                return fail("`{0}` depends on the member `{1}` by path, which means nothing outside the workspace; "
+                            "write `{2} = \"^{3}\"` {4} instead (inside the workspace, `{1}` is still the member)",
+                            package.name, dep.name, toml::format_key(dep.name), member->version,
+                            dep.inherited ? "in `[workspace.dependencies]`" : "in its cx.toml");
+            }
+            if (dep.kind != Dependency::Kind::Registry) {
+                continue;
+            }
+            const auto version = Version::parse(member->version);
+            if (version && std::ranges::contains(publishing, dep.name) && dep.registry.versions.contains(*version)) {
+                continue;
+            }
+            auto versions = published(dep.name);
+            if (!versions) {
+                return forward_error(versions);
+            }
+            if (std::ranges::any_of(*versions, [&](const Version& v) { return dep.registry.versions.contains(v); })) {
+                continue;
+            }
+            return fail("`{}` depends on the member `{}` {}, which the registry doesn't have{}", package.name, dep.name,
+                        dep.registry.requirement,
+                        member->publish ? std::format("; publish it too (`-p {}`, or `--workspace`)", dep.name)
+                                        : std::string{", and the member has `publish = false`"});
+        }
+    }
+    return {};
 }
 
 Result<void> publish_static(const Index& index, const std::string& name, const PackageArchive& archive,

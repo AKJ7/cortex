@@ -152,6 +152,9 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     if (shown.license) {
         out += std::format("{}{}\n", label("license:"), *shown.license);
     }
+    if (shown.links) {
+        out += std::format("{}{}\n", label("links:"), *shown.links);
+    }
     if (const auto language = language_name(shown); !language.empty()) {
         out += std::format("{}{}\n", label("standard:"), language);
     }
@@ -220,6 +223,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("yanked", shown.yanked);
     out.set("description", optional(shown.description));
     out.set("license", optional(shown.license));
+    out.set("links", optional(shown.links));
     out.set("language", optional(shown.language));
     out.set("standard", shown.standard ? json::Value{*shown.standard} : json::Value{});
     out.set("build", shown.cx_package ? "cx" : "cmake");

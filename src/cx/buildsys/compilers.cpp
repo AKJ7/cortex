@@ -778,7 +778,8 @@ Result<InstallResult> install(const Release& release) {
                     line.update(read, archive_size);
                     return std::string_view{buffer.data(), static_cast<std::size_t>(in.gcount())};
                 };
-                archive::ExtractOptions options{.strip_components = 1};
+                // Its pinned (or signed) SHA-256 was checked, and compilers are larger than any package.
+                archive::ExtractOptions options{.strip_components = 1, .limits = archive::Limits::unlimited()};
                 if (release.family == Family::Clang && !release.sysroot) {
                     options.keep = llvm_keep();
                 }

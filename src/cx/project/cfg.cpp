@@ -1,9 +1,12 @@
 #include "cx/project/cfg.hpp"
 
+#include "cx/formats/limits.hpp"
+
 #include <algorithm>
 #include <array>
-#include <cstdlib> // for __GLIBC__, which libc headers define
 #include <cstddef>
+#include <cstdlib> // for __GLIBC__, which libc headers define
+#include <format>
 #include <ranges>
 
 namespace cx::cfg {
@@ -107,6 +110,7 @@ class Parser {
   private:
     std::string_view text_;
     std::size_t pos_ = 0;
+    std::size_t depth_ = 0; // of `all(...)`, `any(...)` and `not(...)`, each of which recurses
 
     void skip_space() {
         while (pos_ < text_.size() && (text_[pos_] == ' ' || text_[pos_] == '\t')) {
@@ -169,7 +173,13 @@ class Parser {
                                          "`any(...)` or `not(...)`"));
         }
         if (name == "all" || name == "any" || name == "not") {
+            if (depth_ >= archive::kMaxNesting) {
+                return std::unexpected(
+                    error(std::format("conditions are nested more than {} levels deep", archive::kMaxNesting)));
+            }
+            ++depth_;
             auto children = parse_list();
+            --depth_;
             if (!children) {
                 return std::unexpected(children.error());
             }
