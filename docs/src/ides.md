@@ -28,8 +28,11 @@ The steps are the same for both IDEs:
 | compile database | `compile_commands.json` (a link to the build tree's, `target/<profile>/cx-ninja/compile_commands.json`, or `target/<profile>/build/...` with the CMake backend; a copy on Windows) |
 | the package's binaries | `target/debug/<name>` (`target/release/` with `--release`, `target/<profile>/` for others) |
 | examples, benchmarks | `target/debug/examples/<name>`, `target/debug/benches/<name>` |
-| test programs | `target/debug/cx-ninja/cx_test_<stem>` (CMake backend: `target/debug/build/`; one per file or directory in `tests/`) |
+| test programs | `target/debug/cx-ninja/cx_test_<stem>` (CMake backend: `target/debug/build/`; one per file or directory in `tests/`). In a workspace with several members: `cx_test_<member>_<stem>` |
 | dependencies' sources | cx's cache (`~/.cache/cx`, or `CX_HOME`); path dependencies stay where they are |
+
+Tools don't need to work these out: `cx build --all-targets --message-format
+json` prints an [`artifact`](output.md) message with the path of each.
 
 With `--target <triple>`, every `target/<profile>/` above is
 `target/<triple>/<profile>/`.

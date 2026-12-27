@@ -41,7 +41,7 @@ stderr, so `cx build --message-format json | jq` works.
 | --- | --- | --- |
 | `resolved` | after resolving (`tree` prints only this) | `packages`: `name`, `version`, `source` (as in `cx.lock`), `kind` (`cx`, `cmake`, `system`), `source_dir`, `features`, `dependencies` |
 | `compiler-message` | for each compiler diagnostic | `package` (or `null` if the file isn't in a package), `level` (`warning`, `error`, `fatal error`, `note`), `file` (with `/` separators, also on Windows), `line`, `column` (0 if unknown), `message` |
-| `artifact` | for each file the build produced | `package`, `kind` (`lib`, `bin`, `example`, `bench`, `fuzz`), `name`, `path` |
+| `artifact` | for each file the build produced | `package`, `kind` (`lib`, `bin`, `example`, `test`, `bench`, `fuzz`), `name`, `path`. Tests, examples and benches only when the command builds them (`--tests`, `--example <NAME>`, ...) |
 | `build-finished` | at the end of a build | `success` |
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
 | `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |

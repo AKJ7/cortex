@@ -27,6 +27,10 @@ All notable changes to cx are listed here. The format follows
   `archive.max-size`, `max-entries`, `max-ratio` or `max-path` allow are
   refused; nesting in TOML, SPDX expressions and conditions is limited too. See
   [Hostile archives](docs/src/security.md#hostile-archives).
+- **Tests and named examples as `artifact` messages.** With
+  `--message-format json`, `cx build --tests` reports where each test program
+  is, and `cx build --example <name>` where the example is, so that editors
+  can debug them. See [Build output and JSON](docs/src/output.md).
 - **`cx fetch`** downloads and checks everything `cx.lock` names, for every
   platform or one `--target`, without building; `--tools` adds the compiler,
   CMake and Ninja. `cx build --offline` then works. See

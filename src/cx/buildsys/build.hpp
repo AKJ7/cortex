@@ -78,6 +78,19 @@ struct BuildResult {
 /// `manifest` is the root package, or a workspace's root from workspace_root_manifest().
 Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options);
 
+/**
+ * @brief Where a test program is. Unlike the other programs, tests stay in the build tree.
+ *
+ * @param build_dir The build tree, `target/<profile>/cx-ninja` or `target/<profile>/build`
+ * @param profile The profile; multi-config generators have a directory for its build type
+ * @param package The test's package
+ * @param test The test target
+ * @param qualify The project is a workspace with several members, so the package is part of the name
+ * @return The program's path; the one without a build type's directory if there is no such file
+ */
+std::filesystem::path test_program_path(const std::filesystem::path& build_dir, const Profile& profile,
+                                        std::string_view package, const Target& test, bool qualify);
+
 /// The CMake targets of one member's library and binaries (what `-p` builds), plus its
 /// tests, examples or benches when requested.
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace);

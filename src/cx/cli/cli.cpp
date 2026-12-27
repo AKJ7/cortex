@@ -1049,9 +1049,7 @@ std::vector<path> coverage_objects(const BuildResult& result) {
             if (t.kind == Target::Kind::Bin) {
                 out.push_back(executable_path(result.output_dir, t));
             } else if (t.kind == Target::Kind::Test) {
-                const auto file = executable_target(p.manifest.name, t, qualify) + std::string{executable_suffix()};
-                out.push_back(result.build_dir / file);
-                out.push_back(result.build_dir / std::string{result.profile.cmake_build_type()} / file);
+                out.push_back(test_program_path(result.build_dir, result.profile, p.manifest.name, t, qualify));
             }
         }
         if (p.manifest.library_kind != LibraryKind::Static && p.layout.compiles_library()) {
@@ -4104,12 +4102,8 @@ Result<int> cmd_debug(const Matches& m) {
                 std::optional<path> cwd;
                 if (located->target.kind == Target::Kind::Test) {
                     const bool qualify = result.resolution.root.workspace_members.size() > 1;
-                    const auto exe = executable_target(located->package, located->target, qualify) +
-                                     std::string{executable_suffix()};
-                    program = result.build_dir / exe;
-                    if (!fs::exists(program)) {
-                        program = result.build_dir / std::string{result.profile.cmake_build_type()} / exe;
-                    }
+                    program = test_program_path(result.build_dir, result.profile, located->package, located->target,
+                                                qualify);
                     if (built != nullptr) {
                         cwd = built->manifest.root;
                     }

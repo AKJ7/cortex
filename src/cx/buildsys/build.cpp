@@ -388,7 +388,8 @@ std::vector<path> library_files(const path &output_dir, const Manifest &m) {
 }
 
 /// {"reason":"artifact",...} for each file a member's build produced.
-void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOptions &options) {
+void emit_artifacts(const BuiltPackage &p, const path &output_dir, const path &build_dir, const Profile &profile,
+                    bool qualify_tests, const BuildOptions &options) {
     const auto emit = [&](std::string_view kind, std::string_view name, const path &file) {
         if (!fs::exists(file)) {
             return;
@@ -406,11 +407,21 @@ void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOp
         }
     }
     for (const auto &t : p.layout.targets) {
-        const bool wanted = t.kind == Target::Kind::Bin ||
-                            (t.kind == Target::Kind::Example && options.build_examples) ||
+        // `--example <NAME>` builds one example by its target.
+        const auto named = [&] {
+            return std::ranges::contains(options.targets, executable_target(p.manifest.name, t));
+        };
+        const bool wanted = t.kind == Target::Kind::Bin || (t.kind == Target::Kind::Test && options.build_tests) ||
+                            (t.kind == Target::Kind::Example && (options.build_examples || named())) ||
                             (t.kind == Target::Kind::Bench && options.build_benches) ||
                             (t.kind == Target::Kind::Fuzz && options.build_fuzz);
-        if (wanted && features_enabled(t, p.features)) {
+        if (!wanted || !features_enabled(t, p.features)) {
+            continue;
+        }
+        if (t.kind == Target::Kind::Test) {
+            emit(to_string(t.kind), t.name,
+                 test_program_path(build_dir, profile, p.manifest.name, t, qualify_tests));
+        } else {
             emit(t.kind == Target::Kind::Bin ? std::string_view{"bin"} : to_string(t.kind), t.name,
                  executable_path(output_dir, t));
         }
@@ -1367,6 +1378,13 @@ Result<path> generate(const Resolution &resolution) {
         .transform([&](bool) { return dir; });
 }
 
+path test_program_path(const path& build_dir, const Profile& profile, std::string_view package, const Target& test,
+                       bool qualify) {
+    const auto file = executable_target(package, test, qualify) + std::string{executable_suffix()};
+    const auto in_configuration = build_dir / std::string{profile.cmake_build_type()} / file;
+    return !fs::exists(build_dir / file) && fs::exists(in_configuration) ? in_configuration : build_dir / file;
+}
+
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace) {
     std::vector<std::string> out;
     const auto &m = package.manifest;
@@ -1740,7 +1758,8 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     for (const auto &p : packages) {
                         note_skipped(p.layout, p.features, options);
                         if (messages::json_mode()) {
-                            emit_artifacts(p, output_dir, options);
+                            emit_artifacts(p, output_dir, build_dir, profile, resolution.root.workspace_members.size() > 1,
+                                           options);
                         }
                     }
                     // `cx check` reports when it has checked the sources, not here.

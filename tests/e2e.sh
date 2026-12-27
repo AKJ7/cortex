@@ -264,6 +264,20 @@ expect_contains "$json_out" '"reason":"compiler-message","format_version":1,"pac
 expect_contains "$json_out" "\"file\":\"$WORK/jsonapp/src/main.cpp\",\"line\":3"
 expect_contains "$json_out" '"reason":"artifact"'
 expect_contains "$json_out" '"reason":"build-finished","format_version":1,"success":true'
+# Tests and examples are artifacts when they are built, and the paths exist.
+mkdir -p tests examples
+echo 'int main() {}' | tee tests/smoke-test.cpp examples/show.cpp > examples/other.cpp
+artifact_path() { sed -n "s|.*\"reason\":\"artifact\".*\"kind\":\"$1\",\"name\":\"$2\",\"path\":\"\([^\"]*\)\".*|\1|p"; }
+more="$("$CX" build --message-format json 2>/dev/null)"
+[[ "$more" != *'"kind":"test"'* ]] || fail "an artifact that wasn't asked for: $more"
+[[ "$more" != *'"kind":"example"'* ]] || fail "an artifact that wasn't asked for: $more"
+more="$("$CX" build --tests --example show --message-format json 2>/dev/null)"
+for artifact in "test smoke-test" "example show"; do
+    file="$(artifact_path $artifact <<< "$more")"
+    [[ -n "$file" && -f "$file" ]] || fail "no artifact for the $artifact: $more"
+done
+[[ "$more" != *'"name":"other"'* ]] || fail "an artifact that wasn't asked for: $more"
+rm -r tests examples
 # stdout has nothing but JSON lines.
 while IFS= read -r line; do [[ "$line" == "{"* ]] || fail "a non-JSON line on stdout: $line"; done <<< "$json_out"
 expect_contains "$("$CX" tree --message-format json)" '"reason":"resolved"'
