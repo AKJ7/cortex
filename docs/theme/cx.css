@@ -5,8 +5,10 @@
  * scrolls instead of breaking mid-word, tables that scroll on their own, and, below
  * 768px, a top bar (added by cx.js) whose menu opens the sidebar as a drawer.
  *
- * navtree.js sets the panels' widths and heights as inline styles, so the phone
- * layout overrides those with !important. Written for Doxygen 1.18 (the pinned one). */
+ * navtree.js sets the panels' widths and heights as inline styles, and remembers widths
+ * measured in one window for all later ones (a phone-sized window left the sidebar 134px
+ * wide on the desktop, and the outline 6px). So the widths are fixed here instead, with
+ * !important, as is the phone layout. Written for Doxygen 1.18 (the pinned one). */
 
 /* --- colors and fonts ----------------------------------------------------------- */
 
@@ -19,6 +21,9 @@ html:not(.dark-mode) {
     --cx-border: #e3e6eb;
     --cx-code-bg: #f5f6f8;
     --cx-topbar-height: 56px;
+    --cx-sidebar-width: 18rem;
+    --cx-outline-width: 15rem;
+    --cx-mark-bg: #ffe9a8;
 
     --page-background-color: #ffffff;
     --page-foreground-color: #1d2330;
@@ -55,18 +60,11 @@ html:not(.dark-mode) {
     --fragment-foreground-color: #1d2330;
     --fragment-border-color: var(--cx-border);
 
-    --search-background-color: #ffffff;
-    --search-foreground-color: #1d2330;
-    --search-box-border-color: #d3d8e0;
-    --search-results-background-color: var(--page-background-color);
-    --search-filter-background-color: var(--page-background-color);
-
     --font-family-normal: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell,
         "Helvetica Neue", Arial, sans-serif;
     --font-family-title: var(--font-family-normal);
     --font-family-nav: var(--font-family-normal);
     --font-family-toc: var(--font-family-normal);
-    --font-family-search: var(--font-family-normal);
     --font-family-monospace: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas,
         "DejaVu Sans Mono", monospace;
 }
@@ -78,6 +76,7 @@ html:not(.dark-mode) {
         --cx-muted: #9aa3b2;
         --cx-border: #262c38;
         --cx-code-bg: #161b24;
+        --cx-mark-bg: #5c4a12;
 
         --page-background-color: #0e1117;
         --page-foreground-color: #e3e7ee;
@@ -89,9 +88,6 @@ html:not(.dark-mode) {
         --nav-text-normal-color: #c9d0db;
         --nav-arrow-color: #5e6778;
         --fragment-foreground-color: #e3e7ee;
-        --search-background-color: #0e1117;
-        --search-foreground-color: #e3e7ee;
-        --search-box-border-color: #343c4b;
     }
 }
 
@@ -260,20 +256,30 @@ th.markdownTableHeadNone {
     padding: 1rem 0.75rem 0.5rem 1rem;
 }
 
-/* Doxygen lays the title and the search box out as a table, which grows wider than the
- * sidebar around a full-width search box; as blocks, they fit. */
+/* Doxygen lays the logo and the title out as a table with a fixed height, which longer
+ * text runs out of. */
 #titlearea table,
-#titlearea tbody,
-#titlearea tr,
-#titlearea td {
+#titlearea tbody {
     display: block;
     width: 100%;
 }
 
+#projectrow {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    height: auto;
+}
+
+#projectlogo,
+#projectalign {
+    padding: 0;
+}
+
 #projectlogo img {
+    display: block;
     width: 40px;
     height: auto;
-    margin-bottom: 0.4rem;
     border-radius: 8px;
 }
 
@@ -290,44 +296,81 @@ th.markdownTableHeadNone {
     line-height: 1.4;
 }
 
-#MSearchBox {
+#cx-search-button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
     box-sizing: border-box;
-    display: flex;
-    align-items: center;
     width: 100%;
-    margin: 0.75rem 0 0;
-    padding: 0.2rem 0.5rem;
+    margin-top: 0.9rem;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--cx-border);
     border-radius: 8px;
-}
-
-#MSearchBox .left {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    align-items: center;
-    height: auto;
-}
-
-#MSearchField {
-    flex: 1;
-    width: auto;
-    min-width: 0;
-    height: 1.9rem;
+    color: var(--cx-muted);
+    background-color: var(--page-background-color);
+    font: inherit;
     font-size: 0.9rem;
+    cursor: pointer;
 }
 
-#MSearchResultsWindow,
-#MSearchSelectWindow {
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+#cx-search-button:hover {
+    border-color: var(--cx-accent);
 }
 
-#MSearchResultsWindow {
-    max-width: calc(100vw - 2rem);
+#cx-search-button svg {
+    width: 16px;
+    height: 16px;
+}
+
+#cx-search-button span {
+    flex: 1;
+    text-align: left;
+}
+
+#cx-search-button kbd {
+    padding: 0 0.4rem;
+    border: 1px solid var(--cx-border);
+    border-radius: 4px;
+    font-family: var(--font-family-monospace);
+    font-size: 0.75rem;
+}
+
+/* The book's title is above the tree already, and the introduction's own sections would
+ * mix with the chapters below it. */
+#nav-tree-contents > ul > li > .item,
+#nav-tree-contents > ul > li > ul > li > ul > li:has(> .item a[href*="#"]) {
+    display: none;
+}
+
+#nav-tree-contents > ul > li > ul {
+    margin-left: -16px;
+}
+
+/* Turns off following the page in the tree, which only confuses in a book. */
+#nav-sync {
+    display: none !important;
+}
+
+/* Long titles wrap below their own start. */
+#nav-tree li {
+    white-space: normal;
+}
+
+#nav-tree .item {
+    display: flex;
+}
+
+#nav-tree .arrow {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 2rem;
 }
 
 #nav-tree .label {
+    padding: 0.375rem 0;
     font-size: 0.875rem;
-    line-height: 2rem;
+    line-height: 1.25rem;
 }
 
 #nav-tree .item {
@@ -353,8 +396,26 @@ th.markdownTableHeadNone {
 
 /* The page outline on the right. */
 ul.page-outline div.item {
+    display: flex;
+    padding: 0.25rem 0.5rem 0.25rem 0;
     font-size: 0.8rem;
-    line-height: 1.75rem;
+    line-height: 1.25rem;
+}
+
+/* Long headings wrap below their own start. */
+ul.page-outline li {
+    white-space: normal;
+}
+
+ul.page-outline .arrow {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 1.25rem;
+}
+
+#page-nav-tree {
+    display: block;
 }
 
 ul.page-outline li.vis {
@@ -376,10 +437,141 @@ ul.page-outline li.vis {
     opacity: 0.6;
 }
 
-/* Only cx.js's phone layout shows these. */
+/* Only cx.js's phone layout shows the first two, and only wider screens the toggles. */
 #cx-topbar,
-#cx-scrim {
+#cx-scrim,
+.cx-toggle {
     display: none;
+}
+
+.cx-icon-button {
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    color: var(--page-foreground-color);
+    background: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.cx-icon-button:hover,
+.cx-icon-button:focus-visible {
+    background-color: var(--cx-accent-soft);
+}
+
+#cx-topbar .cx-icon-button {
+    display: inline-flex;
+}
+
+/* Each toggle sits in its panel's corner, and stays in the window's corner without it. */
+.cx-toggle {
+    position: fixed;
+    top: 0.6rem;
+    z-index: 100;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    color: var(--cx-muted);
+}
+
+.cx-toggle svg {
+    width: 18px;
+    height: 18px;
+}
+
+#splitbar,
+#page-nav-resize-handle {
+    display: none !important;
+}
+
+@media (min-width: 768px) {
+    #side-nav {
+        box-sizing: border-box;
+        width: var(--cx-sidebar-width) !important;
+        padding: 0;
+    }
+
+    #doc-content,
+    #nav-path {
+        margin-left: var(--cx-sidebar-width) !important;
+    }
+
+    #cx-toggle-sidebar {
+        display: inline-flex;
+        left: calc(var(--cx-sidebar-width) - 32px - 0.6rem);
+    }
+
+    #projectname {
+        padding-right: 2rem;
+    }
+
+    /* Moved and hidden rather than removed: navtree.js measures it for the tree's height. */
+    html.cx-sidebar-collapsed #side-nav {
+        transform: translateX(-100%);
+        visibility: hidden;
+    }
+
+    html.cx-sidebar-collapsed #doc-content,
+    html.cx-sidebar-collapsed #nav-path {
+        margin-left: 0 !important;
+    }
+
+    html.cx-sidebar-collapsed #cx-toggle-sidebar {
+        left: 0.6rem;
+    }
+
+    /* Room for the toggle where the text column reaches the window's edge. */
+    html.cx-sidebar-collapsed div.header,
+    html.cx-sidebar-collapsed div.contents {
+        padding-left: max(2rem, min(3.5rem, calc(3.5rem - (100vw - 52rem) / 2)));
+    }
+}
+
+@media (min-width: 1200px) {
+    #container:has(#page-nav) {
+        grid-template-columns: minmax(0, 1fr) var(--cx-outline-width) !important;
+    }
+
+    #page-nav {
+        box-sizing: border-box;
+        width: auto !important;
+    }
+
+    #page-nav::before {
+        content: "On this page";
+        position: absolute;
+        top: 0.6rem;
+        left: 1.6rem;
+        color: var(--cx-muted);
+        font: 600 0.8rem/32px var(--font-family-normal);
+    }
+
+    #page-nav-contents {
+        top: 3rem;
+        height: calc(100% - 3rem);
+    }
+
+    #cx-toggle-outline {
+        display: inline-flex;
+        right: 0.6rem;
+    }
+
+    html.cx-outline-collapsed #container:has(#page-nav) {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+
+    html.cx-outline-collapsed #page-nav {
+        display: none;
+    }
+
+    /* Beside the page's scrollbar, not on it. */
+    html.cx-outline-collapsed #cx-toggle-outline {
+        right: 1.25rem;
+    }
 }
 
 /* The outline needs room: without it, the text column gets the width. */
@@ -391,6 +583,180 @@ ul.page-outline li.vis {
     #container {
         grid-template-columns: auto !important;
     }
+}
+
+/* --- links to headings, previous and next ------------------------------------------ */
+
+div.contents a.cx-permalink {
+    margin-left: 0.4em;
+    color: var(--cx-muted);
+    font-weight: 400;
+    text-decoration: none;
+    opacity: 0;
+}
+
+.doxsection:hover > a.cx-permalink,
+a.cx-permalink:focus-visible {
+    opacity: 1;
+}
+
+#cx-pager {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-top: 4rem;
+}
+
+div.contents #cx-pager a {
+    flex: 1 1 12rem;
+    padding: 0.7rem 1rem;
+    border: 1px solid var(--cx-border);
+    border-radius: 8px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+div.contents #cx-pager a:hover {
+    border-color: var(--cx-accent);
+}
+
+#cx-pager .cx-next {
+    text-align: right;
+}
+
+#cx-pager span {
+    display: block;
+    color: var(--cx-muted);
+    font-size: 0.8rem;
+    font-weight: 400;
+}
+
+/* --- search ------------------------------------------------------------------------ */
+
+#cx-search-dialog {
+    box-sizing: border-box;
+    width: min(42rem, calc(100vw - 2rem));
+    max-width: none;
+    max-height: min(40rem, 80vh);
+    margin: 10vh auto auto;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--cx-border);
+    border-radius: 12px;
+    color: var(--page-foreground-color);
+    background-color: var(--page-background-color);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
+    font-family: var(--font-family-normal);
+}
+
+#cx-search-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+#cx-search-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.4);
+}
+
+#cx-search-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 0.9rem;
+    border-bottom: 1px solid var(--cx-border);
+    color: var(--cx-muted);
+}
+
+#cx-search-head svg {
+    flex: none;
+}
+
+/* 16px: iOS zooms into fields with smaller text. */
+#cx-search-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.4rem 0;
+    border: none;
+    outline: none;
+    color: var(--page-foreground-color);
+    background: none;
+    font: inherit;
+    font-size: 16px;
+    appearance: none;
+}
+
+#cx-search-input::-webkit-search-cancel-button {
+    display: none;
+}
+
+#cx-search-close {
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--cx-border);
+    border-radius: 6px;
+    color: inherit;
+    background: none;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+#cx-search-status {
+    flex: none;
+    padding: 0.5rem 1rem;
+    color: var(--cx-muted);
+    font-size: 0.8rem;
+}
+
+#cx-search-status:empty {
+    display: none;
+}
+
+#cx-search-results {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+#cx-search-results:not(:empty) {
+    padding: 0 0.5rem 0.5rem;
+}
+
+a.cx-result {
+    display: block;
+    padding: 0.55rem 0.6rem;
+    border-radius: 8px;
+    color: var(--page-foreground-color);
+    text-decoration: none;
+}
+
+a.cx-result:hover,
+a.cx-result[aria-selected="true"] {
+    background-color: var(--cx-accent-soft);
+}
+
+.cx-result-title {
+    font-weight: 600;
+}
+
+.cx-result-chapter {
+    margin-left: 0.6rem;
+    color: var(--cx-muted);
+    font-size: 0.8rem;
+}
+
+.cx-result-text {
+    display: block;
+    margin-top: 0.15rem;
+    overflow-wrap: anywhere;
+    color: var(--cx-muted);
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+a.cx-result mark {
+    border-radius: 2px;
+    color: var(--page-foreground-color);
+    background-color: var(--cx-mark-bg);
 }
 
 /* --- phones and narrow windows --------------------------------------------------- */
@@ -410,6 +776,21 @@ ul.page-outline li.vis {
 
     #nav-path {
         margin-left: 0 !important;
+    }
+
+    /* Below the bar, not under it. */
+    div.contents a.anchor {
+        scroll-margin-top: calc(var(--cx-topbar-height) + 1rem);
+    }
+
+    #cx-search-dialog {
+        max-height: calc(100dvh - 1.5rem);
+        width: calc(100vw - 1.5rem);
+        margin-top: 0.75rem;
+    }
+
+    #cx-search-button kbd {
+        display: none;
     }
 
     #cx-topbar {
@@ -437,26 +818,6 @@ ul.page-outline li.vis {
         text-decoration: none;
         text-overflow: ellipsis;
         white-space: nowrap;
-    }
-
-    .cx-icon-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 44px;
-        height: 44px;
-        padding: 0;
-        border: none;
-        border-radius: 10px;
-        color: var(--page-foreground-color);
-        background: none;
-        cursor: pointer;
-        -webkit-tap-highlight-color: transparent;
-    }
-
-    .cx-icon-button:hover,
-    .cx-icon-button:focus-visible {
-        background-color: var(--cx-accent-soft);
     }
 
     /* The sidebar becomes a drawer; hidden (not just moved) when closed, so Tab skips it. */
@@ -492,13 +853,12 @@ ul.page-outline li.vis {
     }
 
     #nav-tree .label {
+        padding: 0.6rem 0;
         font-size: 0.95rem;
-        line-height: 2.5rem;
     }
 
-    #splitbar,
-    #nav-sync {
-        display: none !important;
+    #nav-tree .arrow {
+        height: 2.45rem;
     }
 
     #cx-scrim {

@@ -19,6 +19,13 @@ All notable changes to cx are listed here. The format follows
   when the feature is on, so a header-only package can offer `import name;`
   without requiring module support from every user. See
   [C++20 modules](docs/src/modules.md#optional-module-units).
+- **Long help.** `cx <command> --help` and `cx help <command>` now explain
+  the command (behavior, examples, related settings) and add details to its
+  options; `-h` stays the short form. The man pages carry the same text, and
+  `cx help --format json` has `description`, each option's `details` and each
+  exit code's `meaning`. The book's
+  [commands reference](docs/src/reference/commands.md) is now generated from
+  the same command table, so all of them always agree.
 - **`cx bench --release` and `--debug`.** `--release` is accepted as for
   `build`, `run` and `test` (it is already the default); `--debug` benchmarks
   the debug profile.
@@ -29,9 +36,15 @@ All notable changes to cx are listed here. The format follows
   A dependency that declares `cxx_std_17` added `-std:c++17` after the
   package's `-std:c++20` with the Ninja backend; every spelling (`-std=`,
   `-std:`, `/std:`) is now left out of dependencies' usage requirements.
-- **`cx bench --help`** names `release` as the default profile.
+- **`cx bench --help`** names `release` as the default profile, and so do
+  `cx install`, `cx x` and `cx dist` (`[dist] profile` first) for theirs.
+- **`--jobs`' help** names `build.jobs`, which it falls back to.
 - **`uses: AKJ7/cortex/setup-cx@v1` resolves.** Each stable release moves the
   `v1` tag, as the docs and the action promise.
+- **The book's search works,** and covers the pages' full text instead of
+  only headings (`/` or Ctrl+K opens it). The sidebar's title no longer
+  overlaps the search box, long chapter names wrap, the sidebar and outline
+  keep their widths and can be collapsed, and pages link to the previous and next chapter.
 - **The modules chapter asks for GCC 15,** and names what GCC 14 fails on.
 
 ## [1.5.0] - 2026-12-19

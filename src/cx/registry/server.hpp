@@ -29,6 +29,7 @@
  */
 #pragma once
 
+#include "cx/cli/args.hpp"
 #include "cx/formats/jwt.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/registry/index.hpp"
@@ -157,6 +158,13 @@ private:
 /// Accepts connections on `host:port` and answers them with `registry` until the
 /// process is stopped. Prints the address it listens on (with the bound port).
 Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port);
+
+/**
+ * @brief `cx-registry`'s commands, with their long descriptions, for its help and cx's reference.
+ *
+ * @return The commands, each with `program` set to `cx-registry`
+ */
+std::vector<args::Command> command_table();
 
 /// `cx-registry <command> ...` (the arguments after the program name). Errors are
 /// printed by the caller, cli::registry_main.

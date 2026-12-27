@@ -8,6 +8,7 @@
 #include "cx/registry/server.hpp"
 
 #include "cx/cli/args.hpp"
+#include "cx/cli/command_docs.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
@@ -1499,6 +1500,15 @@ Result<void> serve(Registry& registry, const std::string& host, std::uint16_t po
     });
 }
 
+std::vector<args::Command> command_table() {
+    auto all = commands();
+    for (auto& c : all) {
+        c.program = "cx-registry";
+        cli::command_docs::attach(c);
+    }
+    return all;
+}
+
 Result<int> run(std::span<const std::string> args) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         std::print("{}", usage());
@@ -1508,17 +1518,14 @@ Result<int> run(std::span<const std::string> args) {
         std::println("cx-registry {}", kVersion);
         return 0;
     }
-    auto all = commands();
-    for (auto& c : all) {
-        c.program = "cx-registry";
-    }
+    const auto all = command_table();
     const auto command = std::ranges::find(all, args[0], &args::Command::name);
     if (command == all.end()) {
         return fail("unknown command `{}`; run `cx-registry --help`", args[0]);
     }
     const auto rest = args.subspan(1);
     if (std::ranges::contains(rest, std::string{"--help"}) || std::ranges::contains(rest, std::string{"-h"})) {
-        std::print("{}", args::help(*command));
+        std::print("{}", args::help(*command, {}, std::ranges::contains(rest, std::string{"--help"})));
         return 0;
     }
     return args::parse(*command, rest).and_then([&](const args::Matches& m) -> Result<int> {

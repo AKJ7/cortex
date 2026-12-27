@@ -81,6 +81,8 @@ add_library(cx_core STATIC
     src/cx/cli/cli.cpp
     src/cx/cli/completions.cpp
     src/cx/cli/manpages.cpp
+    src/cx/cli/markup.cpp
+    src/cx/cli/command_docs.cpp
     src/cx/cli/external.cpp
     src/cx/cli/mcp.cpp
     src/cx/cli/messages.cpp

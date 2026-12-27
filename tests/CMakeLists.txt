@@ -35,6 +35,7 @@ add_executable(cx_unit_tests
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
     unit/test_manpages.cpp
+    unit/test_markup.cpp
     unit/test_mcp.cpp
     unit/test_mirror.cpp
     unit/test_number.cpp

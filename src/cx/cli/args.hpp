@@ -70,6 +70,11 @@ struct Option {
     std::vector<std::string> choices = {};
     /** What else a shell can complete for the value. */
     Complete complete = Complete::None;
+    /**
+     * More than `help` says, in the Markdown subset of `cli/markup`: shown by `--help` (not `-h`),
+     * the man pages and the commands reference, after `help`.
+     */
+    std::string details = {};
 };
 
 struct Positional {
@@ -104,6 +109,11 @@ struct Command {
     bool trailing_names = false;
     /** The program the command belongs to, for usage lines and errors: `cx`, or `cx-registry`. */
     std::string program = "cx";
+    /**
+     * What the command does beyond `summary`, in the Markdown subset of `cli/markup`: shown by
+     * `--help` (not `-h`), the man pages and the commands reference. Attached from `cli/command_docs`.
+     */
+    std::string description = {};
 };
 
 class Matches {
@@ -138,13 +148,16 @@ Result<Matches> parse(const Command &command, std::span<const std::string> argv)
  * @brief Renders `cx <command> --help`, or a subcommand's help.
  *
  * A command with subcommands lists them; when `argv` names one (`cx cache gc --help`), the
- * help is that subcommand's, with the options it shares with its parent.
+ * help is that subcommand's, with the options it shares with its parent. The full help
+ * (`--help`, `cx help <command>`) adds the command's description and the options' details;
+ * the short one (`-h`) has only the one-line texts.
  *
  * @param command The command
  * @param argv The arguments after the command's name, to find a subcommand in
+ * @param full Whether to add the description and the options' details
  * @return The help text
  */
-std::string help(const Command &command, std::span<const std::string> argv = {});
+std::string help(const Command& command, std::span<const std::string> argv = {}, bool full = false);
 
 /**
  * @brief The subcommand that `words` names, as `cx <command> <words> --help` would describe it.
@@ -170,17 +183,18 @@ std::string usage(const Command& command);
  * @brief An option as JSON, as help_json() lists it.
  *
  * @param option The option
- * @return An object with `long`, `short`, `value`, `help`, `repeatable`, `optional_value` and `choices`
+ * @return An object with `long`, `short`, `value`, `help`, `details`, `repeatable`, `optional_value` and
+ *         `choices`
  */
 json::Value option_json(const Option& option);
 
 /**
  * @brief A command as JSON, for `cx help --format json`.
  *
- * The object has `name`, `summary`, `usage`, `arguments`, `options` and `subcommands`
- * (`trailing_arguments` when it takes arguments after `--`). Options carry `long`,
- * `short` (or null), `value` (or null for a flag), `help`, `repeatable`, `optional_value`
- * and `choices`.
+ * The object has `name`, `summary`, `description` (Markdown, or empty), `usage`, `arguments`,
+ * `options` and `subcommands` (`trailing_arguments` when it takes arguments after `--`).
+ * Options carry `long`, `short` (or null), `value` (or null for a flag), `help`, `details`
+ * (Markdown, or empty), `repeatable`, `optional_value` and `choices`.
  *
  * @param command The command
  * @return The JSON object
@@ -190,13 +204,16 @@ json::Value help_json(const Command& command);
 /**
  * @brief A command's reference in Markdown, for `cx help --format markdown`.
  *
- * A heading with the command, its summary, usage, and tables of its arguments, options and
- * subcommands, followed by a section for each subcommand one level deeper.
+ * A heading with the command (`## cx build`, so its anchor is `#cx-build`), its summary, usage,
+ * description, and tables of its arguments, options (with their details) and subcommands,
+ * followed by a section for each subcommand one level deeper.
  *
  * @param command The command
  * @param level The heading level of the command's section (`##` is 2)
+ * @param shared Long names of options described once for every command (`quiet`, `help`): left out
+ *               of the table, for a reference that lists them elsewhere
  * @return The Markdown text, ending with a newline
  */
-std::string help_markdown(const Command& command, int level = 2);
+std::string help_markdown(const Command& command, int level = 2, std::span<const std::string_view> shared = {});
 
 } // namespace cx::args

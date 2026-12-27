@@ -7,6 +7,7 @@
  */
 #include "cx/cli/args.hpp"
 
+#include "cx/cli/markup.hpp"
 #include "cx/support/term.hpp"
 
 #include <algorithm>
@@ -305,6 +306,7 @@ json::Value option_json(const Option& o) {
     out.set("short", o.short_name != 0 ? json::Value{std::string{'-', o.short_name}} : json::Value{});
     out.set("value", o.value_name.empty() ? json::Value{} : json::Value{o.value_name});
     out.set("help", o.help);
+    out.set("details", o.details);
     out.set("repeatable", o.repeatable);
     out.set("optional_value", o.optional_value);
     out.set("choices", json::strings(o.choices));
@@ -332,6 +334,7 @@ json::Value help_json(const Command& command) {
     json::Value out = json::Object{};
     out.set("name", command.name);
     out.set("summary", command.summary);
+    out.set("description", command.description);
     out.set("usage", usage(command));
     out.set("arguments", std::move(arguments));
     if (command.trailing_help) {
@@ -342,11 +345,11 @@ json::Value help_json(const Command& command) {
     return out;
 }
 
-std::string help_markdown(const Command& command, int level) {
+std::string help_markdown(const Command& command, int level, std::span<const std::string_view> shared) {
     // A table cell: `|` would end it, and a line break would end the row.
     const auto cell = [](std::string_view text) {
         std::string out;
-        for (const char c : text) {
+        for (const char c : markup::escape_html(text)) {
             if (c == '|') {
                 out += "\\|";
             } else {
@@ -368,8 +371,11 @@ std::string help_markdown(const Command& command, int level) {
         return out.empty() ? out : out + ")";
     };
     std::string out =
-        std::format("{} `{} {}`\n\n{}\n\n**Usage:** `{}`\n", std::string(static_cast<std::size_t>(level), '#'),
-                    command.program, command.name, command.summary, usage(command));
+        std::format("{} {} {}\n\n{}\n\n**Usage:** `{}`\n", std::string(static_cast<std::size_t>(level), '#'),
+                    command.program, command.name, markup::escape_html(command.summary), usage(command));
+    if (const auto description = markup::markdown(command.description, level); !description.empty()) {
+        out += "\n" + description;
+    }
     if (!command.positionals.empty() || command.trailing_help) {
         out += "\n**Arguments:**\n\n| Argument | Description |\n| --- | --- |\n";
         for (const auto& p : command.positionals) {
@@ -380,35 +386,46 @@ std::string help_markdown(const Command& command, int level) {
             out += std::format("| `[ARGS]...` | {} |\n", cell(*command.trailing_help));
         }
     }
-    out += "\n**Options:**\n\n| Option | Description |\n| --- | --- |\n";
+    std::string rows;
     for (const auto& o : command.options) {
+        if (std::ranges::contains(shared, std::string_view{o.long_name})) {
+            continue;
+        }
         std::string spec =
             o.short_name != 0 ? std::format("-{}, --{}", o.short_name, o.long_name) : std::format("--{}", o.long_name);
         if (!o.value_name.empty()) {
             spec += o.optional_value ? " [<" + o.value_name + ">]" : " <" + o.value_name + ">";
         }
-        out += std::format("| `{}` | {}{}{} |\n", spec, cell(o.help), cell(values(o.help, o.choices)),
-                           o.repeatable && !o.help.contains("(repeatable)") ? " (repeatable)" : "");
+        const auto text = std::format("{}{}{}", o.help, values(o.help, o.choices),
+                                      o.repeatable && !o.help.contains("repeatable") ? " (repeatable)" : "");
+        rows += std::format("| `{}` | {} |\n", spec, cell(markup::joined(text, o.details)));
     }
-    out += "| `-h, --help` | Print help |\n";
+    if (!std::ranges::contains(shared, std::string_view{"help"})) {
+        rows += "| `-h, --help` | Print help |\n";
+    }
+    if (!rows.empty()) {
+        out += "\n**Options:**\n\n| Option | Description |\n| --- | --- |\n" + rows;
+    }
     if (!command.subcommands.empty()) {
         out += "\n**Commands:**\n\n| Command | Description |\n| --- | --- |\n";
         for (const auto& sub : command.subcommands) {
             out += std::format("| `{} {} {}` | {} |\n", command.program, command.name, sub.name, cell(sub.summary));
         }
         for (const auto& sub : command.subcommands) {
-            out += "\n" + help_markdown(with_parent(command, sub), level + 1);
+            out += "\n" + help_markdown(with_parent(command, sub), level + 1, shared);
         }
     }
     return out;
 }
 
-std::string help(const Command &command, std::span<const std::string> argv) {
+std::string help(const Command& command, std::span<const std::string> argv, bool full) {
     if (!command.subcommands.empty()) {
         if (const auto found = find_subcommand(command, argv)) {
-            return help(found->second, without(argv, found->first));
+            return help(found->second, without(argv, found->first), full);
         }
     }
+    // Long texts wrap here; the one-line ones are written short enough not to need it.
+    constexpr std::size_t kWidth = 100;
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
     constexpr std::size_t kColumn = 26;
@@ -421,8 +438,11 @@ std::string help(const Command &command, std::span<const std::string> argv) {
         return std::format("  {}{}{}\n", spec, std::string(pad, ' '), text);
     };
 
-    std::string out = command.summary + "\n\n" + header("Usage:") + " " +
-                      literal(command.program + " " + command.name) + " " + placeholder("[OPTIONS]");
+    std::string out = command.summary + "\n\n";
+    if (full && !command.description.empty()) {
+        out += markup::terminal(command.description, kWidth) + "\n";
+    }
+    out += header("Usage:") + " " + literal(command.program + " " + command.name) + " " + placeholder("[OPTIONS]");
     if (!command.subcommands.empty()) {
         out += " " + placeholder("<COMMAND>");
     }
@@ -454,8 +474,8 @@ std::string help(const Command &command, std::span<const std::string> argv) {
 
     out += "\n" + header("Options:") + "\n";
     // Long-only options are indented so their names line up with "-x, --name".
-    const auto option_row = [&](char short_name, std::string_view long_name, const std::string &value,
-                                bool optional, std::string_view text) {
+    const auto option_row = [&](char short_name, std::string_view long_name, const std::string& value, bool optional,
+                                std::string_view text, std::string_view details) {
         const std::string flags =
             short_name != 0 ? std::format("-{}, --{}", short_name, long_name) : std::format("--{}", long_name);
         std::string spec = (short_name != 0 ? "" : "    ") + literal(flags);
@@ -466,11 +486,20 @@ std::string help(const Command &command, std::span<const std::string> argv) {
             visible += shown.size() + 1;
         }
         out += row(spec, visible, text);
+        if (full && !details.empty()) {
+            const std::string indent(kColumn + 2, ' ');
+            out += markup::wrap(markup::plain(details), kWidth, indent, indent);
+        }
     };
     for (const auto &o : command.options) {
-        option_row(o.short_name, o.long_name, o.value_name, o.optional_value, o.help);
+        option_row(o.short_name, o.long_name, o.value_name, o.optional_value, o.help, o.details);
     }
-    option_row('h', "help", "", false, "Print help");
+    // `-h` and `--help` differ only when there is more to say.
+    const bool more = !command.description.empty() ||
+                      std::ranges::any_of(command.options, [](const Option& o) { return !o.details.empty(); });
+    option_row('h', "help", "", false,
+               !more ? "Print help" : (full ? "Print help (`-h`: a summary)" : "Print help (`--help`: more details)"),
+               "");
 
     if (!command.subcommands.empty()) {
         out += std::format("\nSee `{}` for a command's arguments and options.\n",

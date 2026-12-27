@@ -97,9 +97,10 @@ cx completions man ~/.local/share/man/man1
 man cx-build
 ```
 
-The pages come from the same command table as `--help`: the synopsis, each
-argument and option with its values, and the related pages. For the longer
-explanations they point to this book. The release archives for Linux and
+The pages come from the same command table as `--help` and the
+[commands reference](reference/commands.md): the synopsis, the command's
+description, each argument and option with its values and details, and the
+related pages. The release archives for Linux and
 macOS carry them in `share/man/man1/`, and `install.sh` puts them into
 `~/.local/share/man/man1` (`CX_INSTALL_MAN_DIR` picks another directory,
 `none` skips them). Regenerate them after updating cx.

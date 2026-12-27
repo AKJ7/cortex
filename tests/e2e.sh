@@ -1770,10 +1770,25 @@ doc = json.load(open(sys.argv[1]))
 names = {c["name"] for c in doc["commands"]}
 for name in ("build", "test", "add", "skills", "help"):
     assert name in names, name
-assert {"code": 6, "kind": "build-failed"} in doc["exit_codes"], doc["exit_codes"]
+assert any(c["code"] == 6 and c["kind"] == "build-failed" and c["meaning"] for c in doc["exit_codes"]), doc["exit_codes"]
+why = next(c for c in doc["commands"] if c["name"] == "why")
+assert "### Build settings" in why["description"], why["description"]
+build = next(c for c in doc["commands"] if c["name"] == "build")
+assert any(o["long"] == "--profile" and "Profiles" in o["details"] for o in build["options"]), build["options"]
 PY
-expect_contains "$("$CX" help build --format markdown)" '# `cx build`'
+expect_contains "$("$CX" help build --format markdown)" '# cx build'
 expect_contains "$("$CX" help cache gc --format markdown)" '| `--max-age <AGE>` |'
+# The book's commands reference is this output (only the title differs), so it can't drift from the
+# command table; the failure says how to regenerate it.
+REFERENCE="$EXAMPLES/../docs/src/reference/commands.md"
+if ! diff <(tail -n +2 "$REFERENCE") <("$CX" help --format markdown | tail -n +2) > reference.diff; then
+    head -40 reference.diff >&2
+    fail "docs/src/reference/commands.md is out of date; regenerate it with: { echo '# Commands {#reference-commands}'; cx help --format markdown | tail -n +2; } > docs/src/reference/commands.md"
+fi
+# `--help` has the long description and the options' details; `-h` only the summary lines.
+expect_contains "$("$CX" why --help)" "Build settings"
+expect_contains "$("$CX" help why)" "Build settings"
+[[ "$("$CX" why -h)" != *"Build settings"* ]] || fail "cx why -h printed the long description"
 expect_contains "$("$CX" skills list)" "cx-project"
 "$CX" -q skills install
 [[ -f .claude/skills/cx-project/SKILL.md ]] || fail "cx skills install wrote no cx-project skill"

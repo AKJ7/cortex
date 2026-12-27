@@ -94,14 +94,15 @@ or in an `.mcp.json` (Claude Code, and other clients that read one):
 ## The reference of the installed cx
 
 `cx help --format json` prints every command of the installed cx, with its
-arguments, options, their values, subcommands and the exit codes, as one
-JSON document; `cx help <command> --format json` prints one command.
-`--format markdown` prints the same as Markdown, small enough to put one
-command's reference into an agent's context:
+description, arguments, options (with their details), their values,
+subcommands and the exit codes, as one JSON document; `cx help <command>
+--format json` prints one command. `--format markdown` prints the same as
+Markdown, small enough to put one command's reference into an agent's
+context (the whole of it is the [commands reference](reference/commands.md)):
 
 ```console
 $ cx help add --format markdown
-# `cx add`
+# cx add
 
 Add a dependency to cx.toml
 

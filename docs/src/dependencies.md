@@ -4,13 +4,13 @@ Every dependency has exactly one source:
 
 ```toml
 [dependencies]
-spdlog = "^1.14"                                                  # registry
+spdlog = "^1.14"                                                   # registry
 fmt    = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" } # git
-mylib  = { path = "../mylib" }                                    # local path
-zlib   = { system = "ZLIB", version = "1.2" }                     # installed (find_package)
-curl   = { vcpkg = true, package = "CURL" }                      # a vcpkg port
-ssl    = { conan = "openssl/3.3.2", package = "OpenSSL" }         # a Conan package
-glfw   = { xmake = "glfw 3.4" }                                   # an xmake (xrepo) package
+mylib  = { path = "../mylib" }                                     # local path
+zlib   = { system = "ZLIB", version = "1.2" }                      # installed (find_package)
+curl   = { vcpkg = true, package = "CURL" }                        # a vcpkg port
+ssl    = { conan = "openssl/3.3.2", package = "OpenSSL" }          # a Conan package
+glfw   = { xmake = "glfw 3.4" }                                    # an xmake (xrepo) package
 
 [dev-dependencies]        # only for tests
 doctest = "^2.4"
@@ -50,7 +50,7 @@ fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.1.4" }   # or branch = 
   `rev` (an abbreviated hash) can't be, so cx fetches the whole repository
   for it: write the full hash to avoid that.
 
-## Path
+## Local path
 
 ```toml
 mylib = { path = "../mylib" }

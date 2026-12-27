@@ -26,9 +26,11 @@
 #include "cx/buildsys/target_preset.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/cli/args.hpp"
+#include "cx/cli/command_docs.hpp"
 #include "cx/cli/completions.hpp"
 #include "cx/cli/external.hpp"
 #include "cx/cli/manpages.hpp"
+#include "cx/cli/markup.hpp"
 #include "cx/cli/mcp.hpp"
 #include "cx/cli/messages.hpp"
 #include "cx/commands/audit.hpp"
@@ -81,6 +83,7 @@
 #include "cx/support/version.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -137,6 +140,12 @@ Positional completing(Positional positional, Complete kind) {
     return positional;
 }
 
+/** @brief `option` with more than its help says, for `--help`, the man pages and the reference. */
+Option detailed(Option option, std::string details) {
+    option.details = std::move(details);
+    return option;
+}
+
 /** @brief A command whose arguments after its positionals are completed as `kind`. */
 Command trailing(Command command, Complete kind) {
     command.trailing_complete = kind;
@@ -156,39 +165,56 @@ const Option kColor =
     choices({"color", 0, "WHEN", "Use colors: auto (default), always or never"}, {"auto", "always", "never"});
 const Option kRelease{"release", 'r', "", "Build with optimizations (the `release` profile)"};
 const Option kProfile =
-    completing({"profile", 0, "NAME", "Build with the given profile (default: `debug`)"}, Complete::Profile);
-const Option kPlatform{"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"};
-const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: number of CPUs)"};
+    detailed(completing({"profile", 0, "NAME", "Build with the given profile (default: `debug`)"}, Complete::Profile),
+             "Output goes to `target/<NAME>/`. See [Profiles](../profiles.md).");
+const Option kPlatform =
+    detailed({"target", 0, "TRIPLE", "Cross-compile for `[target.<TRIPLE>]` (output in target/<TRIPLE>/)"},
+             "See [Toolchains](../toolchains.md).");
+const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: `build.jobs`, else the number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
-const Option kDenyWarnings{"deny-warnings", 0, "", "Treat the package's warnings as errors (also CX_DENY_WARNINGS=1)"};
+const Option kDenyWarnings = detailed(
+    {"deny-warnings", 0, "", "Treat the package's warnings as errors (also CX_DENY_WARNINGS=1)"},
+    "Dependencies are never compiled with warnings. See [Warnings and lints](../profiles.md#warnings-and-lints).");
 // `cx test --coverage` and `cx run --coverage`.
-const Option kCoverage{"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"};
+const Option kCoverage =
+    detailed({"coverage", 0, "", "Build with the `coverage` profile and measure the package's own code"},
+             "Builds into `target/coverage/`, runs, then prints the coverage. See "
+             "[Coverage and fuzzing](../testing.md#coverage).");
 const Option kCoverageReport =
-    choices({"report", 0, "KIND", "With --coverage: `summary` (default), `html`, `lcov` or `cobertura`"},
-            {"summary", "html", "lcov", "cobertura"});
+    detailed(choices({"report", 0, "KIND", "With --coverage: `summary` (default), `html`, `lcov` or `cobertura`"},
+                     {"summary", "html", "lcov", "cobertura"}),
+             "`html` is written to `target/coverage/report/`, `lcov` to `target/coverage/lcov.info` and `cobertura` "
+             "to `target/coverage/cobertura.xml`.");
 const Option kCoverageOutput = completing(
     {"output", 0, "PATH", "With --report: where to write it (default: in target/coverage/)"}, Complete::File);
 const Option kCoverageDeps{"include-deps", 0, "", "With --coverage: measure the dependencies too"};
 const Option kOffline{"offline", 0, "", "Never use the network; use cached registry data and git clones"};
-const Option kFeatures =
-    completing({"features", 'F', "LIST", "Features to enable (comma-separated, repeatable)", true}, Complete::Feature);
+const Option kFeatures = detailed(
+    completing({"features", 'F', "LIST", "Features to enable (comma-separated, repeatable)", true}, Complete::Feature),
+    "See [Features](../features.md).");
 const Option kNoDefaultFeatures{"no-default-features", 0, "", "Do not enable the `default` feature"};
 const Option kAllFeatures{"all-features", 0, "", "Enable every feature"};
 
-const Option kPackage = completing({"package", 'p', "NAME", "In a workspace: only this member"}, Complete::Member);
+const Option kPackage =
+    detailed(completing({"package", 'p', "NAME", "In a workspace: only this member"}, Complete::Member),
+             "See [Workspaces](../workspaces.md).");
 const Option kWorkspace{"workspace", 0, "", "In a workspace: every member, even inside a member's directory"};
 
 /// Options of commands that build or inspect the package with a feature selection.
 // On `cx check`, `cx build` and `cx test`.
-const Option kUnusedDeps{"unused-deps", 0, "", "Warn about dependencies none of the package's files include"};
-const Option kEachFeature{"each-feature", 0, "",
-                          "Build once per feature on its own, plus with none and all (in target/cx-features/)"};
+const Option kUnusedDeps =
+    detailed({"unused-deps", 0, "", "Warn about dependencies none of the package's files include"},
+             "See [Unused dependencies](../dev-tools.md#unused-dependencies).");
+const Option kEachFeature = detailed(
+    {"each-feature", 0, "", "Build once per feature on its own, plus with none and all (in target/cx-features/)"},
+    "See [Feature combinations](../dev-tools.md#feature-combinations).");
 const Option kFeaturePowerset{"feature-powerset", 0, "",
                               "Build once per combination of features (in target/cx-features/)"};
 const Option kFeatureDepth{"depth", 0, "N", "With --feature-powerset: combine at most N features"};
 
-const Option kMessageFormat =
-    choices({"message-format", 0, "FMT", "`human` (default) or `json`: JSON lines on stdout"}, {"human", "json"});
+const Option kMessageFormat = detailed(
+    choices({"message-format", 0, "FMT", "`human` (default) or `json`: JSON lines on stdout"}, {"human", "json"}),
+    "See [Build output and JSON](../output.md).");
 
 std::vector<Option> with_features(std::vector<Option> options) {
     options.insert(options.end(), {kFeatures, kNoDefaultFeatures, kAllFeatures, kPackage, kWorkspace, kMessageFormat});
@@ -209,7 +235,9 @@ std::vector<Option> scaffold_options() {
         {"bin", 0, "", "Create a binary package"},
         {"c", 0, "", "Create a C package instead of C++"},
         {"std", 0, "N", "Language standard (default: C++23 / C17)"},
-        {"modules", 0, "", "Use C++ modules and `import std;` instead of headers (C++23 or newer)"},
+        detailed({"modules", 0, "", "Use C++ modules and `import std;` instead of headers (C++23 or newer)"},
+                 "A module interface in `src/` and `import-std = true`; warns when the compiler found can't "
+                 "`import std`. See [C++20 modules](../modules.md#import-std)."),
         {"name", 0, "NAME", "Package name (default: the directory name)"},
         choices({"vcs", 0, "VCS", "Initialize a version control repository: git (default) or none"}, {"git", "none"}),
         choices({"author-from", 0, "SOURCE",
@@ -222,10 +250,12 @@ std::vector<Option> scaffold_options() {
 std::vector<Option> new_options() {
     auto options = scaffold_options();
     options.insert(options.end(),
-                   {completing({"template", 0, "SOURCE",
-                                "Start from a template: a directory, a git URL (`?dir=` for a subdirectory) or a name "
-                                "from `[templates]`"},
-                               Complete::Dir),
+                   {detailed(completing({"template", 0, "SOURCE",
+                                         "Start from a template: a directory, a git URL (`?dir=` for a subdirectory) "
+                                         "or a name from `[templates]`"},
+                                        Complete::Dir),
+                             "Or one of cx's own: `embedded-cortex-m`. See "
+                             "[Project templates](../getting-started.md#project-templates)."),
                     {"define", 'D', "KEY=VALUE", "With --template: a placeholder's value (repeatable)", true},
                     {"tag", 0, "TAG", "With a git --template: the tag to use"},
                     {"branch", 0, "BRANCH", "With a git --template: the branch to use"},
@@ -236,9 +266,11 @@ std::vector<Option> new_options() {
 /// `cx init` also imports an existing build.
 std::vector<Option> init_options() {
     auto options = scaffold_options();
-    options.push_back(completing(
-        {"from", 0, "FILE", "Draft cx.toml from an existing CMakeLists.txt or vcpkg.json (repeatable: both)", true},
-        Complete::File));
+    options.push_back(
+        detailed(completing({"from", 0, "FILE",
+                             "Draft cx.toml from an existing CMakeLists.txt or vcpkg.json (repeatable: both)", true},
+                            Complete::File),
+                 "See [Importing an existing project](../importing.md)."));
     options.push_back({"dry-run", 0, "", "With --from: print the cx.toml instead of writing it"});
     options.push_back({"cmake-preset", 0, "",
                        "Keep the CMake build: add a `cx` preset to CMakePresets.json that gets cx.toml's dependencies "
@@ -6400,6 +6432,14 @@ struct Entry {
     std::function<Result<int>(const Matches&)> run;
 };
 
+/** The table with each command's long description from `cli/command_docs`. */
+std::vector<Entry> documented(std::vector<Entry> entries) {
+    for (auto& entry : entries) {
+        command_docs::attach(entry.spec);
+    }
+    return entries;
+}
+
 const std::vector<Entry>& commands() {
     // Arguments and options that several subcommands share.
     const Positional kFuzzTarget = completing({"NAME", "The fuzz target", false}, Complete::Fuzz);
@@ -6416,7 +6456,7 @@ const std::vector<Entry>& commands() {
     const Positional kOwner{"OWNER", "A user, or `team:<name>`", true};
     const Positional kConfigKey{"KEY", "The setting, e.g. `registries.default` or `build.jobs`", true};
     const Option kConfigProject{"project", 0, "", "Edit the project's .cx/config.toml instead of the user file"};
-    static const std::vector<Entry> list{
+    static const std::vector<Entry> list = documented({
         {{"new",
           "Create a new cx package in a new directory",
           {completing({"PATH", "Directory to create", true}, Complete::Dir)},
@@ -6512,11 +6552,13 @@ const std::vector<Entry>& commands() {
                    Complete::Example),
                {"benches", 0, "", "Also build the benchmarks"},
                {"all-targets", 0, "", "Also build tests, examples and benchmarks"},
-               choices({"timings", 0, "KIND",
-                        "Write a report of where the time went to target/cx-timings/: `html` (default), `json` (also "
-                        "`timing-info` messages) or `trace` (also Clang's -ftime-trace of the package)",
-                        false, true},
-                       {"html", "json", "trace"}),
+               detailed(choices({"timings", 0, "KIND",
+                                 "Write a report of where the time went to target/cx-timings/: `html` (default), "
+                                 "`json` (also `timing-info` messages) or `trace` (also Clang's -ftime-trace of the "
+                                 "package)",
+                                 false, true},
+                                {"html", "json", "trace"}),
+                        "See [Build timings](../output.md#build-timings)."),
                kUnusedDeps,
                kEachFeature,
                kFeaturePowerset,
@@ -6557,11 +6599,16 @@ const std::vector<Entry>& commands() {
                kJobs,
                kLocked,
                kDenyWarnings,
-               completing({"test", 0, "NAME", "Only run this test program (repeatable)", true}, Complete::Test),
+               detailed(
+                   completing({"test", 0, "NAME", "Only run this test program (repeatable)", true}, Complete::Test),
+                   "The whole name or the stem; with a test framework, all of the program's cases."),
                {"exact", 0, "", "FILTER must match the whole name (or the stem)"},
                {"no-fail-fast", 0, "", "Run every test, even after one failed"},
-               {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
-               completing({"junit", 0, "FILE", "Also write a JUnit XML report to FILE"}, Complete::File),
+               detailed(
+                   {"timeout", 0, "SECS", "Seconds each test program may run (default: `test.timeout`, else none)"},
+                   "With a test framework, each case may run this long."),
+               detailed(completing({"junit", 0, "FILE", "Also write a JUnit XML report to FILE"}, Complete::File),
+                        "ctest's report."),
                {"list", 0, "", "Print the names of the tests, and run none"},
                kCoverage,
                kCoverageReport,
@@ -6576,9 +6623,10 @@ const std::vector<Entry>& commands() {
         {trailing({"watch",
                    "Run a cx command (default: `check`) again whenever the package's files change",
                    {},
-                   with_common(
-                       {{"exec", 'x', "COMMAND", "A cx command to run, such as 'cx test' (repeatable; in order)", true},
-                        {"no-clear", 0, "", "Don't clear the screen before each run"}}),
+                   with_common({detailed({"exec", 'x', "COMMAND",
+                                          "A cx command to run, such as 'cx test' (repeatable; in order)", true},
+                                         "The commands stop at the first one that fails."),
+                                {"no-clear", 0, "", "Don't clear the screen before each run"}}),
                    "The cx command and its arguments, e.g. `test parser` or `run -- --port 8080`"},
                   Complete::Command),
          cmd_watch},
@@ -6615,7 +6663,8 @@ const std::vector<Entry>& commands() {
                completing({"bench", 0, "NAME", "Only run this benchmark"}, Complete::Bench),
                {"save-baseline", 0, "NAME", "Store the results as the baseline NAME (in target/bench/)"},
                {"baseline", 0, "NAME", "Compare the results with the baseline NAME"},
-               {"threshold", 0, "PCT", "With --baseline: fail if a benchmark got more than PCT% slower"}})),
+               detailed({"threshold", 0, "PCT", "With --baseline: fail if a benchmark got more than PCT% slower"},
+                        "`3%` or `3`. A change within the two runs' noise never fails.")})),
           "Arguments passed to each benchmark"},
          cmd_bench},
         {{"clean",
@@ -6660,12 +6709,18 @@ const std::vector<Entry>& commands() {
               completing({"path", 0, "PATH", "Local path to the dependency"}, Complete::Dir),
               {"system", 0, "", "Use an installed package found with CMake's find_package()"},
               {"vcpkg", 0, "", "Install the vcpkg port NAME, then find it with find_package()"},
-              {"conan", 0, "REFERENCE",
-               "Install with Conan (`openssl/3.3.2`; no REFERENCE: NAME at any version), then find_package() it", false,
-               true},
+              detailed(
+                  {"conan", 0, "REFERENCE",
+                   "Install with Conan (`openssl/3.3.2`; no REFERENCE: NAME at any version), then find_package() it",
+                   false, true},
+                  "See [Conan](../dependencies.md#conan)."),
               {"remote", 0, "REMOTE", "With --conan: the Conan remote to install from"},
-              {"xmake", 0, "SPEC", "Install with xrepo (`glfw 3.4`; no SPEC: NAME), linked as NAME::NAME", false, true},
-              {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
+              detailed({"xmake", 0, "SPEC", "Install with xrepo (`glfw 3.4`; no SPEC: NAME), linked as NAME::NAME",
+                        false, true},
+                       "See [xmake](../dependencies.md#xmake)."),
+              detailed(
+                  {"pkg-config", 0, "MODULE", "Use an installed library found with pkg-config (implies --system)"},
+                  "`--version` is then the module's requirement. See [pkg-config](../dependencies.md#pkg-config)."),
               choices({"build-system", 0, "SYSTEM",
                        "How a git/path source without cx.toml builds: cmake, configure, scons"},
                       {"cmake", "configure", "scons"}),
@@ -6682,12 +6737,14 @@ const std::vector<Entry>& commands() {
               {"optional", 0, "", "Only include the dependency when a feature enables it"},
               {"features", 'F', "LIST", "Features of the dependency to enable (comma-separated, repeatable)", true},
               {"no-default-features", 0, "", "Do not enable the dependency's `default` feature"},
-              {"public", 0, "", "Part of the library's interface: users get its headers too"},
+              detailed({"public", 0, "", "Part of the library's interface: users get its headers too"},
+                       "Writes `public = true`."),
               {"build", 0, "", "Add to [build-dependencies]: a tool whose binaries `[[generate]]` runs"},
               {"platform", 0, "COND", "Only on these platforms: `cfg(...)` or a triple ([target.<COND>.dependencies])"},
-              completing(
-                  {"script", 0, "FILE", "Edit the manifest embedded in this single-file program instead of cx.toml"},
-                  Complete::File),
+              detailed(completing({"script", 0, "FILE",
+                                   "Edit the manifest embedded in this single-file program instead of cx.toml"},
+                                  Complete::File),
+                       "See [Single-file programs](../scripts.md)."),
           }),
           std::nullopt},
          cmd_add},
@@ -6707,14 +6764,19 @@ const std::vector<Entry>& commands() {
               with_common(
                   {choices({"resolution", 0, "STRATEGY", "Prefer `highest` (default) or `lowest` allowed versions"},
                            {"highest", "lowest"}),
-                   {"precise", 0, "VERSION", "Lock the one package named to exactly VERSION, keeping everything else"},
-                   {"exclude-newer", 0, "TIME",
-                    "Leave out versions published after TIME (`2026-11-01` or RFC 3339), instead of "
-                    "`resolver.exclude-newer`"},
+                   detailed({"precise", 0, "VERSION",
+                             "Lock the one package named to exactly VERSION, keeping everything else"},
+                            "See [Updating](../lockfile.md#updating)."),
+                   detailed({"exclude-newer", 0, "TIME",
+                             "Leave out versions published after TIME (`2026-11-01` or RFC 3339), instead of "
+                             "`resolver.exclude-newer`"},
+                            "See [Resolving as of a date](../dependencies.md#resolving-as-of-a-date)."),
                    {"cooldown", 0, "DURATION",
                     "Leave out versions younger than DURATION (`7d`, `12h`; `0` for none), instead of "
                     "`resolver.cooldown`"},
-                   {"upgrade", 0, "", "Raise the requirements in cx.toml first, as `cx upgrade` does"},
+                   detailed({"upgrade", 0, "", "Raise the requirements in cx.toml first, as `cx upgrade` does"},
+                            "The same as [`cx upgrade`](#cx-upgrade) with the same packages; not with `--precise`, "
+                            "`--resolution`, `--script`, `--exclude-newer` or `--cooldown`."),
                    {"incompatible", 0, "", "With --upgrade: also move to releases the requirement doesn't allow"},
                    {"dry-run", 0, "", "With --upgrade: show what would change, and change nothing"},
                    completing(
@@ -6755,8 +6817,10 @@ const std::vector<Entry>& commands() {
                {"target", 0, "TRIPLE", "Show the dependencies used for this target"},
                completing({"invert", 'i', "NAME", "Show what depends on NAME, up to the root"}, Complete::Locked),
                {"depth", 0, "N", "Show only N levels below the first line"},
-               choices({"edges", 'e', "KIND", "`features`: also show which features each edge enables"},
-                       {"features"})})),
+               detailed(choices({"edges", 'e', "KIND", "`features`: also show which features each edge enables"},
+                                {"features"}),
+                        "`(enables color via pretty)` is the parent's `pretty` feature, a bare name the declaration's "
+                        "`features`.")})),
           std::nullopt},
          cmd_tree},
         {{"why",
@@ -6932,7 +6996,8 @@ const std::vector<Entry>& commands() {
                        {"registry", 0, "NAME", "Registry for NAME[@REQ] (default: the default registry)"},
                        {"debug", 0, "", "Install a debug build"},
                        {"build", 0, "", "Build NAME from source even when the registry offers a prebuilt binary"},
-                       kProfile,
+                       completing({"profile", 0, "NAME", "Install this profile's build (default: `release`)"},
+                                  Complete::Profile),
                        kJobs,
                        kLocked,
                        kFeatures,
@@ -6948,7 +7013,7 @@ const std::vector<Entry>& commands() {
                        {"registry", 0, "NAME", "The registry (default: the default registry)"},
                        {"build", 0, "", "Build from source even when the registry offers a prebuilt binary"},
                        {"refresh", 0, "", "Read the registry's index again instead of its cached copy"},
-                       kProfile,
+                       {"profile", 0, "NAME", "Build with this profile (default: `release`)"},
                        kJobs,
                        kLocked,
                        kFeatures,
@@ -6959,20 +7024,22 @@ const std::vector<Entry>& commands() {
         {{"dist",
           "Build release archives of the package's programs, with checksums and install scripts, into target/dist/",
           {},
-          with_common({kPlatform,
-                       {"all-targets", 0, "", "Build every `[dist] targets` entry that cx finds a toolchain for"},
-                       completing({"sign", 0, "KEY", "Sign the manifest with this secret key (`cx index keygen`)"},
-                                  Complete::File),
-                       {"manifest-only", 0, "",
-                        "Build nothing: write the manifest, checksums and install scripts for the archives already in "
-                        "target/dist/"},
-                       kProfile,
-                       kJobs,
-                       kLocked,
-                       kFeatures,
-                       kNoDefaultFeatures,
-                       kAllFeatures,
-                       kPackage}),
+          with_common(
+              {kPlatform,
+               {"all-targets", 0, "", "Build every `[dist] targets` entry that cx finds a toolchain for"},
+               completing({"sign", 0, "KEY", "Sign the manifest with this secret key (`cx index keygen`)"},
+                          Complete::File),
+               {"manifest-only", 0, "",
+                "Build nothing: write the manifest, checksums and install scripts for the archives already in "
+                "target/dist/"},
+               completing({"profile", 0, "NAME", "Build this profile (default: `[dist] profile`, else `release`)"},
+                          Complete::Profile),
+               kJobs,
+               kLocked,
+               kFeatures,
+               kNoDefaultFeatures,
+               kAllFeatures,
+               kPackage}),
           std::nullopt},
          cmd_dist},
         {{"uninstall",
@@ -7018,9 +7085,10 @@ const std::vector<Entry>& commands() {
                {"dry-run", 0, "", "Do everything except uploading"},
                {"no-verify", 0, "", "Don't build the unpacked archive"},
                {"no-semver-check", 0, "", "Don't compare the API with the last published version"},
-               completing({"binaries", 0, "DIR",
-                           "Also publish the prebuilt binaries `cx dist` wrote into DIR (e.g. target/dist)"},
-                          Complete::Dir),
+               detailed(completing({"binaries", 0, "DIR",
+                                    "Also publish the prebuilt binaries `cx dist` wrote into DIR (e.g. target/dist)"},
+                                   Complete::Dir),
+                        "See [Prebuilt binaries](../publishing.md#prebuilt-binaries)."),
                completing({"sign-key", 0, "FILE", "Sign the changed index file with this key (static registries)"},
                           Complete::File)}),
           std::nullopt},
@@ -7184,7 +7252,7 @@ const std::vector<Entry>& commands() {
           with_common({{"registry", 0, "NAME", "Registry the token is for (default: the default registry)"}}),
           std::nullopt},
          cmd_logout},
-    };
+    });
     return list;
 }
 
@@ -7336,7 +7404,8 @@ Result<int> run_command(const Entry& entry, const std::vector<std::string>& rest
             break;
         }
         if (a == "-h" || a == "--help") {
-            std::print("{}", args::help(entry.spec, rest));
+            // `-h` is the summary, `--help` adds the descriptions and details.
+            std::print("{}", args::help(entry.spec, rest, a == "--help"));
             return 0;
         }
     }
@@ -7566,22 +7635,92 @@ Result<HelpRequest> parse_help_request(const std::vector<std::string>& rest) {
 
 /** @brief `cx help` itself, as the reference lists it. */
 const Command& help_spec() {
-    static const Command spec{
-        "help",
-        "Print help for a command",
-        {{"COMMAND", "The command, and its subcommands (`cx help cache gc`)"}},
-        {choices({"format", 0, "FMT", "`text` (default), `json` or `markdown`: the reference of cx or a command"},
-                 {"text", "json", "markdown"})},
-        std::nullopt,
-        {},
-        Complete::Command};
+    static const Command spec = [] {
+        Command command{
+            "help",
+            "Print help for a command",
+            {{"COMMAND", "The command, and its subcommands (`cx help cache gc`)"}},
+            {choices({"format", 0, "FMT", "`text` (default), `json` or `markdown`: the reference of cx or a command"},
+                     {"text", "json", "markdown"})},
+            std::nullopt,
+            {},
+            Complete::Command};
+        command_docs::attach(command);
+        return command;
+    }();
     return spec;
 }
 
+/** What each exit code means, for the reference and `cx help --format json`. */
+std::string_view exit_code_meaning(ErrorKind kind) {
+    switch (kind) {
+    case ErrorKind::Other: return "any other error";
+    case ErrorKind::Usage: return "usage error: an unknown command or option, a bad argument";
+    case ErrorKind::Manifest: return "an invalid `cx.toml` or configuration file, or no `cx.toml` at all";
+    case ErrorKind::Resolution: return "the dependencies could not be resolved";
+    case ErrorKind::Network: return "a network or registry error, including what `--offline` can't find in the cache";
+    case ErrorKind::Build: return "the build failed (configuring, compiling or linking; `cx check`'s errors too)";
+    case ErrorKind::Test: return "tests failed";
+    case ErrorKind::Locked: return "`--locked` would change `cx.lock` (or `cx-conan.lock`, `cx-xmake.lock`)";
+    case ErrorKind::Audit: return "`cx audit` found advisories or policy violations";
+    }
+    return "";
+}
+
+constexpr std::array kExitKinds{ErrorKind::Other,      ErrorKind::Usage,   ErrorKind::Manifest,
+                                ErrorKind::Resolution, ErrorKind::Network, ErrorKind::Build,
+                                ErrorKind::Test,       ErrorKind::Locked,  ErrorKind::Audit};
+
 /**
- * @brief `cx help --format json|markdown [COMMAND...]`: the reference of this cx, or of one command.
+ * @brief The reference of every command in Markdown: `cx help --format markdown`, and below its title
+ *        line, the book's `docs/src/reference/commands.md`.
  *
- * Both come from the command table, like `--help` and the completion scripts, so they can't
+ * @param title The text of the page's `#` heading
+ * @return The page
+ */
+std::string reference_markdown(std::string_view title) {
+    // A table cell's text: `|` would end the cell.
+    const auto cell = [](std::string_view text) {
+        std::string out;
+        for (const char c : markup::escape_html(text)) {
+            out += c == '|' ? std::string{"\\|"} : std::string{c == '\n' ? ' ' : c};
+        }
+        return out;
+    };
+    std::string text =
+        std::format("# {}\n\n{}\n\n## Options for every command\n\n", title, command_docs::reference_intro());
+    text += "These come before the command (`cx -v build`). The first four also work after it, and `-h`/`--help` "
+            "with every command, so the commands' tables below leave them out.\n\n";
+    text += "| Option | Meaning |\n| --- | --- |\n";
+    for (const auto& o : completions::global_options().options) {
+        text += std::format("| `{}--{}{}` | {} |\n", o.short_name != 0 ? std::format("-{}, ", o.short_name) : "",
+                            o.long_name, o.value_name.empty() ? "" : " <" + o.value_name + ">",
+                            cell(markup::joined(o.help, o.details)));
+    }
+    text += std::format("\n{}\n\n## Exit codes\n\n| Code | Name | Meaning |\n| --- | --- | --- |\n",
+                        command_docs::global_options_note());
+    text += "| `0` | | success |\n";
+    for (const auto kind : kExitKinds) {
+        text += std::format("| `{}` | `{}` | {} |\n", exit_code(kind), kind_name(kind), cell(exit_code_meaning(kind)));
+    }
+    text += std::format("\n{}\n", command_docs::exit_codes_note());
+    // Listed once above, not in every command's table.
+    constexpr std::array<std::string_view, 5> kShared{"quiet", "verbose", "color", "offline", "help"};
+    for (const auto& command : command_specs()) {
+        text += "\n" + args::help_markdown(command, 2, kShared);
+    }
+    text += "\n" + args::help_markdown(help_spec(), 2, kShared);
+    text += std::format("\n## cx-registry\n\n{}\n", command_docs::registry_intro());
+    for (const auto& command : registry::server::command_table()) {
+        text += "\n" + args::help_markdown(command, 3, kShared);
+    }
+    return text;
+}
+
+/**
+ * @brief `cx help --format json|markdown`: the reference of every command, or of one.
+ *
+ * The same command table drives `--help`, the man pages and the completion scripts, so it can't
  * drift from what this cx accepts.
  *
  * @param words The command and subcommand names; empty for every command
@@ -7601,55 +7740,35 @@ Result<int> print_reference(const std::vector<std::string>& words, std::string_v
             return 0;
         });
     }
-    if (json) {
-        json::Array list;
-        for (const auto& command : command_specs()) {
-            list.push_back(args::help_json(command));
-        }
-        list.push_back(args::help_json(help_spec()));
-        json::Array codes;
-        for (const auto kind :
-             {ErrorKind::Other, ErrorKind::Usage, ErrorKind::Manifest, ErrorKind::Resolution, ErrorKind::Network,
-              ErrorKind::Build, ErrorKind::Test, ErrorKind::Locked, ErrorKind::Audit}) {
-            json::Value code = json::Object{};
-            code.set("code", exit_code(kind));
-            code.set("kind", kind_name(kind));
-            codes.push_back(std::move(code));
-        }
-        json::Value out = json::Object{};
-        out.set("format_version", messages::kFormatVersion);
-        out.set("program", "cx");
-        out.set("version", kVersion);
-        json::Array globals;
-        for (const auto& o : completions::global_options().options) {
-            globals.push_back(args::option_json(o));
-        }
-        out.set("global_options", std::move(globals));
-        out.set("commands", std::move(list));
-        out.set("exit_codes", std::move(codes));
-        std::println("{}", out.pretty());
+    if (!json) {
+        std::print("{}", reference_markdown(std::format("cx {} commands", kVersion)));
         return 0;
     }
-    std::string text =
-        std::format("# cx {} command reference\n\nGenerated by `cx help --format markdown`.\n\n", kVersion);
-    text += "## Global options\n\nThese come before the command (`cx -v build`); most commands accept them too.\n\n";
-    text += "| Option | Description |\n| --- | --- |\n";
-    for (const auto& o : completions::global_options().options) {
-        text += std::format("| `{}--{}{}` | {} |\n", o.short_name != 0 ? std::format("-{}, ", o.short_name) : "",
-                            o.long_name, o.value_name.empty() ? "" : " <" + o.value_name + ">", o.help);
-    }
-    text += "\n## Exit codes\n\n| Code | Meaning |\n| --- | --- |\n";
-    text += "| `0` | success |\n";
-    for (const auto kind :
-         {ErrorKind::Other, ErrorKind::Usage, ErrorKind::Manifest, ErrorKind::Resolution, ErrorKind::Network,
-          ErrorKind::Build, ErrorKind::Test, ErrorKind::Locked, ErrorKind::Audit}) {
-        text += std::format("| `{}` | `{}` |\n", exit_code(kind), kind_name(kind));
-    }
+    json::Array list;
     for (const auto& command : command_specs()) {
-        text += "\n" + args::help_markdown(command, 2);
+        list.push_back(args::help_json(command));
     }
-    text += "\n" + args::help_markdown(help_spec(), 2);
-    std::print("{}", text);
+    list.push_back(args::help_json(help_spec()));
+    json::Array codes;
+    for (const auto kind : kExitKinds) {
+        json::Value code = json::Object{};
+        code.set("code", exit_code(kind));
+        code.set("kind", kind_name(kind));
+        code.set("meaning", exit_code_meaning(kind));
+        codes.push_back(std::move(code));
+    }
+    json::Value out = json::Object{};
+    out.set("format_version", messages::kFormatVersion);
+    out.set("program", "cx");
+    out.set("version", kVersion);
+    json::Array globals;
+    for (const auto& o : completions::global_options().options) {
+        globals.push_back(args::option_json(o));
+    }
+    out.set("global_options", std::move(globals));
+    out.set("commands", std::move(list));
+    out.set("exit_codes", std::move(codes));
+    std::println("{}", out.pretty());
     return 0;
 }
 
@@ -7766,12 +7885,12 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
             return 0;
         }
         if (words[0] == "help") {
-            std::print("{}", args::help(help_spec()));
+            std::print("{}", args::help(help_spec(), {}, true));
             return 0;
         }
         if (const auto* entry = find_builtin(words[0])) {
             // `cx help cache gc` is `cx cache gc --help`.
-            std::print("{}", args::help(entry->spec, std::span{words}.subspan(1)));
+            std::print("{}", args::help(entry->spec, std::span{words}.subspan(1), true));
             return 0;
         }
         // `cx help <alias>` says what it stands for; `cx help <plugin>` asks the plugin.
