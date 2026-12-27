@@ -535,7 +535,15 @@ if command -v clang-format >/dev/null; then
 else
     echo "(skipped cx fmt: clang-format is not installed)"
 fi
-if command -v clang-tidy >/dev/null; then
+# The Windows CI image's clang-tidy can be older than its Visual Studio, whose STL then refuses it.
+tidy_reads_std=1
+if [[ -n "$WINDOWS" ]] && command -v clang-tidy >/dev/null; then
+    printf '#include <format>\n#include <print>\nint main() { std::println("{}", 1); }\n' > "$WORK/tidy-probe.cpp"
+    clang-tidy "--checks=-*,modernize-use-nullptr" "$WORK/tidy-probe.cpp" -- -std=c++23 >/dev/null 2>&1 || tidy_reads_std=""
+fi
+if [[ -z "$tidy_reads_std" ]]; then
+    echo "(skipped cx lint: this clang-tidy can't parse this Visual Studio's <format> and <print>)"
+elif command -v clang-tidy >/dev/null; then
     out="$("$CX" -q lint 2>&1)" || fail "cx lint failed on a new package: $out"
     printf 'void tooled_null() {\n    int* p = 0;\n    (void)p;\n}\n' > src/lintme.cpp
     if out="$("$CX" lint 2>&1)"; then fail "cx lint missed a seeded issue"; fi
@@ -1417,6 +1425,75 @@ step "build backends: the Ninja backend with MSVC on Windows"
 )
 cd "$WORK"
 
+step "Windows: MSVC is found without a Developer Prompt"
+(
+    if [[ -z "$WINDOWS" ]]; then
+        echo "(skipped: needs Windows)"
+        exit 0
+    fi
+    # The environment of a plain terminal: nothing vcvarsall.bat sets, and no cl.exe in PATH.
+    while IFS='=' read -r name _; do
+        case "$name" in
+            INCLUDE | EXTERNAL_INCLUDE | LIB | LIBPATH | CC | CXX | VCINSTALLDIR | VSINSTALLDIR | VCTools* | VCIDE* | \
+                VisualStudioVersion | VS[0-9]*COMNTOOLS | VSCMD_* | __VSCMD* | WindowsSd* | WindowsSDK* | WindowsLib* | \
+                UCRTVersion | UniversalCRT* | DevEnvDir | ExtensionSdkDir)
+                unset "$name"
+                ;;
+        esac
+    done < <(env)
+    plain_path=""
+    while IFS= read -r -d: dir; do
+        # Git Bash's own link.exe directory stays; everything with a cl.exe goes.
+        [[ -n "$dir" && ! -e "$dir/cl.exe" ]] && plain_path="$plain_path${plain_path:+:}$dir"
+    done <<< "$PATH:"
+    export PATH="$plain_path"
+    if command -v cl >/dev/null || [[ -n "${INCLUDE:-}" ]]; then fail "the Developer Prompt's environment is still set"; fi
+    cd "$WORK"
+    "$CX" -q new plain-prompt --vcs none
+    cd plain-prompt
+    expect_eq "$("$CX" -q run)" "Hello, world!"
+    # MSVC built it, also where a MinGW g++ is in PATH.
+    out="$("$CX" why --toolchain 2>&1)"
+    expect_contains "$(tr '[:upper:]' '[:lower:]' <<< "$out")" "/cl.exe"
+    printf '\n[toolchain]\ncompiler = "msvc"\n' >> cx.toml
+    expect_eq "$("$CX" -q run)" "Hello, world!"
+)
+
+step "MinGW-w64: --target x86_64-w64-mingw32 uses the cross compiler in PATH"
+(
+    cd "$WORK"
+    rm -rf mingw && mkdir -p mingw/include/mingw mingw/src && cd mingw
+    printf '[package]\nname = "mingw"\nstandard = 20\n' > cx.toml
+    printf '#pragma once\nint twice(int x);\n' > include/mingw/twice.hpp
+    printf '#include <mingw/twice.hpp>\n#ifndef _WIN32\n#error not Windows\n#endif\nint twice(int x) { return 2 * x; }\n' \
+        > src/twice.cpp
+    printf '#include <mingw/twice.hpp>\n#include <iostream>\nint main() { std::cout << twice(21) << "\\n"; }\n' > src/main.cpp
+    if ! command -v x86_64-w64-mingw32-g++ >/dev/null || ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+        if out="$("$CX" build --target x86_64-w64-mingw32 2>&1)"; then fail "built for MinGW without a MinGW compiler"; fi
+        expect_contains "$out" "needs MinGW-w64, but \`x86_64-w64-mingw32-g"
+        echo "(skipped the build: x86_64-w64-mingw32-g++ is not installed)"
+        exit 0
+    fi
+    for backend in ninja cmake; do
+        if [[ "$backend" == ninja ]] && { [[ -n "$WINDOWS" ]] || ! command -v ninja >/dev/null; }; then continue; fi
+        CX_BUILD_BACKEND="$backend" "$CX" -q build --target x86_64-w64-mingw32 >/dev/null 2>&1 ||
+            fail "the MinGW build failed with the $backend backend"
+        exe=target/x86_64-w64-mingw32/debug/mingw.exe
+        expect_contains "$("$CX" why --toolchain --target x86_64-w64-mingw32)" "chosen by --target x86_64-w64-mingw32"
+        [[ "$(head -c 2 "$exe")" == MZ ]] || fail "$exe is not a Windows program"
+        # Linked statically: no compiler DLLs to copy next to it.
+        if grep -qa 'libstdc++-6.dll' "$exe"; then fail "$exe needs libstdc++-6.dll"; fi
+        if [[ -n "$WINDOWS" ]]; then expect_eq "$("./$exe")" "42"; fi
+        "$CX" -q clean
+    done
+    # A DLL: the Ninja backend leaves it to CMake.
+    printf '[lib]\nkind = "shared"\n' >> cx.toml
+    printf '#pragma once\n#include <mingw/export.hpp>\nMINGW_EXPORT int twice(int x);\n' > include/mingw/twice.hpp
+    "$CX" -q build --target x86_64-w64-mingw32 >/dev/null 2>&1 || fail "the MinGW build of a DLL failed"
+    [[ -f target/x86_64-w64-mingw32/debug/libmingw.dll ]] || fail "the MinGW build made no DLL"
+)
+cd "$WORK"
+
 step "lints: [lints] levels, --deny-warnings and CX_DENY_WARNINGS"
 (
     cd "$WORK"
@@ -2067,6 +2144,59 @@ out="$("$CX" update 2>&1)" || fail "update with an unreachable server failed: $o
 expect_contains "$out" "using the cached copy"
 cd "$WORK"
 
+step "cx fetch: downloads everything, so a build needs neither the registry nor git"
+for v in fetchlib fetchwin; do
+    mkdir -p "$WORK/src/$v/include/$v"
+    printf '[package]\nname = "%s"\nversion = "1.0.0"\n' "$v" > "$WORK/src/$v/cx.toml"
+    printf '#pragma once\ninline int %s() { return 41; }\n' "$v" > "$WORK/src/$v/include/$v/$v.hpp"
+    publish "$v" 1.0.0 cx "$WORK/src/$v"
+done
+rm -rf fetchgit && "$CX" -q new --lib fetchgit --vcs none
+rm -rf fetchgit/src fetchgit/tests
+printf '#pragma once\ninline int fetchgit() { return 1; }\n' > fetchgit/include/fetchgit/fetchgit.hpp
+(cd fetchgit && git init -q -b main . && git add . && git commit -qm init)
+locked_registry="$CX_REGISTRY"
+start_server
+export CX_REGISTRY="http://127.0.0.1:$PORT"
+mkdir -p fetchapp/patches && cd fetchapp
+cat > cx.toml <<EOF2
+[package]
+name = "fetchapp"
+
+[dependencies]
+fetchlib = "^1.0"
+fetchgit = { git = "$FILE_URL$WORK/fetchgit", branch = "main" }
+
+[target.'cfg(target_os = "haiku")'.dependencies]
+fetchwin = "^1.0"
+
+[patch.fetchlib]
+files = ["patches/one.patch"]
+EOF2
+printf -- '--- a/include/fetchlib/fetchlib.hpp\n+++ b/include/fetchlib/fetchlib.hpp\n@@ -1,2 +1,2 @@\n #pragma once\n-inline int fetchlib() { return 41; }\n+inline int fetchlib() { return 1; }\n' \
+    > patches/one.patch
+# --locked needs a cx.lock; without it, fetch writes one. There are no sources yet, as in a container build.
+# (A cache of its own: --locked compares cx.lock only after downloading what it resolved.)
+if out="$(CX_HOME="$WORK/fetch-home" "$CX" fetch --locked 2>&1)"; then fail "cx fetch --locked wrote a cx.lock"; fi
+[[ ! -e cx.lock ]] || fail "cx fetch --locked left a cx.lock"
+out="$("$CX" fetch --target x86_64-unknown-linux-gnu 2>&1)" || fail "cx fetch --target failed: $out"
+expect_contains "$out" "Fetched 2 packages for \`x86_64-unknown-linux-gnu\`"
+expect_contains "$(cat cx.lock)" 'name = "fetchwin"'
+if grep -rqs 'int fetchwin()' "$CX_HOME/registry"; then fail "cx fetch --target fetched another platform's package"; fi
+out="$("$CX" fetch --locked --tools 2>&1)" || fail "cx fetch failed: $out"
+expect_contains "$out" "Fetched 3 packages for every platform"
+grep -rqs 'int fetchwin()' "$CX_HOME/registry" || fail "cx fetch left out another platform's package"
+[[ ! -e target ]] || fail "cx fetch wrote into target/"
+stop_server
+mv "$WORK/fetchgit" "$WORK/fetchgit-gone"
+mkdir src
+printf '#include <fetchgit/fetchgit.hpp>\n#include <fetchlib/fetchlib.hpp>\nint main() { return fetchlib() + fetchgit() - 2; }\n' \
+    > src/main.cpp
+"$CX" -q build --offline --locked >/dev/null 2>&1 || fail "an offline build after cx fetch failed"
+"$CX" -q run --offline 2>/dev/null || fail "the fetched patch wasn't applied"
+export CX_REGISTRY="$locked_registry"
+cd "$WORK"
+
 # --- examples/ -------------------------------------------------------------------
 
 step "examples: every project in examples/ builds and does what its cx.toml says"
@@ -2346,6 +2476,35 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         expect_contains "$listing" "share/quotes/data/science.txt"
         expect_contains "$listing" "README.md"
     fi
+    # Scoped packages: a registry one next to a package without the scope, its feature, and a path one behind `dep:`.
+    expect_eq "$(run_in 36-scoped-packages "$CX" -q run -- hello big world)" "HELLO BIG WORLD (3 words)"
+    expect_eq "$(run_in 36-scoped-packages "$CX" -q run --features title,frame -- hello big world)" \
+        "[ Hello Big World (3 words) ]"
+    expect_contains "$(run_in 36-scoped-packages "$CX" tree)" "acme/text v1.0.0"
+    expect_contains "$(run_in 36-scoped-packages "$CX" tree)" "text v2.1.0"
+    # A program with a source file per platform; the Windows one where MinGW-w64 is installed.
+    if [[ -n "$WINDOWS" ]]; then joined='docs\src\main.cpp'; else joined="docs/src/main.cpp"; fi
+    expect_eq "$(run_in 37-windows-programs "$CX" -q run -- docs src main.cpp)" "$joined"
+    run_in 37-windows-programs "$CX" -q test >/dev/null || fail "37-windows-programs: cx test failed"
+    if command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+        run_in 37-windows-programs "$CX" -q build --deny-warnings --target x86_64-w64-mingw32 >/dev/null ||
+            fail "37-windows-programs: the MinGW build failed"
+        [[ "$(head -c 2 37-windows-programs/target/x86_64-w64-mingw32/debug/pathkit.exe)" == MZ ]] ||
+            fail "37-windows-programs: pathkit.exe is not a Windows program"
+    fi
+    # cx fetch from the example's registry over HTTP, then a build after the server is gone.
+    (
+        cd 38-fetch-offline
+        export CX_HOME="$WORK/fetch-example-home"
+        export CX_REGISTRY_MIRROR_DEMO
+        start_server "$WORK/examples/38-fetch-offline/registry"
+        CX_REGISTRY_MIRROR_DEMO="http://127.0.0.1:$PORT"
+        out="$("$CX" fetch 2>&1)" || fail "38-fetch-offline: cx fetch failed: $out"
+        expect_contains "$out" "Fetched 2 packages for every platform"
+        stop_server
+        [[ ! -e target ]] || fail "38-fetch-offline: cx fetch built something"
+        expect_eq "$("$CX" -q run --offline --locked -- 2026 2>/dev/null)" "2026 = MMXXVI"
+    )
 )
 cd "$WORK"
 
@@ -4561,6 +4720,96 @@ step "package owners on cx-registry: users, teams, cx owner and the audit log"
     echo 'dl = "archives/{name}-{version}.tar.gz"' > "$OWNROOT-static/config.toml"
     out="$(CX_REGISTRY="${FILE_URL}$OWNROOT-static" "$CX" owner list owned 2>&1)" && fail "a static registry listed owners"
     expect_contains "$out" "owners need a \`cx-registry\` server"
+)
+cd "$WORK"
+
+step "scoped packages: <scope>/<name> on cx-registry, cx add, build and install"
+(
+    SCOPEROOT="$WORK/scopeindex"
+    rm -rf "$SCOPEROOT"
+    "$CX_REGISTRY_BIN" init "$SCOPEROOT" 2>/dev/null
+    ALICE="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" alice 2>/dev/null)"
+    BOB="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" bob 2>/dev/null)"
+    NARROW="$("$CX_REGISTRY_BIN" token add "$SCOPEROOT" --name narrow --package acme 2>/dev/null)"
+    if out="$("$CX_REGISTRY_BIN" scope add "$SCOPEROOT" std --owner alice 2>&1)"; then fail "a reserved scope was created"; fi
+    expect_contains "$out" "the scope \`std\` is reserved"
+    "$CX_REGISTRY_BIN" serve "$SCOPEROOT" --listen 127.0.0.1:0 > "$WORK/scope-registry.log" 2>&1 &
+    SCOPE_PID=$!
+    trap 'kill "$SCOPE_PID" 2>/dev/null || true' EXIT
+    SCOPE_PORT=""
+    for _ in $(seq 300); do
+        SCOPE_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/scope-registry.log" | head -1)"
+        [[ -n "$SCOPE_PORT" ]] && break
+        sleep 0.1
+    done
+    [[ -n "$SCOPE_PORT" ]] || fail "cx-registry did not start: $(cat "$WORK/scope-registry.log")"
+    export CX_REGISTRY="http://127.0.0.1:$SCOPE_PORT"
+    export XDG_CONFIG_HOME="$WORK/scope-config"
+    cd "$WORK"
+    # A library with a program and tests, as `cx new` writes it.
+    "$CX" -q new scoped-hello --lib --name acme/hello --vcs none
+    cd scoped-hello
+    [[ -f include/acme/hello/hello.hpp ]] || fail "no include/acme/hello/hello.hpp: $(find . -type f)"
+    printf '#include <acme/hello/hello.hpp>\n#include <print>\nint main() { std::println("{}", acme::hello::add(1, 2)); }\n' \
+        > src/main.cpp
+    edit 's/^version = "0.1.0"/version = "1.0.0"\ndescription = "Hello"\nlicense = "MIT"/' cx.toml
+    printf '\n[features]\nloud = []\n' >> cx.toml
+    "$CX" -q test >/dev/null 2>&1 || fail "the scoped package's tests failed"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "3"
+    # Nobody owns the scope yet, then only alice does.
+    if out="$(CX_TOKEN="$ALICE" "$CX" publish --no-verify --no-semver-check 2>&1)"; then fail "published into no scope"; fi
+    expect_contains "$out" "the scope \`acme\` doesn't exist on this registry"
+    "$CX_REGISTRY_BIN" scope add "$SCOPEROOT" acme --owner alice 2>/dev/null
+    if out="$("$CX_REGISTRY_BIN" scope add "$SCOPEROOT" Acme --owner bob 2>&1)"; then fail "Acme next to acme"; fi
+    expect_contains "$out" "can't differ only in case"
+    expect_eq "$("$CX_REGISTRY_BIN" scope list "$SCOPEROOT")" "acme  owners=alice"
+    if out="$(CX_TOKEN="$BOB" "$CX" publish --no-verify --no-semver-check 2>&1)"; then fail "bob published into alice's scope"; fi
+    expect_contains "$out" "\`bob\` is not an owner of the scope \`acme\`"
+    # A token for the package `acme` doesn't reach the scope.
+    if CX_TOKEN="$NARROW" "$CX" publish --no-verify --no-semver-check >/dev/null 2>&1; then
+        fail "a token for the package acme published acme/hello"
+    fi
+    CX_TOKEN="$ALICE" "$CX" -q publish --no-semver-check >/dev/null 2>&1 || fail "alice couldn't publish acme/hello"
+    [[ -f "$SCOPEROOT/scopes/acme/hello" ]] || fail "no index file for acme/hello"
+    [[ -f "$SCOPEROOT/archives/acme.hello-1.0.0.tar.gz" ]] || fail "no archive for acme/hello"
+    expect_eq "$("$CX" owner list acme/hello)" "alice"
+    # An owner of one package in the scope publishes only that one.
+    CX_TOKEN="$ALICE" "$CX" -q owner add acme/hello bob
+    edit 's/^version = "1.0.0"/version = "1.1.0"/' cx.toml
+    CX_TOKEN="$BOB" "$CX" -q publish --no-verify --no-semver-check >/dev/null 2>&1 || fail "bob couldn't publish acme/hello"
+    CX_TOKEN="$ALICE" "$CX" -q yank acme/hello@1.0.0 || fail "alice couldn't yank acme/hello"
+    expect_contains "$(cat "$SCOPEROOT/.cx-registry/log.toml")" $'action = "scope-add"\npackage = "acme"\ndetail = "alice"'
+    expect_contains "$("$CX" search hello)" "acme/hello"
+    expect_contains "$("$CX" info acme/hello)" '"acme/hello" = "^1.1.0"'
+
+    # Using it: both backends, a feature, cx.lock, offline.
+    cd "$WORK"
+    "$CX" -q new scopeapp --vcs none
+    cd scopeapp
+    "$CX" -q add acme/hello --features loud
+    expect_contains "$(cat cx.toml)" '"acme/hello" = '
+    expect_contains "$(cat cx.lock)" 'name = "acme/hello"'
+    cat > src/main.cpp <<'EOF'
+#include <acme/hello/hello.hpp>
+#include <print>
+int main() { std::println("{} {}", acme::hello::add(2, 2), CX_FEATURE_ACME_HELLO_LOUD); }
+EOF
+    expect_eq "$("$CX" -q run 2>/dev/null)" "4 1"
+    expect_eq "$(CX_BUILD_BACKEND=cmake "$CX" -q --offline run --locked 2>/dev/null)" "4 1"
+    grep -q 'acme::hello' target/cx/CMakeLists.txt || fail "no target acme::hello"
+    expect_contains "$("$CX" tree)" "acme/hello v1.1.0"
+    expect_contains "$("$CX" sbom 2>/dev/null)" "pkg:generic/acme/hello@1.1.0"
+    "$CX" -q vendor >/dev/null 2>&1 || fail "cx vendor failed with a scoped package"
+    [[ -d vendor/acme.hello-1.1.0 ]] || fail "vendor/ has no acme.hello-1.1.0: $(ls vendor)"
+    "$CX" -q remove acme/hello
+    if grep -q acme cx.toml; then fail "cx remove left acme/hello"; fi
+    # Unquoted keys aren't TOML; the message says what to write.
+    printf 'acme/hello = "^1"\n' >> cx.toml
+    if out="$("$CX" build 2>&1)"; then fail "an unquoted scoped key was accepted"; fi
+    expect_contains "$out" 'write "acme/hello" in quotes'
+    # The program of a scoped package has the plain name.
+    "$CX" -q install acme/hello --root "$WORK/scope-root" >/dev/null 2>&1 || fail "cx install acme/hello failed"
+    expect_eq "$("$WORK/scope-root/bin/hello")" "3"
 )
 cd "$WORK"
 

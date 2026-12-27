@@ -2,9 +2,9 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–35 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–38 build
 offline: their dependencies are path dependencies inside their own directory,
-come from the system, or (19, 33) from a registry mirror kept in the example. 12,
+come from the system, or (19, 33, 36, 38) from a registry mirror kept in the example. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
 
 ```sh
@@ -49,6 +49,9 @@ cx run
 | [33-upgrade-and-resolver](33-upgrade-and-resolver) | `[resolver.overrides]` settling a conflict, `[resolver.constraints]` ruling out a buggy transitive release, `cx update --precise`, `cx update --exclude-newer` (resolving as of a date) and `cx upgrade` (`--dry-run`, `--incompatible`), with a registry kept in the example as in 19 |
 | [34-build-script](34-build-script) | A build script in C++ (`build.cpp` with `<cx/build.h>`): a source generated from a data file, a header with the target and features, a feature and an environment variable it reads, `rerun-if-changed`, and `cx why --define` naming the script. Both backends |
 | [35-resources-and-dist](35-resources-and-dist) | `[[resource]]` files found with the generated `resource_dir()` (one only for a test), `cx why --define`/`--source`, and `cx dist`: a release archive with the program and its files, `SHA256SUMS`, a manifest and `install.sh` |
+| [36-scoped-packages](36-scoped-packages) | `"acme/text"` from a registry next to an unrelated package `text`, a feature of a scoped dependency (`"acme/text/title"`), and an optional scoped path dependency (`dep:acme/frame`) |
+| [37-windows-programs](37-windows-programs) | One program for Linux, macOS and Windows with a source file per platform, its `.exe` built with MinGW-w64 (`--target x86_64-w64-mingw32`, no `cc`/`cxx` needed) and run through Wine (`runner`), and how to choose MSVC or clang-cl on Windows |
+| [38-fetch-offline](38-fetch-offline) | `cx fetch`, then `cx run --offline`: a dependency only Windows builds is fetched too, `--target` leaves it out, and a `Dockerfile` keeps the downloads in a layer of their own |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
@@ -58,6 +61,7 @@ cx run
   21's external command not on Windows; 28 where the compiler can build the
   `std` module; 29 with the Ninja backend where Ninja is installed; 30 for the
   host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is; 34
-  with both backends), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
+  with both backends; 37's `.exe` only where MinGW-w64 is, and never through
+  Wine; 38 without its `Dockerfile`), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

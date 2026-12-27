@@ -83,7 +83,7 @@ std::size_t depth(const path& relative) {
 }
 
 Result<void> check_name(const std::string& name, const path& where, Target::Kind kind) {
-    if (!is_valid_package_name(name)) {
+    if (!is_valid_name(name)) {
         return fail("`{}`: {} names use letters, digits, `-` and `_`, starting with a letter", where.string(),
                     to_string(kind));
     }
@@ -385,7 +385,10 @@ Result<PackageLayout> scan_layout(const Manifest& m) {
 
     std::vector<Target> main_target;
     if (main_source) {
-        main_target.push_back({.kind = Target::Kind::Bin, .name = m.name, .sources = {*main_source}, .is_main = true});
+        main_target.push_back({.kind = Target::Kind::Bin,
+                               .name = std::string{package_base_name(m.name)},
+                               .sources = {*main_source},
+                               .is_main = true});
     }
     auto added = add_targets(layout, std::move(main_target)).and_then([&] {
         return scan_target_dir(root / "src" / "bin", Target::Kind::Bin, true, bin_files);
@@ -579,7 +582,7 @@ Result<std::vector<ResourceFile>> expand_resources(const Manifest& m) {
 }
 
 std::filesystem::path generated_dir(const path& target_dir, std::string_view package) {
-    return target_dir / "cx" / "gen" / package;
+    return target_dir / "cx" / "gen" / package_file_name(package);
 }
 
 void add_generated_sources(PackageLayout& layout, const Manifest& manifest, const path& gen_dir) {
@@ -648,9 +651,9 @@ path executable_path(const path& output_dir, const Target& target) {
     case Target::Kind::Test: break;
     }
     const auto file = dir / (target.name + std::string{executable_suffix()});
-    // WebAssembly targets name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI).
+    // WebAssembly targets name programs `.js` (Emscripten, run by Node) or `.wasm` (WASI), MinGW's `.exe`.
     if (!fs::exists(file)) {
-        for (std::string_view suffix : {".js", ".wasm"}) {
+        for (std::string_view suffix : {".js", ".wasm", ".exe"}) {
             if (auto other = dir / (target.name + std::string{suffix}); fs::exists(other)) {
                 return other;
             }

@@ -842,6 +842,7 @@ std::string feature_variable(std::string_view feature) {
     auto name = "CX_FEATURE_" + upper(feature);
     std::ranges::replace(name, '-', '_');
     std::ranges::replace(name, '+', '_');
+    std::ranges::replace(name, '/', '_'); // an optional scoped dependency
     return name;
 }
 

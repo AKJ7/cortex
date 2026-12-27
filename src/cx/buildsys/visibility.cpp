@@ -1,6 +1,7 @@
 #include "cx/buildsys/visibility.hpp"
 
 #include "cx/buildsys/foreign.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/resolve/resolver.hpp"
 #include "cx/support/fs.hpp"
 
@@ -91,12 +92,15 @@ bool belongs_to(std::string_view include, const DependencyHeaders& dep) {
             return true;
         }
     }
+    if (!package_scope(dep.name).empty() && lower(include).starts_with(lower(dep.name) + "/")) {
+        return true; // <acme/zlib/zlib.hpp>
+    }
     const auto slash = include.find('/');
     std::string first = lower(slash == std::string_view::npos ? include : include.substr(0, slash));
     if (slash == std::string_view::npos) {
         first = first.substr(0, first.find('.')); // "zlib.h" -> "zlib"
     }
-    std::vector<std::string> names{lower(dep.name)};
+    std::vector<std::string> names{lower(package_base_name(dep.name))};
     auto id = names.front();
     std::ranges::replace(id, '-', '_');
     names.push_back(std::move(id));

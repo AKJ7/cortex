@@ -176,18 +176,21 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-- **Generators:** cx uses Ninja when it's installed. Otherwise CMake picks the
-  Visual Studio generator, and cx passes `--config` to it. cx doesn't
-  download Ninja automatically on Windows, because Ninja with MSVC needs a
-  developer prompt. Set `tools.ninja = "managed"` to download it anyway (see
+- **Using cx** needs no developer prompt: it
+  [finds MSVC itself](toolchains.md#windows).
+- **Generators:** cx uses Ninja when it's installed, also the one that comes
+  with Visual Studio. Otherwise CMake picks the Visual Studio generator, and
+  cx passes `--config` to it. cx doesn't download Ninja automatically on
+  Windows. Set `tools.ninja = "managed"` to download it anyway (see
   [External tools](external-tools.md)).
 - **Paths:** cx's cache is in `%LOCALAPPDATA%\cx`, and its configuration in
   `%APPDATA%\cx`.
 - **Programs:** cx runs programs directly, never through a shell, so a tool
   that is only a `.bat` or `.cmd` file can't be used as `cmake` or `git`.
-- **Status:** Windows support is new. CI builds cx with MSVC and runs the unit
-  tests; the end-to-end tests run under Git Bash. MinGW may work, but isn't
-  tested.
+- **Status:** CI builds cx with MSVC and runs the unit tests, the end-to-end
+  tests (under Git Bash) and a build of cx with itself. Building cx itself with
+  MinGW isn't tested in CI; building *your* projects
+  [with MinGW-w64](toolchains.md#windows-programs-with-mingw-w64) is, on Linux.
 
 ### Building cx with cx
 
@@ -206,9 +209,6 @@ cx test                 # the unit tests (tests/unit/, one test program)
   same pinned libcurl, mbedTLS and Monocypher.
 - **One version:** `package.version` in `cx.toml`. The CMake build reads it
   from there and checks that the `CX_VERSION` define in `[build]` agrees.
-- **Windows:** building cx with cx is only supported on Linux and macOS for
-  now, because the MSVC-only flags of the CMake build (`/utf-8`) can't be
-  expressed in `cx.toml` yet.
 
 ## Checking the installation
 

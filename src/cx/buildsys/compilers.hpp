@@ -11,8 +11,9 @@
 // newest installed release that matches, else downloads the newest pinned one (official
 // LLVM release archives, `.tar.xz`, checked against their SHA-256 before unpacking) into
 // `<cache>/toolchains/<family>-<version>-<platform>/`. "system" (the default) leaves the
-// choice to CC/CXX, `toolchain.cc`/`cxx` and CMake; "msvc" finds Visual Studio with
-// `vswhere` and is never downloaded.
+// choice to CC/CXX, `toolchain.cc`/`cxx` and CMake (on Windows: MSVC when it is installed);
+// "msvc" finds Visual Studio with `vswhere` and is never downloaded. "clang-cl@22" is the same
+// release as "clang@22", used through its MSVC-compatible driver.
 //
 // GCC publishes no binaries, so its releases are archives the cx project builds itself:
 // native compilers, cross compilers for a target triple (`<family>-<version>-<target>-<platform>/`,
@@ -23,6 +24,7 @@
 // Debug builds of cx read the pinned table (and the keys) from `CX_TEST_COMPILERS` (a TOML
 // file) instead, for the end-to-end test; release builds ignore it.
 
+#include "cx/buildsys/msvc.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/support/error.hpp"
 
@@ -56,19 +58,21 @@ struct Spec {
     std::optional<Family> family;
     /** A version prefix: "" (any), "22", "22.1" or "22.1.8". */
     std::string version;
+    /** "clang-cl": Clang's MSVC-compatible driver, with MSVC's libraries (Windows only). */
+    bool clang_cl = false;
 
     /** Whether this is "system": cx doesn't pick the compiler. */
     [[nodiscard]] bool system() const { return !family; }
     /** Whether cx downloads releases of this family. */
     [[nodiscard]] bool managed() const { return family && *family != Family::Msvc; }
-    /** "clang@22", "clang", "msvc" or "system". */
+    /** "clang@22", "clang", "clang-cl@22", "msvc" or "system". */
     [[nodiscard]] std::string text() const;
 };
 
 /**
  * @brief Parses a `toolchain.compiler` value.
  *
- * @param text "system", "msvc", "clang", "clang@22", "clang@22.1.8", "gcc@14", ...
+ * @param text "system", "msvc", "clang", "clang@22", "clang@22.1.8", "clang-cl@22", "gcc@14", ...
  * @return The spec, or an error that says what is accepted
  */
 Result<Spec> parse_spec(std::string_view text);
@@ -306,12 +310,21 @@ std::filesystem::path c_compiler(const Installed& release);
 std::filesystem::path cxx_compiler(const Installed& release);
 
 /**
+ * @brief A MinGW-w64 target triple, for `--target` with a cross compiler from `PATH`.
+ *
+ * @param triple A target triple
+ * @return CMake's `CMAKE_SYSTEM_PROCESSOR` for `x86_64-`, `i686-` and `aarch64-w64-mingw32`, else nullopt
+ */
+std::optional<std::string> mingw_processor(std::string_view triple);
+
+/**
  * @brief Finds an installed Visual Studio with the C++ tools, for `compiler = "msvc"`.
  *
- * @return The installation directory, or an error that says how to install it (always on
+ * @param wanted The `toolchain.compiler` value that needs it, for messages
+ * @return The installation, or an error that says how to install it (always on
  *         platforms other than Windows)
  */
-Result<std::filesystem::path> find_visual_studio();
+Result<msvc::Installation> find_visual_studio(std::string_view wanted = "msvc");
 
 /**
  * @brief Parses the debug-only override table (`CX_TEST_COMPILERS`).

@@ -108,6 +108,12 @@ last owner; the administrator uses `cx-registry owner add|remove DIR <pkg>
 a user keep working as before. `DIR/.cx-registry/log.toml` records every
 publish, yank and owner change.
 
+Scoped packages: `name = "acme/zlib"` belongs to the scope `acme`. The
+administrator creates it (`cx-registry scope add DIR acme --owner team:infra`;
+also `scope list`, `scope remove`); only the scope's owners publish into it.
+`cx`, `std` and `cortex` are reserved. A token without a user needs the package
+glob `acme/*`.
+
 ## Yanking
 
 ```console

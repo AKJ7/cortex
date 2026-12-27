@@ -1873,7 +1873,7 @@ private:
         if (t.settings.import_std) {
             text += ";" + (s_.std_module ? s_.std_module->identity : std::string{});
         }
-        auto dir = *s_.artifact_cache / (t.package + "-" + sha256_hex(text));
+        auto dir = *s_.artifact_cache / (package_file_name(t.package) + "-" + sha256_hex(text));
         add_unique(artifact_dirs_, dir);
         return dir;
     }
@@ -2642,6 +2642,19 @@ std::optional<std::string> unsupported_modules(const std_module::Compiler& compi
         return std::nullopt;
     }
     return std::format("{} can't build C++20 modules", compiler.describe());
+}
+
+std::optional<std::string> unsupported_for(const build_model::Plan& plan, const cfg::Platform& platform) {
+    if (platform.os != "windows" || platform.env != "gnu") {
+        return std::nullopt;
+    }
+    const auto dll = std::ranges::find_if(plan.targets, [](const build_model::PlannedTarget& t) {
+        return t.kind == build_model::TargetKind::SharedLibrary && !t.skipped;
+    });
+    if (dll == plan.targets.end()) {
+        return std::nullopt;
+    }
+    return std::format("`{}` is a DLL, and the Ninja backend builds those only with MSVC", dll->package);
 }
 
 std::optional<std::string> unsupported_with(const Profile& profile, const std_module::Compiler& compiler) {

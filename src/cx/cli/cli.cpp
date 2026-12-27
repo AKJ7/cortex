@@ -543,7 +543,7 @@ Result<int> run_scaffold(const Matches& m, const path& dir, bool is_new) {
 /// `cx new --template`: where the template is, named ones first.
 Result<path> template_dir(const Matches& m) {
     std::string text = *m.value("template");
-    if (is_valid_package_name(text) && !fs::exists(text)) {
+    if (is_valid_name(text) && !fs::exists(text)) {
         if (auto named = config::current().template_source(text)) {
             text = named->first;
         } else if (auto builtin = templates::builtin(text); !builtin || *builtin) {
@@ -596,8 +596,7 @@ Result<int> new_from_template(const Matches& m, const path& dir) {
     }
     return scaffold_settings(m, dir).and_then([&](const ScaffoldOptions& options) -> Result<int> {
         if (!is_valid_package_name(options.name)) {
-            return fail("invalid package name `{}`: use letters, digits, `-` and `_`, starting with a letter",
-                        options.name);
+            return fail("invalid package name `{}`: {}", options.name, package_name_rule(options.name));
         }
         auto tmpl = template_dir(m).and_then(templates::load);
         if (!tmpl) {
@@ -839,7 +838,7 @@ Result<void> warn_unused_dependencies(const BuildResult& result) {
     }
     std::size_t found = 0;
     for (const auto& p : result.packages) {
-        const auto generated = result.resolution.root.target_dir() / "cx" / "gen" / p.manifest.name;
+        const auto generated = result.resolution.root.target_dir() / "cx" / "gen" / package_file_name(p.manifest.name);
         auto includes = hygiene::package_includes(p.manifest, {generated});
         if (!includes) {
             return forward_error(includes);
@@ -1404,7 +1403,7 @@ select_tests(const Matches& m, const Context& ctx, const std::vector<std::string
                                                  .member = std::nullopt};
                 // In a workspace with several members, tests are called <member>/<stem>.
                 if (ctx.member && ctx.root.workspace_members.size() > 1) {
-                    selection.member = *ctx.member;
+                    selection.member = package_file_name(*ctx.member);
                 }
                 selection.programs = programs;
                 return test_runner::select(all, selection).transform([&](std::vector<std::string> selected) {
@@ -1459,8 +1458,9 @@ Result<int> cmd_test(const Matches& m) {
                 for (const auto& p : result.packages) {
                     for (const auto* t : p.layout.of(Target::Kind::Test)) {
                         if (t->harness && *t->harness != "none") {
-                            programs.push_back(ctx.root.workspace_members.size() > 1 ? p.manifest.name + "/" + t->name
-                                                                                     : t->name);
+                            programs.push_back(ctx.root.workspace_members.size() > 1
+                                                   ? package_file_name(p.manifest.name) + "/" + t->name
+                                                   : t->name);
                         }
                     }
                 }
@@ -2413,7 +2413,7 @@ Result<Resolution> apply_manifest_change(const ManifestDoc& doc, const std::stri
 
 Result<void> validate_add(const Matches& m, const Manifest& manifest, const std::string& name) {
     if (!is_valid_package_name(name)) {
-        return fail("invalid dependency name `{}`", name);
+        return fail("invalid dependency name `{}`: {}", name, package_name_rule(name));
     }
     if (name == manifest.name) {
         return fail("cannot add `{}` as a dependency of itself", name);
@@ -4901,7 +4901,8 @@ Result<int> cmd_uninstall(const Matches& m) {
 /** `cx x`'s directory for one package version and its settings, in `<cache>/runs/`. */
 Result<path> run_dir(std::string_view key, std::string_view name, std::string_view version) {
     return fs::cache_dir().transform([&](const path& cache) {
-        auto dir = cache / "runs" / std::format("{}-{}-{}", name, version, fs::hex(fs::fnv1a(key)).substr(0, 12));
+        auto dir = cache / "runs" /
+                   std::format("{}-{}-{}", package_file_name(name), version, fs::hex(fs::fnv1a(key)).substr(0, 12));
         cx::cache::touch(dir); // for `cx cache gc`
         return dir;
     });
@@ -5081,7 +5082,7 @@ Result<BuildResult> dist_target(const Matches& m, const Context& ctx, const Mani
             const auto platform = dist::platform_name(triple);
             const bool zip = dist::for_windows(triple);
             const auto file = dist::archive_name(package.name, package.version, platform, zip);
-            const auto top = std::format("{}-{}-{}", package.name, package.version, platform);
+            const auto top = std::format("{}-{}-{}", package_file_name(package.name), package.version, platform);
             const auto stage = out / ".stage" / platform;
             auto packed = fs::remove_all(stage)
                               .and_then([&](std::uintmax_t) {
@@ -5179,8 +5180,9 @@ Result<int> cmd_dist(const Matches& m) {
                            first->resolution,
                            {.format = sbom::Format::CycloneDx, .epoch = *mtime, .tool_version = std::string{kVersion}})
                     .and_then([&](const std::string& document) {
-                        return fs::write_if_changed(out / std::format("{}-{}.cdx.json", package.name, package.version),
-                                                    document);
+                        return fs::write_if_changed(
+                            out / std::format("{}-{}.cdx.json", package_file_name(package.name), package.version),
+                            document);
                     })
                     .transform([](bool) {});
             });
@@ -5251,12 +5253,108 @@ Result<int> cmd_vendor(const Matches& m) {
     });
 }
 
+// --- fetch ------------------------------------------------------------------
+
+/**
+ * @brief `cx fetch --tools`: the compiler and the programs a build of this project runs, where cx manages them.
+ *
+ * @param resolution The resolved project
+ * @param triple `--target`, or nullopt for the host
+ * @return Nothing, or an error when one can't be downloaded
+ */
+Result<void> fetch_tools(const Resolution& resolution, const std::optional<std::string>& triple) {
+    const auto uses = [&](ResolvedPackage::Kind kind) {
+        return std::ranges::any_of(resolution.packages, [&](const ResolvedPackage& p) { return p.kind == kind; });
+    };
+    // Asked for by name, so `--locked` (which is about cx.lock here) doesn't keep a compiler from being downloaded.
+    if (auto toolchain = resolve_toolchain(resolution.root, config::current(), triple); !toolchain) {
+        return forward_error(toolchain);
+    }
+    const bool host_programs = !resolution.root_build_dependencies.empty() ||
+                               std::ranges::any_of(resolution.packages, [](const ResolvedPackage& p) {
+                                   return !p.build_dependencies.empty();
+                               });
+    if (triple && host_programs) {
+        if (auto host = resolve_toolchain(resolution.root, config::current(), std::nullopt); !host) {
+            return forward_error(host);
+        }
+    }
+    std::vector<provision::Tool> tools{provision::Tool::CMake, provision::Tool::Ninja};
+    if (uses(ResolvedPackage::Kind::Conan)) {
+        tools.push_back(provision::Tool::Conan);
+    }
+    if (uses(ResolvedPackage::Kind::Xmake)) {
+        tools.push_back(provision::Tool::Xmake);
+    }
+    for (const auto tool : tools) {
+        // Ninja may be missing (CMake's default generator builds then); the others may not.
+        auto found = tool == provision::Tool::Ninja
+                         ? provision::locate(tool).transform([](const std::optional<provision::Located>&) {})
+                         : provision::require(tool).transform([](const provision::Located&) {});
+        if (!found) {
+            return forward_error(found);
+        }
+    }
+    if (uses(ResolvedPackage::Kind::SCons)) {
+        return provision::scons_command().transform([](const std::vector<std::string>&) {});
+    }
+    return {};
+}
+
+Result<int> cmd_fetch(const Matches& m) {
+    return load_project().and_then([&](const Project& project) {
+        const auto triple = m.value("target");
+        // Every feature, and every platform unless one is named, so any build cx.lock allows finds its sources.
+        ResolveOptions options;
+        options.locked = m.flag("locked");
+        options.platform = triple;
+        options.all_platforms = !triple;
+        options.features.all_features = true;
+        auto resolved =
+            project.workspace
+                ? resolve(workspace_root_manifest(*project.workspace, {.features = {.all_features = true}}), options)
+                : resolve(*project.package, options);
+        return std::move(resolved).and_then([&](const Resolution& resolution) -> Result<int> {
+            if (m.flag("tools")) {
+                if (auto tools = fetch_tools(resolution, triple); !tools) {
+                    return forward_error(tools);
+                }
+            }
+            // Their package managers download and install them for one profile, while configuring.
+            std::string external;
+            std::size_t count = 0;
+            for (const auto& p : resolution.packages) {
+                using Kind = ResolvedPackage::Kind;
+                if (p.kind == Kind::Vcpkg || p.kind == Kind::Conan || p.kind == Kind::Xmake) {
+                    external += std::format("{}`{}`", external.empty() ? "" : ", ", p.name);
+                }
+                const auto source = p.declaration.kind;
+                count += source == Dependency::Kind::Registry || source == Dependency::Kind::Git ? 1 : 0;
+            }
+            if (!external.empty()) {
+                term::note(std::format("vcpkg, Conan and xmake install their packages during the first build, which "
+                                       "needs the network: {}",
+                                       external));
+            }
+            if (const auto vendor = config::current().vendor_dir()) {
+                term::status("Finished", "{} package{} in the vendor directory `{}`; nothing to download", count,
+                             count == 1 ? " is" : "s are", vendor->string());
+            } else {
+                term::status("Fetched", "{} package{} for {}", count, count == 1 ? "" : "s",
+                             triple ? std::format("`{}`", *triple) : std::string{"every platform"});
+            }
+            return 0;
+        });
+    });
+}
+
 // --- package / publish / yank ---------------------------------------------
 
 /// Unpacks the archive and builds it as a dependent would: against the registry, without
 /// dev-dependencies (they are not part of a registry package's dependencies).
 Result<void> verify_package(const Manifest& manifest, const registry::PackageArchive& archive) {
-    const auto dir = archive.path.parent_path() / std::format("{}-{}", manifest.name, manifest.version);
+    const auto dir =
+        archive.path.parent_path() / std::format("{}-{}", package_file_name(manifest.name), manifest.version);
     term::status("Verifying", "{} v{} ({})", manifest.name, manifest.version, archive.path.string());
     return fs::remove_all(dir)
         .and_then([&](std::uintmax_t) { return fs::create_directories(dir); })
@@ -5977,7 +6075,7 @@ CompilerRow compiler_row(const Toolchain& toolchain) {
     }
     if (toolchain.compiler.family == compilers::Family::Msvc) {
         auto vs = compilers::find_visual_studio();
-        row.where = vs ? std::format("Visual Studio in `{}`", vs->string()) : vs.error().message();
+        row.where = vs ? std::format("Visual Studio in `{}`", vs->dir.string()) : vs.error().message();
         row.how = toolchain.compiler_origin;
         return row;
     }
@@ -5999,6 +6097,13 @@ CompilerRow compiler_row(const Toolchain& toolchain) {
         row.how = toolchain.compiler_origin;
         return row;
     }
+#ifdef _WIN32
+    if (const auto cxx = default_cxx_compiler()) {
+        row.where = cxx->string();
+        row.how = "the default (set `toolchain.compiler`, or `CC`/`CXX`, to choose another)";
+        return row;
+    }
+#endif
     row.where = "CMake's default (set `toolchain.compiler`, or `CC`/`CXX`, to choose one)";
     return row;
 }
@@ -7140,6 +7245,14 @@ const std::vector<Entry>& commands() {
                kLocked}),
           std::nullopt},
          cmd_vendor},
+        {{"fetch",
+          "Download the sources of every locked dependency into the cache, without building",
+          {},
+          with_common({{"target", 0, "TRIPLE", "Only what this target uses (default: every platform)"},
+                       {"tools", 0, "", "Also download the compiler and build tools cx manages for this project"},
+                       kLocked}),
+          std::nullopt},
+         cmd_fetch},
         {{"package",
           "Build a package archive in target/package and check that it builds",
           {},

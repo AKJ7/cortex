@@ -92,7 +92,7 @@ std::vector<std::string> guessed_targets(const ResolvedPackage& pkg) {
             candidates.push_back(std::move(name));
         }
     };
-    std::vector<std::string> bases{pkg.name};
+    std::vector<std::string> bases{std::string{package_base_name(pkg.name)}};
     if (pkg.is_external()) {
         bases.insert(bases.begin(), pkg.declaration.system.package);
     }
@@ -453,7 +453,12 @@ function(cx_foreign name id kind source root always)
   if(TARGET cx_check_prepare)
     add_dependencies(cx_check_prepare ${_cx_target}_build)
   endif()
-  add_library(${name}::${name} ALIAS ${_cx_target})
+  if(name MATCHES "/")
+    string(REPLACE "/" "::" _cx_alias "${name}") # a scoped package: acme/zlib is acme::zlib
+  else()
+    set(_cx_alias "${name}::${name}")
+  endif()
+  add_library(${_cx_alias} ALIAS ${_cx_target})
 endfunction()
 
 )cmake";
@@ -709,7 +714,11 @@ if(CX_REPRODUCIBLE)
   if(MSVC)
     add_compile_options(/Brepro)
     foreach(_cx_map IN LISTS CX_PREFIX_MAPS)
-      add_compile_options("/pathmap:${_cx_map}")
+      if(_cx_compiler_id MATCHES "Clang") # clang-cl has no /pathmap
+        add_compile_options("/clang:-ffile-prefix-map=${_cx_map}")
+      else()
+        add_compile_options("/pathmap:${_cx_map}")
+      endif()
     endforeach()
     add_link_options(/Brepro)
     string(APPEND CMAKE_STATIC_LINKER_FLAGS " /Brepro")
@@ -1421,7 +1430,7 @@ private:
             key += "\n";
         }
         // Package names need no escaping; q() would escape the `$`.
-        const auto root = std::format("\"${{CMAKE_BINARY_DIR}}/cx_foreign/{}-{}\"", pkg.name,
+        const auto root = std::format("\"${{CMAKE_BINARY_DIR}}/cx_foreign/{}-{}\"", package_file_name(pkg.name),
                                       fs::hex(fs::fnv1a(key)).substr(0, 12));
         // Path dependencies can change without cx knowing; the others are fixed sources.
         const bool always = pkg.declaration.kind == Dependency::Kind::Path;
@@ -1489,7 +1498,7 @@ private:
             line("set({} {} CACHE INTERNAL \"\" FORCE)", option.substr(0, eq), q(option.substr(eq + 1)));
         }
         line("add_subdirectory({} \"${{CMAKE_BINARY_DIR}}/_deps/{}\" EXCLUDE_FROM_ALL SYSTEM)", q(pkg.source_dir),
-             pkg.name);
+             package_file_name(pkg.name));
         line("");
         return {};
     }
@@ -1507,8 +1516,8 @@ private:
             const auto chosen = private_scope && !public_deps.contains(dep_name) ? *private_scope : scope;
             if (dep->kind == ResolvedPackage::Kind::Native || dep->is_foreign_build()) {
                 // A scope in a variable may be the helper's LINK_ONLY.
-                line("{}({} {} {}::{})", chosen.starts_with('$') ? "cx_link_item" : "target_link_libraries", target,
-                     chosen, dep->name, dep->name);
+                line("{}({} {} {})", chosen.starts_with('$') ? "cx_link_item" : "target_link_libraries", target, chosen,
+                     library_alias(dep->name));
             } else if (dep->declaration.system.pkg_config && dep->kind == ResolvedPackage::Kind::System) {
                 line("cx_link_item({} {} PkgConfig::{})", target, chosen, pkg_config::prefix(dep->name));
             } else if (!dep->declaration.targets.empty()) {
@@ -1757,7 +1766,7 @@ private:
                             name, to_string(kind));
             }
             line("add_library({} INTERFACE)", lib);
-            line("add_library({}::{} ALIAS {})", name, name, lib);
+            line("add_library({} ALIAS {})", library_alias(name), lib);
             line("target_compile_features({} INTERFACE {})", lib, compile_feature(m.language, m.standard));
             if (layout.has_include_dir) {
                 line("target_include_directories({}{} INTERFACE {})", lib, is_member ? "" : " SYSTEM",
@@ -1790,7 +1799,7 @@ private:
                        : Result<void>{};
         });
         return std::move(emitted).transform([&] {
-            line("add_library({}::{} ALIAS {})", name, name, lib);
+            line("add_library({} ALIAS {})", library_alias(name), lib);
             line("generate_export_header({} BASE_NAME {} EXPORT_FILE_NAME \"{}\")",
                  kind == LibraryKind::Both ? lib + "_shared" : lib, id, export_header);
             // Public, so code that includes the library's headers sees the same features.
@@ -1815,7 +1824,7 @@ private:
         const auto gpu = gpu_languages_of(layout.library_sources);
         line("string(SHA256 _cx_key_{} \"{};${{_cx_toolchain_identity}}{}{}\")", id, identity,
              m.import_std ? ";${CX_STD_IDENTITY}" : "", gpu.empty() ? "" : ";${_cx_gpu_identity}");
-        line("set(_cx_artifact_{} \"${{CX_ARTIFACT_CACHE}}/{}-${{_cx_key_{}}}\")", id, name, id);
+        line("set(_cx_artifact_{} \"${{CX_ARTIFACT_CACHE}}/{}-${{_cx_key_{}}}\")", id, package_file_name(name), id);
         line("list(APPEND _cx_artifact_dirs \"{}\")", dir);
         line("if(_cx_use_artifacts AND EXISTS \"{}/cx-artifact.ok\")", dir);
         line("  message(STATUS \"cx: {} comes from the artifact cache\")", name);
@@ -1865,7 +1874,7 @@ private:
         line("  set(_cx_private_scope PRIVATE)");
         line("endif()");
         // What users of the library see is the same either way.
-        line("add_library({}::{} ALIAS {})", name, name, lib);
+        line("add_library({} ALIAS {})", library_alias(name), lib);
         line("target_compile_definitions({} ${{_cx_scope}} {}_STATIC_DEFINE)", lib, upper(id));
         line("target_compile_features({} ${{_cx_scope}} {})", lib, compile_feature(m.language, m.standard));
         if (m.import_std) {
@@ -1985,10 +1994,17 @@ private:
         if (m.library_kind == LibraryKind::Both) {
             targets += " " + library_target(name) + "_shared";
         }
-        line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(name), q(name));
+        // The installed package: `find_package(fmt)` has fmt::fmt, `find_package(acme_zlib)` has acme::zlib.
+        const std::string scope{package_scope(name)};
+        const std::string base{package_base_name(name)};
+        const auto config_name = scope.empty() ? name : to_identifier(name);
+        line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(name), q(base));
         for (const auto* dep : bundled) {
             targets += " " + library_target(dep->name);
-            line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(dep->name), q(dep->name));
+            // Next to acme::zlib, a bundled `zlib` can't be acme::zlib too.
+            const auto exported = package_scope(dep->name).empty() ? dep->name : to_identifier(dep->name);
+            line("  set_target_properties({} PROPERTIES EXPORT_NAME {})", library_target(dep->name),
+                 q(exported == base ? "bundled_" + exported : exported));
         }
         const bool any_modules = !layout.module_units.empty() ||
                                  std::ranges::any_of(bundled, [&](const ResolvedPackage* dep) {
@@ -1997,7 +2013,7 @@ private:
         line("  install(TARGETS {} EXPORT {} ARCHIVE DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}\" COMPONENT lib "
              "LIBRARY DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}\" COMPONENT lib RUNTIME DESTINATION "
              "\"${{CMAKE_INSTALL_BINDIR}}\" COMPONENT lib{})",
-             targets, q(name + "-targets"),
+             targets, q(config_name + "-targets"),
              any_modules ? " FILE_SET cx_modules DESTINATION \"${CMAKE_INSTALL_INCLUDEDIR}/modules\" COMPONENT lib"
                          : "");
         const auto install_headers = [&](const std::string& pkg_name, const Manifest& pm) {
@@ -2016,9 +2032,9 @@ private:
         for (const auto* dep : bundled) {
             install_headers(dep->name, *dep->manifest);
         }
-        const auto config_dir = std::format("${{CMAKE_INSTALL_LIBDIR}}/cmake/{}", name);
-        line("  install(EXPORT {} NAMESPACE {}:: DESTINATION \"{}\" COMPONENT lib)", q(name + "-targets"), name,
-             config_dir);
+        const auto config_dir = std::format("${{CMAKE_INSTALL_LIBDIR}}/cmake/{}", config_name);
+        line("  install(EXPORT {} NAMESPACE {}:: DESTINATION \"{}\" COMPONENT lib)", q(config_name + "-targets"),
+             scope.empty() ? name : scope, config_dir);
         std::string config = "include(CMakeFindDependencyMacro)\n";
         std::ranges::sort(systems, {}, &ResolvedPackage::name);
         for (const auto* sys : systems) {
@@ -2036,16 +2052,16 @@ private:
                                       ? std::string{}
                                       : " COMPONENTS" + join_quoted(sys->declaration.system.components));
         }
-        config += std::format("include(\"${{CMAKE_CURRENT_LIST_DIR}}/{}-targets.cmake\")\n", name);
-        const auto build_config = std::format("${{CMAKE_BINARY_DIR}}/cx_install/{}", name);
-        line("  file(WRITE \"{}/{}Config.cmake\" {})", build_config, name, cmake_bracket(config));
+        config += std::format("include(\"${{CMAKE_CURRENT_LIST_DIR}}/{}-targets.cmake\")\n", config_name);
+        const auto build_config = std::format("${{CMAKE_BINARY_DIR}}/cx_install/{}", config_name);
+        line("  file(WRITE \"{}/{}Config.cmake\" {})", build_config, config_name, cmake_bracket(config));
         line("  include(CMakePackageConfigHelpers)");
         line("  write_basic_package_version_file(\"{}/{}ConfigVersion.cmake\" VERSION {} COMPATIBILITY "
              "SameMajorVersion)",
-             build_config, name, cmake_version(m.version));
+             build_config, config_name, cmake_version(m.version));
         line("  install(FILES \"{0}/{1}Config.cmake\" \"{0}/{1}ConfigVersion.cmake\" DESTINATION \"{2}\" COMPONENT "
              "lib)",
-             build_config, name, config_dir);
+             build_config, config_name, config_dir);
         emit_pc_file(name, m, layout, deps, bundled, systems, build_config);
         line("endif()");
         line("");
@@ -2100,9 +2116,10 @@ private:
         std::ranges::sort(pc.defines);
         line("  file(RELATIVE_PATH CX_PC_PREFIX \"/cx/${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" \"/cx\")");
         line("  string(CONFIGURE {} _cx_pc @ONLY)", cmake_bracket(pkg_config::pc_template(pc)));
-        line("  file(WRITE \"{}/{}.pc\" \"${{_cx_pc}}\")", build_config, name);
+        const auto pc_name = package_scope(name).empty() ? name : to_identifier(name);
+        line("  file(WRITE \"{}/{}.pc\" \"${{_cx_pc}}\")", build_config, pc_name);
         line("  install(FILES \"{}/{}.pc\" DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}/pkgconfig\" COMPONENT lib)",
-             build_config, name);
+             build_config, pc_name);
     }
 
     /// One executable of a member: a binary, example, bench or test.
@@ -2747,7 +2764,7 @@ private:
 
     /// The ctest name of a test: its file stem, prefixed with the member in a workspace.
     [[nodiscard]] std::string test_name(const std::string& package, const Target& t) const {
-        return members_.size() > 1 ? package + "/" + t.name : t.name;
+        return members_.size() > 1 ? package_file_name(package) + "/" + t.name : t.name;
     }
 
     [[nodiscard]] std::string executable_target(const std::string& package, const Target& t) const {
@@ -2761,7 +2778,8 @@ std::string feature_macro(std::string_view package, std::string_view feature) {
     std::string id = "CX_FEATURE_";
     const auto append = [&](std::string_view text) {
         for (char c : text) {
-            id += (c == '-' || c == '+') ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            id += (c == '-' || c == '+' || c == '/') ? '_'
+                                                     : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         }
     };
     append(package);

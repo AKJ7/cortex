@@ -1,0 +1,7 @@
+# A scoped package can also be a path (or git) dependency. Its program, if it had one,
+# would be called `frame`.
+[package]
+name = "acme/frame"
+version = "0.1.0"
+language = "c++"
+standard = 23

@@ -139,6 +139,10 @@ crates.io:
 | 2 | `2/<name>` |
 | 3 | `3/<first letter>/<name>` |
 | 4 or more | `<first two>/<next two>/<name>` |
+| [scoped](publishing.md#scoped-packages), `<scope>/<name>` | `scopes/<scope>/<name>` |
+
+In file names, a scoped package's `/` is a dot: `{name}` in `dl` becomes
+`acme.zlib`, so archives stay in one directory.
 
 Each package file is TOML, with one `[[version]]` table per published version.
 Publishing a version ([`cx publish`](publishing.md)) appends a block:

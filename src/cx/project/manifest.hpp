@@ -780,10 +780,77 @@ std::optional<std::filesystem::path> find_project_root(const std::filesystem::pa
 /// Valid feature names: letters, digits, `-`, `_` and `+`, starting with a letter or digit.
 bool is_valid_feature_name(std::string_view name);
 
-/// Validates a package name (letters, digits, '-', '_'; must start with a letter).
+/**
+ * @brief Whether a text is a plain name: letters, digits, `-` and `_`, starting with a letter, at
+ *        most 64 characters.
+ *
+ * Targets, profiles, users, teams and the two parts of a scoped package name are plain names.
+ *
+ * @param name The text
+ * @return True for a valid name
+ */
+bool is_valid_name(std::string_view name);
+
+/**
+ * @brief Whether a text is a package name: a plain name, or a scoped one, `<scope>/<name>`.
+ *
+ * @param name The text
+ * @return True for a valid name whose scope, if any, isn't reserved
+ */
 bool is_valid_package_name(std::string_view name);
 
-/// A package name turned into a valid C/CMake identifier ("my-lib" -> "my_lib").
+/**
+ * @brief What is wrong with an invalid package name, for error messages.
+ *
+ * @param name A name that is_valid_package_name() refuses
+ * @return The rule it breaks, e.g. "use letters, digits, ..."
+ */
+std::string package_name_rule(std::string_view name);
+
+/**
+ * @brief The scope of a package name.
+ *
+ * @param name The package name
+ * @return "acme" for `acme/zlib`, "" for `zlib`
+ */
+std::string_view package_scope(std::string_view name);
+
+/**
+ * @brief A package name without its scope, which names its `src/main` program.
+ *
+ * @param name The package name
+ * @return "zlib" for `acme/zlib` and for `zlib`
+ */
+std::string_view package_base_name(std::string_view name);
+
+/**
+ * @brief A package name as one path component, for files, directories and ctest names.
+ *
+ * Names have no dots, so `acme.zlib` never clashes with another package's.
+ *
+ * @param name The package name
+ * @return "acme.zlib" for `acme/zlib`, "zlib" for `zlib`
+ */
+std::string package_file_name(std::string_view name);
+
+/**
+ * @brief Splits `<package>/<rest>`, where the package may be scoped and the rest has no `/`
+ *        before a `=`: feature items (`fmt/color`, `acme/zlib/KEY=a/b`) and `{bin:...}`.
+ *
+ * @param text The text
+ * @return The package and the rest, or nullopt without a `/`
+ */
+std::optional<std::pair<std::string_view, std::string_view>> split_package_item(std::string_view text);
+
+/**
+ * @brief The CMake target of a package's library, as other CMake code names it.
+ *
+ * @param name The package name
+ * @return "fmt::fmt" for `fmt`, "acme::zlib" for `acme/zlib`
+ */
+std::string library_alias(std::string_view name);
+
+/// A package name turned into a valid C/CMake identifier ("my-lib" -> "my_lib", "acme/zlib" -> "acme_zlib").
 std::string to_identifier(std::string_view name);
 
 } // namespace cx

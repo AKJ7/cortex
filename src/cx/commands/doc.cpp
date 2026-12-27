@@ -71,6 +71,12 @@ std::string upper_id(std::string_view name) {
     return id;
 }
 
+/// A package's Doxygen tag file, which its dependents link to.
+path tag_file(const path& doc_dir, std::string_view name) {
+    const auto file_name = package_file_name(name);
+    return doc_dir / file_name / (file_name + ".tag");
+}
+
 /// Whether `dir` holds a public include directory (a library's interface).
 bool has_include(const Manifest& m) { return fs::is_directory(m.root / "include"); }
 
@@ -145,7 +151,7 @@ Result<std::string> stamp(const Unit& unit, const std::string& config, const pat
     }
     std::ranges::sort(files);
     for (const auto& dep : unit.dependencies) {
-        files.push_back(doc_dir / dep / (dep + ".tag"));
+        files.push_back(tag_file(doc_dir, dep));
     }
     for (const auto& file : files) {
         auto content = fs::read_file(file);
@@ -304,11 +310,11 @@ std::string doxyfile(const Unit& unit, const path& doc_dir, const Options& optio
     config += "ENABLE_PREPROCESSING = YES\nMACRO_EXPANSION = YES\nEXPAND_ONLY_PREDEF = YES\n";
     config += "PREDEFINED +=" + defines + "\n";
     // Links to the dependencies' pages, which are next to this package's.
-    const auto out_dir = doc_dir / m.name;
-    config += std::format("GENERATE_TAGFILE = {}\n", value((out_dir / (m.name + ".tag")).generic_string()));
+    const auto out_dir = doc_dir / package_file_name(m.name);
+    config += std::format("GENERATE_TAGFILE = {}\n", value(tag_file(doc_dir, m.name).generic_string()));
     std::string tags;
     for (const auto& dep : unit.dependencies) {
-        tags += " " + value(std::format("{}=../{}", (doc_dir / dep / (dep + ".tag")).generic_string(), dep));
+        tags += " " + value(std::format("{}=../{}", tag_file(doc_dir, dep).generic_string(), package_file_name(dep)));
     }
     config += "TAGFILES =" + tags + "\n";
     // Dependencies' warnings are their authors' business (as Cargo caps their lints).
@@ -348,8 +354,9 @@ std::string index_html(std::vector<Entry> entries) {
     std::ranges::sort(entries, {}, [](const Entry& e) { return std::pair{!e.root, e.name}; });
     std::string items;
     for (const auto& e : entries) {
-        items += std::format("    <li><a href=\"{0}/index.html\">{0}</a> <span>v{1}</span>{2}{3}</li>\n",
-                             html_escape(e.name), html_escape(e.version), e.root ? "" : " <em>dependency</em>",
+        items += std::format("    <li><a href=\"{}/index.html\">{}</a> <span>v{}</span>{}{}</li>\n",
+                             package_file_name(e.name), html_escape(e.name), html_escape(e.version),
+                             e.root ? "" : " <em>dependency</em>",
                              e.description ? " &mdash; " + html_escape(*e.description) : "");
     }
     return std::format(R"(<!DOCTYPE html>
@@ -386,7 +393,7 @@ Result<Generated> generate(const std::vector<Unit>& units, const path& target_di
     for (const auto& unit : units) {
         const auto& m = *unit.manifest;
         const auto config = doxyfile(unit, doc_dir, options, css);
-        const auto out_dir = doc_dir / m.name;
+        const auto out_dir = doc_dir / package_file_name(m.name);
         const auto stamp_file = out_dir / ".cx-doc.stamp";
         auto current = stamp(unit, config, doc_dir, options, doxygen->program);
         if (!current) {
@@ -397,7 +404,7 @@ Result<Generated> generate(const std::vector<Unit>& units, const path& target_di
             continue; // fresh
         }
         term::status("Documenting", "{} v{} ({})", m.name, m.version, m.root.string());
-        const auto file = config_dir / std::format("Doxyfile-{}", m.name);
+        const auto file = config_dir / std::format("Doxyfile-{}", package_file_name(m.name));
         // Doxygen leaves the pages of what is gone (say, private items from an earlier
         // `--document-private-items`), so start from an empty directory.
         (void)fs::remove_all(out_dir);
@@ -429,7 +436,7 @@ Result<Generated> generate(const std::vector<Unit>& units, const path& target_di
     for (const auto& unit : units) {
         if (unit.root) {
             ++roots;
-            out.index = out.index.empty() ? doc_dir / unit.manifest->name / "index.html" : out.index;
+            out.index = out.index.empty() ? doc_dir / package_file_name(unit.manifest->name) / "index.html" : out.index;
         }
     }
     if (roots != 1) {
@@ -442,7 +449,8 @@ Result<Generated> generate(const std::vector<Unit>& units, const path& target_di
     for (const auto& dir : std::filesystem::directory_iterator(doc_dir, ec)) {
         if (auto text = fs::read_file(dir.path() / ".cx-doc.toml");
             text && fs::exists(dir.path() / "index.html")) {
-            if (auto entry = parse_entry(*text); entry && entry->name == dir.path().filename().string()) {
+            if (auto entry = parse_entry(*text);
+                entry && package_file_name(entry->name) == dir.path().filename().string()) {
                 entries.insert_or_assign(entry->name, std::move(*entry));
             }
         }

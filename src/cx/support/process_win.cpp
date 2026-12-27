@@ -196,6 +196,14 @@ std::optional<std::filesystem::path> find_program_in(const std::string& name,
     return std::nullopt;
 }
 
+Result<void> set_environment(const std::string& name, const std::string& value) {
+    // The C runtime's setter: getenv() and the children's environment block both see it.
+    if (::_putenv_s(name.c_str(), value.c_str()) != 0) {
+        return fail("could not set the environment variable `{}`", name);
+    }
+    return {};
+}
+
 std::optional<std::filesystem::path> find_program(const std::string& name) {
     if (name.find_first_of("/\\") != std::string::npos) {
         return with_extensions(std::filesystem::path{name});

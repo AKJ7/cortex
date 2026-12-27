@@ -76,11 +76,11 @@ Result<void> copy_package(const ResolvedPackage& pkg, const LockedPackage* locke
 } // namespace
 
 path registry_dir(const path& vendor, std::string_view name, const std::string& version) {
-    return vendor / std::format("{}-{}", name, version);
+    return vendor / std::format("{}-{}", package_file_name(name), version);
 }
 
 path git_dir(const path& vendor, std::string_view name, std::string_view commit) {
-    return vendor / std::format("{}-{}", name, commit.substr(0, 12));
+    return vendor / std::format("{}-{}", package_file_name(name), commit.substr(0, 12));
 }
 
 Result<std::size_t> write(const Resolution& resolution, const path& dir) {

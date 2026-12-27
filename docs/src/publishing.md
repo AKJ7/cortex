@@ -206,6 +206,9 @@ The API, for anyone writing a registry server:
 | `DELETE <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | remove owners |
 | `POST <api>/v1/trusted-publishing/token` | `{"token": "<OIDC identity token>"}` | [trusted publishing](#trusted-publishing-from-ci): `{"token": "...", "expires": "<RFC 3339>", "packages": [...]}` (optional) |
 
+- **A scoped package's `<name>`** is two path parts,
+  `/v1/packages/acme/zlib/1.3.0`. No version is mistaken for a name, because
+  versions start with a digit and names with a letter.
 - **The index entry** is the exact `[[version]]` block to append to the
   package's index file, including the archive's `checksum`. The server should
   check that the checksum matches the archive and that the version is new.
@@ -308,6 +311,48 @@ $ cx owner remove fmt-extras bob
   action, package, version or owners, user and token name), so an
   administrator can answer "who published this?".
 - **Static registries** have no server, so `cx owner` says so and fails.
+
+### Scoped packages
+
+A package can be named `<scope>/<name>`, such as `acme/zlib`. The scope says
+who publishes it, and only its owners can publish anything in it, so nobody
+else can take a name that looks like theirs. Names without a scope stay as
+they are.
+
+```toml
+[package]
+name = "acme/zlib"
+```
+
+On `cx-registry`, the administrator creates scopes and says who owns them:
+
+```console
+$ cx-registry scope add /srv/cx acme --owner team:infra --owner alice
+$ cx-registry scope list /srv/cx
+acme  owners=alice, team:infra
+$ cx-registry scope remove /srv/cx acme --owner alice    # one owner
+$ cx-registry scope remove /srv/cx acme                  # the scope
+```
+
+- **Names:** both parts follow the rules for package names, and there is one
+  scope at most. `cx`, `std` and `cortex` are reserved, and two scopes can't
+  differ only in case.
+- **Publishing and yanking** a scoped package with a user's token needs that
+  user to own the scope, directly or through a team, or to own the package.
+  Publishing never creates a scope.
+- **Owners of one package:** `cx owner add acme/zlib bob` lets `bob` publish
+  that package without the rest of the scope. `cx owner list` shows both kinds.
+- **Tokens without a user** publish what their package globs allow: `acme/*`
+  is the scope, while `acme` is only the package of that name.
+- **Handing a scope over** means changing its owners. Its packages keep their
+  names, because lockfiles refer to them. Removing a scope leaves its packages
+  published, and nobody can add to them until it's created again.
+- **Files:** `<ROOT>/.cx-registry/scopes.toml` (scope → owners), never served;
+  changes are in `log.toml` too.
+- **Static registries** accept any scope: whoever can write to the index
+  decides.
+
+See [Scoped packages](dependencies.md#scoped-packages) for using one.
 
 ### Trusted publishing from CI
 

@@ -51,6 +51,47 @@ Result<std::vector<const toml::Table*>> tables(const toml::Table& doc, std::stri
     return out;
 }
 
+/// `[<section>] <package or scope> = ["alice", "team:infra"]`.
+Result<Owners> parse_table(std::string_view text, std::string_view origin, std::string_view section) {
+    return toml::parse(text, origin).and_then([&](const toml::Table& doc) -> Result<Owners> {
+        auto top = TableView::validate(doc, "", {{std::string{section}, Kind::Table}}, "owners file", origin);
+        if (!top) {
+            return forward_error(top);
+        }
+        Owners out;
+        const auto* table = top->table(std::string{section});
+        if (table == nullptr) {
+            return out;
+        }
+        for (const auto& [package, value] : *table) {
+            if (!value.is_array()) {
+                return fail("in `{}`: the owners of `{}` must be a list, e.g. [\"alice\", \"team:infra\"]", origin,
+                            package);
+            }
+            std::vector<std::string> names;
+            for (const auto& item : value.as_array()) {
+                if (!item.is_string()) {
+                    return fail("in `{}`: the owners of `{}` must be strings", origin, package);
+                }
+                names.push_back(item.as_string());
+            }
+            std::ranges::sort(names);
+            out.emplace(package, std::move(names));
+        }
+        return out;
+    });
+}
+
+std::string format_table(const Owners& owners, std::string_view section, std::string_view header) {
+    auto out = std::format("{}\n[{}]\n", header, section);
+    for (const auto& [package, names] : owners) {
+        auto sorted = names;
+        std::ranges::sort(sorted);
+        out += std::format("{} = {}\n", toml::format_key(package), list(sorted));
+    }
+    return out;
+}
+
 } // namespace
 
 bool Users::has_user(std::string_view name) const { return std::ranges::contains(users, name); }
@@ -77,7 +118,7 @@ Result<Users> parse_users(std::string_view text, std::string_view origin) {
                 return forward_error(view);
             }
             const auto name = view->string("name").value_or("");
-            if (!is_valid_package_name(name)) {
+            if (!is_valid_name(name)) {
                 return fail("in `{}`: every `[[user]]` needs a `name` (letters, digits, `-` and `_`)", origin);
             }
             out.users.push_back(name);
@@ -93,7 +134,7 @@ Result<Users> parse_users(std::string_view text, std::string_view origin) {
                 return forward_error(view);
             }
             Team team{.name = view->string("name").value_or(""), .members = view->strings("members")};
-            if (!is_valid_package_name(team.name)) {
+            if (!is_valid_name(team.name)) {
                 return fail("in `{}`: every `[[team]]` needs a `name` (letters, digits, `-` and `_`)", origin);
             }
             for (const auto& member : team.members) {
@@ -125,42 +166,42 @@ std::string format_users(const Users& users) {
 }
 
 Result<Owners> parse_owners(std::string_view text, std::string_view origin) {
-    return toml::parse(text, origin).and_then([&](const toml::Table& doc) -> Result<Owners> {
-        auto top = TableView::validate(doc, "", {{"owners", Kind::Table}}, "owners file", origin);
-        if (!top) {
-            return forward_error(top);
-        }
-        Owners out;
-        const auto* table = top->table("owners");
-        if (table == nullptr) {
-            return out;
-        }
-        for (const auto& [package, value] : *table) {
-            if (!value.is_array()) {
-                return fail("in `{}`: the owners of `{}` must be a list, e.g. [\"alice\", \"team:infra\"]", origin,
-                            package);
-            }
-            std::vector<std::string> names;
-            for (const auto& item : value.as_array()) {
-                if (!item.is_string()) {
-                    return fail("in `{}`: the owners of `{}` must be strings", origin, package);
-                }
-                names.push_back(item.as_string());
-            }
-            std::ranges::sort(names);
-            out.emplace(package, std::move(names));
-        }
-        return out;
-    });
+    return parse_table(text, origin, "owners");
 }
 
 std::string format_owners(const Owners& owners) {
-    std::string out = "# cx-registry package owners. Manage with `cx owner` or `cx-registry owner`.\n\n[owners]\n";
-    for (const auto& [package, names] : owners) {
-        auto sorted = names;
-        std::ranges::sort(sorted);
-        out += std::format("{} = {}\n", toml::format_key(package), list(sorted));
+    return format_table(owners, "owners",
+                        "# cx-registry package owners. Manage with `cx owner` or `cx-registry owner`.\n");
+}
+
+Result<Owners> parse_scopes(std::string_view text, std::string_view origin) {
+    return parse_table(text, origin, "scopes").and_then([&](Owners scopes) -> Result<Owners> {
+        for (const auto& [scope, _] : scopes) {
+            // The rules for a scope are those of a scoped package's name.
+            if (const auto example = scope + "/package"; !is_valid_name(scope) || !is_valid_package_name(example)) {
+                return fail("in `{}`: invalid scope `{}`: {}", origin, scope,
+                            is_valid_name(scope) ? package_name_rule(example) : "it is one plain name, without a `/`");
+            }
+        }
+        return scopes;
+    });
+}
+
+std::string format_scopes(const Owners& scopes) {
+    return format_table(scopes, "scopes", "# cx-registry scopes and their owners. Manage with `cx-registry scope`.\n");
+}
+
+std::vector<std::string> all_owners(const Owners& owners, const Owners& scopes, std::string_view package) {
+    std::vector<std::string> out;
+    if (const auto it = owners.find(package); it != owners.end()) {
+        out = it->second;
     }
+    if (const auto it = scopes.find(package_scope(package)); it != scopes.end()) {
+        out.insert(out.end(), it->second.begin(), it->second.end());
+    }
+    std::ranges::sort(out);
+    const auto repeated = std::ranges::unique(out);
+    out.erase(repeated.begin(), repeated.end());
     return out;
 }
 

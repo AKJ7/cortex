@@ -10,6 +10,7 @@
 #include "cx/buildsys/cache.hpp"
 
 #include "cx/fetch/http.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/lock.hpp"
 #include "cx/support/process.hpp"
@@ -46,7 +47,7 @@ std::string trim(std::string s) {
 }
 
 std::string repo_key(const std::string& name, const GitSource& source) {
-    return std::format("{}-{}", name, fs::hex(fs::fnv1a(source.url)).substr(0, 12));
+    return std::format("{}-{}", package_file_name(name), fs::hex(fs::fnv1a(source.url)).substr(0, 12));
 }
 
 Result<path> db_dir(const std::string& name, const GitSource& source) {

@@ -1553,6 +1553,37 @@ Copies the sources of every locked registry and git dependency (default: into `v
 | `--dir <DIR>` | Where to put them (default: `vendor`, next to cx.lock) |
 | `--locked` | Fail if cx.lock needs to change |
 
+## cx fetch
+
+Download the sources of every locked dependency into the cache, without building
+
+**Usage:** `cx fetch [OPTIONS]`
+
+Resolves the project like `cx build` (writing `cx.lock` when it is missing or out of date, unless
+`--locked`), then downloads and checks the archives of registry packages and the commits of git
+ones, and applies `[patch]` files. Nothing is built. Afterwards `cx build --offline` finds
+everything in the cache, with any features. It only reads `cx.toml` files, `cx.lock` and
+`[patch]` files, so a container image can run it before the sources are copied in:
+
+```dockerfile
+COPY cx.toml cx.lock ./
+RUN cx fetch --tools --locked
+COPY . .
+RUN cx build --release --offline
+```
+
+`--tools` downloads a managed compiler with `--locked` too, which `cx build --locked` never does.
+Packages that vcpkg, Conan or xmake install aren't fetched: those tools run during the first build.
+See [Continuous integration](../ci.md).
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--target <TRIPLE>` | Only what this target uses (default: every platform) |
+| `--tools` | Also download the compiler and build tools cx manages for this project |
+| `--locked` | Fail if cx.lock needs to change |
+
 ## cx package
 
 Build a package archive in target/package and check that it builds
@@ -2276,6 +2307,30 @@ Manage teams of users, which can own packages as `team:<name>`: `team add|list|r
 | Option | Description |
 | --- | --- |
 | `--member <USER>` | A member (add; repeatable, added to an existing team's) |
+
+### cx-registry scope
+
+Manage scopes, whose owners publish `<scope>/<name>` packages: `scope add|list|remove`
+
+**Usage:** `cx-registry scope [OPTIONS] <ACTION> <ROOT> [SCOPE]`
+
+A scope's owners may publish and yank every `<scope>/<name>` package; nobody else can publish a new
+one. `add` with an existing scope adds owners, and `remove` without `--owner` removes the scope (its
+packages stay published). See [Scoped packages](../publishing.md#scoped-packages).
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<ACTION>` | add, list or remove |
+| `<ROOT>` | The index directory |
+| `[SCOPE]` | The scope (add, remove) |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--owner <OWNER>` | A user, or `team:<name>` (repeatable; add: to a new or existing scope; remove: only this owner) |
 
 ### cx-registry trust
 

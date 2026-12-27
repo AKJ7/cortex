@@ -1,0 +1,24 @@
+# One program for Linux, macOS and Windows, and its Windows .exe built on any of them with
+# MinGW-w64 (Debian and Ubuntu: the g++-mingw-w64-x86-64 package; Homebrew: mingw-w64).
+#
+#   cx run -- docs src main.cpp               # docs/src/main.cpp, on Windows docs\src\main.cpp
+#   cx test
+#   cx build --target x86_64-w64-mingw32      # target/x86_64-w64-mingw32/debug/pathkit.exe
+#   cx run --target x86_64-w64-mingw32 -- docs src main.cpp      # through Wine: docs\src\main.cpp
+#
+# `--target x86_64-w64-mingw32` needs no section here: cx takes x86_64-w64-mingw32-g++ from
+# PATH and links libstdc++ and libgcc statically, so the .exe runs on its own.
+#
+# On Windows, `cx build` finds Visual Studio by itself, in any terminal. To choose a compiler:
+#
+#   cx why --toolchain                        # which compiler cx uses, and why
+#   cx config set toolchain.compiler clang-cl # or msvc, clang@22, system
+[package]
+name = "pathkit"
+version = "0.1.0"
+language = "c++"
+standard = 20
+
+# Only how to run the .exe: cx still finds the compiler.
+[target.x86_64-w64-mingw32]
+runner = "wine"

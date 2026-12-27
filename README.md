@@ -171,8 +171,8 @@ Hello, world!
   ([CLion and VS Code setup](docs/src/ides.md)).
 - `cx search`, `cx info` and `cx outdated` to find packages and newer
   versions, and `cx upgrade` to raise the requirements in `cx.toml` to them.
-- Linux and macOS; Windows (MSVC) support is new and so far only tested in
-  CI.
+- Linux, macOS and Windows: MSVC is found without a Developer Prompt, and
+  `--target x86_64-w64-mingw32` builds Windows programs with MinGW-w64.
 - [Agent skills](skills/README.md) that teach Claude Code to use cx, `cx mcp`
   (a Model Context Protocol server for coding agents), exit codes that say
   what failed, and `cx help --format json|markdown`.
@@ -489,8 +489,8 @@ Not there yet:
 
 - a public registry (`cx-registry` is for small teams), and a public
   advisory database for `cx audit`.
-- Windows support is new: it is built and tested in CI, but hasn't seen much
-  use yet.
+- Windows has seen the least use of the three platforms, though CI tests it
+  like the others.
 
 ## License
 

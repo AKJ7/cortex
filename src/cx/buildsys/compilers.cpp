@@ -353,21 +353,23 @@ std::string Spec::text() const {
     if (!family) {
         return "system";
     }
-    return version.empty() ? std::string{name(*family)} : spec_for(*family, version);
+    const auto base = clang_cl ? std::string_view{"clang-cl"} : name(*family);
+    return version.empty() ? std::string{base} : std::format("{}@{}", base, version);
 }
 
 Result<Spec> parse_spec(std::string_view text) {
     const auto hint = "expected \"system\", \"msvc\", or a family and a version such as \"clang@22\", "
-                      "\"clang@22.1.8\" or \"gcc@14\"";
+                      "\"clang@22.1.8\", \"clang-cl@22\" (Windows) or \"gcc@14\"";
     if (text == "system") {
         return Spec{};
     }
     const auto at = text.find('@');
-    const auto family = family_from(text.substr(0, at));
+    const bool clang_cl = text.substr(0, at) == "clang-cl";
+    const auto family = clang_cl ? std::optional{Family::Clang} : family_from(text.substr(0, at));
     if (!family) {
         return fail("unknown compiler `{}`; {}", text, hint);
     }
-    Spec spec{.family = family, .version = ""};
+    Spec spec{.family = family, .version = "", .clang_cl = clang_cl};
     if (at != std::string_view::npos) {
         spec.version = std::string{text.substr(at + 1)};
         if (*family == Family::Msvc) {
@@ -435,6 +437,15 @@ std::optional<ManagedTarget> managed_target(std::string_view triple) {
                                                         {"riscv64-linux-gnu", "riscv64", false}}};
     const auto it = std::ranges::find(kTargets, triple, &ManagedTarget::triple);
     return it == kTargets.end() ? std::nullopt : std::optional{*it};
+}
+
+std::optional<std::string> mingw_processor(std::string_view triple) {
+    for (std::string_view processor : {"x86_64", "i686", "aarch64"}) {
+        if (triple == std::format("{}-w64-mingw32", processor)) {
+            return std::string{processor};
+        }
+    }
+    return std::nullopt;
 }
 
 Result<std::vector<Release>> parse_table(std::string_view text) {
@@ -901,7 +912,7 @@ path cxx_compiler(const Installed& release) {
     return program(release, release.family == Family::Gcc ? "g++" : "clang++");
 }
 
-Result<path> find_visual_studio() {
+Result<msvc::Installation> find_visual_studio(std::string_view wanted) {
 #ifdef _WIN32
     std::optional<path> vswhere;
     if (const char* pf = std::getenv("ProgramFiles(x86)"); pf != nullptr && *pf != '\0') {
@@ -916,29 +927,30 @@ Result<path> find_visual_studio() {
     const auto hint = "install Visual Studio (or its Build Tools) with the \"Desktop development with C++\" workload "
                       "(https://visualstudio.microsoft.com/downloads/)";
     if (!vswhere) {
-        return fail("`toolchain.compiler` is \"msvc\", but there is no Visual Studio (`vswhere.exe` was not found); {}",
-                    hint);
+        return fail("`toolchain.compiler` is \"{}\", but there is no Visual Studio (`vswhere.exe` was not found); {}",
+                    wanted, hint);
     }
 #if defined(_M_ARM64)
     const std::string component = "Microsoft.VisualStudio.Component.VC.Tools.ARM64";
 #else
     const std::string component = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64";
 #endif
-    auto out = process::run(
-        {vswhere->string(), "-latest", "-products", "*", "-requires", component, "-property", "installationPath"},
-        {.capture_stdout = true, .silence_stderr = true});
-    std::string found = out && out->ok() ? out->stdout_text : std::string{};
-    while (!found.empty() && (found.back() == '\n' || found.back() == '\r' || found.back() == ' ')) {
-        found.pop_back();
-    }
-    if (found.empty()) {
-        return fail("`toolchain.compiler` is \"msvc\", but `vswhere` found no Visual Studio with the C++ tools; {}",
-                    hint);
-    }
-    return path{found};
+    return process::run_checked(
+               {vswhere->string(), "-products", "*", "-requires", component, "-format", "json", "-utf8"},
+               {.capture_stdout = true, .silence_stderr = true})
+        .and_then([](const process::Output& out) { return msvc::parse_vswhere(out.stdout_text); })
+        .and_then([&](std::optional<msvc::Installation> found) -> Result<msvc::Installation> {
+            if (!found) {
+                return fail("`toolchain.compiler` is \"{}\", but `vswhere` found no Visual Studio with the C++ tools; "
+                            "{}",
+                            wanted, hint);
+            }
+            return std::move(*found);
+        });
 #else
-    return fail("`toolchain.compiler` is \"msvc\", which only exists on Windows; use \"clang@<version>\" or "
-                "\"system\" here");
+    return fail("`toolchain.compiler` is \"{}\", which only exists on Windows; use \"clang@<version>\" or "
+                "\"system\" here",
+                wanted);
 #endif
 }
 

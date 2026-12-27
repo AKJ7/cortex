@@ -111,8 +111,8 @@ Its value is one of these:
   - **CMake** in `PATH` must be 3.25 or newer, or cx uses its own CMake
     instead.
   - **Ninja** is never downloaded automatically on Windows. Without it, CMake
-    uses the Visual Studio generator, which finds MSVC without a developer
-    prompt. Ninja with MSVC only works from one.
+    uses the Visual Studio generator. The Ninja that comes with Visual Studio
+    counts as one in `PATH` when cx [finds MSVC](toolchains.md#windows).
   - **Python** in `PATH` (`python3`, then `python`) must be 3.7 or newer.
   - **Conan** in `PATH` must be 2.0 or newer: cx skips a Conan 1 and uses
     its own Conan 2 instead. With `"system"` or a program, a Conan 1 is an

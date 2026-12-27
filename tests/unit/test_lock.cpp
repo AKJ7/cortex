@@ -39,13 +39,14 @@ TEST_CASE("lock: the second one waits for the first") {
     std::atomic<bool> released = false;
     std::atomic<bool> early = false;
     std::atomic<bool> waited = false;
+    std::thread second; // not std::jthread: Apple's libc++ has none
     {
         auto first = FileLock::acquire(file, "the test");
         REQUIRE_OK(first);
         CHECK(!first->waited());
         // Another file isn't affected.
         CHECK_OK(FileLock::acquire(dir / "locks" / "b.lock", "another test"));
-        const std::jthread second{[&] {
+        second = std::thread{[&] {
             const auto lock = FileLock::acquire(file, "the test");
             early = !released;
             waited = lock && lock->waited();
@@ -56,6 +57,7 @@ TEST_CASE("lock: the second one waits for the first") {
         std::optional<FileLock> moved{std::move(*first)};
         moved.reset();
     }
+    second.join();
     CHECK(!early);
     CHECK(waited);
     const auto again = FileLock::acquire(file, "the test");
@@ -69,13 +71,16 @@ TEST_CASE("fs: write_file from several threads leaves one whole file") {
     const auto file = dir / "shared.txt";
     std::atomic<int> failures = 0;
     {
-        std::vector<std::jthread> writers;
+        std::vector<std::thread> writers;
         for (int i = 0; i < 4; ++i) {
             writers.emplace_back([&, i] {
                 for (int n = 0; n < 50; ++n) {
                     failures += fs::write_file(file, std::string(1000, static_cast<char>('a' + i))) ? 0 : 1;
                 }
             });
+        }
+        for (auto& writer : writers) {
+            writer.join();
         }
     }
     CHECK_EQ(failures.load(), 0);

@@ -60,64 +60,82 @@ standard = {}
                        o.modules ? "import-std = true\n" : "", cx_version_text(running_cx_version()));
 }
 
+/// What the files are named after: "hello" for `acme/hello`, "my_lib" for `my-lib`.
+std::string file_id(std::string_view name) { return to_identifier(package_base_name(name)); }
+
+/// The namespace: "acme::hello" for `acme/hello`.
+std::string namespace_of(std::string_view name) {
+    const auto scope = package_scope(name);
+    return scope.empty() ? file_id(name) : to_identifier(scope) + "::" + file_id(name);
+}
+
+/// The module: "acme.hello" for `acme/hello`.
+std::string module_name(std::string_view name) {
+    const auto scope = package_scope(name);
+    return scope.empty() ? file_id(name) : to_identifier(scope) + "." + file_id(name);
+}
+
 /// `--modules`: a module interface in `src/` (the library) and `import std;` everywhere.
 Files module_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
-    const auto id = to_identifier(o.name);
+    const auto id = file_id(o.name);
+    const auto ns = namespace_of(o.name);
+    const auto module = module_name(o.name);
     Files files;
     if (o.library) {
         files.emplace_back(dir / "src" / (id + ".cppm"), std::format(R"(export module {0};
 
 import std;
 
-export namespace {0} {{
+export namespace {1} {{
 
 int add(int a, int b) {{
     return a + b;
 }}
 
-}} // namespace {0}
+}} // namespace {1}
 )",
-                                                                     id));
+                                                                     module, ns));
         files.emplace_back(dir / "tests" / ("test_" + id + ".cpp"), std::format(R"(import std;
 import {0};
 
 int main() {{
-    if ({0}::add(2, 2) != 4) {{
+    if ({1}::add(2, 2) != 4) {{
         std::println(std::cerr, "add(2, 2) != 4"); // stderr is a macro, which modules don't export
         return 1;
     }}
     return 0;
 }}
 )",
-                                                                                id));
+                                                                                module, ns));
         return files;
     }
     files.emplace_back(dir / "src" / (id + ".cppm"), std::format(R"(export module {0};
 
 import std;
 
-export namespace {0} {{
+export namespace {1} {{
 
 std::string greeting() {{
     return "Hello, world!";
 }}
 
-}} // namespace {0}
+}} // namespace {1}
 )",
-                                                                 id));
+                                                                 module, ns));
     files.emplace_back(dir / "src" / "main.cpp", std::format(R"(import std;
 import {0};
 
 int main() {{
-    std::println("{{}}", {0}::greeting());
+    std::println("{{}}", {1}::greeting());
 }}
 )",
-                                                             id));
+                                                             module, ns));
     return files;
 }
 
 Files cxx_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
-    const auto id = to_identifier(o.name);
+    const auto id = file_id(o.name);
+    const auto ns = namespace_of(o.name);
     if (o.modules) {
         return module_files(dir, o);
     }
@@ -138,37 +156,38 @@ int add(int a, int b);
 
 }} // namespace {0}
 )",
-                                                                id)},
+                                                               ns)},
         {dir / "src" / (id + ".cpp"), std::format(R"(#include <{0}/{1}.hpp>
 
-namespace {1} {{
+namespace {2} {{
 
 int add(int a, int b) {{
     return a + b;
 }}
 
-}} // namespace {1}
+}} // namespace {2}
 )",
-                                                   o.name, id)},
+                                                  o.name, id, ns)},
         {dir / "tests" / ("test_" + id + ".cpp"), std::format(R"(#include <{0}/{1}.hpp>
 
 #include <cstdlib>
 #include <print>
 
 int main() {{
-    if ({1}::add(2, 2) != 4) {{
+    if ({2}::add(2, 2) != 4) {{
         std::println(stderr, "add(2, 2) != 4");
         return EXIT_FAILURE;
     }}
     return EXIT_SUCCESS;
 }}
 )",
-                                                              o.name, id)},
+                                                              o.name, id, ns)},
     };
 }
 
 Files c_files(const std::filesystem::path& dir, const ScaffoldOptions& o) {
-    const auto id = to_identifier(o.name);
+    const auto id = file_id(o.name);
+    const auto prefix = to_identifier(o.name);
     if (!o.library) {
         return {{dir / "src" / "main.c", R"(#include <stdio.h>
 
@@ -178,7 +197,7 @@ int main(void) {
 }
 )"}};
     }
-    const auto guard = upper(id) + "_H";
+    const auto guard = upper(prefix) + "_H";
     return {
         {dir / "include" / o.name / (id + ".h"), std::format(R"(#ifndef {0}
 #define {0}
@@ -195,28 +214,28 @@ int {1}_add(int a, int b);
 
 #endif /* {0} */
 )",
-                                                              guard, id)},
+                                                             guard, prefix)},
         {dir / "src" / (id + ".c"), std::format(R"(#include <{0}/{1}.h>
 
-int {1}_add(int a, int b) {{
+int {2}_add(int a, int b) {{
     return a + b;
 }}
 )",
-                                                 o.name, id)},
+                                                o.name, id, prefix)},
         {dir / "tests" / ("test_" + id + ".c"), std::format(R"(#include <{0}/{1}.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 
 int main(void) {{
-    if ({1}_add(2, 2) != 4) {{
-        fprintf(stderr, "{1}_add(2, 2) != 4\n");
+    if ({2}_add(2, 2) != 4) {{
+        fprintf(stderr, "{2}_add(2, 2) != 4\n");
         return EXIT_FAILURE;
     }}
     return EXIT_SUCCESS;
 }}
 )",
-                                                            o.name, id)},
+                                                            o.name, id, prefix)},
     };
 }
 
@@ -246,8 +265,7 @@ Result<void> ensure_gitignore(const std::filesystem::path& dir) {
 
 Result<void> scaffold(const std::filesystem::path& dir, const ScaffoldOptions& options) {
     if (!is_valid_package_name(options.name)) {
-        return fail("invalid package name `{}`: use letters, digits, `-` and `_`, starting with a letter",
-                    options.name);
+        return fail("invalid package name `{}`: {}", options.name, package_name_rule(options.name));
     }
     if (fs::exists(dir / kManifestName)) {
         return fail("`{}` already exists in `{}`", kManifestName, dir.string());

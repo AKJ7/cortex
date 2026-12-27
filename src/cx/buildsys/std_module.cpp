@@ -83,7 +83,7 @@ bool at_least(std::string_view version, std::vector<int> want) {
 bool is_msvc_driver(const path& program) {
     auto stem = program.stem().string();
     std::ranges::transform(stem, stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return stem == "cl";
+    return stem == "cl" || stem == "clang-cl";
 }
 
 std::string random_suffix() {
@@ -181,7 +181,7 @@ std::string standard_flag(Kind kind, int standard) {
 }
 
 /** The first line of a kept probe: a different format is asked again. */
-constexpr std::string_view kProbeFormat = "cx-compiler-probe 1";
+constexpr std::string_view kProbeFormat = "cx-compiler-probe 2";
 
 /// What identifies a compiler's program on disk: its real path (symbolic links resolved, as
 /// `/usr/bin/c++` is), size and modification time. Nothing when it can't be read: then the
@@ -252,6 +252,31 @@ std::string Compiler::describe() const {
     return text;
 }
 
+std::string msvc_macros(std::string_view preprocessed) {
+    // `cx_<name> = "<value>"`; a macro the compiler doesn't define stays as its own name.
+    const auto value = [&](std::string_view name) -> std::string {
+        const auto prefix = std::format("cx_{} = \"", name);
+        const auto at = preprocessed.find(prefix);
+        if (at == std::string_view::npos) {
+            return {};
+        }
+        const auto rest = preprocessed.substr(at + prefix.size());
+        const auto text = rest.substr(0, rest.find('"'));
+        return !text.empty() && text.front() >= '0' && text.front() <= '9' ? std::string{text} : std::string{};
+    };
+    std::string out;
+    if (const auto version = value("msc_full_ver"); !version.empty()) {
+        out += std::format("#define _MSC_FULL_VER {}\n#define _MSVC_STL_VERSION 1\n", version);
+    }
+    if (const auto major = value("clang_major"); !major.empty()) {
+        // clang-cl defines MSVC's macros too.
+        out += std::format("#define __clang__ 1\n#define __clang_major__ {}\n#define __clang_minor__ {}\n"
+                           "#define __clang_patchlevel__ {}\n",
+                           major, value("clang_minor"), value("clang_patch"));
+    }
+    return out;
+}
+
 Compiler parse_predefines(std::string_view macros) {
     Compiler out;
     if (macro(macros, "__clang__")) {
@@ -320,22 +345,16 @@ Result<Compiler> probe(const path& cxx, const std::vector<std::string>& flags, c
         macros = fs::create_directories(*root)
                      .and_then([&] {
                          return fs::write_file(file, "#include <version>\n#define CX_Q(x) #x\n#define CX_S(x) CX_Q(x)\n"
-                                                     "cx_msc_full_ver = CX_S(_MSC_FULL_VER)\n");
+                                                     "cx_msc_full_ver = CX_S(_MSC_FULL_VER)\n"
+                                                     "cx_clang_major = CX_S(__clang_major__)\n"
+                                                     "cx_clang_minor = CX_S(__clang_minor__)\n"
+                                                     "cx_clang_patch = CX_S(__clang_patchlevel__)\n");
                      })
                      .and_then([&] {
                          return process::run_checked({cxx.string(), "/nologo", "/EP", file.string()},
                                                      {.capture_stdout = true, .silence_stderr = true});
                      })
-                     .transform([](const process::Output& out) {
-                         const auto at = out.stdout_text.find("cx_msc_full_ver = \"");
-                         if (at == std::string::npos) {
-                             return std::string{};
-                         }
-                         const auto start = at + 19;
-                         const auto end = out.stdout_text.find('"', start);
-                         return std::format("#define _MSC_FULL_VER {}\n#define _MSVC_STL_VERSION 1\n",
-                                            out.stdout_text.substr(start, end - start));
-                     });
+                     .transform([](const process::Output& out) { return msvc_macros(out.stdout_text); });
         (void)fs::remove_file(file);
     } else {
         std::vector<std::string> argv{cxx.string()};

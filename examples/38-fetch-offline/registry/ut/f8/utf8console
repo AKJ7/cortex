@@ -1,0 +1,10 @@
+[[version]]
+version = "1.0.0"
+description = "Switches the Windows console to UTF-8"
+license = "Apache-2.0"
+build = "cx"
+checksum = "sha256:a398237c81030c6fb8abc1b25034ceebf5218d60e568b02c8085440ae3be0bd6"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+published = "2026-12-27T13:44:47Z"

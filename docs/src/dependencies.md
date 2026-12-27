@@ -34,6 +34,37 @@ Requirements are written the way Cargo writes them:
 default one; see [Registries](registries.md). Pre-release versions such as
 `2.0.0-beta.1` are only used when your requirement names one.
 
+### Scoped packages
+
+A package name may have a scope, `<scope>/<name>`, that says who publishes it
+(see [Scoped packages](publishing.md#scoped-packages)):
+
+```toml
+[dependencies]
+fmt = "^11"
+"acme/zlib" = "^1.3"        # quotes: a TOML key with a `/` needs them
+```
+
+```console
+$ cx add acme/zlib
+```
+
+- **Another package:** `acme/zlib` and `zlib` have nothing in common but the
+  word. Registry, `git` and `path` dependencies can be scoped; names that
+  other tools look up (`system`, `vcpkg`, `conan`, `xmake`) can't.
+- **In code and CMake,** the `/` becomes `_`, or the namespace: the library is
+  `acme::zlib`, headers are by convention in `include/acme/zlib/`, macros
+  start with `ACME_ZLIB_` (`CX_FEATURE_ACME_ZLIB_SIMD`), and an installed
+  library is found with `find_package(acme_zlib)`. `acme/zlib` and
+  `acme_zlib` can therefore not be used in one build, and cx says so.
+- **Features** of a scoped dependency are written `"acme/zlib/simd"`. An
+  optional one is enabled with `"dep:acme/zlib"`, since `"acme/zlib"` alone
+  reads as the feature `zlib` of `acme`.
+- **Files** named after a package use a dot: `acme.zlib-1.3.0.tar.gz`,
+  `target/doc/acme.zlib/`. Its program is named after the last part (`zlib`).
+- **cx 1.6.0 or newer** is needed to read such a manifest.
+- **To try it:** [`examples/36-scoped-packages`](https://github.com/AKJ7/cortex/tree/master/examples/36-scoped-packages).
+
 ## Git
 
 ```toml

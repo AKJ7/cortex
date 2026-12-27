@@ -181,7 +181,9 @@ For every key, read `references/manifest.md`.
   `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
   the official LLVM release into its cache on first build. `cx toolchain
   list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
-  Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
+  Linux needs glibc 2.35+. On Windows the default already is MSVC, found
+  without a developer prompt; `"clang-cl@22"` is Clang with MSVC's libraries.
+  `--target x86_64-w64-mingw32` needs only MinGW-w64 in PATH. GCC has no
   pinned downloads yet (use `"system"`, the default). With a managed
   compiler, `--target x86_64-linux-musl` (static programs), `aarch64-linux-gnu`
   and the other managed targets need no `[target.*]` section

@@ -65,6 +65,24 @@ The action:
 everything is locked and cached. Cache `target/` only per compiler and
 profile, if at all; cx's own cache is what saves downloads.
 
+**Downloading first:** [`cx fetch`](reference/commands.md#cx-fetch) downloads
+and checks everything `cx.lock` names, for every platform, and builds nothing;
+`--tools` adds the managed compiler, CMake and Ninja. `cx build --offline`
+then needs no network. It only reads `cx.toml` files, `cx.lock` and `[patch]`
+files, so in a container image the downloads get a layer of their own, which
+only changes with the dependencies:
+
+```dockerfile
+COPY cx.toml cx.lock ./
+RUN cx fetch --tools --locked
+COPY . .
+RUN cx build --release --offline
+```
+
+(In a workspace, copy the members' `cx.toml` files too.)
+[`examples/38-fetch-offline`](https://github.com/AKJ7/cortex/tree/master/examples/38-fetch-offline)
+is such a project.
+
 **Compiler caches:** `build.compiler-cache = "auto"` (the default) uses
 sccache or ccache when the runner has one; set them up with their own
 actions.

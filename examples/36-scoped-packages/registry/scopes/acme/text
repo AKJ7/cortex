@@ -1,0 +1,13 @@
+[[version]]
+version = "1.0.0"
+description = "Acme's letter case functions"
+license = "Apache-2.0"
+build = "cx"
+checksum = "sha256:09fc18ccf78dcb9376604193322c6cb0b71ccb1768380155cbd5c76794f8a1ec"
+language = "c++"
+standard = 23
+cx-version = "1.6"
+published = "2026-12-27T13:43:03Z"
+
+[version.features]
+title = []

@@ -1,0 +1,10 @@
+[[version]]
+version = "1.0.0"
+description = "Roman numerals"
+license = "Apache-2.0"
+build = "cx"
+checksum = "sha256:4164efa9f32ea105ab343baaabb66cb2d09f42fb61c8832162edfbc9fe255e35"
+language = "c++"
+standard = 23
+cx-version = "1.0"
+published = "2026-12-27T13:43:03Z"

@@ -133,6 +133,18 @@ std::string cmake_list(const std::vector<std::string> &items) {
     return out;
 }
 
+#ifdef _WIN32
+/// Whether a build directory uses Ninja, or will: the generator is chosen by the first configure.
+bool uses_ninja(const path& build_dir) {
+    const auto cache = build_dir / "CMakeCache.txt";
+    if (fs::exists(cache)) {
+        return fs::read_file(cache).value_or("").find("CMAKE_GENERATOR:INTERNAL=Ninja") != std::string::npos;
+    }
+    const auto ninja = provision::locate(provision::Tool::Ninja);
+    return ninja && ninja->has_value();
+}
+#endif
+
 Result<void> configure(const path &source_dir, const path &build_dir, const path &output_dir, const Profile &profile,
                        const Toolchain &toolchain, const std::string &install_lib,
                        const std::vector<std::string> &extra_args = {}) {
@@ -168,6 +180,18 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
     };
     const auto toolchain_args = toolchain.cmake_args();
     args.insert(args.end(), toolchain_args.begin(), toolchain_args.end());
+#ifdef _WIN32
+    // With Ninja, CMake takes a `c++` or `g++` in PATH before MSVC; cx's order starts with MSVC.
+    // The Visual Studio generators choose their own compiler and reject another one.
+    if (!toolchain.cc && !toolchain.cxx && !toolchain.toolchain_file && !toolchain.triple && uses_ninja(build_dir)) {
+        const auto c = default_c_compiler();
+        const auto cxx = default_cxx_compiler();
+        if (c && cxx) {
+            args.push_back("-DCMAKE_C_COMPILER=" + c->generic_string());
+            args.push_back("-DCMAKE_CXX_COMPILER=" + cxx->generic_string());
+        }
+    }
+#endif
     auto launcher = compiler_launcher();
     if (!launcher) {
         return forward_error(launcher);
@@ -208,7 +232,7 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
         (void)fs::remove_all(build_dir / "CMakeFiles");
     }
     const bool fresh = !fs::exists(build_dir / "CMakeCache.txt");
-    // `compiler = "msvc"` outside a developer prompt (no `cl` in PATH): Ninja would not
+    // `compiler = "msvc"` where cx couldn't set up MSVC's environment (no `cl` in PATH): Ninja would not
     // find MSVC, but CMake's default generator, Visual Studio's, does.
     const bool visual_studio = toolchain.compiler.family == compilers::Family::Msvc && !toolchain.cc &&
                                !toolchain.cxx && !process::find_program("cl");
@@ -764,6 +788,10 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         return forward_error(build_plan);
     }
     if (auto reason = ninja_gen::unsupported(*build_plan, request)) {
+        return Plan{std::nullopt, std::move(*reason)};
+    }
+    const auto platform = toolchain.triple ? cfg::from_triple(*toolchain.triple) : cfg::host();
+    if (auto reason = ninja_gen::unsupported_for(*build_plan, platform)) {
         return Plan{std::nullopt, std::move(*reason)};
     }
     auto ninja = provision::locate(provision::Tool::Ninja);

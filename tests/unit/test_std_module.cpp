@@ -67,6 +67,20 @@ TEST_CASE("std module: compilers from their predefined macros") {
     CHECK(msvc.kind == Kind::Msvc);
     CHECK_EQ(msvc.version, std::string{"19.44.35207"});
     CHECK(msvc.library == Library::MsvcStl);
+
+    // cl and clang-cl answer through a preprocessed file; cl leaves Clang's macros alone.
+    const auto cl = std_module::parse_predefines(std_module::msvc_macros(
+        "\r\n\r\ncx_msc_full_ver = \"194435207\"\r\ncx_clang_major = \"__clang_major__\"\r\n"
+        "cx_clang_minor = \"__clang_minor__\"\r\ncx_clang_patch = \"__clang_patchlevel__\"\r\n"));
+    CHECK(cl.kind == Kind::Msvc);
+    CHECK_EQ(cl.version, std::string{"19.44.35207"});
+    const auto clang_cl = std_module::parse_predefines(
+        std_module::msvc_macros("cx_msc_full_ver = \"194435207\"\ncx_clang_major = \"22\"\n"
+                                "cx_clang_minor = \"1\"\ncx_clang_patch = \"8\"\n"));
+    CHECK(clang_cl.kind == Kind::Clang);
+    CHECK_EQ(clang_cl.version, std::string{"22.1.8"});
+    CHECK(clang_cl.library == Library::MsvcStl);
+    CHECK_ERR(std_module::check_supported(clang_cl));
 }
 
 TEST_CASE("std module: which compilers can import std") {

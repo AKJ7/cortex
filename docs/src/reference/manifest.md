@@ -5,7 +5,7 @@ The manifest of a package. cx warns about keys it doesn't know, except under
 
 ```toml
 [package]
-name = "hello"            # required: letters, digits, - and _, starting with a letter
+name = "hello"            # required: letters, digits, - and _, starting with a letter; or "<scope>/<name>"
 version = "0.1.0"         # semver; default 0.1.0
 language = "c++"          # "c" or "c++"; default "c++"
 standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)

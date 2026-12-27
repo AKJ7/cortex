@@ -15,6 +15,7 @@
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/zip.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/lock.hpp"
 #include "cx/support/term.hpp"
@@ -484,6 +485,9 @@ std::optional<std::filesystem::path> file_url_path(std::string_view url) {
 
 std::string index_path(std::string_view name) {
     const auto n = lower(name);
+    if (!package_scope(n).empty()) {
+        return "scopes/" + n; // never below a plain package's file, such as `ac/me/acme`
+    }
     switch (n.size()) {
     case 1: return "1/" + n;
     case 2: return "2/" + n;
@@ -573,11 +577,11 @@ std::filesystem::path Index::cached_index_file(const std::string& relative) cons
 }
 
 std::filesystem::path Index::extracted_dir(const std::string& name, const Version& version) const {
-    return cache_ / "src" / std::format("{}-{}", name, version);
+    return cache_ / "src" / std::format("{}-{}", package_file_name(name), version);
 }
 
 std::filesystem::path Index::cached_archive(const std::string& name, const Version& version) const {
-    return cache_ / "archives" / std::format("{}-{}.tar.gz", name, version);
+    return cache_ / "archives" / std::format("{}-{}.tar.gz", package_file_name(name), version);
 }
 
 Result<std::optional<std::string>> Index::token() const {
@@ -658,7 +662,7 @@ Error Index::status_error(long status, const std::string& url) const {
 }
 
 std::string Index::archive_url(const std::string& name, const Version& version) const {
-    return replace_all(replace_all(download_, "{name}", name), "{version}", version.to_string());
+    return replace_all(replace_all(download_, "{name}", package_file_name(name)), "{version}", version.to_string());
 }
 
 std::string Index::archive_url(const std::string& name, const IndexVersion& version) const {
@@ -702,7 +706,7 @@ std::string Index::binary_location(const IndexBinary& binary) const {
 }
 
 std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {
-    return cache_ / "archives" / std::format("{}-{}.overlay", name, version);
+    return cache_ / "archives" / std::format("{}-{}.overlay", package_file_name(name), version);
 }
 
 Result<std::optional<std::string>> Index::load_text(const std::string& relative, bool allow_cached) {
@@ -1082,7 +1086,8 @@ Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) 
             if (fs::exists(cached)) {
                 continue;
             }
-            auto prepared = request(std::format("{}/overlays/{}/{}/{}", base_, r.name, r.version->version, file));
+            auto prepared = request(
+                std::format("{}/overlays/{}/{}/{}", base_, package_file_name(r.name), r.version->version, file));
             if (!prepared) {
                 return forward_error(prepared);
             }
@@ -1124,8 +1129,9 @@ Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) 
 Result<void> Index::apply_overlay(const std::string& name, const IndexVersion& version,
                                   const std::filesystem::path& dir) {
     for (const auto& [file, checksum] : version.overlay) {
-        const auto source = is_http() ? cached_overlay(name, version.version) / file
-                                      : root_ / "overlays" / name / version.version.to_string() / file;
+        const auto source = is_http()
+                                ? cached_overlay(name, version.version) / file
+                                : root_ / "overlays" / package_file_name(name) / version.version.to_string() / file;
         auto applied = fs::read_file(source).and_then([&](const std::string& bytes) {
             // Checked on every extraction, like archives: the cache may have been changed.
             return verify_overlay(name, version, file, checksum, bytes).and_then([&] {

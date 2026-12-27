@@ -207,6 +207,13 @@ private:
         if (start == pos_) {
             return error("expected a key");
         }
+        if (peek() == '/') { // `acme/zlib = "1.0"`: a scoped package's name
+            while (!eof() && (is_bare_char(peek()) || peek() == '/')) {
+                advance();
+            }
+            return error(std::format("a key with a `/` needs quotes: write \"{}\" in quotes",
+                                     text_.substr(start, pos_ - start)));
+        }
         return std::string{text_.substr(start, pos_ - start)};
     }
 

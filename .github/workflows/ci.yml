@@ -24,12 +24,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # zsh and fish: the e2e test checks their completion scripts when they're installed.
+          # zsh and fish: the e2e test checks their completion scripts when they're installed; with
+          # MinGW-w64 it builds for `--target x86_64-w64-mingw32`.
           - name: linux-gcc
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
-            apt: zsh fish
+            apt: zsh fish g++-mingw-w64-x86-64
             werror: "ON"
           # Clang 19 or newer: with Clang 18 (the runner's default), libstdc++'s
           # <expected> sees __cpp_concepts < 202002L and declares no std::expected.
@@ -125,13 +126,39 @@ jobs:
           ./build/cx test
           ./target/debug/cx --version
 
-      # Under Git Bash. The Windows port is new; until this job has passed on
-      # master, its failures don't fail the workflow.
+      # Under Git Bash. Whatever can't run on Windows is skipped by name in the script,
+      # with the reason; never by letting this job fail.
       - name: End-to-end tests (Windows)
         if: runner.os == 'Windows'
-        continue-on-error: true
         shell: bash
         run: bash tests/e2e.sh build/Debug/cx.exe
+
+      - name: Self-hosted build (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        shell: bash
+        run: |
+          ./build/Debug/cx.exe build
+          ./build/Debug/cx.exe test
+          ./target/debug/cx.exe --version
+
+      # A new project in a plain cmd.exe, as a user without a Developer Prompt has: a fresh
+      # process whose environment is the machine's and the user's, not this job's.
+      - name: Build without a Developer Prompt (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        run: |
+          $cx = (Resolve-Path build/Debug/cx.exe).Path
+          $dir = Join-Path $env:RUNNER_TEMP "plain-prompt"
+          New-Item -ItemType Directory $dir | Out-Null
+          Set-Content (Join-Path $dir "run.cmd") @"
+          where cl && exit /b 1
+          "$cx" new hello --vcs none || exit /b 1
+          cd hello
+          "$cx" run || exit /b 1
+          "$cx" why --toolchain || exit /b 1
+          "@
+          $p = Start-Process cmd.exe -ArgumentList "/c", "run.cmd" -WorkingDirectory $dir -UseNewEnvironment -NoNewWindow -Wait -PassThru
+          exit $p.ExitCode
 
   # Builds cortex with the latest released cx instead of CMakeLists.txt, as a user
   # would build any cx package. This catches a cx.toml that the released cx can't

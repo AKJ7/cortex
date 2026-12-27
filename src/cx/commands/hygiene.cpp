@@ -7,6 +7,7 @@
  */
 #include "cx/commands/hygiene.hpp"
 
+#include "cx/project/manifest.hpp"
 #include <algorithm>
 #include <deque>
 #include <format>
@@ -107,10 +108,10 @@ std::vector<std::string> enabled_features(const Manifest& manifest, const Featur
         for (const auto& item : it->second) {
             if (item.starts_with("dep:")) {
                 queue.push_back(item.substr(4));
-            } else if (const auto slash = item.find('/'); slash != std::string::npos) {
+            } else if (const auto split = split_package_item(item)) {
                 // "dep/feature" turns an optional `dep` on; "dep?/feature" never does.
-                if (slash > 0 && item[slash - 1] != '?' && is_optional_dependency(manifest, item.substr(0, slash))) {
-                    queue.push_back(item.substr(0, slash));
+                if (std::string dep{split->first}; !dep.ends_with('?') && is_optional_dependency(manifest, dep)) {
+                    queue.push_back(std::move(dep));
                 }
             } else {
                 queue.push_back(item);

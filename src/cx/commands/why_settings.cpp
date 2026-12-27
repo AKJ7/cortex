@@ -810,12 +810,23 @@ std::vector<Explanation> explain_toolchain(const Manifest& root, const config::C
                                      : (config.toolchain.cc ? *config.toolchain.cc : root.toolchain.cc.value_or("")))),
                  .location = location});
             drop(std::format("toolchain.{}", field), location);
+        } else if (key == "--target") {
+            const auto triple = toolchain.triple.value_or("");
+            e.steps.push_back({.relation = "chosen by",
+                               .text = std::format("--target {0}, the first of {0}-{1} and {0}-{2} in PATH", triple,
+                                                   cxx ? "g++" : "gcc", cxx ? "clang++" : "clang"),
+                               .location = ""});
         } else {
+#ifdef _WIN32
+            const auto order = std::format("cx's default on Windows, the first of MSVC, clang-cl, {}",
+                                           cxx ? "g++ and clang++" : "gcc and clang");
+#else
+            const auto order = std::format("CMake's default, the first of {} in PATH",
+                                           cxx ? "c++, g++ and clang++" : "cc, gcc and clang");
+#endif
             e.steps.push_back(
                 {.relation = "chosen by",
-                 .text = std::format("CMake's default, the first of {} in PATH (nothing sets toolchain.{}, "
-                                     "toolchain.compiler or {})",
-                                     cxx ? "c++, g++ and clang++" : "cc, gcc and clang", field, env),
+                 .text = std::format("{} (nothing sets toolchain.{}, toolchain.compiler or {})", order, field, env),
                  .location = ""});
         }
         e.steps.insert(e.steps.end(), lower.begin(), lower.end());

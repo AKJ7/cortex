@@ -294,14 +294,33 @@ Result<Registry> Registry::open(Options options) {
     });
 }
 
+std::pair<std::string, std::vector<std::string>> split_api_path(std::span<const std::string> parts) {
+    if (parts.empty()) {
+        return {};
+    }
+    // Versions start with a digit and names with a letter, so three parts tell `<name>/<version>/yank`
+    // from `<scope>/<name>/<version>`; with two, the second is a version or `owners`.
+    const bool scoped = parts.size() >= 3 && is_valid_name(parts[1]);
+    const std::size_t used = scoped ? 2 : 1;
+    return {scoped ? parts[0] + "/" + parts[1] : parts[0],
+            {parts.begin() + static_cast<std::ptrdiff_t>(used), parts.end()}};
+}
+
 HttpResponse Registry::handle(const HttpRequest& request) {
     const auto parts = split_path(request.target);
-    // /api/v1/packages/<name>/owners
-    if (parts.size() == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "packages" && parts[4] == "owners") {
-        if (!is_valid_package_name(parts[3])) {
-            return text(400, std::format("invalid package name `{}`", parts[3]));
+    // /api/v1/packages/<name>/<rest...>, where the name may be `<scope>/<name>`.
+    std::string name;
+    std::vector<std::string> rest;
+    if (parts.size() >= 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "packages") {
+        const auto split = split_api_path({parts.begin() + 3, parts.end()});
+        name = split.first;
+        rest = split.second;
+    }
+    if (rest.size() == 1 && rest[0] == "owners") {
+        if (!is_valid_package_name(name)) {
+            return text(400, std::format("invalid package name `{}`", name));
         }
-        return owners(request, parts[3]);
+        return owners(request, name);
     }
     if (request.target == "/api/v1/trusted-publishing/token") {
         if (request.method != "POST") {
@@ -318,25 +337,24 @@ HttpResponse Registry::handle(const HttpRequest& request) {
     if (request.method != "PUT") {
         return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, POST, DELETE"}}, .body = {}};
     }
-    if (parts.size() < 5 || parts.size() > 6 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "packages") {
+    if (rest.empty() || rest.size() > 2) {
         return text(404, "not found; the API is PUT /api/v1/packages/<name>/<version>[/yank|/unyank] and "
                          "GET|PUT|DELETE /api/v1/packages/<name>/owners");
     }
-    const auto& name = parts[3];
     if (!is_valid_package_name(name)) {
         return text(400, std::format("invalid package name `{}`", name));
     }
-    auto version = Version::parse(parts[4]);
+    auto version = Version::parse(rest[0]);
     if (!version) {
-        return text(400, std::format("invalid version `{}`: {}", parts[4], version.error().message()));
+        return text(400, std::format("invalid version `{}`: {}", rest[0], version.error().message()));
     }
-    if (parts.size() == 5) {
+    if (rest.size() == 1) {
         return publish(request, name, *version);
     }
-    if (parts[5] != "yank" && parts[5] != "unyank") {
-        return text(404, std::format("unknown action `{}` (expected `yank` or `unyank`)", parts[5]));
+    if (rest[1] != "yank" && rest[1] != "unyank") {
+        return text(404, std::format("unknown action `{}` (expected `yank` or `unyank`)", rest[1]));
     }
-    return yank(request, name, *version, parts[5] == "yank");
+    return yank(request, name, *version, rest[1] == "yank");
 }
 
 HttpResponse Registry::get_file(const HttpRequest& request) {
@@ -371,6 +389,17 @@ HttpResponse Registry::get_file(const HttpRequest& request) {
     }
     return response;
 }
+
+namespace {
+
+/// Whether a token's package pattern covers a package. A pattern without wildcards is one exact name:
+/// `fs::glob_match` would read `acme` as a directory, and a token for the package `acme` must not
+/// reach the scope `acme/...`.
+bool may_touch(const std::string& pattern, const std::string& package) {
+    return pattern.find_first_of("*?") == std::string::npos ? pattern == package : fs::glob_match(pattern, package);
+}
+
+} // namespace
 
 std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& request, std::string_view scope,
                                                        const std::string& package) {
@@ -420,7 +449,7 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
         return std::unexpected(text(403, std::format("token `{}` may not {}", token->name, action)));
     }
     if (!token->packages.empty() &&
-        std::ranges::none_of(token->packages, [&](const std::string& p) { return fs::glob_match(p, package); })) {
+        std::ranges::none_of(token->packages, [&](const std::string& p) { return may_touch(p, package); })) {
         return std::unexpected(text(403, std::format("token `{}` may not {} `{}`", token->name, action, package)));
     }
     return *token;
@@ -568,6 +597,13 @@ Result<owners::Owners> load_owners(const path& file) {
     return fs::read_file(file).and_then([&](const std::string& t) { return owners::parse_owners(t, file.string()); });
 }
 
+Result<owners::Owners> load_scopes(const path& file) {
+    if (!fs::exists(file)) {
+        return owners::Owners{};
+    }
+    return fs::read_file(file).and_then([&](const std::string& t) { return owners::parse_scopes(t, file.string()); });
+}
+
 } // namespace
 
 std::optional<HttpResponse> Registry::check_owner(const Token& token, const std::string& package, bool exists) {
@@ -576,13 +612,28 @@ std::optional<HttpResponse> Registry::check_owner(const Token& token, const std:
     }
     auto users = load_users(data_dir() / "users.toml");
     auto table = load_owners(data_dir() / "owners.toml");
-    if (!users || !table) {
-        term::warn(!users ? users.error().message() : table.error().message());
-        return text(500, "the server's users or owners file is invalid");
+    auto scopes = load_scopes(data_dir() / "scopes.toml");
+    if (!users || !table || !scopes) {
+        term::warn(!users ? users.error().message() : !table ? table.error().message() : scopes.error().message());
+        return text(500, "the server's users, owners or scopes file is invalid");
     }
     if (!users->has_user(*token.user)) {
         return text(403, std::format("token `{}` belongs to `{}`, who is no longer a user of this registry", token.name,
                                      *token.user));
+    }
+    if (const std::string scope{package_scope(package)}; !scope.empty()) {
+        // The scope's owners own all of it; a package's own owners only what is published already.
+        if (owners::owns(*scopes, *users, scope, *token.user) ||
+            (exists && owners::owns(*table, *users, package, *token.user))) {
+            return std::nullopt;
+        }
+        if (!scopes->contains(scope)) {
+            return text(403, std::format("the scope `{0}` doesn't exist on this registry; an administrator creates it "
+                                         "with `cx-registry scope add <ROOT> {0} --owner {1}`",
+                                         scope, *token.user));
+        }
+        return text(403, std::format("`{0}` is not an owner of the scope `{1}`{2}", *token.user, scope,
+                                     exists ? std::format(" or of `{}`", package) : std::string{}));
     }
     const auto it = table->find(package);
     if (it == table->end() || it->second.empty()) {
@@ -619,14 +670,18 @@ HttpResponse Registry::owners(const HttpRequest& request, const std::string& nam
         term::warn(table.error().message());
         return text(500, "the server's owners file is invalid");
     }
+    auto scopes = load_scopes(data_dir() / "scopes.toml");
+    if (!scopes) {
+        term::warn(scopes.error().message());
+        return text(500, "the server's scopes file is invalid");
+    }
     if (request.method == "GET" || request.method == "HEAD") {
         if (!exists && !table->contains(name)) {
             return text(404, std::format("`{}` is not in this registry", name));
         }
-        const auto it = table->find(name);
         return {.status = 200,
                 .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
-                .body = owners::format_owner_list(it == table->end() ? std::vector<std::string>{} : it->second)};
+                .body = owners::format_owner_list(owners::all_owners(*table, *scopes, name))};
     }
     if (request.method != "PUT" && request.method != "DELETE") {
         return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, DELETE"}}, .body = {}};
@@ -661,15 +716,23 @@ HttpResponse Registry::owners(const HttpRequest& request, const std::string& nam
             }
         } else {
             if (!std::ranges::contains(list, owner)) {
-                return text(404, std::format("`{}` is not an owner of `{}`", owner, name));
+                const bool through_scope = std::ranges::contains(owners::all_owners(*table, *scopes, name), owner);
+                return text(404, through_scope
+                                     ? std::format("`{}` owns `{}` through its scope; an administrator changes a "
+                                                   "scope's owners with `cx-registry scope`",
+                                                   owner, name)
+                                     : std::format("`{}` is not an owner of `{}`", owner, name));
             }
             std::erase(list, owner);
         }
     }
-    if (list.empty()) {
+    if (owners::all_owners(*table, *scopes, name).empty()) {
         return text(409, std::format("`{}` would have no owners left; add another owner first", name));
     }
     std::ranges::sort(list);
+    if (list.empty()) {
+        table->erase(name); // a scoped package keeps its scope's owners
+    }
     if (auto written = fs::write_file(data_dir() / "owners.toml", owners::format_owners(*table)); !written) {
         return text(500, written.error().message());
     }
@@ -786,7 +849,7 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     }
 
     // Unpack the archive and check that its cx.toml says what the entry says.
-    const auto prefix = std::format("{}-{}", name, version);
+    const auto prefix = std::format("{}-{}", package_file_name(name), version);
     const TempDir tmp{options_.root / ".cx-registry" / "tmp" / std::format("{}-{}", prefix, fs::hex(fs::fnv1a(checksum)))};
     if (auto cleared =
             fs::remove_all(tmp.get()).and_then([&](std::uintmax_t) { return fs::create_directories(tmp.get()); });
@@ -854,8 +917,8 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     if (!published) {
         return text(500, published.error().message());
     }
-    // The first publish by a user makes them the package's only owner.
-    if (token->user) {
+    // The first publish by a user makes them the package's only owner; a scoped one has its scope's.
+    if (token->user && package_scope(name).empty()) {
         auto table = load_owners(data_dir() / "owners.toml");
         if (table && !table->contains(name)) {
             table->emplace(name, std::vector<std::string>{*token->user});
@@ -1045,6 +1108,14 @@ std::vector<args::Command> commands() {
           {"NAME", "The team (add, remove)", false}},
          {{"member", 0, "USER", "A member (add; repeatable, added to an existing team's)", true}},
          std::nullopt},
+        {"scope",
+         "Manage scopes, whose owners publish `<scope>/<name>` packages: `scope add|list|remove`",
+         {{"ACTION", "add, list or remove", true},
+          {"ROOT", "The index directory", true},
+          {"SCOPE", "The scope (add, remove)", false}},
+         {{"owner", 0, "OWNER",
+           "A user, or `team:<name>` (repeatable; add: to a new or existing scope; remove: only this owner)", true}},
+         std::nullopt},
         {"trust",
          "Say which CI identities may publish a package without a token: `trust add|list|remove`",
          {{"ACTION", "add, list or remove", true},
@@ -1184,7 +1255,7 @@ Result<int> cmd_token(const args::Matches& m) {
         return fail("unknown `cx-registry token` action `{}` (expected `add`, `list` or `remove`)", action);
     }
     const auto name = m.value("name");
-    if (!name || !is_valid_package_name(*name)) {
+    if (!name || !is_valid_name(*name)) {
         return fail("`cx-registry token add` needs `--name <NAME>` (letters, digits, `-` and `_`)");
     }
     if (std::ranges::contains(*tokens, *name, &Token::name)) {
@@ -1241,7 +1312,7 @@ Result<int> cmd_user(const args::Matches& m) {
         return 0;
     }
     const auto name = m.positional(2);
-    if (!name || !is_valid_package_name(*name)) {
+    if (!name || !is_valid_name(*name)) {
         return fail("usage: `cx-registry user {} <ROOT> <NAME>` (letters, digits, `-` and `_`)", action);
     }
     const auto tokens_file = tokens_path(m, root);
@@ -1315,7 +1386,7 @@ Result<int> cmd_team(const args::Matches& m) {
         return 0;
     }
     const auto name = m.positional(2);
-    if (!name || !is_valid_package_name(*name)) {
+    if (!name || !is_valid_name(*name)) {
         return fail("usage: `cx-registry team {} <ROOT> <NAME>` (letters, digits, `-` and `_`)", action);
     }
     if (action == "remove") {
@@ -1348,6 +1419,92 @@ Result<int> cmd_team(const args::Matches& m) {
         term::status("Updated", "team `{}`", *name);
         return 0;
     });
+}
+
+Result<int> cmd_scope(const args::Matches& m) {
+    const auto action = *m.positional(0);
+    const path root{*m.positional(1)};
+    const auto file = root / ".cx-registry" / "scopes.toml";
+    auto scopes = load_scopes(file);
+    if (!scopes) {
+        return forward_error(scopes);
+    }
+    const auto joined = [](const std::vector<std::string>& names) {
+        std::string out;
+        for (const auto& name : names) {
+            out += (out.empty() ? "" : ", ") + name;
+        }
+        return out;
+    };
+    if (action == "list") {
+        for (const auto& [scope, names] : *scopes) {
+            std::println("{}  owners={}", scope, joined(names));
+        }
+        return 0;
+    }
+    const auto scope = m.positional(2);
+    if (!scope || (action != "add" && action != "remove")) {
+        return fail("usage: `cx-registry scope add <ROOT> <SCOPE> --owner <OWNER>`, `cx-registry scope remove <ROOT> "
+                    "<SCOPE> [--owner <OWNER>]` or `cx-registry scope list <ROOT>`");
+    }
+    const auto owners_given = m.values("owner");
+    if (action == "add") {
+        // The rules for a scope are those of a scoped package's name.
+        if (const auto example = *scope + "/package"; !is_valid_name(*scope) || !is_valid_package_name(example)) {
+            return fail("invalid scope `{}`: {}", *scope, package_name_rule(example));
+        }
+        // Index paths are lowercase, so `Acme/zlib` would be the file of `acme/zlib`.
+        for (const auto& [existing, _] : *scopes) {
+            if (existing != *scope && lower(existing) == lower(*scope)) {
+                return fail("the scope `{}` already exists, and scopes can't differ only in case", existing);
+            }
+        }
+        if (owners_given.empty()) {
+            return fail("`cx-registry scope add` needs `--owner <OWNER>`: a user, or `team:<name>`");
+        }
+        auto users = load_users(root / ".cx-registry" / "users.toml");
+        if (!users) {
+            return forward_error(users);
+        }
+        auto& list = (*scopes)[*scope];
+        for (const auto& owner : owners_given) {
+            if (auto ok = owners::check_owner(*users, owner); !ok) {
+                return forward_error(ok);
+            }
+            if (!std::ranges::contains(list, owner)) {
+                list.push_back(owner);
+            }
+        }
+    } else {
+        const auto it = scopes->find(*scope);
+        if (it == scopes->end()) {
+            return fail("there is no scope `{}` in `{}`", *scope, file.string());
+        }
+        for (const auto& owner : owners_given) {
+            if (std::erase(it->second, owner) == 0) {
+                return fail("`{}` is not an owner of the scope `{}`", owner, *scope);
+            }
+        }
+        if (!owners_given.empty() && it->second.empty()) {
+            return fail("the scope `{0}` would have no owners left; add another first, or remove the scope with "
+                        "`cx-registry scope remove {1} {0}`",
+                        *scope, root.string());
+        }
+        if (owners_given.empty()) {
+            scopes->erase(it); // its packages stay published; nobody can add to them until it's created again
+        }
+    }
+    const owners::Event event{.action = "scope-" + action,
+                              .package = *scope,
+                              .detail = joined(owners_given),
+                              .user = {},
+                              .token = kAdministrator.name};
+    return fs::write_file(file, owners::format_scopes(*scopes))
+        .and_then([&] { return owners::log(root / ".cx-registry" / "log.toml", event); })
+        .transform([&] {
+            term::status(action == "remove" && owners_given.empty() ? "Removed" : "Updated", "scope `{}`", *scope);
+            return 0;
+        });
 }
 
 Result<int> cmd_trust(const args::Matches& m) {
@@ -1441,6 +1598,17 @@ Result<int> cmd_owner(const args::Matches& m) {
         if (const auto it = table->find(package); it != table->end()) {
             for (const auto& name : it->second) {
                 std::println("{}", name);
+            }
+        }
+        if (const std::string scope{package_scope(package)}; !scope.empty()) {
+            auto scopes = load_scopes(root / ".cx-registry" / "scopes.toml");
+            if (!scopes) {
+                return forward_error(scopes);
+            }
+            if (const auto it = scopes->find(scope); it != scopes->end()) {
+                for (const auto& name : it->second) {
+                    std::println("{} (scope {})", name, scope);
+                }
             }
         }
         return 0;
@@ -1543,6 +1711,9 @@ Result<int> run(std::span<const std::string> args) {
         }
         if (command->name == "owner") {
             return cmd_owner(m);
+        }
+        if (command->name == "scope") {
+            return cmd_scope(m);
         }
         if (command->name == "trust") {
             return cmd_trust(m);

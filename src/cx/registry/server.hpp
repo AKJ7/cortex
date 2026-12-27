@@ -103,6 +103,14 @@ struct Options {
 /// One parameter of a query string (`a=1&q=x+y`), percent-decoded; nullopt if absent.
 std::optional<std::string> query_param(std::string_view query, std::string_view key);
 
+/**
+ * @brief Splits what follows `/api/v1/packages/`: the package's name, scoped or not, and the rest.
+ *
+ * @param parts The path's parts, e.g. {"acme", "zlib", "1.3.1", "yank"}
+ * @return The name ("acme/zlib") and the parts after it ({"1.3.1", "yank"})
+ */
+std::pair<std::string, std::vector<std::string>> split_api_path(std::span<const std::string> parts);
+
 /// The request handling, without sockets.
 class Registry {
 public:

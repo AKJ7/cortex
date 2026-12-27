@@ -200,7 +200,7 @@ TEST_CASE("layout: optional module units only with their features") {
     REQUIRE_OK(m);
     auto layout = scan_layout(*m);
     REQUIRE_OK(layout);
-    CHECK_EQ(layout->module_units, (std::vector<std::filesystem::path>{dir.path / "src/always.cppm"}));
+    CHECK_EQ(layout->module_units, (std::vector<std::filesystem::path>{m->root / "src/always.cppm"}));
     CHECK_EQ(layout->optional_module_units.size(), 2u);
     auto off = *layout;
     add_optional_module_units(off, *m, {});
@@ -209,8 +209,8 @@ TEST_CASE("layout: optional module units only with their features") {
     add_optional_module_units(on, *m, {"module"});
     CHECK_EQ(on.module_units.size(), 3u);
     // src/ for its units, and the outermost directory of the others.
-    CHECK_EQ(module_base_dirs(on, dir.path),
-             (std::vector<std::filesystem::path>{dir.path / "modules", dir.path / "src"}));
+    // (load_manifest() resolves links and Windows' short names in the directory.)
+    CHECK_EQ(module_base_dirs(on, m->root), (std::vector<std::filesystem::path>{m->root / "modules", m->root / "src"}));
     CHECK_EQ(needed_cx_version(*m).second, std::string{"lib.modules"});
 
     // A glob that matches nothing, or something that isn't a module unit, and files in src/.

@@ -133,9 +133,7 @@ bool is_builtin_profile(std::string_view name) {
     return name == "debug" || name == "release" || builtin_spec(name).has_value();
 }
 
-bool is_valid_profile_name(std::string_view name) {
-    return is_valid_package_name(name) && name != "cx" && name != "package";
-}
+bool is_valid_profile_name(std::string_view name) { return is_valid_name(name) && name != "cx" && name != "package"; }
 
 Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name) {
     // The chain from `name` up to a built-in profile, most derived first.

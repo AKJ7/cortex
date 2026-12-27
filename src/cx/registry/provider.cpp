@@ -66,9 +66,10 @@ FeatureItem split_item(const std::string& item) {
     if (item.starts_with("dep:")) {
         return {item.substr(4), std::nullopt, true, false};
     }
-    if (const auto slash = item.find('/'); slash != std::string::npos) {
-        const bool weak = slash > 0 && item[slash - 1] == '?';
-        return {item.substr(0, weak ? slash - 1 : slash), item.substr(slash + 1), false, weak};
+    if (const auto split = split_package_item(item)) {
+        const bool weak = split->first.ends_with('?');
+        return {std::string{split->first.substr(0, split->first.size() - (weak ? 1 : 0))}, std::string{split->second},
+                false, weak};
     }
     return {item, std::nullopt, false, false};
 }
@@ -1532,6 +1533,19 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
     for (const auto& [name, _] : resolved) {
         if (auto r = visit(name); !r) {
             return forward_error(r);
+        }
+    }
+
+    // Targets, macros and library files are named after identifiers, where `acme/zlib` and `acme_zlib` meet.
+    std::map<std::string, std::string> identifiers{{to_identifier(root_.name), root_.name}};
+    for (const auto& name : order) {
+        if (const auto pkg = resolved.find(name); pkg != resolved.end() && pkg->second.is_external()) {
+            continue; // no targets of its own
+        }
+        const auto [it, inserted] = identifiers.emplace(to_identifier(name), name);
+        if (!inserted && it->second != name) {
+            return fail("`{}` and `{}` can't be used in one build: both are `{}` in CMake and in macros", it->second,
+                        name, it->first);
         }
     }
 

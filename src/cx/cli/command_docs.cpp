@@ -420,6 +420,24 @@ Copies the sources of every locked registry and git dependency (default: into `v
 `cx.lock`) and prints the `[source]` setting that makes builds use them. See
 [Vendoring](../vendoring.md).
 )md"},
+{"fetch", R"md(
+Resolves the project like `cx build` (writing `cx.lock` when it is missing or out of date, unless
+`--locked`), then downloads and checks the archives of registry packages and the commits of git
+ones, and applies `[patch]` files. Nothing is built. Afterwards `cx build --offline` finds
+everything in the cache, with any features. It only reads `cx.toml` files, `cx.lock` and
+`[patch]` files, so a container image can run it before the sources are copied in:
+
+```dockerfile
+COPY cx.toml cx.lock ./
+RUN cx fetch --tools --locked
+COPY . .
+RUN cx build --release --offline
+```
+
+`--tools` downloads a managed compiler with `--locked` too, which `cx build --locked` never does.
+Packages that vcpkg, Conan or xmake install aren't fetched: those tools run during the first build.
+See [Continuous integration](../ci.md).
+)md"},
 
 // --- publishing ------------------------------------------------------------------------
 {"package", R"md(
@@ -604,6 +622,11 @@ behind a reverse proxy.
 `user add` creates a user and prints their first token (named after them). A user's tokens may
 publish and yank only the packages the user owns; see
 [Package owners](../publishing.md#package-owners).
+)md"},
+{"cx-registry scope", R"md(
+A scope's owners may publish and yank every `<scope>/<name>` package; nobody else can publish a new
+one. `add` with an existing scope adds owners, and `remove` without `--owner` removes the scope (its
+packages stay published). See [Scoped packages](../publishing.md#scoped-packages).
 )md"},
 {"cx-registry trust", R"md(
 See [Trusted publishing from CI](../publishing.md#trusted-publishing-from-ci).

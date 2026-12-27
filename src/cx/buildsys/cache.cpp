@@ -329,13 +329,14 @@ Keep keep_for(const Lockfile& lock) {
     Keep keep;
     for (const auto& p : lock.packages) {
         if (p.source.starts_with("registry+")) {
-            keep.registry.insert(std::format("{}-{}", p.name, p.version));
+            keep.registry.insert(std::format("{}-{}", package_file_name(p.name), p.version));
         }
         if (!p.patches.empty()) {
-            keep.patched.insert(std::format("{}-{}", p.name, p.version));
+            keep.patched.insert(std::format("{}-{}", package_file_name(p.name), p.version));
         }
         if (p.source.starts_with("git+")) {
-            const auto repo = std::format("{}-{}", p.name, fs::hex(fs::fnv1a(git_url(p.source))).substr(0, 12));
+            const auto repo =
+                std::format("{}-{}", package_file_name(p.name), fs::hex(fs::fnv1a(git_url(p.source))).substr(0, 12));
             keep.git.insert("db/" + repo);
             if (p.commit) {
                 keep.git.insert(std::format("checkouts/{}/{}", repo, p.commit->substr(0, 12)));

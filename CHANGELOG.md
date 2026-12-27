@@ -9,6 +9,22 @@ All notable changes to cx are listed here. The format follows
 
 ### Added
 
+- **Scoped packages.** Packages can be named `<scope>/<name>`, such as
+  `acme/zlib`, and only the scope's owners publish into it. `cx-registry scope
+  add|list|remove` manages scopes. Names without a scope work as before. See
+  [Scoped packages](docs/src/publishing.md#scoped-packages).
+- **`cx fetch`** downloads and checks everything `cx.lock` names, for every
+  platform or one `--target`, without building; `--tools` adds the compiler,
+  CMake and Ninja. `cx build --offline` then works. See
+  [Continuous integration](docs/src/ci.md).
+- **MSVC without a Developer Prompt.** On Windows cx finds Visual Studio and
+  the Windows SDK itself, and prefers MSVC to a `g++` in `PATH`. See
+  [Windows](docs/src/toolchains.md#windows).
+- **`toolchain.compiler = "clang-cl"`** (or `clang-cl@22`): a managed Clang
+  that uses MSVC's headers and libraries.
+- **`--target x86_64-w64-mingw32`** (also `i686` and `aarch64`) builds Windows
+  programs with the MinGW-w64 in `PATH`, without a `[target.*]` section. See
+  [MinGW-w64](docs/src/toolchains.md#windows-programs-with-mingw-w64).
 - **`standard` in profiles.** `[profile.cxx23] standard = 23` builds the
   package (in a workspace, the members) with a newer standard than
   `package.standard`, on GCC, Clang and MSVC alike; lowering it is an error.
@@ -47,6 +63,12 @@ All notable changes to cx are listed here. The format follows
 
 ### Fixed
 
+- **Windows: writing a file another thread or process has open** (the shared
+  cache, a virus scanner) failed at once; cx now tries again for a second.
+- **clang-cl: reproducible builds** passed MSVC's `/pathmap`, which clang-cl
+  rejects.
+- **A MinGW DLL with the Ninja backend** was named and linked like a Linux
+  shared library; such builds go to CMake now.
 - **`cx semver-check` no longer reports a function that returns a lambda** as
   changed in every release: source locations aren't part of a type.
 - **`cx semver-check` finds the headers of CMake dependencies** that keep them

@@ -276,7 +276,7 @@ bool for_windows(const std::optional<std::string>& triple) {
 }
 
 std::string archive_name(std::string_view name, std::string_view version, std::string_view platform, bool zip) {
-    return std::format("{}-{}-{}{}", name, version, platform, zip ? ".zip" : ".tar.gz");
+    return std::format("{}-{}-{}{}", package_file_name(name), version, platform, zip ? ".zip" : ".tar.gz");
 }
 
 Result<std::string> pack(const std::vector<File>& files, std::string_view top, bool zip, std::int64_t mtime) {
@@ -351,7 +351,7 @@ Result<std::vector<File>> collect(const std::filesystem::path& stage, const std:
 }
 
 Result<self_update::Release> scan(const std::filesystem::path& dir, std::string_view name, const Version& version) {
-    const auto prefix = std::format("{}-{}-", name, version.to_string());
+    const auto prefix = std::format("{}-{}-", package_file_name(name), version.to_string());
     auto files = fs::list_files(dir, false);
     if (!files) {
         return forward_error(files);

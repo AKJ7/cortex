@@ -374,7 +374,7 @@ Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) 
                 }
             }
         }
-        const auto prefix = std::format("{}-{}", m.name, m.version);
+        const auto prefix = std::format("{}-{}", package_file_name(m.name), m.version);
         std::vector<archive::File> entries;
         for (const auto& file : files) {
             auto content = fs::read_file(m.root / file).and_then([&](std::string text) {
@@ -554,7 +554,7 @@ Result<void> publish_api(const Index& index, const std::string& name, const Pack
 }
 
 Result<void> check_binary_url(const IndexBinary& binary, std::string_view name, std::string_view version) {
-    const auto prefix = std::format("binaries/{}/{}/", name, version);
+    const auto prefix = std::format("binaries/{}/{}/", package_file_name(name), version);
     const std::string_view file = std::string_view{binary.url}.substr(std::min(prefix.size(), binary.url.size()));
     if (!binary.url.starts_with(prefix) || file.empty() || file.find_first_of("/\\") != std::string_view::npos ||
         file.starts_with('.')) {
@@ -586,7 +586,7 @@ dist_binaries(const std::filesystem::path& dir, std::string_view name, std::stri
                     return fail("`{}` doesn't match its SHA-256 in `{}`; run `cx dist` again",
                                 (dir / asset.file).string(), manifest.string());
                 }
-                const auto path = std::format("binaries/{}/{}/{}", name, version, asset.file);
+                const auto path = std::format("binaries/{}/{}/{}", package_file_name(name), version, asset.file);
                 out.first.push_back(
                     {.platform = asset.platform, .url = path, .checksum = "sha256:" + asset.sha256, .bins = bins});
                 out.second.push_back({.path = path, .bytes = std::move(*bytes)});

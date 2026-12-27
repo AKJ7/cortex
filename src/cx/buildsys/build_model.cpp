@@ -806,7 +806,7 @@ private:
         }
         if (role == Role::Test) {
             t.harness = target.harness;
-            t.test_name = plan_.members.size() > 1 ? pkg.name + "/" + target.name : target.name;
+            t.test_name = plan_.members.size() > 1 ? package_file_name(pkg.name) + "/" + target.name : target.name;
         }
         auto& s = t.settings;
         const auto layout_origin = std::format("the layout of `{}`", pkg.name);

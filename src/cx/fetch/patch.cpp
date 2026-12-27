@@ -10,6 +10,7 @@
 #include "cx/buildsys/cache.hpp"
 #include "cx/formats/diff.hpp"
 #include "cx/formats/sha256.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/term.hpp"
 
@@ -42,7 +43,8 @@ Result<std::filesystem::path> apply(const Request& request) {
         return forward_error(cache);
     }
     const auto dir = *cache / "patched" /
-                     std::format("{}-{}-{}", request.name, request.version, fs::hex(fs::fnv1a(key)).substr(0, 12));
+                     std::format("{}-{}-{}", package_file_name(request.name), request.version,
+                                 fs::hex(fs::fnv1a(key)).substr(0, 12));
     cache::touch(dir);
     if (fs::exists(dir / ".cx-ok")) {
         return dir;

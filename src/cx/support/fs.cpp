@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <format>
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <process.h>
@@ -39,6 +41,20 @@ std::string temporary_suffix() {
     const auto pid = ::getpid();
 #endif
     return std::format(".cx-tmp-{}-{}", pid, count++);
+}
+
+/// std::filesystem::rename, which on Windows fails for a moment while another process or thread
+/// has the destination open (another writer, a virus scanner): tried again for about a second.
+void replace_file(const path& from, const path& to, std::error_code& ec) {
+    std::filesystem::rename(from, to, ec);
+#ifdef _WIN32
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    const auto busy = [&] { return ec.value() == 5 || ec.value() == 32 || ec.value() == 33; };
+    for (int wait = 1; ec && busy() && wait <= 512; wait *= 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{wait});
+        std::filesystem::rename(from, to, ec);
+    }
+#endif
 }
 
 } // namespace
@@ -72,7 +88,7 @@ Result<void> write_file(const path& file, std::string_view content) {
             }
         }
         std::error_code ec;
-        std::filesystem::rename(tmp, file, ec);
+        replace_file(tmp, file, ec);
         if (ec) {
             std::error_code ignored;
             std::filesystem::remove(tmp, ignored);
@@ -165,7 +181,7 @@ Result<void> remove_file(const path& file) {
 
 Result<void> rename(const path& from, const path& to) {
     std::error_code ec;
-    std::filesystem::rename(from, to, ec);
+    replace_file(from, to, ec);
     if (ec) {
         return fs_error("move", from, ec);
     }
