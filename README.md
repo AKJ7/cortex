@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/logo.png" alt="cortex logo: a cube with the letters C, X and T" width="128"></p>
+<p align="center"><img src="docs/assets/logo.png" alt="cortex logo: a hexagonal letter C around a cube" width="128"></p>
 
 <h1 align="center">cortex</h1>
 
