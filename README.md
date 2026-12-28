@@ -1,6 +1,4 @@
-<p align="center"><img src="docs/assets/logo.png" alt="cortex logo: a hexagonal letter C around a cube" width="128"></p>
-
-<h1 align="center">cortex</h1>
+<p align="center"><img src="docs/assets/banner.png" alt="cortex: the package manager and build tool for C and C++" width="864"></p>
 
 <p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
 

@@ -94,11 +94,13 @@ TEST_CASE("cmake_gen: reproducible builds per compiler") {
     TempDir dir;
     const auto text = generated(dir, "");
     REQUIRE_OK(text);
+    CHECK(text->contains("if(MSVC)\n  add_link_options(LINKER:/INCREMENTAL:NO)"));
     // Every package: path maps (GCC and Clang, MSVC), archives in D mode and content-derived build ids.
     CHECK(text->contains("if(CX_REPRODUCIBLE)\n  set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)"));
     CHECK(text->contains("add_compile_options(\"-ffile-prefix-map=${_cx_map}\")"));
-    CHECK(text->contains("add_compile_options(\"/pathmap:${_cx_map}\")"));
+    CHECK(text->contains("add_compile_options(\"/pathmap:${_cx_map}\" \"/pathmap:${_cx_from}${_cx_to}\")"));
     CHECK(text->contains("add_compile_options(/Brepro)"));
+    CHECK(text->contains("add_compile_options(/experimental:deterministic)"));
     CHECK(text->contains("\"<FLAGS> -frandom-seed=<OBJECT>\""));
     CHECK(text->contains("set(CMAKE_${_cx_lang}_ARCHIVE_CREATE \"<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>\")"));
     CHECK(text->contains("add_link_options(LINKER:--build-id=sha1)"));

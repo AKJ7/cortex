@@ -125,7 +125,8 @@ timestamps and random build ids. With `reproducible = true`, cx removes
 them, for every package (a dependency's objects embed paths too):
 
 - **Paths are mapped:** the project directory becomes `.` and cx's cache
-  becomes `/cx` (`-ffile-prefix-map`; `/pathmap` on MSVC). Shared libraries
+  becomes `/cx` (`-ffile-prefix-map`; `/experimental:deterministic`
+  and `/pathmap` on MSVC). Shared libraries
   find each other through `$ORIGIN` instead of absolute build paths.
 - **The date is fixed:** the build runs with `SOURCE_DATE_EPOCH`: the
   environment's if set, otherwise the time of the project's last git commit,

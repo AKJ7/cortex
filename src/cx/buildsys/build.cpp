@@ -41,6 +41,7 @@
 #include <optional>
 #include <print>
 #include <ranges>
+#include <set>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -258,6 +259,22 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
 
 /// Package roots and names, to attribute compiler diagnostics.
 using PackageRoots = std::vector<std::pair<path, std::string>>;
+
+/**
+ * @brief Whether `[[generate]]` steps need a build of their own before the sources.
+ *
+ * With cl, Ninja records the headers a source includes relative to the build tree, while the build
+ * names a generated one by its absolute path. To Ninja these are two files, and it looks at the
+ * included one before the generator rewrites it: the sources would only be compiled again by the
+ * next build.
+ */
+bool generators_first() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
 
 /** The `--timings` collector of the build, when there is one. */
 using MaybeCollector = std::optional<std::reference_wrapper<timings::Collector>>;
@@ -1371,6 +1388,39 @@ Result<std::vector<std::string>> build_host_tools(const Resolution &resolution, 
         .transform([&] { return std::move(args); });
 }
 
+std::vector<std::string> generator_targets(const Resolution& resolution, const std::vector<std::string>& packages,
+                                           bool host_tools) {
+    std::set<std::string> seen;
+    std::set<std::string> targets;
+    std::vector<std::string> pending = packages;
+    const auto follow = [&](const std::vector<std::string>& names) {
+        pending.insert(pending.end(), names.begin(), names.end());
+    };
+    while (!pending.empty()) {
+        const auto name = std::move(pending.back());
+        pending.pop_back();
+        if (!seen.insert(name).second) {
+            continue;
+        }
+        const auto* pkg = resolution.find(name);
+        const bool root = pkg == nullptr && name == resolution.root.name;
+        if (root) {
+            follow(resolution.root_dependencies);
+            follow(resolution.root_dev_dependencies);
+        } else if (pkg != nullptr) {
+            follow(pkg->dependencies);
+        }
+        if (!host_tools && (root || pkg != nullptr)) {
+            follow(root ? resolution.root_build_dependencies : pkg->build_dependencies);
+        }
+        if (root ? !resolution.root.generators.empty()
+                 : pkg != nullptr && pkg->manifest && !pkg->manifest->generators.empty()) {
+            targets.insert(generator_target(name));
+        }
+    }
+    return {targets.begin(), targets.end()};
+}
+
 Result<path> generate(const Resolution &resolution) {
     const auto dir = resolution.root.target_dir() / "cx";
     return generate_cmake(resolution)
@@ -1705,9 +1755,22 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         env.emplace_back("SOURCE_DATE_EPOCH", *epoch);
                         env.emplace_back("ZERO_AR_DATE", "1"); // Apple's ar and ld64
                     }
-                    auto compiled =
-                        compile(build_dir, jobs, profile, !options.package && !options.check_only, targets, roots,
-                                collected(), env, ninja_plan ? std::optional<path>{ninja_plan->ninja} : std::nullopt);
+                    const auto ninja = ninja_plan ? std::optional<path>{ninja_plan->ninja} : std::nullopt;
+                    Result<void> compiled;
+                    if (generators_first() && !options.check_only) {
+                        std::vector<std::string> names;
+                        for (const auto& p : packages) {
+                            names.push_back(p.manifest.name);
+                        }
+                        const auto generators = generator_targets(resolution, names, toolchain.triple.has_value());
+                        if (!generators.empty()) {
+                            compiled = compile(build_dir, jobs, profile, false, generators, roots, collected(), env, ninja);
+                        }
+                    }
+                    compiled = std::move(compiled).and_then([&] {
+                        return compile(build_dir, jobs, profile, !options.package && !options.check_only, targets, roots,
+                                       collected(), env, ninja);
+                    });
                     timed("compile", phase_start);
                     if (!compiled && messages::json_mode()) {
                         auto done = messages::message("build-finished");

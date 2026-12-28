@@ -202,6 +202,7 @@ _cx_reply() {
 _cx_dynamic() {
     local IFS=$'\n' found
     found="$(command cx __complete "$1" "${COMP_WORDS[@]:1:COMP_CWORD-1}" 2>/dev/null)"
+    found="${found//$'\r'/}" # Git Bash on Windows
     local extra="${2:-}"
     COMPREPLY=($(compgen -W "$found"$'\n'"${extra// /$'\n'}" -- "$cur"))
 }

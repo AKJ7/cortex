@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-29
+
 ### Added
 
 - **Scoped packages.** Packages can be named `<scope>/<name>`, such as
@@ -114,7 +116,26 @@ All notable changes to cx are listed here. The format follows
 - **Several cx processes can share a cache.** Fetching the same git dependency
   or unpacking the same package at once made some of them fail; now one does
   it while the others wait, and `cx cache gc` waits too.
-
+- **Windows: a changed `[[generate]]` output** (a header) only reached the sources
+  that include it one build late.
+- **Windows: `cx uninstall` left the files of a CMake-built package behind,**
+  such as everything `cx install --lib` installs, and reinstalling left files the
+  new version no longer has. Packages installed with an older cx need
+  `cx install` once more before `cx uninstall` finds their files.
+- **MSVC with the Ninja backend:** C++20 modules failed to build, and so did
+  every source without a compiler cache such as `ccache`; packages with
+  `precompiled-headers` failed in debug builds.
+- **MSVC: debug builds no longer link incrementally.** After two builds within
+  moments, the program could keep the old code of a changed library.
+- **MSVC: `reproducible = true` maps paths.** The compiler ignored `/pathmap`,
+  because it needs `/experimental:deterministic` too.
+- **Windows: `[patch] files` in a git checkout.** Git's default settings give
+  patch files CRLF line ends, so they didn't apply and changed `cx.lock`; those
+  line ends no longer count.
+- **Windows: `cx test --coverage` with GCC** failed with "unknown coverage back
+  end".
+- **Windows: `tools.<name>`** (and `CX_CMAKE` and the like) may name a program's
+  path without `.exe`, and bash completion works in Git Bash.
 - **MSVC: a CMake dependency's standard no longer overrides the package's.**
   A dependency that declares `cxx_std_17` added `-std:c++17` after the
   package's `-std:c++20` with the Ninja backend; every spelling (`-std=`,
@@ -1142,7 +1163,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0

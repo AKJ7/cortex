@@ -131,6 +131,8 @@ jobs:
       - name: End-to-end tests (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          CX_E2E_KEEP_GOING: "1" # list every failure, not only the first one
         run: bash tests/e2e.sh build/Debug/cx.exe
 
       - name: Self-hosted build (Windows)

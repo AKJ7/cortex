@@ -15,8 +15,66 @@
 #include "cx/support/term.hpp"
 
 #include <format>
+#include <string_view>
+#include <utility>
 
 namespace cx::patch {
+namespace {
+
+/// The text with LF line ends if every line ends with CRLF, as git's `core.autocrlf` (the default on
+/// Windows) checks a patch out. A diff of CRLF files keeps LF in its headers, so it stays as it is.
+std::string without_autocrlf(std::string text) {
+    std::string out;
+    out.reserve(text.size());
+    std::string_view rest = text;
+    while (!rest.empty()) {
+        const auto end = rest.find('\n');
+        if (end == std::string_view::npos) {
+            out += rest;
+            break;
+        }
+        if (end == 0 || rest[end - 1] != '\r') {
+            return text;
+        }
+        out += rest.substr(0, end - 1);
+        out += '\n';
+        rest.remove_prefix(end + 1);
+    }
+    return out;
+}
+
+/// Whether the file a patch changes has CRLF line ends itself.
+bool changes_crlf_file(const diff::FilePatch& file, const std::filesystem::path& root) {
+    if (!file.old_path) {
+        return false;
+    }
+    auto old_side = file;
+    old_side.new_path = old_side.old_path;
+    return diff::target_path(old_side, root)
+        .and_then([&](const std::string& target) { return fs::read_file(root / target); })
+        .transform([](const std::string& text) { return text.contains("\r\n"); })
+        .value_or(false);
+}
+
+/// The patches of `text`: with LF line ends after a CRLF checkout, except for files that have CRLF themselves.
+Result<std::vector<diff::FilePatch>> parse(const std::string& text, std::string_view written,
+                                           const std::filesystem::path& root) {
+    auto as_written = diff::parse(text, written);
+    const auto normalized = without_autocrlf(text);
+    if (!as_written || normalized == text) {
+        return as_written;
+    }
+    return diff::parse(normalized, written).transform([&](std::vector<diff::FilePatch> files) {
+        for (std::size_t i = 0; i < files.size() && i < as_written->size(); ++i) {
+            if (changes_crlf_file(files[i], root)) {
+                files[i] = std::move((*as_written)[i]);
+            }
+        }
+        return files;
+    });
+}
+
+} // namespace
 
 Result<std::vector<std::string>> hashes(const PatchSpec& spec) {
     std::vector<std::string> out;
@@ -28,7 +86,7 @@ Result<std::vector<std::string>> hashes(const PatchSpec& spec) {
         if (!text) {
             return forward_error(text);
         }
-        out.push_back("sha256:" + sha256_hex(*text));
+        out.push_back("sha256:" + sha256_hex(without_autocrlf(std::move(*text))));
     }
     return out;
 }
@@ -61,7 +119,7 @@ Result<std::filesystem::path> apply(const Request& request) {
     for (std::size_t i = 0; made && i < request.spec.files.size(); ++i) {
         const auto& written = request.spec.files_as_written[i];
         made = fs::read_file(request.spec.files[i])
-                   .and_then([&](const std::string& text) { return diff::parse(text, written); })
+                   .and_then([&](const std::string& text) { return parse(text, written, tmp); })
                    .and_then([&](const std::vector<diff::FilePatch>& files) -> Result<void> {
                        for (const auto& file : files) {
                            auto target = diff::target_path(file, tmp);

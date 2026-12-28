@@ -8,6 +8,7 @@
  */
 #include "test.hpp"
 
+#include "cx/buildsys/build.hpp"
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/ninja_gen.hpp"
 #include "cx/project/manifest.hpp"
@@ -358,6 +359,13 @@ TEST_CASE("ninja_gen: [[generate]] steps and build-dependencies") {
                                  gen, a, build)));
     CHECK(n.contains(std::format("  cmd = cd {0} && {1}/cx_tools/embed/embed data.txt {2}/data.hpp", a, build, gen)));
     CHECK(n.contains("  what = Generating data.hpp for app"));
+    // The generators' own target, which a build on Windows builds first; the tool has none.
+    CHECK(n.contains(std::format("build cx_gen_app: phony {0}/data.hpp {0}/data.cpp\n", gen)));
+    CHECK(generator_targets(res, {"app"}, false) == std::vector<std::string>{"cx_gen_app"});
+    CHECK(generator_targets(res, {"embed"}, false).empty());
+    res.packages.front().manifest->generators = res.root.generators;
+    CHECK(generator_targets(res, {"app"}, false) == std::vector<std::string>{"cx_gen_app", "cx_gen_embed"});
+    CHECK(generator_targets(res, {"app"}, true) == std::vector<std::string>{"cx_gen_app"}); // built for the host
     // The tool: outside the default build, without the members' warnings.
     CHECK(n.contains(std::format("build {}/cx_tools/embed/embed: link obj/cx_embed_bin.dir/", build)));
     const auto tool_object = n.find("build obj/cx_embed_bin.dir/");
@@ -752,7 +760,10 @@ TEST_CASE("ninja_gen: MSVC on Windows: cl, lib and link, DLLs and their import l
     const auto output = (dir.path / "target" / "debug").generic_string();
     // cl's rules: /showIncludes dependencies, and CMake's MSVC flags.
     CHECK(n.contains("msvc_deps_prefix = Note: including file:"));
-    CHECK(n.contains("  command = $launcher $cxx /nologo /TP $flags /showIncludes /Fo$out /Fd$out.pdb /FS -c $in"));
+    CHECK(n.contains("  command = $run_cxx /nologo /TP $flags /showIncludes /Fo$out /Fd$pdb /FS -c $in"));
+    // Windows can't start a command with a leading space, so nothing may expand to one without a launcher.
+    CHECK(n.contains("run_cxx = $cxx\n"));
+    CHECK(n.contains("  pdb = obj/cx_vec.dir/src/vec.cpp.obj.pdb\n"));
     CHECK(n.contains("  deps = msvc"));
     CHECK(n.contains("/DWIN32 /D_WINDOWS /GR /EHsc /Ob0 /Od /RTC1 -std:c++latest -MDd -Zi"));
     CHECK(n.contains("/W4"));
@@ -764,7 +775,7 @@ TEST_CASE("ninja_gen: MSVC on Windows: cl, lib and link, DLLs and their import l
     CHECK(n.contains("/dll /implib:" + output + "/vec.lib"));
     CHECK(n.contains(std::format("build {0}/vec.exe: link obj/cx_vec_bin.dir/src/main.cpp.obj {0}/vec.lib",
                                  ninja_path_text(output))));
-    CHECK(n.contains("/debug /INCREMENTAL /subsystem:console"));
+    CHECK(n.contains("/debug /INCREMENTAL:NO /subsystem:console"));
     CHECK(n.contains("ws2_32.lib kernel32.lib"));
     // The example in examples/ gets the DLL copied next to it; the test finds it through PATH.
     CHECK(n.contains(std::format("build {0}/examples/vec.dll: copy_file {0}/vec.dll", ninja_path_text(output))));
@@ -813,8 +824,13 @@ TEST_CASE("ninja_gen: MSVC's precompiled headers, LTO, reproducible output and m
     CHECK(n.contains(std::format("/Yc{0}/cmake_pch.hxx /Fp{0}/cmake_pch.pch /FI{0}/cmake_pch.hxx", lib)));
     CHECK(n.contains(std::format("/Yu{0}/cmake_pch.hxx /Fp{0}/cmake_pch.pch /FI{0}/cmake_pch.hxx", lib)));
     CHECK(n.contains(std::format("archive obj/cx_p.dir/src/p.cpp.obj {}/cmake_pch.hxx.cxx.obj", ninja_path_text(lib))));
+    // Its users share its program database and link its object, the program reusing the library's header too.
+    const auto main_object = n.find("obj/cx_p_bin.dir/src/main.cpp.obj: cxx");
+    REQUIRE(main_object != std::string::npos);
+    CHECK(n.find(std::format("  pdb = {}/cmake_pch.hxx.cxx.obj.pdb\n", lib), main_object) != std::string::npos);
+    CHECK(n.contains(std::format("link obj/cx_p_bin.dir/src/main.cpp.obj {}/cmake_pch.hxx.cxx.obj", ninja_path_text(lib))));
     // IPO and reproducible output, compiling, archiving and linking.
-    CHECK(n.contains("-GL /Brepro /pathmap:C:/src=."));
+    CHECK(n.contains("-GL /Brepro /experimental:deterministic /pathmap:C:/src=. "));
     CHECK(n.contains("arflags = /LTCG /Brepro"));
     CHECK(n.contains("-INCREMENTAL:NO -LTCG /Brepro"));
     // MSVC's module maps.

@@ -613,11 +613,10 @@ Result<Choice> choose(Tool tool) {
     // A program: a path (relative ones were made absolute when the config was read),
     // or a name looked up in PATH.
     std::optional<path> program;
-    if (has_separator(value)) {
-        if (fs::is_regular_file(value)) {
-            program = path{value};
-        }
+    if (has_separator(value) && fs::is_regular_file(value)) {
+        program = path{value};
     } else {
+        // On Windows also a path without its `.exe`.
         program = process::find_program(value);
     }
     if (!program) {

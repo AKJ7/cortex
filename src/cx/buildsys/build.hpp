@@ -96,6 +96,17 @@ std::filesystem::path test_program_path(const std::filesystem::path& build_dir, 
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace);
 
 /**
+ * @brief The generator targets a build of some packages needs: theirs and their dependencies'.
+ *
+ * @param resolution The resolved packages
+ * @param packages Names of the packages that are built
+ * @param host_tools Whether build-dependencies are built apart, for the host (`--target`)
+ * @return `generator_target()` of each package with a `[[generate]]`, sorted
+ */
+std::vector<std::string> generator_targets(const Resolution& resolution, const std::vector<std::string>& packages,
+                                           bool host_tools);
+
+/**
  * @brief Gives the root package, or every workspace member, the profile's `standard`.
  *
  * Dependencies keep their own `package.standard`, as with the other root-only settings.

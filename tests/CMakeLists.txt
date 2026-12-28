@@ -30,6 +30,7 @@ add_executable(cx_unit_tests
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
+    unit/test_install.cpp
     unit/test_layout.cpp
     unit/test_limits.cpp
     unit/test_links.cpp

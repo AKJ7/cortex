@@ -692,7 +692,9 @@ branch = "fix-msvc"                           # with `files` on top if needed
   it.
 - **Locked:** each patched package's `cx.lock` entry gets
   `patches = ["sha256:…"]`, so an edited patch file is a lockfile change that
-  `--locked` refuses.
+  `--locked` refuses. Line endings from a checkout don't count: a patch
+  file that git converted to CRLF (`core.autocrlf`, the default on Windows) has
+  the same hash and applies the same way.
 - **Exact:** a hunk applies only where its context matches; it may have
   moved, but cx never applies one "with fuzz". A patch that doesn't apply
   fails the build with the patch file, the hunk, the line, and a hint that

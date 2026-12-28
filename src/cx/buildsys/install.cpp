@@ -1,3 +1,10 @@
+/**
+ * @file install.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Runs the install step, keeps `.cx-installed.toml`, and removes installed files.
+ */
 #include "cx/buildsys/install.hpp"
 
 #include "cx/buildsys/ninja_gen.hpp"
@@ -12,6 +19,8 @@
 #include <ranges>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::install {
@@ -130,6 +139,22 @@ Result<std::vector<std::string>> copy_listed(const path& list, const path& root,
 
 } // namespace
 
+std::vector<std::string> manifest_files(std::string_view text, const path& root) {
+    std::set<std::string> files;
+    for (auto part : text | std::views::split('\n')) {
+        std::string line{part.begin(), part.end()};
+        if (line.ends_with('\r')) {
+            line.pop_back(); // CMake writes the manifest in text mode: CRLF on Windows
+        }
+        if (line.empty()) {
+            continue;
+        }
+        auto relative = path{line}.lexically_relative(root).generic_string();
+        files.insert(relative.empty() || relative.starts_with("..") ? line : relative);
+    }
+    return std::vector<std::string>{files.begin(), files.end()};
+}
+
 Result<std::vector<std::string>> run(const path& build_dir, const path& root,
                                      const std::vector<std::string>& components, std::string_view config, bool strip) {
     if (const auto list = build_dir / ninja_gen::kInstallList; fs::exists(list)) {
@@ -161,13 +186,8 @@ Result<std::vector<std::string>> run(const path& build_dir, const path& root,
         if (!text) {
             return forward_error(text);
         }
-        for (auto part : *text | std::views::split('\n')) {
-            const std::string line{part.begin(), part.end()};
-            if (line.empty()) {
-                continue;
-            }
-            auto relative = path{line}.lexically_relative(root).generic_string();
-            files.insert(relative.empty() || relative.starts_with("..") ? line : relative);
+        for (auto& file : manifest_files(*text, root)) {
+            files.insert(std::move(file));
         }
     }
     return std::vector<std::string>{files.begin(), files.end()};

@@ -2,7 +2,8 @@
 # installs the latest release, builds two examples and fills the cache; the second
 # restores that cache (an exact hit) and builds them again with `--locked --offline`,
 # which must make no requests (CLAUDE.md, "Network use"). A third job uses the published
-# action as the docs spell it (`AKJ7/cortex/setup-cx@v1`), so a missing `v1` tag fails here.
+# action as the docs spell it (`AKJ7/cortex/setup-cx@v1`), so a missing `v1` tag fails here
+# (once a release has made it: release.yml does so from the first release after 1.5.0).
 # The examples' cx.lock files
 # are git-ignored, so each job writes them with `cx update` first (the examples have no
 # registry or git dependencies, so that needs no network).
@@ -140,8 +141,34 @@ jobs:
           done
 
   # The tag the docs name: `v1` must exist (release.yml moves it on every stable release).
+  # Releases up to 1.5.0 didn't make it, so until there is a newer one, its absence is only
+  # a notice. A job of its own: GitHub resolves `uses:` before a job's first step.
+  v1-tag:
+    name: v1-tag
+    runs-on: ubuntu-24.04
+    outputs:
+      exists: ${{ steps.tag.outputs.exists }}
+    steps:
+      - id: tag
+        shell: bash
+        run: |
+          tags="$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | sed 's|.*refs/tags/||')"
+          if grep -qx v1 <<<"$tags"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          newest="$(grep -E '^v1\.[0-9]+\.[0-9]+$' <<<"$tags" | sort -V | tail -n 1)"
+          if [[ "$newest" != v1.5.0 ]]; then
+            echo "::error::there is no \`v1\` tag, but $newest is released: its release should have made it"
+            exit 1
+          fi
+          echo "::notice::no \`v1\` tag yet: the first release after 1.5.0 makes it"
+
   published:
     name: published-v1
+    needs: v1-tag
+    if: needs.v1-tag.outputs.exists == 'true'
     runs-on: ubuntu-24.04
     steps:
       - id: cx

@@ -706,6 +706,11 @@ if(CX_FUZZ)
   endif()
   add_compile_options(-fsanitize=fuzzer-no-link)
 endif()
+# --- MSVC: no incremental linking (CMake's debug default). It goes by timestamps, so after two
+# quick builds a relinked program could keep a library's old code.
+if(MSVC)
+  add_link_options(LINKER:/INCREMENTAL:NO)
+endif()
 # --- profile: reproducible output. Every package: a dependency's objects embed
 # paths too. cx passes the path maps (the project to ".", its cache to "/cx") and runs the
 # build with SOURCE_DATE_EPOCH set.
@@ -713,11 +718,19 @@ if(CX_REPRODUCIBLE)
   set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
   if(MSVC)
     add_compile_options(/Brepro)
+    if(NOT _cx_compiler_id MATCHES "Clang") # cl ignores /pathmap without it
+      add_compile_options(/experimental:deterministic)
+    endif()
     foreach(_cx_map IN LISTS CX_PREFIX_MAPS)
       if(_cx_compiler_id MATCHES "Clang") # clang-cl has no /pathmap
         add_compile_options("/clang:-ffile-prefix-map=${_cx_map}")
       else()
-        add_compile_options("/pathmap:${_cx_map}")
+        # cl compares text: sources are passed with `/`, but it writes `\` itself.
+        string(FIND "${_cx_map}" "=" _cx_eq REVERSE)
+        string(SUBSTRING "${_cx_map}" 0 ${_cx_eq} _cx_from)
+        string(SUBSTRING "${_cx_map}" ${_cx_eq} -1 _cx_to)
+        string(REPLACE "/" "\\" _cx_from "${_cx_from}")
+        add_compile_options("/pathmap:${_cx_map}" "/pathmap:${_cx_from}${_cx_to}")
       endif()
     endforeach()
     add_link_options(/Brepro)
@@ -2773,6 +2786,10 @@ private:
 };
 
 } // namespace
+
+std::string generator_target(std::string_view package) {
+    return "cx_gen_" + to_identifier(package);
+}
 
 std::string feature_macro(std::string_view package, std::string_view feature) {
     std::string id = "CX_FEATURE_";

@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # End-to-end test for cx. Usage: e2e.sh /path/to/cx
+#
+# It stops at the first failure. With CX_E2E_KEEP_GOING=1 (CI's Windows job, where a run takes long
+# and nobody can try things out) it goes on after a failed check and lists what failed at the end;
+# a step that needs an earlier one's results may then fail because of it.
 set -euo pipefail
+
+if [[ -n "${CX_E2E_KEEP_GOING:-}" && -z "${KEEP_GOING:-}" ]]; then
+    KEEP_GOING=1
+    FAILED_STEPS=()
+    # Most steps are a subshell between a `(` and a `)` line. `set -e` only works in one whose
+    # status isn't tested, so run it with `set -e` on the inside only, and look at $? afterwards.
+    eval "$(sed -e 's/^($/set +e; (set -e/' -e 's/^)$/); step_status $?; set -e/' "${BASH_SOURCE[0]}")"
+    exit
+fi
+KEEP_GOING="${KEEP_GOING:-}"
 
 CX="$(realpath "$1")"
 # The registry server is built next to cx.
@@ -23,6 +37,8 @@ if [[ -n "$WINDOWS" ]]; then
     # cx is a native program: give it C:/... paths, and file:///C:/... URLs.
     WORK="$(cygpath -m "$WORK")"
     FILE_URL="file:///"
+    # Git Bash's GNU tar takes the C: of such a path for a remote host.
+    if [[ "$(tar --version)" == *GNU* ]]; then tar() { command tar --force-local "$@"; }; fi
 fi
 PYTHON="$(command -v python3 || command -v python)"
 # In-place edits with perl, whose -i and \n work the same everywhere (unlike sed's).
@@ -36,6 +52,11 @@ REGISTRY_PID=""
 cleanup() {
     if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
     if [[ -n "$REGISTRY_PID" ]]; then kill "$REGISTRY_PID" 2>/dev/null || true; fi
+    # Also when a command that isn't a check stopped the script.
+    if [[ -n "$KEEP_GOING" && "$BASH_SUBSHELL" == 0 ]]; then
+        printf '\nlast step: %s\n' "$STEP"
+        if [[ ${#FAILED_STEPS[@]} -gt 0 ]]; then printf 'failed: %s\n' "${FAILED_STEPS[@]}"; fi
+    fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -51,11 +72,26 @@ export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null
 
-step() { printf '\n=== %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+STEP=""
+step() { STEP="$*"; printf '\n=== %s\n' "$*"; }
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    # Outside a step's subshell, keep going (see the top) records it and returns.
+    [[ -n "$KEEP_GOING" && "$BASH_SUBSHELL" == 0 ]] || exit 1
+    FAILED_STEPS+=("$STEP")
+}
+# step_status STATUS: after a step's subshell, when keeping going.
+step_status() { [[ "$1" == 0 ]] || { echo "FAIL: the step ended with status $1" >&2; FAILED_STEPS+=("$STEP"); }; }
 # Both sides without CRs: on Windows, cx's own output (also when it's the expected value) has CRLF line ends.
 expect_eq() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == "$want" ]] || fail "expected '$want', got '$got'"; }
 expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
+# slashes TEXT: TEXT with `/` for `\`, to compare the native paths cx prints on Windows with $WORK's.
+slashes() { printf '%s' "${1//\\//}"; }
+# clang_has_std: whether clang++ can compile the standard library's headers. On Windows it uses MSVC's,
+# which refuse a Clang older than they want.
+clang_has_std() { printf '#include <string>\n' | clang++ -std=c++20 -fsyntax-only -x c++ - 2>/dev/null; }
+# static_lib NAME: the file name of a static library.
+static_lib() { if [[ -n "$WINDOWS" ]]; then echo "$1.lib"; else echo "lib$1.a"; fi; }
 # build_tree DIR: the build tree cx wrote last in DIR (target/<profile>): the Ninja backend's
 # cx-ninja/ (the default for cx packages) or CMake's build/.
 build_tree() {
@@ -70,7 +106,8 @@ build_tree() {
 mkdir -p "$WORK/no-tar"
 printf '#!/bin/sh\necho "cx ran tar" >&2\nexit 97\n' > "$WORK/no-tar/tar"
 chmod +x "$WORK/no-tar/tar"
-no_tar() { PATH="$WORK/no-tar:$PATH" "$@"; }
+# (Windows runs no script as a program, so there it only runs CMD.)
+no_tar() { if [[ -n "$WINDOWS" ]]; then "$@"; else PATH="$WORK/no-tar:$PATH" "$@"; fi; }
 
 cd "$WORK"
 
@@ -931,13 +968,23 @@ printf '#pragma once\ninline const char* message() { return "%s"; }\n' "$(cat "$
 echo run >> runs.log
 EOF
 chmod +x tools/embed.sh
+embed='"tools/embed.sh"' embed_file=tools/embed.sh
+if [[ -n "$WINDOWS" ]]; then
+    # Windows can't run a shell script as a program: the same generator as a CMake script.
+    cat > tools/embed.cmake <<'EOF'
+file(STRINGS "${CMAKE_ARGV3}" text LIMIT_COUNT 1)
+file(WRITE "${CMAKE_ARGV4}" "#pragma once\ninline const char* message() { return \"${text}\"; }\n")
+file(APPEND runs.log "run\n")
+EOF
+    embed='"cmake", "-P", "tools/embed.cmake"' embed_file=tools/embed.cmake
+fi
 echo hello > data/msg.txt
 printf 'int generated_answer() { return 42; }\n' > data/answer.in
-cat >> cx.toml <<'EOF'
+cat >> cx.toml <<EOF
 
 [[generate]]
-command = ["tools/embed.sh", "data/msg.txt", "{out}/message.hpp"]
-inputs = ["data/msg.txt", "tools/embed.sh"]
+command = [$embed, "data/msg.txt", "{out}/message.hpp"]
+inputs = ["data/msg.txt", "$embed_file"]
 outputs = ["message.hpp"]
 
 [[generate]]
@@ -958,7 +1005,7 @@ expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"   # an unchanged input doesn't r
 echo bye > data/msg.txt
 expect_eq "$("$CX" -q run 2>/dev/null)" "bye 42 genapp"
 expect_eq "$(wc -l < runs.log | tr -d ' ')" "2"
-edit 's/"tools\/embed.sh", "data/"no-such-generator-tool", "data/' cx.toml
+edit 's/^command = .*"data\/msg.txt"/command = ["no-such-generator-tool", "data\/msg.txt"/' cx.toml
 if out="$("$CX" build 2>&1)"; then fail "a generator with a missing tool was accepted"; fi
 # (CMake wraps the message, so check its parts.)
 expect_contains "$out" "the generator \`no-such-generator-tool\` of package 'genapp'"
@@ -978,7 +1025,12 @@ standard = 23
 EOF
 cat > src/main.cpp <<'EOF'
 #include <cstdio>
-int main() { std::printf("%s\n", __cplusplus > 202002L ? "c++23" : "c++20"); }
+#ifdef _MSVC_LANG // MSVC leaves __cplusplus at 199711L
+constexpr long standard = _MSVC_LANG;
+#else
+constexpr long standard = __cplusplus;
+#endif
+int main() { std::printf("%s\n", standard > 202002L ? "c++23" : "c++20"); }
 EOF
 expect_eq "$("$CX" -q run 2>/dev/null)" "c++20"
 expect_eq "$("$CX" -q run --profile cxx23 2>/dev/null)" "c++23"
@@ -1139,6 +1191,8 @@ cd "$WORK"
 # directories in the same order, the rest in any; files in a build tree (unity sources,
 # precompiled headers) count by their path below it.
 same_flags() {
+    # MSVC's command lines aren't comparable like this: other quoting, and /Fo and /Fd name each backend's files.
+    [[ -z "$WINDOWS" ]] || return 0
     "$PYTHON" -I - "$1" "$2" <<'PY' || fail "the backends compile differently ($1, $2)"
 import json, os, shlex, sys
 def flags(build):
@@ -1393,7 +1447,9 @@ EOF
     expect_eq "$(wc -l < runs.log | tr -d ' ')" "1"
     # A file it named, and a variable it named (cx passes that one through).
     echo 8 > version.txt
-    expect_contains "$("$CX" run 2>&1)" "8 1 0 $os []"
+    out="$("$CX" run 2>&1)"
+    [[ "$out" == *"8 1 0 $os []"* ]] ||
+        fail "the changed version.txt didn't reach the program ($(cat target/debug/cx-build-scripts/bsapp/out/gen/version.cpp)): $out"
     expect_eq "$(wc -l < runs.log | tr -d ' ')" "2"
     expect_contains "$(BS_FLAVOR=spicy "$CX" run 2>&1)" "8 1 0 $os [spicy]"
     expect_eq "$(wc -l < runs.log | tr -d ' ')" "3"
@@ -1525,7 +1581,9 @@ step "lints: [lints] levels, --deny-warnings and CX_DENY_WARNINGS"
     printf '\n[lints]\nlevel = "strict"\nunused-variable = "allow"\nno-such-lint = "warn"\n' >> cx.toml
     out="$("$CX" build --deny-warnings 2>&1)" || fail "unused-variable = \"allow\" didn't silence it: $out"
     expect_contains "$out" "unknown lint \`no-such-lint\`"
-    grep -q -- "-Wshadow" "$(build_tree target/debug)/compile_commands.json" || fail "level = \"strict\" didn't add -Wshadow"
+    shadow=-Wshadow
+    [[ -n "$WINDOWS" ]] && shadow=4456 # MSVC's number for it
+    grep -q -- "$shadow" "$(build_tree target/debug)/compile_commands.json" || fail "level = \"strict\" didn't add $shadow"
     # deny-warnings in cx.toml, and build.warnings next to [lints].
     edit 's/^level = "strict"$/level = "strict"\ndeny-warnings = true/' cx.toml
     edit 's/^unused-variable = "allow"$/unused-variable = "warn"/' cx.toml
@@ -1857,9 +1915,9 @@ expect_contains "$("$CX" build --message-format json 2>/dev/null | tail -n 1)" '
 
 step "cx help --format json|markdown, and cx skills"
 "$CX" help --format json > help.json
-python3 - help.json <<'PY'
+"$PYTHON" -I - help.json <<'PY'
 import json, sys
-doc = json.load(open(sys.argv[1]))
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
 names = {c["name"] for c in doc["commands"]}
 for name in ("build", "test", "add", "skills", "help"):
     assert name in names, name
@@ -1874,7 +1932,7 @@ expect_contains "$("$CX" help cache gc --format markdown)" '| `--max-age <AGE>` 
 # The book's commands reference is this output (only the title differs), so it can't drift from the
 # command table; the failure says how to regenerate it.
 REFERENCE="$EXAMPLES/../docs/src/reference/commands.md"
-if ! diff <(tail -n +2 "$REFERENCE") <("$CX" help --format markdown | tail -n +2) > reference.diff; then
+if ! diff <(tail -n +2 "$REFERENCE" | tr -d '\r') <("$CX" help --format markdown | tail -n +2 | tr -d '\r') > reference.diff; then
     head -40 reference.diff >&2
     fail "docs/src/reference/commands.md is out of date; regenerate it with: { echo '# Commands {#reference-commands}'; cx help --format markdown | tail -n +2; } > docs/src/reference/commands.md"
 fi
@@ -1914,7 +1972,7 @@ step "registry: a path dependency in the root overrides the registry"
 local_mathx="$(make_mathx 1.5.0 local)"
 "$CX" -q add mathx --path "$local_mathx"
 expect_eq "$("$CX" -q run 2>/dev/null)" "greet+local"
-tree_out="$("$CX" tree)"
+tree_out="$(slashes "$("$CX" tree)")"
 expect_contains "$tree_out" "greet v1.0.0"
 expect_contains "$tree_out" "mathx v1.5.0 ($local_mathx)"
 cd "$WORK"
@@ -1935,7 +1993,7 @@ publish chain_a 1.0.0 cx "$(make_chain chain_a chain_b)" "chain_b=^1"
 "$CX" -q new whyapp --vcs none
 cd whyapp
 "$CX" -q add chain_a
-expect_eq "$("$CX" why chain_c 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+expect_eq "$(slashes "$("$CX" why chain_c 2>/dev/null)")" "whyapp v0.1.0 ($WORK/whyapp)
 └── chain_a v1.0.0 (chain_a = \"^1.0.0\", [dependencies] of whyapp)
     └── chain_b v1.0.0 (chain_b = \"^1\", [dependencies] of chain_a v1.0.0)
         └── chain_c v1.0.0 (chain_c = \"^1\", [dependencies] of chain_b v1.0.0)"
@@ -1945,7 +2003,7 @@ expect_eq "$("$CX" tree --invert chain_c 2>/dev/null)" "chain_c v1.0.0
         └── whyapp v0.1.0"
 expect_eq "$("$CX" tree -i chain_c --depth 1 2>/dev/null)" "chain_c v1.0.0
 └── chain_b v1.0.0"
-expect_eq "$("$CX" tree --depth 1 2>/dev/null)" "whyapp v0.1.0 ($WORK/whyapp)
+expect_eq "$(slashes "$("$CX" tree --depth 1 2>/dev/null)")" "whyapp v0.1.0 ($WORK/whyapp)
 └── chain_a v1.0.0"
 if out="$("$CX" why mathx 2>&1)"; then fail "cx why succeeded for a package that isn't a dependency"; fi
 expect_contains "$out" "\`mathx\` is not a dependency of \`whyapp\`"
@@ -2140,7 +2198,7 @@ cp cx.lock "$WORK/vendapp-lock"
     # Edits to vendored sources are detected.
     echo '// patched' >> vendor/mathx-1.2.0/include/mathx/mathx.hpp
     if out="$("$CX" build 2>&1)"; then fail "a modified vendored file was accepted"; fi
-    expect_contains "$out" "vendor/mathx-1.2.0/include/mathx/mathx.hpp"
+    expect_contains "$(slashes "$out")" "vendor/mathx-1.2.0/include/mathx/mathx.hpp"
     expect_contains "$out" "was modified"
 )
 cd "$WORK/httpapp"
@@ -2220,7 +2278,22 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     cp -R "$EXAMPLES" "$WORK/examples"
     cd "$WORK/examples"
     rm -rf ./*/target ./*/cx.lock
-    run_in() { (cd "$1" && shift && "$@" 2>/dev/null); }
+    # run_in DIR CMD...: CMD's output; its stderr only when it fails.
+    run_in() {
+        local status=0
+        (cd "$1" && shift && "$@" 2>"$WORK/run_in.err") || status=$?
+        [[ "$status" == 0 ]] || cat "$WORK/run_in.err" >&2
+        return "$status"
+    }
+    # Keeping going, one example's failure doesn't hide the others'.
+    EXAMPLES_FAILED=""
+    if [[ -n "$KEEP_GOING" ]]; then
+        fail() {
+            printf 'FAIL: %s\n' "$*" >&2
+            [[ "$BASH_SUBSHELL" == 1 ]] || exit 1
+            EXAMPLES_FAILED=1
+        }
+    fi
     expect_eq "$(run_in 01-hello "$CX" -q run -- Ada)" "Hello, Ada!"
     run_in 02-library "$CX" -q test >/dev/null || fail "02-library: cx test failed"
     expect_eq "$(printf 'one two\nthree\n' | run_in 02-library "$CX" -q run --example wc)" "2 3 14"
@@ -2302,7 +2375,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     printf '#include <print>\nint main() { std::println("ok"); }\n' > "$WORK/covprobe17.cpp"
     if command -v gcov >/dev/null && command -v "$cov_cxx" >/dev/null &&
         ! echo | "$cov_cxx" -dM -E -x c++ - 2>/dev/null | grep -q __clang__ &&
-        "$cov_cxx" -std=c++23 -c "$WORK/covprobe17.cpp" -o "$WORK/covprobe17.o" >/dev/null 2>&1; then
+        "$cov_cxx" -std=c++23 "$WORK/covprobe17.cpp" -o "$WORK/covprobe17" >/dev/null 2>&1; then # linked: MinGW's needs more
         out="$(cd 17-coverage-fuzzing && CC="$cov_cc" CXX="$cov_cxx" "$CX" test --coverage 2>&1)" ||
             fail "17-coverage-fuzzing: cx test --coverage failed: $out"
         expect_contains "$out" "src/roman.cpp"
@@ -2393,7 +2466,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         program=build/cx/wordfreq
         [[ -n "$WINDOWS" ]] && program="$(find build/cx -name wordfreq.exe | head -n 1)"
         expect_eq "$(printf 'The cat. the CAT and a dog\n' | "$program" | tr -d '\r')" $'   2 cat\n   2 the\n   1 a'
-    )
+    ) || fail "25-cmake-provider failed"
     # 26: feature sets (the empty one skipped), metadata, and the inspection commands.
     expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run -- warn disk full)" "[warn] disk full"
     expect_eq "$(run_in 26-inspection-and-metadata "$CX" -q run --features jsonw -- warn disk full)" \
@@ -2524,7 +2597,8 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         stop_server
         [[ ! -e target ]] || fail "38-fetch-offline: cx fetch built something"
         expect_eq "$("$CX" -q run --offline --locked -- 2026 2>/dev/null)" "2026 = MMXXVI"
-    )
+    ) || fail "38-fetch-offline failed"
+    [[ -z "$EXAMPLES_FAILED" ]]
 )
 cd "$WORK"
 
@@ -2618,7 +2692,7 @@ step "config: a project .cx/config.toml names the registry"
     "$CX" -q new cfgapp --vcs none
     cd cfgapp
     mkdir -p .cx
-    printf '[registries]\ndefault = "file://%s"\n' "$INDEX" > .cx/config.toml
+    printf '[registries]\ndefault = "%s"\n' "${FILE_URL}$INDEX" > .cx/config.toml
     "$CX" -q add mathx@^1
     expect_contains "$(cat cx.lock)" "source = \"registry+${FILE_URL}$INDEX\""
     list="$("$CX" config list)"
@@ -2976,7 +3050,8 @@ cd "$WORK"
 
 step "security: a signed index installs, and tampering is detected"
 cp -r "$PUBINDEX" "$WORK/signedindex"
-"$CX" -q index keygen --out "$WORK/index.key" > "$WORK/index.pub"
+# (Keys and tokens without the CR of Windows' line ends, here and below.)
+"$CX" -q index keygen --out "$WORK/index.key" | tr -d '\r' > "$WORK/index.pub"
 pubkey="$(cat "$WORK/index.pub")"
 expect_contains "$pubkey" "ed25519:"
 "$CX" -q index sign --key "$WORK/index.key" "$WORK/signedindex"
@@ -3013,7 +3088,7 @@ expect_contains "$pubkey" "ed25519:"
     "$CX" -q update
     expect_eq "$("$CX" -q run 2>/dev/null)" "1.4.0"
     # An untrusted key is refused.
-    other="$("$CX" -q index keygen --out "$WORK/other.key")"
+    other="$("$CX" -q index keygen --out "$WORK/other.key" | tr -d '\r')"
     printf '[registries.default]\nindex = "%s%s"\nkeys = ["%s"]\n' "$FILE_URL" "$WORK/signedindex" "$other" > .cx/config.toml
     if out="$("$CX" update 2>&1)"; then fail "an index signed with an untrusted key was accepted"; fi
     expect_contains "$out" "doesn't match any trusted key"
@@ -3109,12 +3184,12 @@ stop_registry() {
     REGISTRY_PID=""
 }
 APIINDEX="$WORK/apiindex"
-"$CX" -q index keygen --out "$WORK/api.key" > "$WORK/api.pub"
+"$CX" -q index keygen --out "$WORK/api.key" | tr -d '\r' > "$WORK/api.pub"
 "$CX_REGISTRY_BIN" init "$APIINDEX" --signing-key "$WORK/api.key" 2>/dev/null
 expect_contains "$(cat "$APIINDEX/config.toml")" 'api = "api"'
 [[ -f "$APIINDEX/config.toml.sig" ]] || fail "init did not sign config.toml"
-PUBLISH_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ci --scope publish 2>/dev/null)"
-YANK_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ops --scope yank 2>/dev/null)"
+PUBLISH_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ci --scope publish 2>/dev/null | tr -d '\r')"
+YANK_TOKEN="$("$CX_REGISTRY_BIN" token add "$APIINDEX" --name ops --scope yank 2>/dev/null | tr -d '\r')"
 [[ "$(cat "$APIINDEX/.cx-registry/tokens.toml")" != *"$PUBLISH_TOKEN"* ]] || fail "a token was stored in plain text"
 expect_contains "$("$CX_REGISTRY_BIN" token list "$APIINDEX")" "ops  scopes=yank"
 start_registry "$APIINDEX" --signing-key "$WORK/api.key"
@@ -3230,6 +3305,13 @@ step "credential providers: cx login and cx logout through a helper"
 (
     export XDG_CONFIG_HOME="$WORK/helper-config"
     mkdir -p "$XDG_CONFIG_HOME/cx"
+    printf '[registry]\nglobal-credential-providers = ["cx:nope"]\n' > "$XDG_CONFIG_HOME/cx/config.toml"
+    if out="$("$CX" config list 2>&1)"; then fail "an unknown built-in provider was accepted"; fi
+    expect_contains "$out" "unknown built-in credential provider"
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped the helper on Windows: it is a shell script)"
+        exit 0
+    fi
     # A credential helper that keeps tokens in files, speaking cx's protocol on stdin.
     {
         echo '#!/bin/sh'
@@ -3252,9 +3334,6 @@ step "credential providers: cx login and cx logout through a helper"
     expect_contains "$("$CX" config list)" "registry.global-credential-providers"
     "$CX" -q logout --registry corp
     [[ ! -f "$WORK/helper-store.corp" ]] || fail "logout did not erase the token"
-    printf '[registry]\nglobal-credential-providers = ["cx:nope"]\n' > "$XDG_CONFIG_HOME/cx/config.toml"
-    if out="$("$CX" config list 2>&1)"; then fail "an unknown built-in provider was accepted"; fi
-    expect_contains "$out" "unknown built-in credential provider"
 )
 cd "$WORK"
 
@@ -3337,9 +3416,9 @@ step "workspace: cx build -p builds only that member and its dependencies"
     "$CX" -q clean
     "$CX" -q build -p tool 2>/dev/null
     [[ -x target/debug/tool ]] || fail "-p tool did not build tool"
-    [[ ! -e target/debug/cli && ! -e target/debug/libcore.a ]] || fail "-p tool built other members"
+    [[ ! -e target/debug/cli && ! -e "target/debug/$(static_lib core)" ]] || fail "-p tool built other members"
     "$CX" -q build -p cli 2>/dev/null
-    [[ -x target/debug/cli && -f target/debug/libcore.a ]] || fail "-p cli did not build cli and core"
+    [[ -x target/debug/cli && -f "target/debug/$(static_lib core)" ]] || fail "-p cli did not build cli and core"
     if out="$("$CX" build -p nope 2>&1)"; then fail "-p with an unknown member succeeded"; fi
     expect_contains "$out" "is not a member of the workspace (members: cli, core, tool)"
     if out="$("$CX" build --features x 2>&1)"; then fail "--features at the root without -p succeeded"; fi
@@ -3525,13 +3604,15 @@ step "tools: cx tools list, configured programs, and pinned downloads (offline, 
     export CX_HOME="$WORK/tools-home"
     cd "$WORK/app"
     out="$("$CX" tools list)"
-    expect_contains "$out" "$(command -v cmake)"
+    cmake_path="$(command -v cmake)"
+    [[ -n "$WINDOWS" ]] && cmake_path="$(cygpath -m "$cmake_path")" # C:/..., without .exe
+    expect_contains "$(slashes "$out")" "$cmake_path"
     expect_contains "$out" '`tools.cmake` is "system" (set by environment variable `CX_CMAKE`)'
     out="$(CX_CMAKE="$(command -v cmake)" "$CX" tools list)"
     expect_contains "$out" 'set by environment variable `CX_CMAKE`'
     # A configured program must exist, and CMake must be new enough.
     if out="$(CX_CMAKE="$WORK/nonexistent/cmake" "$CX" build 2>&1)"; then fail "a missing configured cmake built"; fi
-    expect_contains "$out" "\`tools.cmake\` is set to \`$WORK/nonexistent/cmake\`"
+    expect_contains "$(slashes "$out")" "\`tools.cmake\` is set to \`$WORK/nonexistent/cmake\`"
     if [[ -z "$WINDOWS" ]]; then
         mkdir -p "$WORK/oldcmake"
         printf '#!/bin/sh\necho "cmake version 3.10.2"\n' > "$WORK/oldcmake/cmake"
@@ -3550,7 +3631,7 @@ step "tools: cx tools list, configured programs, and pinned downloads (offline, 
     if out="$(CX_TOOLS_MIRROR="$WORK/tool-mirror" "$CX" tools install clang-format 2>&1)"; then
         fail "installing from an empty mirror succeeded"
     fi
-    wanted="$(printf '%s' "$out" | sed -n 's/.*could not read `\([^`]*\)`.*/\1/p' | head -1)"
+    wanted="$(slashes "$out" | sed -n 's/.*could not read `\([^`]*\)`.*/\1/p' | head -1)"
     [[ "$wanted" == "$WORK/tool-mirror/clang-format/"* ]] || fail "unexpected mirror path in: $out"
     mkdir -p "$(dirname "$wanted")"
     echo "not clang-format" > "$wanted"
@@ -3698,7 +3779,8 @@ step "cx check: syntax-only, incremental, with the same diagnostics as a build"
     out="$("$CX" check 2>&1)" || fail "cx check failed on code that only fails to link: $out"
     expect_contains "$out" "checked 1 file (0 up to date)"
     [[ ! -e target/debug/checkme ]] || fail "cx check linked a binary"
-    expect_contains "$("$CX" check 2>&1)" "(1 up to date)"
+    # MSVC has no depfiles, so cx checks its files every time.
+    [[ -n "$WINDOWS" ]] || expect_contains "$("$CX" check 2>&1)" "(1 up to date)"
     printf 'int main() { int unused = 1; return undefined_thing; }\n' > src/main.cpp
     if out="$("$CX" check 2>&1)"; then fail "cx check passed broken code"; fi
     expect_contains "$out" "undefined_thing"
@@ -3818,7 +3900,10 @@ step "artifact store: compiled dependencies shared through a directory or HTTP"
         fail "the reader's build failed: $out"
     stop_server
     expect_contains "$out" "Downloaded storelib-"
-    [[ "$out" != *"storelib.cpp.o"* ]] || fail "the reader compiled the dependency anyway"
+    # (Looks for the source: MSVC's linker may name the object, whose program database isn't in the entry.)
+    if printf '%s\n' "$out" | grep -qE 'src/storelib\.cpp("|[[:space:]]|$)'; then
+        fail "the reader compiled the dependency anyway: $out"
+    fi
     expect_eq "$(./target/debug/storeapp)" "42"
     # A store that can't be reached is a warning, then a local build.
     "$CX" -q clean
@@ -4505,6 +4590,10 @@ step "cx semver-check: lambdas, class templates and headers that don't compile"
         echo "(skipped: Clang is not installed)"
         exit 0
     fi
+    if ! clang_has_std; then
+        echo "(skipped: this clang++ can't compile the standard library's headers)"
+        exit 0
+    fi
     # A CMake dependency that keeps its headers where cx can't guess, as googletest does.
     mkdir -p "$WORK/svtool/mock/headers/svtool"
     printf '#pragma once\n#ifndef SVTOOL_READY\n#error "SVTOOL_READY is missing"\n#endif\nnamespace svtool { struct Case {}; }\n' \
@@ -4716,7 +4805,7 @@ step "precompiled headers and unity builds"
     printf '#include <vector>\nint two() { std::vector<int> v{2}; return v[0]; }\n' > src/two.cpp
     printf 'int one();\nint two();\nint main() { return one() + two() == 3 ? 0 : 1; }\n' > tests/sum.cpp
     rm -f tests/pchlib.cpp
-    "$CX" -q test >/dev/null 2>&1 || fail "a package with precompiled headers didn't build"
+    out="$("$CX" test 2>&1)" || fail "a package with precompiled headers didn't build: $out"
     # The PCH is in whichever backend's build files were written.
     if [[ -f target/cx/CMakeLists.txt ]]; then
         grep -q 'target_precompile_headers(cx_pchlib PRIVATE' target/cx/CMakeLists.txt || fail "no PCH in the CMake"
@@ -4726,7 +4815,7 @@ step "precompiled headers and unity builds"
     fi
     out="$("$CX" test --profile ci 2>&1)" || fail "the unity build failed: $out"
     expect_contains "$out" "[optimized + unity]"
-    "$CX" -q check --all-targets >/dev/null 2>&1 || fail "cx check failed with precompiled headers"
+    out="$("$CX" check --all-targets 2>&1)" || fail "cx check failed with precompiled headers: $out"
     # Unity builds put sources together: two `static` helpers with one name clash.
     printf 'static int helper() { return 1; }\nint one() { return helper(); }\n' > src/one.cpp
     printf 'static int helper() { return 2; }\nint two() { return helper(); }\n' > src/two.cpp
@@ -4782,7 +4871,7 @@ step "single-file programs: cx run hello.cpp, a shebang, cx add --script, a lock
     # A compile error points at the script's own line.
     printf '#!/usr/bin/env cx\nint main() {\n    return undefined_name;\n}\n' > bad.cpp
     if out="$("$CX" run bad.cpp 2>&1)"; then fail "a broken script ran"; fi
-    expect_contains "$out" "bad.cpp:3:"
+    if [[ -n "$WINDOWS" ]]; then expect_contains "$out" "bad.cpp(3)"; else expect_contains "$out" "bad.cpp:3:"; fi
     printf '// /// cx\n// [lib]\n// kind = "shared"\n// ///\nint main() {}\n' > lib.cpp
     if out="$("$CX" run lib.cpp 2>&1)"; then fail "a script with [lib] ran"; fi
     expect_contains "$out" "\`[lib]\` can't be in a script's manifest"
@@ -4821,11 +4910,11 @@ step "package owners on cx-registry: users, teams, cx owner and the audit log"
     OWNROOT="$WORK/ownindex"
     rm -rf "$OWNROOT"
     "$CX_REGISTRY_BIN" init "$OWNROOT" 2>/dev/null
-    ALICE="$("$CX_REGISTRY_BIN" user add "$OWNROOT" alice 2>/dev/null)"
-    BOB="$("$CX_REGISTRY_BIN" user add "$OWNROOT" bob 2>/dev/null)"
-    CAROL="$("$CX_REGISTRY_BIN" user add "$OWNROOT" carol 2>/dev/null)"
+    ALICE="$("$CX_REGISTRY_BIN" user add "$OWNROOT" alice 2>/dev/null | tr -d '\r')"
+    BOB="$("$CX_REGISTRY_BIN" user add "$OWNROOT" bob 2>/dev/null | tr -d '\r')"
+    CAROL="$("$CX_REGISTRY_BIN" user add "$OWNROOT" carol 2>/dev/null | tr -d '\r')"
     "$CX_REGISTRY_BIN" team add "$OWNROOT" infra --member carol 2>/dev/null
-    LEGACY="$("$CX_REGISTRY_BIN" token add "$OWNROOT" --name ci 2>/dev/null)"
+    LEGACY="$("$CX_REGISTRY_BIN" token add "$OWNROOT" --name ci 2>/dev/null | tr -d '\r')"
     expect_contains "$("$CX_REGISTRY_BIN" token list "$OWNROOT")" "alice  scopes=publish,yank,owners  packages=*  user=alice"
     expect_contains "$("$CX_REGISTRY_BIN" team list "$OWNROOT")" "infra  members=carol"
     "$CX_REGISTRY_BIN" serve "$OWNROOT" --listen 127.0.0.1:0 > "$WORK/own-registry.log" 2>&1 &
@@ -4898,9 +4987,9 @@ step "scoped packages: <scope>/<name> on cx-registry, cx add, build and install"
     SCOPEROOT="$WORK/scopeindex"
     rm -rf "$SCOPEROOT"
     "$CX_REGISTRY_BIN" init "$SCOPEROOT" 2>/dev/null
-    ALICE="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" alice 2>/dev/null)"
-    BOB="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" bob 2>/dev/null)"
-    NARROW="$("$CX_REGISTRY_BIN" token add "$SCOPEROOT" --name narrow --package acme 2>/dev/null)"
+    ALICE="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" alice 2>/dev/null | tr -d '\r')"
+    BOB="$("$CX_REGISTRY_BIN" user add "$SCOPEROOT" bob 2>/dev/null | tr -d '\r')"
+    NARROW="$("$CX_REGISTRY_BIN" token add "$SCOPEROOT" --name narrow --package acme 2>/dev/null | tr -d '\r')"
     if out="$("$CX_REGISTRY_BIN" scope add "$SCOPEROOT" std --owner alice 2>&1)"; then fail "a reserved scope was created"; fi
     expect_contains "$out" "the scope \`std\` is reserved"
     "$CX_REGISTRY_BIN" serve "$SCOPEROOT" --listen 127.0.0.1:0 > "$WORK/scope-registry.log" 2>&1 &
@@ -5282,9 +5371,9 @@ step "completions: scripts for bash, zsh, fish and PowerShell, and cx __complete
     echo 'int main() { return 0; }' > src/bin/tool.cpp
     echo 'int main() { return 0; }' > examples/demo.cpp
     printf '\n[features]\nfast = []\n\n[profile.asan]\ninherits = "debug"\n' >> cx.toml
-    expect_eq "$("$CX" __complete bin | tr '\n' ' ')" "tabapp tool "
+    expect_eq "$("$CX" __complete bin | tr -d '\r' | tr '\n' ' ')" "tabapp tool "
     expect_eq "$("$CX" __complete feature)" "fast"
-    expect_contains "$("$CX" __complete profile | tr '\n' ' ')" "asan coverage debug"
+    expect_contains "$("$CX" __complete profile | tr -d '\r' | tr '\n' ' ')" "asan coverage debug"
     expect_eq "$("$CX" __complete example)" "demo"
     expect_eq "$("$CX" __complete no-such-kind)" ""
     # Outside a project: nothing, and no error.
@@ -5573,19 +5662,20 @@ step "reproducible builds: reproducible = true, cx-outputs.sha256 and cx verify 
     printf '#include <repro_where/repro_where.hpp>\n#include <cstdio>\nint main() { std::printf("%%s %%s\\n", repro_where(), __FILE__); }\n' \
         > src/main.cpp
     printf '\n[profile.release]\nreproducible = true\n' >> cx.toml
-    out="$("$CX" verify --rebuild --release 2>&1)" || fail "cx verify --rebuild failed: $out"
+    out="$("$CX" verify --rebuild --release 2>&1)" ||
+        fail "cx verify --rebuild failed (the program prints: $(./target/release/reproapp 2>&1 || true)): $out"
     expect_contains "$out" "[optimized + reproducible]"
     expect_contains "$out" "Verified 1 outputs are the same when built at another path"
     [[ ! -e "../.reproapp-cx-rebuild" ]] || fail "the rebuild's copy was left behind"
     # The binary names neither the project's nor the cache's absolute path, and the hashes are listed.
-    out="$(./target/release/reproapp)"
+    out="$(slashes "$(./target/release/reproapp | tr -d '\r')")"
     # GCC keeps the "./" the project maps to; Clang drops it ("src/main.cpp").
     [[ "$out" =~ ^/cx/registry/[^/]+/src/repro_where-1\.0\.0/src/where\.cpp\ (\./)?src/main\.cpp$ ]] ||
         fail "unmapped paths: $out"
     expect_contains "$(cat target/release/cx-outputs.sha256)" "  reproapp"
     # The same with Clang, where it's installed.
-    if command -v clang++ >/dev/null && command -v clang >/dev/null; then
-        CC=clang CXX=clang++ "$CX" -q verify --rebuild --release >/dev/null 2>&1 || fail "Clang's builds differ"
+    if command -v clang++ >/dev/null && command -v clang >/dev/null && clang_has_std; then
+        out="$(CC=clang CXX=clang++ "$CX" verify --rebuild --release 2>&1)" || fail "Clang's builds differ: $out"
     fi
     # A profile without it embeds the absolute paths, so the builds differ.
     if out="$("$CX" verify --rebuild 2>&1)"; then fail "a debug build with __FILE__ was reproducible"; fi
@@ -5593,8 +5683,10 @@ step "reproducible builds: reproducible = true, cx-outputs.sha256 and cx verify 
     expect_contains "$out" "differs: reproapp"
     expect_contains "$out" "1 of 1 outputs differ between the two builds"
     # __DATE__ in the package gets -Wdate-time's warning (GCC and Clang).
-    printf '#include <cstdio>\nint main() { std::puts(__DATE__); }\n' > src/main.cpp
-    expect_contains "$("$CX" build --release 2>&1)" "Wdate-time"
+    if [[ -z "$WINDOWS" ]]; then
+        printf '#include <cstdio>\nint main() { std::puts(__DATE__); }\n' > src/main.cpp
+        expect_contains "$("$CX" build --release 2>&1)" "Wdate-time"
+    fi
 )
 cd "$WORK"
 
@@ -5700,6 +5792,10 @@ step "inspection: cx expand, cx asm and cx debug"
     [[ "$out" != *"main:"* ]] || fail "cx asm printed more than the function asked for"
     if out="$("$CX" asm src/main.cpp no_such_function 2>&1)"; then fail "an unknown function was accepted"; fi
     expect_contains "$out" "no function matches \`no_such_function\`"
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped cx debug on Windows: the stand-in debugger is a shell script)"
+        exit 0
+    fi
     # A stand-in debugger reports what it was started with, and from where.
     printf '#!/bin/sh\necho "cwd=$(pwd)"\nfor a in "$@"; do echo "arg=$a"; done\n' > "$WORK/stub-gdb"
     chmod +x "$WORK/stub-gdb"
@@ -5832,12 +5928,15 @@ EOT
     edit 's/^\[dependencies\]$/[dependencies]\nprovlib = { path = "..\/lib" }/' cx.toml
     if out="$("$CX" build 2>&1)"; then fail "cx build built a build = \"cmake\" package"; fi
     expect_contains "$out" "cmake --preset cx"
-    provider="$("$CX" cmake-provider 2>/dev/null)"
+    provider="$(slashes "$("$CX" cmake-provider 2>/dev/null | tr -d '\r')")"
     expect_eq "$provider" "$WORK/cmakeprov/app/target/cx/provider/provider.cmake"
     out="$(cmake -S . -B build -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$provider" 2>&1)"
     expect_contains "$out" "provlib TRUE 2.1.0; Threads TRUE"
     cmake --build build >/dev/null 2>&1 || fail "the CMake project didn't build"
-    expect_eq "$(./build/bigapp)" "42"
+    program=build/bigapp
+    # Visual Studio's generator puts it below the configuration's directory.
+    [[ -n "$WINDOWS" ]] && program="$(find build -name bigapp.exe | head -n 1)"
+    expect_eq "$("$program")" "42"
     # A changed cx.toml makes the next configure run cx again.
     printf '\n[package.metadata.note]\nx = 1\n' >> cx.toml
     expect_contains "$(cmake -S . -B build 2>&1)" "running \`cx cmake-provider\`"
@@ -5850,6 +5949,10 @@ EOT
 
 step "Conan and xmake dependencies with stand-in tools"
 (
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: the stand-in tools are shell scripts)"
+        exit 0
+    fi
     cd "$WORK"
     mkdir -p stubtools
     # A stand-in Conan 2: logs its command line, writes CMakeDeps-like package files and a lockfile.
@@ -5926,6 +6029,10 @@ cd "$WORK"
 
 step "A library from Conan and from cx's registry: the warning and the root's override"
 (
+    if [[ -n "$WINDOWS" ]]; then
+        echo "(skipped on Windows: the stand-in Conan is a shell script)"
+        exit 0
+    fi
     cd "$WORK"
     export CX_REGISTRY="${FILE_URL}$INDEX" CX_CONAN="$WORK/stubtools/conan" CX_XMAKE="$WORK/stubtools/xmake" \
         STUB_LOG="$WORK/stub.log" STUB_ROOT="$WORK/xrepo-packages"
@@ -6114,4 +6221,5 @@ step "cx why for build settings: --flag, --define, --toolchain and --source"
 )
 cd "$WORK"
 
+if [[ -n "$KEEP_GOING" && ${#FAILED_STEPS[@]} -gt 0 ]]; then exit 1; fi
 printf '\nall e2e checks passed\n'

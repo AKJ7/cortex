@@ -228,7 +228,7 @@ or newer. Only `major.minor` or `major.minor.patch`, no ranges.
 | `[policy]`, `target.<triple>.cmake-defines`, `test.framework`, `[[bench]] harness`, a profile's `reproducible`, `package.metadata`, `workspace.metadata`, `package.build`, a dependency's `conan` or `xmake` | 1.3 |
 | `build.backend`, `package.freestanding`, `target.<platform>.build`, `target.<triple>.static`, `package.usage`, `[build.cuda]`, `[build.hip]`, `[build.sycl]` | 1.4 |
 | `resolver.exclude-newer`, `resolver.cooldown`, `[dist]`, `[[resource]]`, `build.module-scan` | 1.5 |
-| `package.publish`, `lib.links`, a dependency's `links` | 1.6 |
+| `package.publish`, `lib.links`, a dependency's `links`, `lib.modules`, a profile's `standard`, scoped package names (`<scope>/<name>`) | 1.6 |
 
 ## Metadata for other tools
 

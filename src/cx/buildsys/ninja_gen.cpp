@@ -125,6 +125,8 @@ struct Pch {
     std::vector<path> files;
     /** MSVC's `/Yc` object, which the target that built the header links. */
     std::optional<path> object = std::nullopt;
+    /** MSVC's program database (`/Fd`): cl refuses a precompiled header made with another one. */
+    std::optional<path> pdb = std::nullopt;
 };
 
 using build_model::PlannedTarget;
@@ -609,7 +611,15 @@ private:
             line("cc = {}", q({s_.cc->program.string()}));
         }
         line("ar = {}", q({s_.ar.string()}));
-        line("launcher = {}", s_.launcher.empty() ? std::string{} : q({s_.launcher}));
+        // The compilers behind the compiler cache, if any. Windows refuses a command that starts with a space, so
+        // there is no variable for the launcher alone.
+        const auto launched = [&](std::string_view compiler) {
+            return s_.launcher.empty() ? std::format("${}", compiler) : std::format("{} ${}", q({s_.launcher}), compiler);
+        };
+        line("run_cxx = {}", launched("cxx"));
+        if (s_.cc) {
+            line("run_cc = {}", launched("cc"));
+        }
         line("");
         if (msvc()) {
             msvc_rules();
@@ -696,7 +706,7 @@ private:
                 continue;
             }
             line("rule {}", rule);
-            line("  command = $launcher ${} /nologo {} $flags /showIncludes /Fo$out /Fd$out.pdb /FS -c $in", compiler,
+            line("  command = $run_{} /nologo {} $flags /showIncludes /Fo$out /Fd$pdb /FS -c $in", compiler,
                  language);
             line("  deps = msvc");
             line("  description = Building {} object $out", what);
@@ -704,7 +714,7 @@ private:
         }
         // Module interface units: the object and the IFC importers read (`/reference`).
         line("rule cxx_module");
-        line("  command = $cxx /nologo /TP $flags /showIncludes /interface /ifcOutput $bmi /Fo$out /Fd$out.pdb /FS -c "
+        line("  command = $cxx /nologo /TP $flags /showIncludes /interface /ifcOutput $bmi /Fo$out /Fd$pdb /FS -c "
              "$in");
         line("  deps = msvc");
         line("  description = Building CXX object $out");
@@ -723,7 +733,7 @@ private:
             line("  restat = 1");
             line("");
             line("rule cxx_dyndep");
-            line("  command = $cxx /nologo /TP $flags $x /showIncludes /Fo$out /Fd$out.pdb /FS -c $in");
+            line("  command = $cxx /nologo /TP $flags $x /showIncludes /Fo$out /Fd$pdb /FS -c $in");
             line("  deps = msvc");
             line("  description = Building CXX object $out");
             line("");
@@ -765,7 +775,7 @@ private:
                 continue;
             }
             line("rule {}", rule);
-            line("  command = $launcher ${} $flags -MD -MT $out -MF $out.d -o $out -c $in", compiler);
+            line("  command = $run_{} $flags -MD -MT $out -MF $out.d -o $out -c $in", compiler);
             line("  depfile = $out.d");
             line("  deps = gcc");
             line("  description = Building {} object $out", what);
@@ -912,8 +922,14 @@ private:
             }
             if (s_.profile.reproducible) {
                 out.emplace_back("/Brepro");
+                out.emplace_back("/experimental:deterministic"); // cl ignores /pathmap without it
                 for (const auto& map : s_.prefix_maps) {
+                    // cl compares text: sources are passed with `/`, but it writes `\` itself.
                     out.push_back("/pathmap:" + map);
+                    auto native = map;
+                    std::ranges::replace(native.begin(), native.begin() + static_cast<std::ptrdiff_t>(map.rfind('=')),
+                                         '/', '\\');
+                    out.push_back("/pathmap:" + native);
                 }
             }
             return out;
@@ -968,10 +984,12 @@ private:
             return executable ? s_.cmake_toolchain->executable_link_flags : s_.cmake_toolchain->shared_link_flags;
         }
         if (msvc()) {
+            // Never /INCREMENTAL, CMake's debug default (the generated CMake turns it off too): it goes by timestamps,
+            // so after two quick builds a relinked program could keep a library's old code.
             // link.exe's: the build type's, the subsystem (or /dll), then CMAKE_<EXE|SHARED>_LINKER_FLAGS.
             std::vector<std::string> out = s_.profile.cmake_build_type() == "Release"
                                                ? std::vector<std::string>{"/INCREMENTAL:NO"}
-                                               : std::vector<std::string>{"/debug", "/INCREMENTAL"};
+                                               : std::vector<std::string>{"/debug", "/INCREMENTAL:NO"};
             out.emplace_back(executable ? "/subsystem:console" : "/dll");
             if (s_.profile.lto) {
                 out.insert(out.end(), {"-INCREMENTAL:NO", "-LTCG"});
@@ -1451,16 +1469,20 @@ private:
         if (s_.profile.reproducible && gcc()) {
             words.push_back("-frandom-seed=" + object.generic_string());
         }
+        const auto pdb = pch_pdb(c, language, is_module_unit(t, source)).value_or(pdb_of(object));
         const auto rule = c_lang ? "cc" : provides ? "cxx_module" : "cxx";
         line("build {}{}: {} {}{}{}", ninja_path(object), bmi ? " | " + ninja_path(*bmi) : std::string{}, rule,
              ninja_path(source), implicit.empty() ? std::string{} : " |" + paths(implicit),
              c.order_only.empty() ? std::string{} : " ||" + paths(c.order_only));
         line("  flags = {}", q(words));
+        if (msvc()) {
+            line("  pdb = {}", escape_value(pdb.generic_string()));
+        }
         if (bmi) {
             line("  bmi = {}", escape_value(bmi->generic_string()));
         }
         if (modules) {
-            line("  launcher =");
+            line("  run_cxx = $cxx");
         }
         // compile_commands.json: the command as the compiler sees it, without the launcher.
         json::Array args;
@@ -1477,7 +1499,7 @@ private:
                     args.emplace_back(w);
                 }
             }
-            for (const auto& w : {"/Fo" + object.generic_string(), "/Fd" + object.generic_string() + ".pdb",
+            for (const auto& w : {"/Fo" + object.generic_string(), "/Fd" + pdb.generic_string(),
                                   std::string{"/FS"}, std::string{"-c"}}) {
                 args.emplace_back(w);
             }
@@ -1574,10 +1596,14 @@ private:
              kDyndepFile, c.order_only.empty() ? std::string{} : paths(c.order_only));
         line("  flags = {}", q(words));
         line("  x = {}", q(x));
+        const auto pdb = pch_pdb(c, Language::Cxx, unit);
+        if (msvc()) {
+            line("  pdb = {}", escape_value(pdb.value_or(pdb_of(object)).generic_string()));
+        }
         line("  dyndep = {}", kDyndepFile);
         auto all = words;
         all.insert(all.end(), x.begin(), x.end());
-        add_command(false, all, object, source);
+        add_command(false, all, object, source, pdb);
         ddi_files_.push_back(ddi);
         modmaps_.push_back(modmap);
         if (unit) {
@@ -1618,16 +1644,19 @@ private:
             const auto object = path{source.string() + ".obj"};
             const auto h = header.generic_string();
             const auto fp = "/Fp" + compiled.generic_string();
+            const auto pdb = pdb_of(object);
             words.insert(words.end(), {"/Yc" + h, fp, "/FI" + h});
             line("build {} | {}: {} {} | {}{}", ninja_path(object), ninja_path(compiled), c_lang ? "cc" : "cxx",
                  ninja_path(source), ninja_path(header),
                  c.order_only.empty() ? std::string{} : " ||" + paths(c.order_only));
             line("  flags = {}", q(words));
-            add_command(c_lang, words, object, source);
+            line("  pdb = {}", escape_value(pdb.generic_string()));
+            add_command(c_lang, words, object, source, pdb);
             return Pch{.language = language,
                        .words = {"/Yu" + h, fp, "/FI" + h},
                        .files = {header, compiled},
-                       .object = object};
+                       .object = object,
+                       .pdb = pdb};
         }
         words.emplace_back("-Winvalid-pch");
         const std::string kind = c_lang ? "c-header" : "c++-header";
@@ -1691,32 +1720,52 @@ private:
 
     /// The objects of one target: its sources, or their unity sources, with its precompiled header.
     Result<std::vector<path>> emit_target_objects(const PlannedTarget& t, Compile& c) {
-        bool own_pch = false;
         if (!c.pch && !t.precompiled_headers.empty()) {
             c.pch = emit_pch(t, c);
             pchs_.emplace(t.id, *c.pch);
-            own_pch = true;
         }
         std::vector<path> sources;
         for (const auto& src : t.sources) {
             sources.push_back(src.file);
         }
         auto objects = emit_objects(t, c, t.unity ? unity_sources(t, c.id, sources) : sources);
-        if (objects && own_pch && c.pch->object) {
+        // MSVC: whatever uses the header links its object, also when a library's header is reused.
+        if (objects && c.pch && c.pch->object) {
             objects->push_back(*c.pch->object);
         }
         return objects;
     }
 
-    void add_command(bool c_lang, const std::vector<std::string>& words, const path& output, const path& source) {
+    /// The program database of a source's precompiled header, when it uses one.
+    [[nodiscard]] static std::optional<path> pch_pdb(const Compile& c, Language language, bool module_unit) {
+        return c.pch && c.pch->language == language && !module_unit ? c.pch->pdb : std::nullopt;
+    }
+
+    /// The program database (`/Fd`) of an object that uses no precompiled header.
+    [[nodiscard]] static path pdb_of(const path& object) { return path{object.generic_string() + ".pdb"}; }
+
+    void add_command(bool c_lang, const std::vector<std::string>& words, const path& output, const path& source,
+                     const std::optional<path>& pdb = std::nullopt) {
         // compile_commands.json: the command as the compiler sees it, without the launcher.
         json::Array args;
         args.emplace_back(c_lang ? s_.cc->program.string() : s_.cxx.program.string());
+        if (msvc()) {
+            args.emplace_back("/nologo");
+            args.emplace_back(c_lang ? "/TC" : "/TP");
+        }
         for (const auto& w : words) {
             args.emplace_back(w);
         }
-        for (const auto& w : {std::string{"-o"}, output.generic_string(), std::string{"-c"}, source.generic_string()}) {
-            args.emplace_back(w);
+        if (msvc()) {
+            for (const auto& w : {"/Fo" + output.generic_string(), "/Fd" + pdb.value_or(pdb_of(output)).generic_string(),
+                                  std::string{"/FS"}, std::string{"-c"}, source.generic_string()}) {
+                args.emplace_back(w);
+            }
+        } else {
+            for (const auto& w :
+                 {std::string{"-o"}, output.generic_string(), std::string{"-c"}, source.generic_string()}) {
+                args.emplace_back(w);
+            }
         }
         json::Value entry{json::Object{}};
         entry.set("directory", s_.build_dir.generic_string());
@@ -2247,6 +2296,9 @@ private:
             auto& mine = generated_by_[g.package];
             mine.insert(mine.end(), g.outputs.begin(), g.outputs.end());
             generated_.insert(generated_.end(), g.outputs.begin(), g.outputs.end());
+        }
+        for (const auto& [package, files] : generated_by_) {
+            line("build {}: phony{}", generator_target(package), paths(files));
         }
         if (!plan_.generators.empty()) {
             line("");
