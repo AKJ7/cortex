@@ -79,6 +79,7 @@
 #include "cx/support/diagnostic.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
+#include "cx/support/suggest.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/time.hpp"
 #include "cx/support/version.hpp"
@@ -7858,7 +7859,7 @@ Error unknown_command(std::string_view name) {
     for (const auto& [plugin, _] : external::list(external::search_dirs())) {
         candidates.push_back(plugin);
     }
-    if (const auto suggestion = external::suggest(name, candidates)) {
+    if (const auto suggestion = suggest(name, candidates)) {
         return Error{std::format("no such command `{}`; did you mean `{}`? (see `cx --list`)", name, *suggestion),
                      ErrorKind::Usage};
     }

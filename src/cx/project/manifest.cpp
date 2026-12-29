@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <system_error>
 
@@ -263,8 +264,9 @@ Result<int> parse_standard(const toml::Value& value, Language language) {
                              "`package.standard` must be a number like 23 or a string like \"c++23\"");
     }
     if (!is_known_standard(language, standard)) {
-        return toml::fail_at(value, "not a supported standard", "unsupported {} standard {}", to_string(language),
-                             standard);
+        return toml::fail_at(value, "not a supported standard", "unsupported {} standard {}; use {}",
+                             to_string(language), standard,
+                             language == Language::Cxx ? "98, 11, 14, 17, 20, 23 or 26" : "90, 99, 11, 17 or 23");
     }
     return standard;
 }
@@ -272,7 +274,12 @@ Result<int> parse_standard(const toml::Value& value, Language language) {
 Result<Dependency> registry_dependency(const std::string& name, const std::string& requirement,
                                        std::optional<std::string> registry) {
     return VersionSet::parse_requirement(requirement)
-        .transform_error(context(std::format("dependency `{}`", name)))
+        .transform_error([&](const Error& error) {
+            return Error{
+                std::format("dependency `{}`: {}; write a version such as \"1.2\", or a range such as \">=1.2, <3\"",
+                            name, error.message()),
+                error.kind()};
+        })
         .transform([&](VersionSet versions) {
             Dependency dep;
             dep.name = name;
@@ -303,13 +310,16 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     const int sources = (git ? 1 : 0) + (path ? 1 : 0) + (system != nullptr ? 1 : 0) + (vcpkg != nullptr ? 1 : 0) +
                         (conan != nullptr ? 1 : 0) + (xmake != nullptr ? 1 : 0);
     if (sources > 1) {
-        return t.fail_at_each(
-            {"git", "path", "system", "vcpkg", "conan", "xmake"}, "keep one of these",
-            "dependency `{}` may specify only one of `git`, `path`, `system`, `vcpkg`, `conan` or `xmake`", name);
+        return t.fail_at_each({"git", "path", "system", "vcpkg", "conan", "xmake"}, "keep one of these",
+                              "dependency `{}` may specify only one of `git`, `path`, `system`, `vcpkg`, `conan` or "
+                              "`xmake`; remove the others",
+                              name);
     }
     if (remote && conan == nullptr) {
         return t.fail_at("remote", "needs `conan`",
-                         "dependency `{}` sets `remote`, which is only valid with `conan` (a Conan remote)", name);
+                         "dependency `{}` sets `remote`, which is only valid with `conan` (a Conan remote); remove it, "
+                         "or add `conan`",
+                         name);
     }
     // `package` and `components` are for find_package(): system, vcpkg and Conan packages.
     const bool finds_package = system != nullptr || vcpkg != nullptr || conan != nullptr;
@@ -322,16 +332,21 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
                     name);
     }
     if (!git && (tag || branch || rev)) {
-        return t.fail_at_each({"tag", "branch", "rev"}, "needs `git`",
-                              "dependency `{}` sets `tag`/`branch`/`rev` without `git`", name);
+        return t.fail_at_each(
+            {"tag", "branch", "rev"}, "needs `git`",
+            "dependency `{}` sets `tag`/`branch`/`rev` without `git`; add `git = \"<url>\"`, or remove them", name);
     }
     if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
         return t.fail_at_each({"tag", "branch", "rev"}, "keep one of these",
-                              "dependency `{}` may only specify one of `tag`, `branch` or `rev`", name);
+                              "dependency `{}` may only specify one of `tag`, `branch` or `rev`; keep `tag` for a "
+                              "release, `branch` to follow it, or `rev` for one commit",
+                              name);
     }
     if (!finds_package && package) {
         return t.fail_at("package", "needs `system`, `vcpkg` or `conan`",
-                         "dependency `{}` sets `package`, which is only valid with `system`, `vcpkg` or `conan`", name);
+                         "dependency `{}` sets `package`, which is only valid with `system`, `vcpkg` or `conan`; "
+                         "remove it, or add one of them",
+                         name);
     }
     if (pkg_config) {
         if (system == nullptr) {
@@ -363,8 +378,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             auto range = VersionSet::parse_requirement(*version);
             if (!range) {
                 return t.fail_at("version", "not a version requirement",
-                                 "dependency `{}`: with `pkg-config`, `version` is a requirement like \"1.6\" or "
-                                 "\">=4.10\"; {}",
+                                 "dependency `{}`: {}; with `pkg-config`, `version` is a requirement like \"1.6\" or "
+                                 "\">=4.10\"",
                                  name, range.error().message());
             }
             if (range->ranges().size() != 1) {
@@ -382,14 +397,17 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     if (!finds_package && !t.strings("components").empty()) {
         return t.fail_at("components", "needs `system`, `vcpkg` or `conan`",
-                         "dependency `{}` sets `components`, which is only valid with `system`, `vcpkg` or `conan`",
+                         "dependency `{}` sets `components`, which is only valid with `system`, `vcpkg` or `conan`; "
+                         "remove it, or add one of them",
                          name);
     }
     std::optional<BuildSystem> chosen_build;
     if (build_system) {
         if (!git && !path) {
             return t.fail_at("build-system", "needs `git` or `path`",
-                             "dependency `{}` sets `build-system`, which is only valid with `git` or `path`", name);
+                             "dependency `{}` sets `build-system`, which is only valid with `git` or `path`; remove "
+                             "it, or add one of them",
+                             name);
         }
         for (auto candidate : {BuildSystem::Auto, BuildSystem::CMake, BuildSystem::Configure, BuildSystem::SCons}) {
             if (to_string(candidate) == *build_system) {
@@ -397,9 +415,10 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             }
         }
         if (!chosen_build) {
-            return t.fail_at("build-system", "expected \"auto\", \"cmake\", \"configure\" or \"scons\"",
-                             "`{}.build-system` must be \"auto\", \"cmake\", \"configure\" or \"scons\" (found \"{}\")",
-                             t.context(), *build_system);
+            return std::unexpected(t.one_of("build-system", {"auto", "cmake", "configure", "scons"})(
+                fail("`{}.build-system` must be \"auto\", \"cmake\", \"configure\" or \"scons\" (found \"{}\")",
+                     t.context(), *build_system)
+                    .error()));
         }
     }
     if ((!t.strings("libs").empty() || !t.strings("include-dirs").empty()) && !git && !path) {
@@ -410,7 +429,9 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
     }
     if (sources != 0 && registry) {
         return t.fail_at("registry", "only for registry dependencies",
-                         "dependency `{}` sets `registry`, which is only valid for registry dependencies", name);
+                         "dependency `{}` sets `registry`, which is only valid for registry dependencies; remove it, "
+                         "or the other source",
+                         name);
     }
 
     const auto links_name = t.string("links");
@@ -449,8 +470,8 @@ Result<Dependency> parse_dependency_table(const std::string& name, const TableVi
             auto provided = Version::parse(*version);
             if (!provided) {
                 return t.fail_at("version", "not an exact version",
-                                 "dependency `{}`: with `git` or `path`, `version` is the exact version the source "
-                                 "provides (e.g. \"1.2.3\"); {}",
+                                 "dependency `{}`: {}; with `git` or `path`, `version` is the exact version the source "
+                                 "provides (e.g. \"1.2.3\")",
                                  name, provided.error().message());
             }
             dep.provided_version = std::move(*provided);
@@ -798,9 +819,40 @@ Result<std::vector<Author>> parse_authors(const toml::Value& value) {
     return out;
 }
 
+/// The fix for a `package.version` such as "1.2" or "v1.2.0".
+std::optional<ErrorFix> complete_version(const TableView& package) {
+    const auto* value = package.get("version");
+    if (value == nullptr || value->span().length == 0) {
+        return std::nullopt;
+    }
+    auto version = value->as_string();
+    if (version.starts_with('v')) {
+        version.erase(0, 1);
+    }
+    for (auto dots = std::ranges::count(version, '.'); dots < 2; ++dots) {
+        version += ".0";
+    }
+    if (!Version::parse(version)) {
+        return std::nullopt;
+    }
+    return ErrorFix{.message = "write all three numbers", .edits = {{value->span(), toml::quote(version)}}};
+}
+
 Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
-        return fail("missing [package] section");
+        return fail("missing [package] section; add `[package]` with a `name`");
+    }
+    // Quotes alone wouldn't make it a version.
+    if (const auto it = table->find("version");
+        it != table->end() && (it->second.is_integer() || it->second.is_float())) {
+        const auto& version = it->second;
+        return std::unexpected(with_fix(
+            toml::surround(version, "\"", version.is_integer() ? ".0.0\"" : ".0\"", "write all three numbers"))(
+            toml::fail_at(version, "expected a string",
+                          "`package.version` must be a string, found {}; write three numbers in quotes, such as "
+                          "\"1.2.0\"",
+                          version.type_name())
+                .error()));
     }
     return TableView::validate(*table, "package",
                                {
@@ -828,7 +880,7 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             const auto name = package.string("name");
             if (!name) {
-                return fail("missing `package.name`");
+                return fail("missing `package.name`; add `name = \"<name>\"` to [package]");
             }
             if (!is_valid_package_name(*name)) {
                 return package.fail_at("name", "not a valid package name", "invalid package name `{}`: {}", *name,
@@ -837,8 +889,12 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             manifest.name = *name;
             manifest.version = package.string("version").value_or("0.1.0");
             if (auto parsed = Version::parse(manifest.version); !parsed) {
-                return package.fail_at("version", "not a semantic version", "`package.version`: {}",
-                                       parsed.error().message());
+                return std::unexpected(with_fix(complete_version(package))(
+                    package
+                        .fail_at("version", "not a semantic version",
+                                 "`package.version`: {}; write three numbers, such as \"1.2.0\"",
+                                 parsed.error().message())
+                        .error()));
             }
             manifest.description = package.string("description");
             manifest.license = package.string("license");
@@ -855,11 +911,11 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             }
             if (const auto build = package.string("build")) {
                 if (*build != "cx" && *build != "cmake") {
-                    return package.fail_at(
-                        "build", "expected \"cx\" or \"cmake\"",
-                        "`package.build` must be \"cx\" (the default: cx builds the package) or \"cmake\" "
-                        "(its own CMakeLists.txt does, with cx providing the dependencies), not \"{}\"",
-                        *build);
+                    return std::unexpected(package.one_of("build", {"cx", "cmake"})(
+                        fail("`package.build` must be \"cx\" (the default: cx builds the package) or \"cmake\" "
+                             "(its own CMakeLists.txt does, with cx providing the dependencies), not \"{}\"",
+                             *build)
+                            .error()));
                 }
                 manifest.cmake_build = *build == "cmake";
             }
@@ -891,8 +947,10 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
             } else if (language == "c") {
                 manifest.language = Language::C;
             } else {
-                return package.fail_at("language", "expected \"c\" or \"c++\"",
-                                       "unknown `package.language` \"{}\" (expected \"c\" or \"c++\")", language);
+                return std::unexpected(package.one_of("language", {"c", "c++"})(
+                    fail("unknown `package.language` \"{}\" (expected \"c\" or \"c++\"); leave it out for C++",
+                         language)
+                        .error()));
             }
 
             const auto* standard = package.get("standard");
@@ -1008,15 +1066,16 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
         .and_then([&](const TableView& b) -> Result<TableView> {
             if (const auto backend = b.string("backend")) {
                 if (*backend != "cmake" && *backend != "ninja" && *backend != "auto") {
-                    return b.fail_at("backend", "expected \"cmake\", \"ninja\" or \"auto\"",
-                                     "`build.backend` is `{}`; it must be \"cmake\", \"ninja\" or \"auto\"", *backend);
+                    return std::unexpected(b.one_of("backend", {"cmake", "ninja", "auto"})(
+                        fail("`build.backend` is `{}`; it must be \"cmake\", \"ninja\" or \"auto\"", *backend)
+                            .error()));
                 }
                 build.backend = *backend;
             }
             if (const auto scan = b.string("module-scan")) {
                 if (*scan != "text" && *scan != "p1689") {
-                    return b.fail_at("module-scan", "expected \"text\" or \"p1689\"",
-                                     "`build.module-scan` is `{}`; it must be \"text\" or \"p1689\"", *scan);
+                    return std::unexpected(b.one_of("module-scan", {"text", "p1689"})(
+                        fail("`build.module-scan` is `{}`; it must be \"text\" or \"p1689\"", *scan).error()));
                 }
                 build.module_scan = *scan;
             }
@@ -1198,8 +1257,11 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
         if (mode == "allow") {
             return ResolverSpec::Policy::Allow;
         }
-        return r.fail_at(key, "expected \"fallback\", \"deny\" or \"allow\"",
-                         "unknown `resolver.{}` \"{}\" (expected \"fallback\", \"deny\" or \"allow\")", key, mode);
+        return std::unexpected(
+            r.one_of(key, {"fallback", "deny", "allow"})(fail("unknown `resolver.{}` \"{}\" (expected \"fallback\", "
+                                                              "\"deny\" or \"allow\"); leave it out for \"fallback\"",
+                                                              key, mode)
+                                                             .error()));
     };
     // `name = "<requirement>"` tables.
     const auto requirements = [](const toml::Table* list,
@@ -1210,7 +1272,9 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
         }
         for (const auto& [name, value] : *list) {
             if (!is_valid_package_name(name)) {
-                return toml::fail_at_key(value, "not a valid package name", "`resolver.{}`: `{}` is not a package name",
+                return toml::fail_at_key(value, "not a valid package name",
+                                         "`resolver.{}`: `{}` is not a package name; use letters, digits, `-` and `_`, "
+                                         "starting with a letter",
                                          key, name);
             }
             if (!value.is_string()) {
@@ -1219,7 +1283,8 @@ Result<void> parse_resolver(const toml::Table* table, Manifest& manifest) {
             }
             auto versions = VersionSet::parse_requirement(value.as_string());
             if (!versions) {
-                return toml::fail_at(value, "not a version requirement", "`resolver.{}.{}`: {}", key, name,
+                return toml::fail_at(value, "not a version requirement",
+                                     "`resolver.{}.{}`: {}; write a range such as \">=1.3.1\" or \"^2\"", key, name,
                                      versions.error().message());
             }
             out.emplace(name, ResolverRequirement{.requirement = value.as_string(), .versions = std::move(*versions)});
@@ -1296,8 +1361,9 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
                                      "`test.framework` applies to a package's own tests, and a virtual workspace has "
                                      "none; set it in each member's cx.toml");
                 }
-                if (auto checked = check_test_framework(*framework, "test.framework")
-                                       .transform_error(t.located("framework", "unknown framework"));
+                if (auto checked =
+                        check_test_framework(*framework, "test.framework")
+                            .transform_error(t.one_of("framework", {"gtest", "catch2", "doctest", "cx", "none"}));
                     !checked) {
                     return forward_error(checked);
                 }
@@ -1327,7 +1393,8 @@ Result<void> parse_test(const toml::Table* table, Manifest& manifest) {
                                              name);
                     }
                     if (auto checked = check_test_framework(*framework, "test.programs." + name + ".framework")
-                                           .transform_error(program->located("framework", "unknown framework"));
+                                           .transform_error(program->one_of(
+                                               "framework", {"gtest", "catch2", "doctest", "cx", "none"}));
                         !checked) {
                         return forward_error(checked);
                     }
@@ -1444,9 +1511,9 @@ Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
             } else if (unlicensed == "allow") {
                 policy.unlicensed = PolicySpec::Unlicensed::Allow;
             } else {
-                return p.fail_at("unlicensed", "expected \"deny\", \"warn\" or \"allow\"",
-                                 "unknown `policy.unlicensed` \"{}\" (expected \"deny\", \"warn\" or \"allow\")",
-                                 unlicensed);
+                return std::unexpected(p.one_of("unlicensed", {"deny", "warn", "allow"})(
+                    fail("unknown `policy.unlicensed` \"{}\" (expected \"deny\", \"warn\" or \"allow\")", unlicensed)
+                        .error()));
             }
             if (p.get("sources") != nullptr) {
                 policy.sources = p.strings("sources");
@@ -1470,8 +1537,10 @@ Result<void> parse_policy(const toml::Table* table, Manifest& manifest) {
             policy.dev = p.boolean("dev").value_or(true);
             if (const auto* exceptions = p.get("exception")) {
                 if (!exceptions->is_array()) {
-                    return p.fail_at("exception", "expected an array of tables",
-                                     "`policy.exception` must be an array of tables: write `[[policy.exception]]`");
+                    return std::unexpected(with_fix(toml::double_brackets(*p.get("exception")))(
+                        p.fail_at("exception", "expected an array of tables",
+                                  "`policy.exception` must be an array of tables; write `[[policy.exception]]`")
+                            .error()));
                 }
                 std::size_t i = 0;
                 for (const auto& item : exceptions->as_array()) {
@@ -1564,8 +1633,11 @@ Result<void> parse_lib(const toml::Table* table, Manifest& manifest) {
             } else if (kind == "both") {
                 manifest.library_kind = LibraryKind::Both;
             } else {
-                return lib.fail_at("kind", "expected \"static\", \"shared\" or \"both\"",
-                                   "unknown `lib.kind` \"{}\" (expected \"static\", \"shared\" or \"both\")", kind);
+                return std::unexpected(lib.one_of("kind", {"static", "shared", "both"})(
+                    fail("unknown `lib.kind` \"{}\" (expected \"static\", \"shared\" or \"both\"); leave it out for a "
+                         "static library",
+                         kind)
+                        .error()));
             }
             return {};
         });
@@ -1590,13 +1662,17 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
         return out;
     }
     if (!value->is_array()) {
-        return toml::fail_at(*value, "expected an array of tables", "`{0}` must be an array of tables: write `[[{0}]]`",
-                             section);
+        return std::unexpected(with_fix(toml::double_brackets(*value))(
+            toml::fail_at(*value, "expected an array of tables", "`{0}` must be an array of tables; write `[[{0}]]`",
+                          section)
+                .error()));
     }
     for (const auto& item : value->as_array()) {
         if (!item.is_table()) {
-            return toml::fail_at(*value, "expected an array of tables",
-                                 "`{0}` must be an array of tables: write `[[{0}]]`", section);
+            return std::unexpected(with_fix(toml::double_brackets(*value))(
+                toml::fail_at(*value, "expected an array of tables",
+                              "`{0}` must be an array of tables; write `[[{0}]]`", section)
+                    .error()));
         }
         auto view = TableView::validate(item.as_table(), std::string{section},
                                         {
@@ -1614,15 +1690,16 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
                 return view->fail_at("harness", "only for `[[bench]]`",
                                      "`harness` is only for `[[bench]]`, not `[[{}]]`", section);
             }
-            if (auto checked =
-                    check_bench_harness(*harness).transform_error(view->located("harness", "unknown harness"));
+            if (auto checked = check_bench_harness(*harness).transform_error(
+                    view->one_of("harness", {"google-benchmark", "nanobench", "catch2", "none"}));
                 !checked) {
                 return forward_error(checked);
             }
         }
         const auto name = view->string("name");
         if (!name) {
-            return toml::fail_at(item, "needs a `name`", "every `[[{}]]` needs a `name`", section);
+            return toml::fail_at(item, "needs a `name`", "every `[[{}]]` needs a `name`; add `name = \"<name>\"`",
+                                 section);
         }
         if (!is_valid_name(*name)) {
             return view->fail_at("name", "not a valid name",
@@ -1630,8 +1707,9 @@ Result<std::vector<TargetSpec>> parse_targets(const toml::Value* value, std::str
                                  section, *name);
         }
         if (std::ranges::contains(out, *name, &TargetSpec::name)) {
-            return view->fail_at("name", "this name is already used", "`[[{}]]` `{}` is defined more than once",
-                                 section, *name);
+            return view->fail_at("name", "this name is already used",
+                                 "`[[{}]]` `{}` is defined more than once; rename or remove one of them", section,
+                                 *name);
         }
         out.push_back({
             .name = *name,
@@ -1797,9 +1875,23 @@ Result<void> parse_features(const toml::Table* table, Manifest& manifest) {
                                          what);
                 }
             } else if (!table->contains(text) && (find_dep(text) == nullptr || !find_dep(text)->optional)) {
-                return toml::fail_at(item, "unknown feature",
-                                     "feature `{}` enables `{}`, which is neither a feature nor an optional dependency",
-                                     feature, text);
+                std::vector<std::string> known;
+                for (const auto& [name, _] : *table) {
+                    if (name != feature) {
+                        known.push_back(name);
+                    }
+                }
+                for (const auto& dep : manifest.dependencies) {
+                    if (dep.optional) {
+                        known.push_back(dep.name);
+                    }
+                }
+                return std::unexpected(with_fix(toml::did_you_mean(item, known))(
+                    toml::fail_at(item, "unknown feature",
+                                  "feature `{}` enables `{}`, which is neither a feature nor an optional dependency; "
+                                  "define it in [features], or remove it",
+                                  feature, text)
+                        .error()));
             }
             items.push_back(text);
         }
@@ -1849,13 +1941,17 @@ Result<std::vector<GeneratorSpec>> parse_generators(const toml::Value* value) {
         return out;
     }
     if (!value->is_array()) {
-        return toml::fail_at(*value, "expected an array of tables",
-                             "`generate` must be an array of tables: write `[[generate]]`");
+        return std::unexpected(with_fix(toml::double_brackets(*value))(
+            toml::fail_at(*value, "expected an array of tables",
+                          "`generate` must be an array of tables; write `[[generate]]`")
+                .error()));
     }
     for (const auto& item : value->as_array()) {
         if (!item.is_table()) {
-            return toml::fail_at(*value, "expected an array of tables",
-                                 "`generate` must be an array of tables: write `[[generate]]`");
+            return std::unexpected(with_fix(toml::double_brackets(*value))(
+                toml::fail_at(*value, "expected an array of tables",
+                              "`generate` must be an array of tables; write `[[generate]]`")
+                    .error()));
         }
         auto view = TableView::validate(item.as_table(), "generate",
                                         {{"command", Kind::StringArray},
@@ -1915,13 +2011,15 @@ Result<std::vector<ResourceSpec>> parse_resources(const toml::Value* value) {
     if (value == nullptr) {
         return out;
     }
-    constexpr std::string_view kArray = "`resource` must be an array of tables: write `[[resource]]`";
+    constexpr std::string_view kArray = "`resource` must be an array of tables; write `[[resource]]`";
     if (!value->is_array()) {
-        return toml::fail_at(*value, "expected an array of tables", "{}", kArray);
+        return std::unexpected(with_fix(toml::double_brackets(*value))(
+            toml::fail_at(*value, "expected an array of tables", "{}", kArray).error()));
     }
     for (const auto& item : value->as_array()) {
         if (!item.is_table()) {
-            return toml::fail_at(*value, "expected an array of tables", "{}", kArray);
+            return std::unexpected(with_fix(toml::double_brackets(*value))(
+                toml::fail_at(*value, "expected an array of tables", "{}", kArray).error()));
         }
         auto view =
             TableView::validate(item.as_table(), "resource",
@@ -2028,9 +2126,9 @@ Result<LintsSpec> parse_lints_table(const toml::Table& table, std::string_view w
         const auto qualified = std::format("{}.{}", where, key);
         if (key == "level") {
             if (!value.is_string()) {
-                return toml::fail_at(value, "expected \"none\", \"default\", \"strict\" or \"pedantic\"",
-                                     "`{}` must be a string: \"none\", \"default\", \"strict\" or \"pedantic\"",
-                                     qualified);
+                return std::unexpected(toml::one_of(value, {"none", "default", "strict", "pedantic"})(
+                    fail("`{}` must be a string: \"none\", \"default\", \"strict\" or \"pedantic\"", qualified)
+                        .error()));
             }
             auto level = lints::parse_level(value.as_string());
             if (!level) {
@@ -2058,8 +2156,8 @@ Result<LintsSpec> parse_lints_table(const toml::Table& table, std::string_view w
             return fail("`{}` only exists in a member's `[lints]`, as `workspace = true`", qualified);
         } else {
             if (!value.is_string()) {
-                return toml::fail_at(value, "expected \"allow\", \"warn\" or \"deny\"",
-                                     "`{}` must be \"allow\", \"warn\" or \"deny\"", qualified);
+                return std::unexpected(toml::one_of(value, {"allow", "warn", "deny"})(
+                    fail("`{}` must be \"allow\", \"warn\" or \"deny\"", qualified).error()));
             }
             auto setting = lints::parse_setting(key, value.as_string());
             if (!setting) {
@@ -2195,8 +2293,10 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
     for (const auto& [name, value] : *table) {
         const auto where = std::format("patch.{}", name);
         if (!is_valid_package_name(name)) {
-            return toml::fail_at_key(value, "not a valid package name", "`[{}]`: `{}` is not a package name", where,
-                                     name);
+            return toml::fail_at_key(
+                value, "not a valid package name",
+                "`[{}]`: `{}` is not a package name; use letters, digits, `-` and `_`, starting with a letter", where,
+                name);
         }
         if (!value.is_table()) {
             return toml::fail_at(value, "expected a table",
@@ -2238,12 +2338,15 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
                                  where);
         }
         if (!git && (tag || branch || rev)) {
-            return view->fail_at_each({"tag", "branch", "rev"}, "needs `git`",
-                                      "`[{}]` sets `tag`/`branch`/`rev` without `git`", where);
+            return view->fail_at_each(
+                {"tag", "branch", "rev"}, "needs `git`",
+                "`[{}]` sets `tag`/`branch`/`rev` without `git`; add `git = \"<url>\"`, or remove them", where);
         }
         if ((tag ? 1 : 0) + (branch ? 1 : 0) + (rev ? 1 : 0) > 1) {
             return view->fail_at_each({"tag", "branch", "rev"}, "keep one of these",
-                                      "`[{}]` may only set one of `tag`, `branch` or `rev`", where);
+                                      "`[{}]` may only set one of `tag`, `branch` or `rev`; keep `tag` for a release, "
+                                      "`branch` to follow it, or `rev` for one commit",
+                                      where);
         }
         if (view->string("version") && !path && !git) {
             return view->fail_at("version", "needs `path` or `git`",
@@ -2259,9 +2362,10 @@ Result<void> parse_patches(const toml::Table* table, Manifest& manifest) {
             if (const auto version = view->string("version")) {
                 auto provided = Version::parse(*version);
                 if (!provided) {
-                    return view->fail_at("version", "not an exact version",
-                                         "`{}.version` is the exact version the source provides (e.g. \"1.2.3\"); {}",
-                                         where, provided.error().message());
+                    return view->fail_at(
+                        "version", "not an exact version",
+                        "`{}.version`: {}; write the exact version the source provides (e.g. \"1.2.3\")", where,
+                        provided.error().message());
                 }
                 dep.provided_version = std::move(*provided);
             }

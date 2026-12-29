@@ -66,13 +66,4 @@ std::map<std::string, std::filesystem::path> list(const std::vector<std::filesys
 Result<std::optional<std::vector<std::string>>> expand_alias(std::string_view name, const config::Config& config,
                                                              std::span<const std::string> builtins);
 
-/**
- * @brief The closest known command to a mistyped one.
- *
- * @param name The name the user typed
- * @param candidates Built-in commands, aliases and external subcommands
- * @return The closest candidate within a small edit distance, or nullopt
- */
-std::optional<std::string> suggest(std::string_view name, std::span<const std::string> candidates);
-
 } // namespace cx::cli::external

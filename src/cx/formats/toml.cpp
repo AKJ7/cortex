@@ -10,7 +10,9 @@
 #include "cx/formats/limits.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/number.hpp"
+#include "cx/support/suggest.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cstddef>
 #include <initializer_list>
@@ -136,7 +138,9 @@ private:
     /// An error at the current position. These messages are short enough to be the label too.
     [[nodiscard]] std::unexpected<Error> error(std::string_view message) const {
         const bool on_character = !eof() && peek() != '\n' && peek() != '\r';
-        return error_at({.offset = pos_, .length = on_character ? std::size_t{1} : 0}, std::string{message}, message);
+        // The label is the message without its advice.
+        return error_at({.offset = pos_, .length = on_character ? std::size_t{1} : 0},
+                        std::string{message.substr(0, message.find("; "))}, message);
     }
 
     /// An error about a part of the current line.
@@ -144,6 +148,77 @@ private:
         return std::unexpected(
             Error{std::format("{}:{}:{}: {}", source_, line_, span.offset - line_start_ + 1, message)}.at(
                 span, std::move(label)));
+    }
+
+    /// An error about `span`, solved by the edits. They are not for certain: cx guesses what was meant.
+    [[nodiscard]] std::unexpected<Error> with_guess(std::unexpected<Error> failed, std::string message,
+                                                    std::vector<std::pair<SourceSpan, std::string>> edits) const {
+        return std::unexpected(std::move(failed).error().with_fix(
+            {.message = std::move(message), .edits = std::move(edits), .certain = false}));
+    }
+
+    /// What a version requirement can start with.
+    static constexpr std::string_view kOperators = "<>=^~";
+
+    /// An error for text that starts at `start` and isn't a value: most often a string without its quotes.
+    [[nodiscard]] std::unexpected<Error> not_a_value(std::size_t start, std::string_view label,
+                                                     std::string_view what) const {
+        // To the end of the line, or of the item in an array or inline table.
+        const std::string_view ends = depth_ > 0 ? "\r\n#,]}" : "\r\n#";
+        auto end = std::min(text_.find_first_of(ends, start), text_.size());
+        // The bounds of a version range belong together: ">=1.2, <2".
+        while (end < text_.size() && text_[end] == ',') {
+            const auto next = text_.find_first_not_of(" \t", end + 1);
+            if (next == std::string_view::npos || !kOperators.contains(text_[next])) {
+                break;
+            }
+            end = std::min(text_.find_first_of(ends, next), text_.size());
+        }
+        while (end > start && (text_[end - 1] == ' ' || text_[end - 1] == '\t')) {
+            --end;
+        }
+        const auto written = text_.substr(start, end - start);
+        if (written.empty()) {
+            return error("expected a value; write one, such as \"text\", 1, true or [\"a\", \"b\"]");
+        }
+        const SourceSpan span{.offset = start, .length = written.size()};
+        std::string lower;
+        for (const char c : written) {
+            lower += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        }
+        if (lower == "true" || lower == "false" || lower == "yes" || lower == "no") {
+            const bool on = lower == "true" || lower == "yes";
+            return with_guess(
+                error_at(span, std::string{label}, std::format("{}; booleans are `true` and `false`", what)),
+                "write the boolean", {{span, on ? "true" : "false"}});
+        }
+        auto failed = error_at(span, std::string{label}, std::format("{}; text needs quotes", what));
+        // Something that has quotes already, or a list or table that was cut off, isn't that simple.
+        return written.find_first_of(kOperators.contains(written.front()) ? "\"'\\[]{}" : "\"'\\[]{}=") !=
+                       std::string_view::npos
+                   ? failed
+                   : with_guess(std::move(failed), "put it in quotes", {{span, quote(written)}});
+    }
+
+    /// An error about a string that isn't closed on its line.
+    [[nodiscard]] std::unexpected<Error> unterminated(std::string_view message, std::string_view closing) const {
+        auto end = pos_;
+        while (end > 0 && (text_[end - 1] == ' ' || text_[end - 1] == '\t' || text_[end - 1] == '\r')) {
+            --end;
+        }
+        return with_guess(error(message), "close the string", {{{.offset = end, .length = 0}, std::string{closing}}});
+    }
+
+    /// An error about two items without a comma between them.
+    [[nodiscard]] std::unexpected<Error> missing_comma(std::string_view message) const {
+        auto end = pos_;
+        while (end > 0 && std::string_view{" \t\r\n"}.contains(text_[end - 1])) {
+            --end;
+        }
+        // Only on one line: a comment may be in between otherwise.
+        return eof() || peek() == '\n' || peek() == '\r' || end < line_start_
+                   ? error(message)
+                   : with_guess(error(message), "add a comma", {{{.offset = end, .length = 0}, ","}});
     }
 
     /// An error about a second definition, which also shows the first one.
@@ -221,7 +296,7 @@ private:
         if (eof() || skip_newline()) {
             return {};
         }
-        return error(std::format("expected newline, found '{}'", peek()));
+        return error(std::format("expected newline, found '{}'; write every key on a line of its own", peek()));
     }
 
     // --- keys -------------------------------------------------------------
@@ -244,9 +319,12 @@ private:
             while (!eof() && (is_bare_char(peek()) || peek() == '/')) {
                 advance();
             }
-            return error_at(span_from(start), "needs quotes",
-                            std::format("a key with a `/` needs quotes: write \"{}\" in quotes",
-                                        text_.substr(start, pos_ - start)));
+            const auto key = text_.substr(start, pos_ - start);
+            return std::unexpected(
+                error_at(span_from(start), "needs quotes",
+                         std::format("a key with a `/` needs quotes; write \"{}\" in quotes", key))
+                    .error()
+                    .with_fix({.message = "put it in quotes", .edits = {{span_from(start), quote(key)}}}));
         }
         return std::string{text_.substr(start, pos_ - start)};
     }
@@ -284,7 +362,7 @@ private:
         if (v.is_table()) {
             if (frozen_.contains(&v.as_table())) {
                 return error_again(v, "can't add to an inline table",
-                                   std::format("cannot extend inline table '{}'", key));
+                                   std::format("cannot extend inline table '{}'; add the key inside its braces", key));
             }
             return &v.as_table();
         }
@@ -342,8 +420,10 @@ private:
             it->second.set_span(key_);
         }
         if (!it->second.is_array() || frozen_.contains(&it->second.as_array())) {
-            return error_again(it->second, "not an array of tables",
-                               std::format("key '{}' is not an array of tables", key));
+            return error_again(
+                it->second, "not an array of tables",
+                std::format("key '{0}' is not an array of tables; use another name, or write every one as `[[{0}]]`",
+                            key));
         }
         auto& array = it->second.as_array();
         array.emplace_back(Table{});
@@ -356,8 +436,9 @@ private:
         if (auto it = parent.find(key); it != parent.end() && it->second.is_table()) {
             Table* existing = &it->second.as_table();
             if (explicit_tables_.contains(existing) || frozen_.contains(existing)) {
-                return error_again(it->second, "defined again",
-                                   std::format("table '{}' is defined more than once", key));
+                return error_again(
+                    it->second, "defined again",
+                    std::format("table '{}' is defined more than once; move the keys into one of them", key));
             }
             explicit_tables_.insert(existing);
             it->second.set_span(key_); // its own header, rather than the subtable's that came first
@@ -376,13 +457,14 @@ private:
             key_ = span_from(key_start);
             const auto key = key_; // a nested table changes it
             skip_whitespace();
-            auto target = expect_char('=', "expected '=' after key").and_then([&] {
+            auto target = expect_char('=', "expected '=' after key; write `key = value`").and_then([&] {
                 skip_whitespace();
                 return descend_path(table, path, false);
             });
             return std::move(target).and_then([&, key](Table* t) -> Result<void> {
                 if (const auto first = t->find(path.back()); first != t->end()) {
-                    return error_again(first->second, "defined again", std::format("duplicate key '{}'", path.back()));
+                    return error_again(first->second, "defined again",
+                                       std::format("duplicate key '{}'; remove one of them", path.back()));
                 }
                 // Each part of a dotted key is a table of its own.
                 depth_ += path.size() - 1;
@@ -481,7 +563,7 @@ private:
                 advance();
                 return Value{std::move(array)};
             } else {
-                return error("expected ',' or ']' in array");
+                return missing_comma("expected ',' or ']' in array; separate the values with commas, and end with `]`");
             }
         }
     }
@@ -507,7 +589,8 @@ private:
                 advance();
                 return Value{std::move(table)};
             } else {
-                return error("expected ',' or '}' in inline table");
+                return missing_comma("expected ',' or '}' in inline table; separate the keys with commas, and end with "
+                                     "`}` on the same line");
             }
         }
     }
@@ -524,7 +607,7 @@ private:
             }
         }
         if (token.empty()) {
-            return error("expected a value");
+            return not_a_value(start, "not a TOML value", "expected a value");
         }
         if (token == "inf" || token == "+inf") {
             return Value{std::numeric_limits<double>::infinity()};
@@ -543,7 +626,7 @@ private:
             digits.remove_prefix(1);
             // std::from_chars takes a sign of its own.
             if (digits.empty() || digits.front() == '+' || digits.front() == '-') {
-                return error_at(span_from(start), "not a TOML value", std::format("invalid value '{}'", token));
+                return not_a_value(start, "not a TOML value", std::format("invalid value '{}'", token));
             }
         }
         int base = 10;
@@ -561,7 +644,10 @@ private:
         if (base == 10 && digits.find_first_of(".eE") != std::string_view::npos) {
             const auto d = number::parse_double(digits);
             if (!d) {
-                return error_at(span_from(start), "not a number", std::format("invalid float '{}'", token));
+                // "hello" isn't a mistyped number, only taken for one because of its "e".
+                const bool word = std::isalpha(static_cast<unsigned char>(token.front())) != 0;
+                return word ? not_a_value(start, "not a TOML value", std::format("invalid value '{}'", token))
+                            : not_a_value(start, "not a number", std::format("invalid float '{}'", token));
             }
             return Value{negative ? -*d : *d};
         }
@@ -570,7 +656,7 @@ private:
         auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), magnitude, base);
         const auto highest = static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0);
         if (ec != std::errc{} || ptr != digits.data() + digits.size() || magnitude > highest) {
-            return error_at(span_from(start), "not a TOML value", std::format("invalid value '{}'", token));
+            return not_a_value(start, "not a TOML value", std::format("invalid value '{}'", token));
         }
         return Value{static_cast<std::int64_t>(negative ? 0 - magnitude : magnitude)};
     }
@@ -618,7 +704,9 @@ private:
         case '\\': return push('\\');
         case 'u': return parse_hex(4).transform(push_codepoint);
         case 'U': return parse_hex(8).transform(push_codepoint);
-        default: return error(std::format("invalid escape sequence '\\{}'", c));
+        default:
+            return error(
+                std::format("invalid escape sequence '\\{}'; write `\\\\` for a backslash, or use single quotes", c));
         }
     }
 
@@ -630,7 +718,7 @@ private:
         std::string out;
         while (true) {
             if (eof() || peek() == '\n') {
-                return error("unterminated string");
+                return unterminated("unterminated string; end it with `\"`, on the same line", "\"");
             }
             if (peek() == '"') {
                 advance();
@@ -705,7 +793,7 @@ private:
         std::string out;
         while (true) {
             if (eof() || peek() == '\n') {
-                return error("unterminated literal string");
+                return unterminated("unterminated literal string; end it with `'`, on the same line", "'");
             }
             const char c = advance();
             if (c == '\'') {
@@ -717,6 +805,46 @@ private:
 };
 
 } // namespace
+
+std::optional<ErrorFix> surround(const Value& value, std::string before, std::string after, std::string message) {
+    const auto span = value.span();
+    if (span.length == 0) {
+        return std::nullopt;
+    }
+    return ErrorFix{.message = std::move(message),
+                    .edits = {{{.offset = span.offset, .length = 0}, std::move(before)},
+                              {{.offset = span.offset + span.length, .length = 0}, std::move(after)}}};
+}
+
+std::optional<ErrorFix> double_brackets(const Value& value) {
+    // Only a table with a header has no key of its own.
+    const bool header = value.is_table() && value.key_span().offset == value.span().offset;
+    return header ? surround(value, "[", "]", "write it with two brackets, as there can be several") : std::nullopt;
+}
+
+std::optional<ErrorFix> did_you_mean(const Value& value, std::span<const std::string> known) {
+    if (!value.is_string() || value.span().length == 0) {
+        return std::nullopt;
+    }
+    const auto closest = suggest(value.as_string(), known);
+    if (!closest) {
+        return std::nullopt;
+    }
+    return ErrorFix{.message = std::format("did you mean `{}`?", *closest),
+                    .edits = {{value.span(), quote(*closest)}},
+                    .certain = false};
+}
+
+std::function<Error(Error)> one_of(const Value& value, const std::vector<std::string>& known) {
+    std::string label = "expected ";
+    for (std::size_t i = 0; i < known.size(); ++i) {
+        label += i == 0 ? "" : i + 1 == known.size() ? " or " : ", ";
+        label += quote(known[i]);
+    }
+    return [place = located(value, std::move(label)), fix = with_fix(did_you_mean(value, known))](Error error) {
+        return fix(place(std::move(error)));
+    };
+}
 
 Result<Table> parse(std::string_view text, std::string_view source_name) {
     return Parser{text, source_name}.parse();

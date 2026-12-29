@@ -144,7 +144,8 @@ Result<Profile> resolve_profile(const Manifest& manifest, std::string_view name)
             for (const auto& c : chain) {
                 cycle += c + " -> ";
             }
-            return fail("profile `{}` inherits from itself: {}{}", name, cycle, current);
+            return fail("profile `{}` inherits from itself: {}{}; let one of them inherit \"debug\" or \"release\"",
+                        name, cycle, current);
         }
         chain.push_back(current);
         if (current == "debug" || current == "release") {

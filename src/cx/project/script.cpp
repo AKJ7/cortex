@@ -140,6 +140,19 @@ Error in_script(Error error, std::string_view text, std::string_view source, con
             out = std::move(out).also_at(*mapped, label);
         }
     }
+    if (location->fix) {
+        // Only if all of its edits are to what the user wrote.
+        auto fix = *location->fix;
+        bool mapped = true;
+        for (auto& [span, _] : fix.edits) {
+            const auto there = in_source_file(span);
+            mapped = mapped && there.has_value();
+            span = there.value_or(span);
+        }
+        if (mapped) {
+            out = std::move(out).with_fix(std::move(fix));
+        }
+    }
     return std::move(out).in_source(file.string(), source);
 }
 

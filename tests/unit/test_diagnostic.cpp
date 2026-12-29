@@ -15,6 +15,7 @@
 #include "test.hpp"
 
 #include <cstddef>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,6 +40,42 @@ std::string manifest_mark(std::string_view text) {
     return manifest ? "<parsed>" : marked(manifest.error(), text);
 }
 
+/// The text with an error's fix applied, "?" in front if it isn't for certain; "<no fix>" without one.
+std::string fixed(const Error& error, std::string_view text) {
+    if (error.location() == nullptr || !error.location()->fix) {
+        return "<no fix>";
+    }
+    const auto& fix = *error.location()->fix;
+    std::string out{text};
+    // From the back, so that the places of the others stay right.
+    for (const auto& [span, replacement] : fix.edits | std::views::reverse) {
+        out.replace(span.offset, span.length, replacement);
+    }
+    return (fix.certain ? "" : "?") + out;
+}
+
+std::string toml_fix(std::string_view text) {
+    const auto doc = toml::parse(text);
+    return doc ? "<parsed>" : fixed(doc.error(), text);
+}
+
+/// The fix for what follows a [package] with a name; "<still wrong>" if it doesn't solve the error.
+std::string manifest_fix(std::string_view text) {
+    const std::string start = "[package]\nname = \"a\"\n";
+    const auto manifest = parse_manifest(start + std::string{text}, "/nowhere");
+    if (manifest) {
+        return "<parsed>";
+    }
+    const auto out = fixed(manifest.error(), start + std::string{text});
+    if (out == "<no fix>") {
+        return out;
+    }
+    const bool guess = out.starts_with('?');
+    return parse_manifest(out.substr(guess ? 1 : 0), "/nowhere")
+               ? (guess ? "?" : "") + out.substr(start.size() + (guess ? 1 : 0))
+               : "<still wrong>";
+}
+
 } // namespace
 
 TEST_CASE("diagnostic: TOML errors mark what is wrong") {
@@ -49,7 +86,7 @@ TEST_CASE("diagnostic: TOML errors mark what is wrong") {
     CHECK_EQ(toml_mark("a = 1.2.3"), "1.2.3");
     CHECK_EQ(toml_mark("x.y = 1\nx.y.z = 2"), "x.y.z");
     CHECK_EQ(toml_mark("a = \"x"), ""); // at the end of the text
-    CHECK_EQ(toml::parse("a = 1\nb = zip\n", "f").error().message(), "f:2:5: invalid value 'zip'");
+    CHECK_EQ(toml::parse("a = 1\nb = zip\n", "f").error().message(), "f:2:5: invalid value 'zip'; text needs quotes");
 }
 
 TEST_CASE("diagnostic: TOML values know their bytes") {
@@ -170,4 +207,76 @@ TEST_CASE("diagnostic: what isn't fit for a terminal is left out") {
     CHECK(!diagnostic::render_source(Error{"bad"}.at({}, "here").in_source("f", "")).empty());
     CHECK(
         !diagnostic::render_source(Error{"bad"}.at({.offset = 99, .length = 9}, "here").in_source("f", "a\n")).empty());
+}
+
+TEST_CASE("diagnostic: the advice after the semicolon is the help") {
+    const auto plain = Error{"`a; b` is bad; write \"c; d\""};
+    CHECK_EQ(plain.help(), ""); // without a place, it stays one message
+    CHECK_EQ(plain.headline(), plain.message());
+    const auto placed = Error{plain}.at({.offset = 0, .length = 1}, "here").with_context("in x; y");
+    CHECK_EQ(placed.headline(), "in x; y: `a; b` is bad");
+    CHECK_EQ(placed.help(), "write \"c; d\"");
+    CHECK_EQ(placed.message(), "in x; y: `a; b` is bad; write \"c; d\"");
+    const auto drawn = diagnostic::render_source(Error{placed}.in_source("f", "k = 1\n"));
+    CHECK(drawn.contains("  help: write \"c; d\"\n"));
+    CHECK(!drawn.contains("fix:"));
+}
+
+TEST_CASE("diagnostic: TOML errors have fixes") {
+    CHECK_EQ(toml_fix("a = nope # x"), "?a = \"nope\" # x");
+    CHECK_EQ(toml_fix("a = hello world\n"), "?a = \"hello world\"\n");
+    CHECK_EQ(toml_fix("a = ^11"), "?a = \"^11\"");
+    CHECK_EQ(toml_fix("a = >=1.2, <2"), "?a = \">=1.2, <2\"");
+    CHECK_EQ(toml_fix("a = { b = >=1.2, <2, c = 1 }"), "?a = { b = \">=1.2, <2\", c = 1 }");
+    CHECK_EQ(toml_fix("a = [x, y]"), "?a = [\"x\", y]");
+    CHECK_EQ(toml_fix("a = True"), "?a = true");
+    CHECK_EQ(toml_fix("a = 'x\n"), "?a = 'x'\n");
+    CHECK_EQ(toml_fix("a = \"x"), "?a = \"x\"");
+    CHECK_EQ(toml_fix("a = [1 2]"), "?a = [1, 2]");
+    CHECK_EQ(toml_fix("acme/zlib = \"1\""), "\"acme/zlib\" = \"1\"");
+    // Nothing that is clearly what was meant.
+    CHECK_EQ(toml_fix("a = x\"y"), "<no fix>");
+    CHECK_EQ(toml_fix("a = b = 1"), "<no fix>");
+    CHECK_EQ(toml_fix("a ="), "<no fix>");
+    CHECK_EQ(toml_fix("a = 1\na = 2"), "<no fix>");
+}
+
+TEST_CASE("diagnostic: manifest errors have fixes that solve them") {
+    CHECK_EQ(manifest_fix("version = 1\n"), "version = \"1.0.0\"\n");
+    CHECK_EQ(manifest_fix("version = 1.10\n"), "version = \"1.10.0\"\n");
+    CHECK_EQ(manifest_fix("version = \"v1.2\"\n"), "version = \"1.2.0\"\n");
+    CHECK_EQ(manifest_fix("version = \"one\"\n"), "<no fix>");
+    CHECK_EQ(manifest_fix("language = \"c+\"\n"), "?language = \"c++\"\n");
+    CHECK_EQ(manifest_fix("language = \"rust\"\n"), "<no fix>");
+    CHECK_EQ(manifest_fix("[lib]\nkind = \"sharde\"\n"), "?[lib]\nkind = \"shared\"\n");
+    CHECK_EQ(manifest_fix("[build]\nwarnings = \"true\"\n"), "[build]\nwarnings = true\n");
+    CHECK_EQ(manifest_fix("[build]\ndefines = \"A\"\n"), "[build]\ndefines = [\"A\"]\n");
+    CHECK_EQ(manifest_fix("[build]\ndefines = 3\n"), "[build]\ndefines = [\"3\"]\n");
+    CHECK_EQ(manifest_fix("[build]\ndefines = [\"A\", 3]\n"), "[build]\ndefines = [\"A\", \"3\"]\n");
+    CHECK_EQ(manifest_fix("[bin]\nname = \"x\"\npath = \"x.cpp\"\n"), "[[bin]]\nname = \"x\"\npath = \"x.cpp\"\n");
+    CHECK_EQ(manifest_fix("[features]\ncolor = []\ndefault = [\"colr\"]\n"),
+             "?[features]\ncolor = []\ndefault = [\"color\"]\n");
+}
+
+TEST_CASE("diagnostic: fixes are drawn as a difference") {
+    const std::string_view text = "[package]\nname = \"a\"\nversion = \"1.0\"\n";
+    const auto manifest = parse_manifest(text, "/nowhere");
+    REQUIRE(!manifest);
+    const auto drawn = diagnostic::render_source(Error{manifest.error()}.in_source("cx.toml", text));
+    CHECK(drawn.contains("  help: write three numbers"));
+    CHECK(drawn.contains("  fix: write all three numbers\n"));
+    CHECK(drawn.contains("- version = \"1.0\"\n"));
+    CHECK(drawn.contains("+ version = \"1.0.0\"\n"));
+    const auto guess = toml::parse("a = nope");
+    REQUIRE(!guess);
+    CHECK(diagnostic::render_source(Error{guess.error()}.in_source("f", "a = nope")).contains("  possible fix: "));
+}
+
+TEST_CASE("diagnostic: a script's fixes are for the script") {
+    const std::string_view source = "// /// cx\n// [package]\n// version = \"1.0\"\n// ///\nint main() {}\n";
+    const auto manifest = script::parse(source, "/nowhere/a.cpp", "/nowhere");
+    REQUIRE(!manifest);
+    CHECK_EQ(fixed(manifest.error(), source),
+             "// /// cx\n// [package]\n// version = \"1.0.0\"\n// ///\nint main() {}\n");
+    CHECK(!manifest.error().help().empty());
 }

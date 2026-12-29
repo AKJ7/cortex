@@ -24,17 +24,29 @@ pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
 ## Errors in files
 
-An error about a file you wrote shows the place, below the `error:` line:
+An error about a file you wrote shows the place, below the `error:` line, and
+often how to solve it:
 
 ```text
-error: failed to parse `/home/ada/app/cx.toml`: `package.version` must be a string, found integer
+error: failed to parse `/home/ada/app/cx.toml`: `package.version`: invalid version `1.0`: expected MAJOR.MINOR.PATCH
    ╭─[/home/ada/app/cx.toml:3:11]
  2 │ name = "app"
- 3 │ version = 1
-   ·           ┬
-   ·           ╰── expected a string
+ 3 │ version = "1.0"
+   ·           ──┬──
+   ·             ╰── not a semantic version
    ╰────
+  help: write three numbers, such as "1.2.0"
+  fix: write all three numbers
+   3 - version = "1.0"
+   3 + version = "1.0.0"
 ```
+
+- **`help:`** says what to do about it.
+- **`fix:`** shows the changed lines, before (`-`) and after (`+`). It is a
+  **`possible fix:`** when cx guesses what you meant, such as the closest name to a
+  mistyped one. cx never changes the file itself.
+
+Not every error has them: a fix is only shown when the right text is clear.
 
 This covers `cx.toml`, `config.toml`, `cx.lock`, `cx-template.toml`, the manifest
 in a single-file program, `[patch]` files, and what `cx init --from` reads. A
@@ -44,8 +56,8 @@ Lines of `credentials.toml` are never shown, because they contain tokens.
 
 The drawing follows [`--color`](reference/commands.md) and uses plain ASCII where
 the terminal has no Unicode. With `NO_GRAPHICS=1` in the environment, it is
-written as sentences, for screen readers. It goes to stderr, and the `error:`
-line is the same either way.
+written as sentences, for screen readers. It goes to stderr. When no lines can be
+shown, the help is at the end of the `error:` line instead, after a semicolon.
 
 ## `--message-format json`
 

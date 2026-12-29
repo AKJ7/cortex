@@ -418,6 +418,12 @@ step "errors show the line they are about"
     out="$("$CX" metadata 2>&1 || true)"
     expect_contains "$out" "first defined here"
     expect_contains "$out" "defined again"
+    # What to do about it, and the corrected line where that is clear.
+    printf '[package]\nname = "diagnostics"\nversion = "1.0"\n' > cx.toml
+    out="$("$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "help: write three numbers"
+    expect_contains "$out" "  fix: "
+    expect_contains "$out" '+ version = "1.0.0"'
     # Credentials are never shown, not even next to the mistake.
     printf '[package]\nname = "diagnostics"\n' > cx.toml
     mkdir -p config/cx

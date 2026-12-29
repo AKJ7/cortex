@@ -161,6 +161,7 @@ add_library(cx_core STATIC
     src/cx/support/process.cpp
     src/cx/support/process_posix.cpp
     src/cx/support/process_win.cpp
+    src/cx/support/suggest.cpp
     src/cx/support/term.cpp
     src/cx/support/time.cpp
 )

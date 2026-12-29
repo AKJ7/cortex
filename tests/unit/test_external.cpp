@@ -5,6 +5,7 @@
  *
  * @brief Tests for aliases, external subcommands and "did you mean" suggestions.
  */
+#include "cx/support/suggest.hpp"
 #include "test.hpp"
 
 #include "cx/cli/external.hpp"
@@ -96,12 +97,12 @@ TEST_CASE("external: alias values are checked") {
 
 TEST_CASE("external: did you mean") {
     const std::vector<std::string> names{"build", "bench", "check", "clean", "hello", "test", "tree"};
-    CHECK_EQ(external::suggest("buidl", names), std::optional<std::string>{"build"});
-    CHECK_EQ(external::suggest("tset", names), std::optional<std::string>{"test"});
-    CHECK_EQ(external::suggest("helo", names), std::optional<std::string>{"hello"});
-    CHECK_EQ(external::suggest("chekc", names), std::optional<std::string>{"check"});
-    CHECK_EQ(external::suggest("xyzzy", names), std::optional<std::string>{});
-    CHECK_EQ(external::suggest("b", names), std::optional<std::string>{});
+    CHECK_EQ(suggest("buidl", names), std::optional<std::string>{"build"});
+    CHECK_EQ(suggest("tset", names), std::optional<std::string>{"test"});
+    CHECK_EQ(suggest("helo", names), std::optional<std::string>{"hello"});
+    CHECK_EQ(suggest("chekc", names), std::optional<std::string>{"check"});
+    CHECK_EQ(suggest("xyzzy", names), std::optional<std::string>{});
+    CHECK_EQ(suggest("b", names), std::optional<std::string>{});
 }
 
 #ifndef _WIN32

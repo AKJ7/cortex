@@ -12,7 +12,9 @@ All notable changes to cx are listed here. The format follows
 - **Errors show the line they are about.** A mistake in `cx.toml`, `config.toml`,
   `cx.lock`, a template, a script's manifest, a patch or a file read by `cx init
   --from` is shown with the lines around it and marked, drawn by
-  [miette](https://github.com/AKJ7/miette). `NO_GRAPHICS=1` prints sentences for
+  [miette](https://github.com/AKJ7/miette). Below it, `help:` says what to do, and
+  `fix:` shows the corrected line where it is clear: missing quotes or commas,
+  mistyped names, `[bin]` for `[[bin]]`, `"1.0"` for `"1.0.0"` and more. `NO_GRAPHICS=1` prints sentences for
   screen readers instead. Lines of `credentials.toml` are never shown. See
   [Errors in files](docs/src/output.md#errors-in-files).
 

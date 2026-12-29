@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -153,6 +154,44 @@ template <typename... Args>
     const auto span = value.key_span();
     return std::unexpected(span.length == 0 ? std::move(error) : std::move(error).at(span, std::move(label)));
 }
+
+/**
+ * @brief The fix that puts text around a value, such as quotes or brackets.
+ *
+ * @param value The value
+ * @param before What to insert before it
+ * @param after What to insert after it
+ * @param message What the fix does
+ * @return The fix; none for a value that wasn't parsed from a document
+ */
+std::optional<ErrorFix> surround(const Value& value, std::string before, std::string after, std::string message);
+
+/**
+ * @brief The fix for `[name]` where `[[name]]` is meant.
+ *
+ * @param value The table that should be an array of tables
+ * @return The fix; none if the table has no header
+ */
+std::optional<ErrorFix> double_brackets(const Value& value);
+
+/**
+ * @brief The fix that replaces a mistyped string with the closest known one.
+ *
+ * @param value The string
+ * @param known The strings it can be
+ * @return The fix; none if nothing is close or the value isn't a string
+ */
+std::optional<ErrorFix> did_you_mean(const Value& value, std::span<const std::string> known);
+
+/**
+ * @brief For use with `transform_error`: places an error at a value that must be one of a few strings, which
+ * the label lists, with the closest one as the fix.
+ *
+ * @param value The value
+ * @param known The strings it can be
+ * @return The function
+ */
+std::function<Error(Error)> one_of(const Value& value, const std::vector<std::string>& known);
 
 /// Looks up a key in a table; nullptr when missing.
 const Value* find(const Table& table, std::string_view key);

@@ -95,14 +95,27 @@ std::string render_source(const Error& error) {
         }
     }
     // The message is empty because cx prints it itself.
-    const auto report =
+    auto report =
         miette::MietteDiagnostic("")
             .with_source_code(miette::NamedSource(printable(location->source_name), printable(*location->text)))
             .with_labels(std::move(labels));
+    if (!error.help().empty()) {
+        report = std::move(report).with_help(printable(std::string{error.help()}));
+    }
+    const auto readable = [&](const auto& edit) { return !has_long_line(*location->text, edit.first.offset); };
+    if (location->fix && std::ranges::all_of(location->fix->edits, readable)) {
+        miette::Fix fix{printable(location->fix->message)};
+        for (const auto& [where, replacement] : location->fix->edits) {
+            fix = std::move(fix).replace(miette::SourceSpan(where.offset, where.length), printable(replacement));
+        }
+        report = std::move(report).with_fix(location->fix->certain ? std::move(fix) : std::move(fix).maybe_incorrect());
+    }
     std::string out;
     miette::MietteHandlerOpts()
         .color(term::colors_enabled(term::Stream::Err))
         .with_syntax_highlighting(miette::SyntaxHighlighter())
+        // Logs and scripts get every sentence on one line, as in the rest of cx's output.
+        .wrap_lines(term::is_interactive(term::Stream::Err))
         .build()
         .debug(report, out);
     // The first line is that of the empty message.
@@ -114,8 +127,10 @@ std::string render_source(const Error& error) {
 }
 
 void print(const Error& error) {
-    term::error(error.message());
-    std::print(stderr, "{}", render_source(error));
+    const auto source = render_source(error);
+    // Without the drawing there is no help line, so the message keeps its advice.
+    term::error(source.empty() ? std::string_view{error.message()} : error.headline());
+    std::print(stderr, "{}", source);
 }
 
 } // namespace cx::diagnostic

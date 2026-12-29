@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -60,6 +61,19 @@ public:
     [[nodiscard]] auto located(std::string_view key, std::string label) const {
         const auto* value = get(key);
         return toml::located(value != nullptr ? *value : toml::Value{}, std::move(label));
+    }
+
+    /**
+     * @brief For use with `transform_error`: toml::one_of for the value of a key.
+     *
+     * @param key The key; a missing one changes nothing
+     * @param known The strings the value can be
+     * @return The function
+     */
+    [[nodiscard]] std::function<Error(Error)> one_of(std::string_view key,
+                                                     const std::vector<std::string>& known) const {
+        const auto* value = get(key);
+        return toml::one_of(value != nullptr ? *value : toml::Value{}, known);
     }
 
     /**
