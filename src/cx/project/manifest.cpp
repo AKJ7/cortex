@@ -242,7 +242,8 @@ using toml_schema::Field;
 using toml_schema::Kind;
 using toml_schema::TableView;
 
-Result<int> parse_standard(const toml::Value& value, Language language) {
+/** `key` names the value in messages: `package.standard`, or another key that holds a standard. */
+Result<int> parse_standard(const toml::Value& value, Language language, std::string_view key = "package.standard") {
     int standard = 0;
     if (value.is_integer()) {
         standard = static_cast<int>(value.as_integer());
@@ -256,12 +257,11 @@ Result<int> parse_standard(const toml::Value& value, Language language) {
         }
         auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), standard);
         if (ec != std::errc{} || ptr != text.data() + text.size()) {
-            return toml::fail_at(value, "not a language standard", "invalid `package.standard` value \"{}\"",
-                                 value.as_string());
+            return toml::fail_at(value, "not a language standard", "invalid `{}` value \"{}\"", key, value.as_string());
         }
     } else {
         return toml::fail_at(value, "expected a number or a string",
-                             "`package.standard` must be a number like 23 or a string like \"c++23\"");
+                             "`{}` must be a number like 23 or a string like \"c++23\"", key);
     }
     if (!is_known_standard(language, standard)) {
         return toml::fail_at(value, "not a supported standard", "unsupported {} standard {}; use {}",
@@ -838,6 +838,43 @@ std::optional<ErrorFix> complete_version(const TableView& package) {
     return ErrorFix{.message = "write all three numbers", .edits = {{value->span(), toml::quote(version)}}};
 }
 
+/** `package.interface-standard` and `package.c-standard`, once the package's language and standard are known. */
+Result<void> parse_other_standards(const toml::Table& package, Manifest& manifest) {
+    if (const auto* value = toml::find(package, "interface-standard")) {
+        auto parsed = parse_standard(*value, manifest.language, "package.interface-standard");
+        if (!parsed) {
+            return forward_error(parsed);
+        }
+        if (standard_year(manifest.language, *parsed) > standard_year(manifest.language, manifest.standard)) {
+            return toml::fail_at(*value, "newer than the package's standard",
+                                 "`package.interface-standard = {}` is newer than `package.standard = {}`; the public "
+                                 "headers can't need more than the package compiles with: raise `standard`, or lower "
+                                 "`interface-standard`",
+                                 *parsed, manifest.standard);
+        }
+        // Importers read the package's BMIs (and the standard library's) only with the standard they were built with.
+        if (manifest.import_std && *parsed != manifest.standard) {
+            return toml::fail_at(*value, "not the package's standard",
+                                 "`package.interface-standard` can't differ from `package.standard` with `import-std = "
+                                 "true`: what uses the library imports the same `std` module; remove it");
+        }
+        manifest.interface_standard = *parsed;
+    }
+    if (const auto* value = toml::find(package, "c-standard")) {
+        if (manifest.language == Language::C) {
+            return toml::fail_at_key(*value, "for C++ packages",
+                                     "`package.c-standard` is the standard of a C++ package's C sources, and this "
+                                     "package's language is C; use `standard`");
+        }
+        auto parsed = parse_standard(*value, Language::C, "package.c-standard");
+        if (!parsed) {
+            return forward_error(parsed);
+        }
+        manifest.c_standard = *parsed;
+    }
+    return {};
+}
+
 Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
     if (table == nullptr) {
         return fail("missing [package] section; add `[package]` with a `name`");
@@ -854,26 +891,17 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                           version.type_name())
                 .error()));
     }
-    return TableView::validate(*table, "package",
-                               {
-                                   {"name", Kind::String},
-                                   {"version", Kind::String},
-                                   {"description", Kind::String},
-                                   {"license", Kind::String},
-                                   {"usage", Kind::String},
-                                   {"authors", Kind::Any},
-                                   {"language", Kind::String},
-                                   {"standard", Kind::Any},
-                                   {"default-run", Kind::String},
-                                   {"import-std", Kind::Bool},
-                                   {"freestanding", Kind::Bool},
-                                   {"publish", Kind::Bool},
-                                   {"cx-version", Kind::String},
-                                   {"include", Kind::StringArray},
-                                   {"exclude", Kind::StringArray},
-                                   {"metadata", Kind::Table},
-                                   {"build", Kind::String},
-                               })
+    return TableView::validate(
+               *table, "package",
+               {
+                   {"name", Kind::String},         {"version", Kind::String},      {"description", Kind::String},
+                   {"license", Kind::String},      {"usage", Kind::String},        {"authors", Kind::Any},
+                   {"language", Kind::String},     {"standard", Kind::Any},        {"interface-standard", Kind::Any},
+                   {"c-standard", Kind::Any},      {"default-run", Kind::String},  {"import-std", Kind::Bool},
+                   {"freestanding", Kind::Bool},   {"publish", Kind::Bool},        {"cx-version", Kind::String},
+                   {"include", Kind::StringArray}, {"exclude", Kind::StringArray}, {"metadata", Kind::Table},
+                   {"build", Kind::String},
+               })
         .and_then([&](const TableView& package) -> Result<void> {
             if (const auto* metadata = package.table("metadata")) {
                 manifest.metadata = *metadata;
@@ -959,7 +987,8 @@ Result<void> parse_package(const toml::Table* table, Manifest& manifest) {
                 return {};
             }
             return parse_standard(*standard, manifest.language).transform([&](int s) { manifest.standard = s; });
-        });
+        })
+        .and_then([&] { return parse_other_standards(*table, manifest); });
 }
 
 /** `[build.cuda]` or `[build.hip]` (`lang` is "cuda" or "hip"). */
@@ -1051,6 +1080,8 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
                                {
                                    {"defines", Kind::StringArray},
                                    {"flags", Kind::StringArray},
+                                   {"c-flags", Kind::StringArray},
+                                   {"cxx-flags", Kind::StringArray},
                                    {"link-flags", Kind::StringArray},
                                    {"link-libraries", Kind::StringArray},
                                    {"include-dirs", Kind::StringArray},
@@ -1101,6 +1132,8 @@ Result<void> parse_build(const toml::Table* table, BuildSettings& build) {
             build.unity = b.boolean("unity").value_or(false);
             build.defines = b.strings("defines");
             build.flags = b.strings("flags");
+            build.c_flags = b.strings("c-flags");
+            build.cxx_flags = b.strings("cxx-flags");
             build.link_flags = b.strings("link-flags");
             build.link_libraries = b.strings("link-libraries");
             build.include_dirs = b.strings("include-dirs");
@@ -1169,6 +1202,8 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
                                             {"standard", Kind::Any},
                                             {"defines", Kind::StringArray},
                                             {"flags", Kind::StringArray},
+                                            {"c-flags", Kind::StringArray},
+                                            {"cxx-flags", Kind::StringArray},
                                             {"link-flags", Kind::StringArray},
                                         });
         if (!view) {
@@ -1221,6 +1256,8 @@ Result<void> parse_profiles(const toml::Table* table, Manifest& manifest) {
         }
         spec.defines = view->strings("defines");
         spec.flags = view->strings("flags");
+        spec.c_flags = view->strings("c-flags");
+        spec.cxx_flags = view->strings("cxx-flags");
         spec.link_flags = view->strings("link-flags");
         manifest.profiles.emplace(name, std::move(spec));
     }
@@ -2985,6 +3022,16 @@ std::pair<Version, std::string> needed_cx_version(const Manifest& m) {
         Entry{"profile.<name>.standard",
               {1, 6, 0, {}, {}},
               std::ranges::any_of(m.profiles, [](const auto& p) { return p.second.standard.has_value(); })},
+        Entry{"package.interface-standard", {1, 7, 0, {}, {}}, m.interface_standard.has_value()},
+        Entry{"package.c-standard", {1, 7, 0, {}, {}}, m.c_standard.has_value()},
+        Entry{"build.c-flags", {1, 7, 0, {}, {}}, !m.build.c_flags.empty()},
+        Entry{"build.cxx-flags", {1, 7, 0, {}, {}}, !m.build.cxx_flags.empty()},
+        Entry{"profile.<name>.c-flags",
+              {1, 7, 0, {}, {}},
+              std::ranges::any_of(m.profiles, [](const auto& p) { return !p.second.c_flags.empty(); })},
+        Entry{"profile.<name>.cxx-flags",
+              {1, 7, 0, {}, {}},
+              std::ranges::any_of(m.profiles, [](const auto& p) { return !p.second.cxx_flags.empty(); })},
         Entry{"package.metadata", {1, 3, 0, {}, {}}, m.metadata.has_value()},
         Entry{"package.build", {1, 3, 0, {}, {}}, m.cmake_build},
         Entry{"dependencies.<name>.conan",

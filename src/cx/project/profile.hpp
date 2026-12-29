@@ -48,6 +48,9 @@ struct Profile {
     // Root package only, after [build]'s.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
+    /** `c-flags` and `cxx-flags`: only for the C or the C++ sources. */
+    std::vector<std::string> c_flags = {};
+    std::vector<std::string> cxx_flags = {};
     std::vector<std::string> link_flags;
 
     /// "Debug" or "Release": the CMake build type, which sets the flags of dependencies.

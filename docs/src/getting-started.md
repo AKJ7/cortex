@@ -178,5 +178,6 @@ The repository's [`examples/`](https://github.com/AKJ7/cortex/tree/master/exampl
 directory has small, complete projects, one feature each: a library with tests
 and benchmarks, a C package, a workspace, features, plain CMake and system
 dependencies, code generation, profiles, a shared library, platform-specific
-dependencies, C++20 modules, and dependencies from git, vcpkg and Autotools.
+dependencies, C++20 modules, C and C++ with standards and flags of their own,
+and dependencies from git, vcpkg and Autotools.
 Each `cx.toml` starts with the commands to try.

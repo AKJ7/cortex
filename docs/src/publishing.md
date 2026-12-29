@@ -79,6 +79,10 @@ $ cx publish --no-semver-check        # skip the check
   `<name>/export.h(pp)`. When a header doesn't compile with the usual include
   directories, cx configures the CMake dependencies once to learn which ones
   their targets really export.
+- **C++20 modules:** what the package's module interface units export is
+  compared the same way, partitions included, and so are the names of the
+  modules. A package can have headers, modules or both. See
+  [Modules in the developer tools](modules.md#modules-in-the-developer-tools).
 - **What counts:** removed functions, types, variables and enumerators;
   changed parameter or return types; lost default arguments; class layout
   (members added before others, reordered or retyped; new bases; virtual

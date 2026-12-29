@@ -46,7 +46,11 @@ std::string language_name(const registry::IndexVersion& v) {
     if (!v.language || !v.standard) {
         return {};
     }
-    return std::format("{}{}", *v.language == "c" ? "C" : "C++", *v.standard);
+    const auto name = *v.language == "c" ? "C" : "C++";
+    if (v.interface_standard && v.interface_standard != v.standard) {
+        return std::format("{}{} (its headers need {}{})", name, *v.standard, name, *v.interface_standard);
+    }
+    return std::format("{}{}", name, *v.standard);
 }
 
 int kind_order(std::string_view kind) {
@@ -226,6 +230,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("links", optional(shown.links));
     out.set("language", optional(shown.language));
     out.set("standard", shown.standard ? json::Value{*shown.standard} : json::Value{});
+    out.set("interface_standard", shown.public_standard() ? json::Value{*shown.public_standard()} : json::Value{});
     out.set("build", shown.cx_package ? "cx" : "cmake");
     out.set("build_script", shown.build_script);
     out.set("targets", json::strings(shown.targets));

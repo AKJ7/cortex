@@ -1,0 +1,18 @@
+[package]
+name = "codec"
+version = "0.1.0"
+language = "c++"
+# The C++ sources (src/codec.cpp).
+standard = 23
+# include/ needs less, so C++17 packages can use the library: they aren't compiled as C++23 for it,
+# and a registry would offer it to them.
+interface-standard = 17
+# The C sources (src/rle.c), which define their own `bool`. That is a keyword since C23, the default
+# of newer compilers. Without this key they'd compile with whatever the compiler defaults to.
+c-standard = 11
+
+[build]
+# Old C code that reads memory through other pointer types, and C++ code that needs no RTTI. Each flag
+# is for one language only; `flags` would be for both. (MSVC ignores the two, with a warning.)
+c-flags = ["-fno-strict-aliasing"]
+cxx-flags = ["-fno-rtti"]

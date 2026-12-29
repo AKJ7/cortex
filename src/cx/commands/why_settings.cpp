@@ -21,12 +21,14 @@
 #include <cstddef>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -247,7 +249,7 @@ public:
     /// One explanation per profile in the chain whose list `key` (`defines`, `flags`, `link-flags`) has `item`.
     template <typename Get>
     void add_list(std::vector<Explanation>& out, std::string_view key, Get get, const std::string& applies_to,
-                  const std::vector<std::string>& packages) {
+                  const std::vector<std::string>& packages, std::optional<Language> language = std::nullopt) {
         for (std::size_t i = chain_.size(); i-- > 0;) {
             const auto it = root_.profiles.find(chain_[i]);
             if (it == root_.profiles.end()) {
@@ -255,7 +257,8 @@ public:
             }
             const auto& items = get(it->second);
             for (const auto& item : items) {
-                Explanation e{.subject = item, .steps = {}, .applies_to = applies_to, .packages = packages};
+                Explanation e{
+                    .subject = item, .steps = {}, .applies_to = applies_to, .packages = packages, .language = language};
                 e.steps.push_back({.relation = "set by",
                                    .text = std::format("[profile.{}] {} = {}", chain_[i], key, list(items)),
                                    .location = locator_.where(root_.manifest_path(), {"profile", chain_[i], key})});
@@ -294,8 +297,8 @@ std::string public_text(const Resolution& res, const std::string& name, std::vec
 }
 
 /// The language standard's flag as CMake writes it for GCC and Clang: C++ without extensions, C with.
-std::string standard_flag(const Manifest& m) {
-    return m.language == Language::C ? std::format("-std=gnu{}", m.standard) : std::format("-std=c++{}", m.standard);
+std::string standard_flag(Language language, int standard) {
+    return language == Language::C ? std::format("-std=gnu{}", standard) : std::format("-std=c++{}", standard);
 }
 
 std::string first_line(std::string text) {
@@ -566,6 +569,12 @@ std::vector<Explanation> all_flags(const Context& context) {
         out, "flags", [](const ProfileSpec& s) -> const std::vector<std::string>& { return s.flags; }, members_applies,
         member_names);
     profiles.add_list(
+        out, "c-flags", [](const ProfileSpec& s) -> const std::vector<std::string>& { return s.c_flags; },
+        std::format("the C sources of {}", members_applies), member_names, Language::C);
+    profiles.add_list(
+        out, "cxx-flags", [](const ProfileSpec& s) -> const std::vector<std::string>& { return s.cxx_flags; },
+        std::format("the C++ sources of {}", members_applies), member_names, Language::Cxx);
+    profiles.add_list(
         out, "link-flags", [](const ProfileSpec& s) -> const std::vector<std::string>& { return s.link_flags; },
         members_applies, member_names);
 
@@ -578,7 +587,11 @@ std::vector<Explanation> all_flags(const Context& context) {
         const bool compiled = layout != context.layouts.end() && layout->second.compiles_library();
         const bool member = std::ranges::contains(member_names, name);
         {
-            Explanation e{.subject = standard_flag(*m), .steps = {}, .applies_to = {}, .packages = {name}};
+            Explanation e{.subject = standard_flag(m->language, m->standard),
+                          .steps = {},
+                          .applies_to = {},
+                          .packages = {name},
+                          .language = m->language};
             const auto* written = locator.find(m->manifest_path(), {"package", "standard"});
             if (m->standard_profile) {
                 const auto root = context.resolution.root.manifest_path();
@@ -603,8 +616,35 @@ std::vector<Explanation> all_flags(const Context& context) {
             e.steps.push_back({.relation = "through",
                                .text = "CMake's compile features, which add it only when the compiler's default is "
                                        "older"});
-            e.applies_to = std::format("the sources of `{}`; what uses its library gets at least this standard", name);
+            e.applies_to =
+                m->interface_standard
+                    ? std::format("the sources of `{}` (what uses its library gets its `interface-standard`)", name)
+                    : std::format("the sources of `{}`; what uses its library gets at least this standard", name);
+            const auto through = e.steps.back();
             out.push_back(std::move(e));
+            if (m->interface_standard) {
+                auto users = users_of(res, name);
+                std::erase(users, name); // its own sources compile with `standard`
+                out.push_back(
+                    {.subject = standard_flag(m->language, *m->interface_standard),
+                     .steps = {{.relation = "set by",
+                                .text = std::format("package.interface-standard = {} of `{}`", *m->interface_standard,
+                                                    name),
+                                .location = locator.where(m->manifest_path(), {"package", "interface-standard"})},
+                               through},
+                     .applies_to = std::format("what uses the library of `{}`, as the oldest standard", name),
+                     .packages = std::move(users),
+                     .language = m->language});
+            }
+            if (m->c_standard) {
+                out.push_back({.subject = standard_flag(Language::C, *m->c_standard),
+                               .steps = {{.relation = "set by",
+                                          .text = std::format("package.c-standard = {} of `{}`", *m->c_standard, name),
+                                          .location = locator.where(m->manifest_path(), {"package", "c-standard"})}},
+                               .applies_to = std::format("the C sources of `{}` (not what uses it)", name),
+                               .packages = {name},
+                               .language = Language::C});
+            }
         }
         if (compiled) {
             out.push_back({.subject = "-fPIC",
@@ -623,6 +663,20 @@ std::vector<Explanation> all_flags(const Context& context) {
                                       .location = locator.where(m->manifest_path(), {"build", "flags"})}},
                            .applies_to = std::format("the sources of `{}` (not what uses it)", name),
                            .packages = {name}});
+        }
+        for (const auto& [key, which, language_flags] :
+             {std::tuple{std::string_view{"c-flags"}, std::string_view{"C"}, std::cref(m->build.c_flags)},
+              std::tuple{std::string_view{"cxx-flags"}, std::string_view{"C++"}, std::cref(m->build.cxx_flags)}}) {
+            for (const auto& flag : language_flags.get()) {
+                out.push_back(
+                    {.subject = flag,
+                     .steps = {{.relation = "set by",
+                                .text = std::format("[build] {} = {} of `{}`", key, list(language_flags.get()), name),
+                                .location = locator.where(m->manifest_path(), {"build", key})}},
+                     .applies_to = std::format("the {} sources of `{}` (not what uses it)", which, name),
+                     .packages = {name},
+                     .language = which == "C" ? Language::C : Language::Cxx});
+            }
         }
         for (const auto& flag : m->script.flags) {
             out.push_back({.subject = flag,
@@ -878,8 +932,10 @@ Result<SourceAnswer> explain_source(const Context& context, const path& file,
             answer.settings.push_back(std::move(e));
         }
     }
+    const auto language = wanted.extension() == ".c" ? Language::C : Language::Cxx;
     for (auto&& e : all_flags(context)) {
-        if (e.every_package || std::ranges::contains(e.packages, answer.package)) {
+        if ((!e.language || *e.language == language) &&
+            (e.every_package || std::ranges::contains(e.packages, answer.package))) {
             answer.settings.push_back(std::move(e));
         }
     }

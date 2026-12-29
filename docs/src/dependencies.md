@@ -514,6 +514,11 @@ max-standard = 20                     # accept dependencies up to C++20 (default
   C++ package. Index entries without `standard` (older ones, plain CMake
   packages) always fit. Git and path dependencies are never left out; cx
   only warns about them.
+- **What counts is what the headers need.** A library that compiles as C++23
+  but whose public headers work in C++17 says so with
+  `package.interface-standard = 17`; its index entry records it, and
+  resolution and the warning compare that instead of `standard`. See
+  [Languages and standards](package-layout.md#languages-and-standards).
 - **Workspaces** compare against the newest standard any member uses, and
   take `[resolver]` from the workspace's root `cx.toml`.
 

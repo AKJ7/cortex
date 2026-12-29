@@ -19,6 +19,7 @@
 #include "cx/config/config.hpp"
 #include "cx/formats/json.hpp"
 #include "cx/project/layout.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/project/profile.hpp"
 #include "cx/resolve/resolver.hpp"
 #include "cx/support/error.hpp"
@@ -53,6 +54,8 @@ struct Explanation {
     /** The packages it reaches; empty with `every_package`. */
     std::vector<std::string> packages = {};
     bool every_package = false;
+    /** The language whose sources get it; nullopt for every language. */
+    std::optional<Language> language = std::nullopt;
 };
 
 /** @brief What a build would use, for explaining its settings. */

@@ -3561,6 +3561,9 @@ Result<int> cmd_metadata(const Matches& m) {
                     const auto set_language = [](json::Value& entry, const Manifest& manifest) {
                         entry.set("language", manifest.language == Language::Cxx ? "c++" : "c");
                         entry.set("standard", manifest.standard);
+                        entry.set("interface_standard", manifest.public_standard());
+                        entry.set("c_standard",
+                                  manifest.c_standard ? json::Value{*manifest.c_standard} : json::Value{});
                     };
                     json::Array packages;
                     std::vector<std::string> members = ctx.root.workspace_members;
@@ -3859,6 +3862,7 @@ Result<int> cmd_check(const Matches& m) {
         bool unused_checked = false;
         return for_feature_sets(m, ctx, "check", [&](const Manifest& root, BuildOptions options) {
             options.check_only = true;
+            options.check_all_targets = m.flag("all-targets");
             return build(root, options).and_then([&](const BuildResult& result) -> Result<int> {
                 if (m.flag("unused-deps") && !std::exchange(unused_checked, true)) {
                     if (auto warned = warn_unused_dependencies(result); !warned) {
@@ -3879,22 +3883,12 @@ Result<int> cmd_check(const Matches& m) {
                 std::size_t checked = 0;
                 std::size_t fresh = 0;
                 for (const auto& p : result.packages) {
-                    std::set<path> files{p.layout.library_sources.begin(), p.layout.library_sources.end()};
-                    for (const auto& t : p.layout.targets) {
-                        if (t.kind == Target::Kind::Bin || m.flag("all-targets")) {
-                            files.insert(t.sources.begin(), t.sources.end());
-                        }
-                    }
-                    std::set<path> normalized;
-                    for (const auto& f : files) {
-                        normalized.insert(f.lexically_normal());
-                    }
-                    term::status("Checking", "{} v{} ({} files)", p.manifest.name, p.manifest.version,
-                                 normalized.size());
+                    auto files = checked_sources(p, m.flag("all-targets"));
+                    term::status("Checking", "{} v{} ({} files)", p.manifest.name, p.manifest.version, files.size());
                     BuildOutput output{false, messages::json_mode(), roots};
                     auto summary = check::run({.build_dir = result.build_dir,
                                                .stamp_dir = result.output_dir / "check",
-                                               .files = std::move(normalized),
+                                               .files = std::move(files),
                                                .jobs = jobs,
                                                .on_output = [&](std::string_view text) { output.feed(text); }});
                     output.finish(summary && summary->failed == 0);
@@ -3957,6 +3951,7 @@ Result<CompileFor> compile_command_for(const Matches& m, const std::string& file
     return load_context(m).and_then([&](const Context& ctx) {
         return context_build_options(m, ctx).and_then([&](BuildOptions options) {
             options.check_only = true;
+            options.check_files = std::vector{*wanted};
             options.build_tests = true;
             options.build_examples = true;
             options.build_benches = true;
@@ -5545,6 +5540,7 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
     semver_check::HeaderSetup setup{.clang = *clang, .exclude = manifest.metadata_cx.semver_check_exclude};
     std::vector<path> native_dirs; // cx packages' include/, which is what their users get
     std::vector<std::string> current_features = res.root_features;
+    bool imports_std = false; // a dependency's modules import `std`
     for (const auto& p : res.packages) {
         if (p.name == manifest.name) {
             current_features = p.features;
@@ -5560,6 +5556,16 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
         if (p.kind == ResolvedPackage::Kind::Native) {
             native_dirs.push_back(p.source_dir / "include");
             setup.export_headers.push_back(p.name);
+            if (p.manifest) {
+                // Compiled only when the package's own modules import them.
+                if (auto layout = scan_layout(*p.manifest)) {
+                    add_optional_module_units(*layout, *p.manifest, p.features);
+                    for (const auto& unit : layout->module_units) {
+                        setup.module_sources.push_back({.file = unit, .include_dir = p.source_dir / "src"});
+                    }
+                    imports_std = imports_std || (p.manifest->import_std && !layout->module_units.empty());
+                }
+            }
         }
         for (const auto& f : p.features) {
             setup.defines.push_back(std::format("-D{}=1", feature_macro(p.name, f)));
@@ -5576,10 +5582,37 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
         }
     }
     const auto work = target_dir / "semver-check";
+    // `import std`: the BMIs Clang needs, for each version's own standard. Without them nothing can be compared.
+    using StdModules = std::vector<std::pair<std::string, path>>;
+    const auto std_modules = [&](const Manifest& version) -> Result<StdModules> {
+        if (!version.import_std && !imports_std) {
+            return StdModules{};
+        }
+        std::vector<std::string> flags;
+        for (const auto& define : version.build.defines) {
+            flags.push_back("-D" + define);
+        }
+        return std_module::ensure_for(*clang, version.public_standard(), flags)
+            .transform([](std_module::Built built) { return std::move(built.bmis); })
+            .transform_error(context(std::format("could not prepare `import std` for the API check of `{}` v{}",
+                                                 version.name, version.version)));
+    };
+    auto baseline_std = std_modules(*baseline_manifest);
+    if (!baseline_std) {
+        return forward_error(baseline_std);
+    }
+    auto current_std = std_modules(manifest);
+    if (!current_std) {
+        return forward_error(current_std);
+    }
     const auto extract_both = [&] {
-        return std::pair{
-            semver_check::extract(*baseline_manifest, baseline_features, setup, work / chosen->version.to_string()),
-            semver_check::extract(manifest, current_features, setup, work / manifest.version)};
+        auto baseline_setup = setup;
+        baseline_setup.std_modules = *baseline_std;
+        auto current_setup = setup;
+        current_setup.std_modules = *current_std;
+        return std::pair{semver_check::extract(*baseline_manifest, baseline_features, baseline_setup,
+                                               work / chosen->version.to_string()),
+                         semver_check::extract(manifest, current_features, current_setup, work / manifest.version)};
     };
     auto apis = extract_both();
     std::string no_usage; // why CMake couldn't say what the dependencies export
@@ -5609,7 +5642,7 @@ Result<std::optional<SemverOutcome>> semver_compare(const Manifest& manifest, re
         SemverOutcome broken;
         broken.baseline = chosen->version;
         broken.broken_headers =
-            Error{std::format("{}{}\n  help: fix the header, or leave it out of the check with\n"
+            Error{std::format("{}{}\n  help: fix it, or leave a header out of the check with\n"
                               "        `[package.metadata.cx] semver-check-exclude = [\"include/<header>\"]`",
                               after.error().message(), no_usage)};
         return std::optional{std::move(broken)};
@@ -8330,6 +8363,21 @@ Result<int> run_named(const std::string& name, const std::vector<std::string>& r
                 "(the Ninja backend's collate step)");
         }
         return ninja_gen::collate(options).transform([] { return 0; });
+    }
+    // GCC's module mapper under the CMake backend: GCC runs it for each source that may import modules.
+    if (name == "__gcc-mapper") {
+        std::vector<std::pair<std::string, std::string>> prebuilt;
+        for (const auto& arg : rest | std::views::drop(1)) {
+            const auto eq = arg.find('=');
+            if (eq == std::string::npos) {
+                return fail("usage: `cx __gcc-mapper <MODMAP> [NAME=BMI]...` (GCC's module mapper)");
+            }
+            prebuilt.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
+        }
+        if (rest.empty()) {
+            return fail("usage: `cx __gcc-mapper <MODMAP> [NAME=BMI]...` (GCC's module mapper)");
+        }
+        return std_module::serve_gcc_mapper(rest.front(), prebuilt).transform([] { return 0; });
     }
     // The Ninja backend's Windows rules, which have no POSIX tools.
     if (name == "__store-artifact") {

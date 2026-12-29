@@ -367,6 +367,12 @@ private:
         for (const auto& f : m.build.flags) {
             settings.flags.push_back({.value = f, .scope = scope, .origin = origin});
         }
+        for (const auto& f : m.build.c_flags) {
+            settings.c_flags.push_back({.value = f, .scope = scope, .origin = origin});
+        }
+        for (const auto& f : m.build.cxx_flags) {
+            settings.cxx_flags.push_back({.value = f, .scope = scope, .origin = origin});
+        }
         for (const auto& d : m.build.include_dirs) {
             settings.includes.push_back({.value = {.dir = m.root / d}, .scope = public_scope, .origin = origin});
         }
@@ -376,6 +382,29 @@ private:
         }
         for (const auto& f : m.build.link_flags) {
             settings.link_options.push_back({.value = f, .scope = public_scope, .origin = origin});
+        }
+    }
+
+    /**
+     * A target's standards: the package's own (`scope`), which what uses a library only gets as far as its
+     * `interface-standard`, and the `c-standard` of a C++ package's C sources, which nobody else gets.
+     */
+    static void add_standards(TargetSettings& settings, const Manifest& m, std::string_view package, Scope scope) {
+        const auto add = [&](Language language, int year, Scope s, std::string origin) {
+            settings.standards.push_back(
+                {.value = {.language = language, .year = year}, .scope = s, .origin = std::move(origin)});
+        };
+        if (scope == Scope::Private || !m.interface_standard) {
+            add(m.language, m.standard, scope, standard_origin(m, package));
+        } else {
+            if (scope == Scope::Public) {
+                add(m.language, m.standard, Scope::Private, standard_origin(m, package));
+            }
+            add(m.language, *m.interface_standard, Scope::Interface,
+                std::format("`package.interface-standard` of `{}`", package));
+        }
+        if (m.c_standard && scope != Scope::Interface) {
+            add(Language::C, *m.c_standard, Scope::Private, std::format("`package.c-standard` of `{}`", package));
         }
     }
 
@@ -486,6 +515,11 @@ private:
             return fail("package `{}` has C++20 module units (`{}`), but its `package.standard` is {}; set it "
                         "to 20 or newer",
                         pkg.name, l.module_units.front().filename().string(), m.standard);
+        }
+        if (!l.module_units.empty() && m.public_standard() != m.standard) {
+            return fail("package `{}` has C++20 module units (`{}`), whose importers must compile with the package's "
+                        "own standard ({}), but its `package.interface-standard` is {}; remove it",
+                        pkg.name, l.module_units.front().filename().string(), m.standard, m.public_standard());
         }
         if (m.import_std && (m.language != Language::Cxx || m.standard < 23)) {
             return fail("package `{}` sets `import-std = true`, which needs `package.standard = 23` or newer",
@@ -623,9 +657,7 @@ private:
                     library_target(pkg.name) + (lib_kind == LibraryKind::Both ? "_shared" : "") + "_EXPORTS";
             }
         }
-        s.standards.push_back({.value = {.language = m.language, .year = m.standard},
-                               .scope = pub,
-                               .origin = standard_origin(m, pkg.name)});
+        add_standards(s, m, pkg.name, pub);
         if (m.import_std) {
             s.import_std = pub;
         }
@@ -669,9 +701,7 @@ private:
             t.group = Group::OnDemand;
             t.sources = sources_of(target->sources, pkg.name);
             auto& s = t.settings;
-            s.standards.push_back({.value = {.language = m.language, .year = m.standard},
-                                   .scope = Scope::Private,
-                                   .origin = standard_origin(m, pkg.name)});
+            add_standards(s, m, pkg.name, Scope::Private);
             if (m.import_std) {
                 s.import_std = Scope::Private;
             }
@@ -817,9 +847,7 @@ private:
                                   .scope = Scope::Private,
                                   .origin = "[[resource]]"});
         }
-        s.standards.push_back({.value = {.language = m.language, .year = m.standard},
-                               .scope = Scope::Private,
-                               .origin = standard_origin(m, pkg.name)});
+        add_standards(s, m, pkg.name, Scope::Private);
         if (m.import_std) {
             s.import_std = Scope::Private;
         }
@@ -952,6 +980,16 @@ Usage usage(const Plan& plan, const PlannedTarget& target,
             for (const auto& f : s.flags) {
                 if (f.scope != Scope::Private) {
                     add_unique(out.flags, f.value);
+                }
+            }
+            for (const auto& f : s.c_flags) {
+                if (f.scope != Scope::Private) {
+                    add_unique(out.c_flags, f.value);
+                }
+            }
+            for (const auto& f : s.cxx_flags) {
+                if (f.scope != Scope::Private) {
+                    add_unique(out.cxx_flags, f.value);
                 }
             }
             visit(dep->get(), false);

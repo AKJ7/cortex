@@ -63,6 +63,8 @@ struct IndexVersion {
     /// and `standard` in the index. Unset in older entries and plain CMake packages.
     std::optional<std::string> language = std::nullopt; // "c" or "c++"
     std::optional<int> standard = std::nullopt;
+    /** `interface-standard`: what its public headers need, when that is older than `standard`. */
+    std::optional<int> interface_standard = std::nullopt;
     /** `languages`: GPU languages the package's sources use ("cuda", "hip"), so users learn they need a toolkit. */
     std::vector<std::string> languages = {};
     /**
@@ -94,6 +96,11 @@ struct IndexVersion {
     /// `[version.overlay]`: files laid over the unpacked sources (relative path ->
     /// "sha256:<hex>"), served from `overlays/<name>/<version>/<path>` in the index.
     std::map<std::string, std::string> overlay = {};
+
+    /** The standard a dependent must at least use: `interface-standard`, else `standard`. */
+    [[nodiscard]] std::optional<int> public_standard() const {
+        return interface_standard ? interface_standard : standard;
+    }
 };
 
 /// Parses the text of a package's index file (oldest version first). `source`

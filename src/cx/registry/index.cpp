@@ -197,6 +197,9 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
+    if (const auto* standard = entry.find("interface-standard"); standard != nullptr && standard->is_integer()) {
+        out.interface_standard = static_cast<int>(standard->as_integer());
+    }
     out.targets = string_list(entry.find("targets"));
     out.languages = string_list(entry.find("languages"));
     const auto where = std::format("`{}` {}", name, out.version);
@@ -401,6 +404,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.language && v.standard) {
         out += std::format("language = {}\nstandard = {}\n", toml::quote(*v.language), *v.standard);
+        if (v.interface_standard) {
+            out += std::format("interface-standard = {}\n", *v.interface_standard);
+        }
     }
     if (!v.languages.empty()) {
         out += std::format("languages = {}\n", list(v.languages));

@@ -159,6 +159,7 @@ yanked = false                  # true: only used when cx.lock already pins it
 build-script = false            # true: building it runs [[generate]], build.c/build.cpp or build.cmake
 language = "c++"                # with standard: what its cx.toml asks for (cx packages)
 standard = 20
+interface-standard = 17         # what its public headers need, if older: resolution compares this one
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 published = "2026-11-30T12:00:00Z"   # when it was published (RFC 3339, UTC), for exclude-newer and cooldown
 links = "z"                     # the native library it provides, from `[lib] links`

@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,10 @@ struct BuildOptions {
     std::optional<std::string> package = std::nullopt;
     /// `cx check`: configure, then build only generated files and module interfaces.
     bool check_only = false;
+    /** With `check_only`: the files that will be checked (nullopt: what checked_sources() finds). */
+    std::optional<std::vector<std::filesystem::path>> check_files = std::nullopt;
+    /** With `check_only`: tests, examples and benches are checked too (`--all-targets`). */
+    bool check_all_targets = false;
     /** `--coverage --include-deps`: instrument every package, not only the root. */
     bool coverage_dependencies = false;
     /** `cx fuzz`: also build the fuzz targets. */
@@ -73,6 +78,15 @@ struct BuildResult {
     /** The binaries and libraries built for `packages` (those that exist), sorted. */
     std::vector<std::filesystem::path> outputs = {};
 };
+
+/**
+ * @brief The sources of a package that `cx check` compiles.
+ *
+ * @param package The package
+ * @param all_targets Also the sources of tests, examples and benches, not only the library's and binaries'
+ * @return Absolute, normalized paths
+ */
+std::set<std::filesystem::path> checked_sources(const BuiltPackage& package, bool all_targets);
 
 /// Resolves dependencies, generates the CMake project, configures it if needed and builds it.
 /// `manifest` is the root package, or a workspace's root from workspace_root_manifest().

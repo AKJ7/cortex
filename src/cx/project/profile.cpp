@@ -62,6 +62,8 @@ void apply(Profile& profile, const ProfileSpec& s, std::string_view section) {
     }
     profile.defines.insert(profile.defines.end(), s.defines.begin(), s.defines.end());
     profile.flags.insert(profile.flags.end(), s.flags.begin(), s.flags.end());
+    profile.c_flags.insert(profile.c_flags.end(), s.c_flags.begin(), s.c_flags.end());
+    profile.cxx_flags.insert(profile.cxx_flags.end(), s.cxx_flags.begin(), s.cxx_flags.end());
     profile.link_flags.insert(profile.link_flags.end(), s.link_flags.begin(), s.link_flags.end());
 }
 

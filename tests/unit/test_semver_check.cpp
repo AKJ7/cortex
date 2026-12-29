@@ -367,3 +367,34 @@ TEST_CASE("semver-check: abidiff's exit status and report") {
     CHECK_ERR(semver_check::abidiff_level(1, ""));
     CHECK_ERR(semver_check::abidiff_level(2, ""));
 }
+
+TEST_CASE("semver-check: only what a module unit exports is the API") {
+    // `export module u;` with exported and other declarations, as `clang++ -Xclang -ast-dump=json` writes it.
+    const std::string dump = R"json({
+  "kind": "TranslationUnitDecl",
+  "inner": [
+    {"kind": "FunctionDecl", "loc": {"file": "/usr/include/x.h", "line": 1}, "range": {},
+     "name": "from_header", "type": {"qualType": "int ()"}},
+    {"kind": "FunctionDecl", "loc": {"file": "/p/src/u.cppm", "line": 3}, "range": {},
+     "name": "internal", "type": {"qualType": "int ()"}},
+    {"kind": "ExportDecl", "loc": {"line": 4}, "range": {}, "inner": [
+      {"kind": "FunctionDecl", "loc": {"line": 4}, "range": {}, "name": "plain", "type": {"qualType": "int ()"}},
+      {"kind": "UsingDecl", "loc": {"line": 5}, "range": {}, "name": "lib::f"}]},
+    {"kind": "NamespaceDecl", "loc": {"line": 6}, "range": {}, "name": "api", "inner": [
+      {"kind": "FunctionDecl", "loc": {"line": 7}, "range": {}, "name": "hidden", "type": {"qualType": "int ()"}},
+      {"kind": "ExportDecl", "loc": {"line": 8}, "range": {}, "inner": [
+        {"kind": "FunctionDecl", "loc": {"line": 8}, "range": {}, "name": "shown", "type": {"qualType": "int ()"}}]},
+      {"kind": "FunctionDecl", "loc": {"line": 9}, "range": {}, "name": "hidden_too", "type": {"qualType": "int ()"}}]}
+  ]
+})json";
+    const auto api = semver_check::read_api(dump, "/p", semver_check::AstReader::Source::ModuleUnit);
+    REQUIRE_OK(api);
+    std::vector<std::string> functions;
+    for (const auto& [key, fn] : api->functions) {
+        functions.push_back(key);
+    }
+    CHECK_EQ(functions, (std::vector<std::string>{"api::shown()", "plain()"}));
+    CHECK(api->types.contains("f")); // `export using lib::f;`
+    REQUIRE(api->functions.contains("plain()"));
+    CHECK_EQ(api->functions.find("plain()")->second.file, "src/u.cppm");
+}

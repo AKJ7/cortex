@@ -520,7 +520,7 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
             if ((it->yanked || (it->version.is_prerelease() && !p.allow_prerelease)) && !is_locked) {
                 continue;
             }
-            if (deny && !is_locked && too_new(it->language, it->standard)) {
+            if (deny && !is_locked && too_new(it->language, it->public_standard())) {
                 packages_[package].standard_filtered = true;
                 continue;
             }
@@ -886,7 +886,7 @@ std::optional<Version> Provider::choose(PackageId package, const std::vector<Ver
             continue;
         }
         const bool cx_fits = !cx_versions || !needs_newer_cx(*entry);
-        if (cx_fits && (!standards || !too_new(entry->language, entry->standard))) {
+        if (cx_fits && (!standards || !too_new(entry->language, entry->public_standard()))) {
             return v;
         }
         if (cx_fits && !buildable) {
@@ -1341,10 +1341,10 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
             std::optional<int> standard;
             if (iv != nullptr) {
                 language = iv->language;
-                standard = iv->standard;
+                standard = iv->public_standard();
             } else if (pkg.manifest) {
                 language = std::string{to_string(pkg.manifest->language)};
-                standard = pkg.manifest->standard;
+                standard = pkg.manifest->public_standard();
             }
             if (too_new(language, standard)) {
                 term::warn(std::format("`{}` {} needs {}{}, but this package uses {}; raise `package.standard`, "

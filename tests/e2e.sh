@@ -1178,8 +1178,7 @@ cd "$WORK"
 
 step "import std: cx new --modules, one cached module per compiler and standard (needs Clang and Ninja)"
 # Clang reads a prebuilt standard library module, so cx builds it once in <cache>/std-modules/
-# and every project with the same compiler, standard and flags reuses it. GCC (through CMake)
-# builds it in each build tree instead, so only Clang shows the cache here.
+# and every project with the same compiler, standard and flags reuses it.
 (
     cd "$WORK"
     if ! command -v ninja >/dev/null || ! command -v clang++ >/dev/null; then
@@ -1283,8 +1282,8 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     CX_BUILD_BACKEND=cmake "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
     same_flags target/debug/build target/debug/cx-ninja
-    # CFLAGS, CXXFLAGS and LDFLAGS reach every compile and link, as CMake applies them (a fresh copy:
-    # CMake reads them on its first configure only).
+    # CFLAGS, CXXFLAGS and LDFLAGS reach every compile and link, as CMake applies them, and a changed
+    # value takes effect in a build tree that was configured with another (CMake alone would keep the old).
     rm -rf ../nb-env && cp -R . ../nb-env && rm -rf ../nb-env/target
     (
         cd ../nb-env
@@ -1294,6 +1293,21 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
         grep -q -- "-DCX_FROM_ENV=1" target/debug/cx-ninja/compile_commands.json || fail "CXXFLAGS didn't reach Ninja"
         grep -q -- "-Wl,-rpath,/cx-from-env" target/debug/cx-ninja/build.ninja || fail "LDFLAGS didn't reach Ninja"
         same_flags target/debug/build target/debug/cx-ninja
+        export CXXFLAGS=-DCX_FROM_ENV=2
+        for backend in cmake ninja; do
+            CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1 || fail "$backend: a changed CXXFLAGS failed"
+        done
+        unset CXXFLAGS LDFLAGS
+        for tree in build cx-ninja; do
+            grep -q -- "-DCX_FROM_ENV=2" "target/debug/$tree/compile_commands.json" ||
+                fail "$tree: a changed CXXFLAGS was ignored"
+        done
+        for backend in cmake ninja; do
+            CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1 || fail "$backend: the build without CXXFLAGS failed"
+        done
+        if grep -q "CX_FROM_ENV" target/debug/build/compile_commands.json target/debug/cx-ninja/compile_commands.json; then
+            fail "an unset CXXFLAGS still reached the compiler"
+        fi
     )
     rm -rf ../nb-env
     # The compiler is asked what it is once, then again only when its program changes (as CMake
@@ -1397,6 +1411,68 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     expect_contains "$out" "has a \`build.cmake\`"
     [[ ! -e nb-script/target/debug/cx-ninja ]] || fail "a build.cmake package used the Ninja backend"
 )
+cd "$WORK"
+
+step "languages: c-flags, cxx-flags, c-standard and interface-standard in a package with C and C++"
+if [[ -n "$WINDOWS" ]] || ! command -v ninja >/dev/null; then
+    echo "(skipped: needs Ninja, on Linux or macOS)"
+else
+(
+    mkdir -p langs/include/langs langs/src && cd langs
+    cat > cx.toml <<'TOML'
+[package]
+name = "langs"
+standard = 23
+interface-standard = 17
+c-standard = 11
+
+[build]
+c-flags = ["-Wstrict-prototypes"]
+cxx-flags = ["-fno-rtti", "-DANGLE=(3>2)"]
+
+[profile.debug]
+c-flags = ["-DONLY_C=1"]
+cxx-flags = ["-DONLY_CXX=1"]
+TOML
+    printf '#pragma once\n#ifdef __cplusplus\nextern "C"\n#endif\nint c_part(void);\nint cxx_part();\n' \
+        > include/langs/langs.h
+    cat > src/c_part.c <<'C'
+#include <langs/langs.h>
+#if __STDC_VERSION__ != 201112L || defined(ONLY_CXX) || defined(ANGLE)
+#error "wrong flags for a C source"
+#endif
+int c_part(void) { return 20; }
+C
+    cat > src/cxx_part.cpp <<'CPP'
+#include <langs/langs.h>
+#if __cplusplus <= 202002L || defined(__GXX_RTTI) || !ANGLE || defined(ONLY_C)
+#error "wrong flags for a C++ source"
+#endif
+int cxx_part() { return 22; }
+CPP
+    printf '#include <langs/langs.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", c_part() + cxx_part()); }\n' \
+        > src/main.cpp
+    for backend in cmake ninja; do
+        out="$(CX_BUILD_BACKEND=$backend "$CX" run 2>&1)" || fail "$backend: the package with C and C++ failed: $out"
+        expect_contains "$out" "42"
+    done
+    same_flags target/debug/build target/debug/cx-ninja
+    # The profile's reach the root package only.
+    expect_eq "$(grep -c -- "-DONLY_C=1" target/debug/cx-ninja/compile_commands.json)" "1"
+    expect_eq "$(grep -c -- "-DONLY_CXX=1" target/debug/cx-ninja/compile_commands.json)" "2"
+    expect_contains "$("$CX" why --flag=-fno-rtti 2>&1)" 'cxx-flags'
+    # A C++17 program uses the C++23 library, and compiles as C++17.
+    mkdir -p ../langs-user/src && cd ../langs-user
+    printf '[package]\nname = "langs-user"\nstandard = 17\n[dependencies]\nlangs = { path = "../langs" }\n' > cx.toml
+    printf '#include <langs/langs.h>\n#if __cplusplus != 201703L\n#error "not C++17"\n#endif\nint main() { return c_part() - 20; }\n' \
+        > src/main.cpp
+    for backend in cmake ninja; do
+        out="$(CX_BUILD_BACKEND=$backend "$CX" run 2>&1)" || fail "$backend: a C++17 user of the library failed: $out"
+        [[ "$out" != *"needs C++"* ]] || fail "$backend: a warning about a standard the headers don't need: $out"
+    done
+    same_flags target/debug/build target/debug/cx-ninja
+)
+fi
 cd "$WORK"
 
 step "build scripts: build.cpp under both backends, its stamps and its clean environment"
@@ -2367,6 +2443,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     # without them the error says so, as in the modules step above.
     if out="$(cd 11-modules && "$CX" -q run 2>&1)"; then
         expect_contains "$out" "area 42, perimeter 26"
+        run_in 11-modules "$CX" -q check >/dev/null || fail "11-modules: cx check failed"
     else
         case "$out" in
             *"C++20 modules, which need the Ninja generator"*) ;;
@@ -2517,6 +2594,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     if out="$(cd 28-import-std && "$CX" -q run -- 3 4 5 2>&1)"; then
         expect_contains "$out" "perimeter 12, area 6"
         run_in 28-import-std "$CX" -q test >/dev/null || fail "28-import-std: cx test failed"
+        run_in 28-import-std "$CX" -q check >/dev/null || fail "28-import-std: cx check failed"
     else
         case "$out" in
             *"\`import std\` needs Clang 18 or newer"* | *"module sources"* | *"need the Ninja generator"* | \
@@ -2631,6 +2709,20 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         [[ ! -e target ]] || fail "38-fetch-offline: cx fetch built something"
         expect_eq "$("$CX" -q run --offline --locked -- 2026 2>/dev/null)" "2026 = MMXXVI"
     ) || fail "38-fetch-offline failed"
+    # C and C++ with their own standards and flags, with both backends. rle.c isn't valid C23.
+    for backend in auto cmake; do
+        export CX_BUILD_BACKEND="$backend"
+        rm -rf 39-c-and-cpp/target
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run -- aaabccdd)" "3a1b2c2d"
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run -- --decode 3a1b2c2d)" "aaabccdd"
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run --profile small -- xx)" "2x"
+        run_in 39-c-and-cpp "$CX" -q test >/dev/null || fail "39-c-and-cpp: cx test failed"
+    done
+    unset CX_BUILD_BACKEND
+    expect_contains "$(run_in 39-c-and-cpp "$CX" why --flag=-fno-rtti)" "the C++ sources of \`codec\`"
+    out="$(run_in 39-c-and-cpp "$CX" why --source codec/src/rle.c)"
+    expect_contains "$out" "-std=gnu11"
+    [[ "$out" != *"-fno-rtti"* && "$out" != *"-std=c++"* ]] || fail "39-c-and-cpp: C++ settings on a C source: $out"
     [[ -z "$EXAMPLES_FAILED" ]]
 )
 cd "$WORK"
@@ -3829,6 +3921,53 @@ step "cx check: syntax-only, incremental, with the same diagnostics as a build"
 )
 cd "$WORK"
 
+step "cx check, cx expand and cx asm: modules and import std in a cold build tree, both backends"
+(
+    cd "$WORK"
+    if ! command -v ninja >/dev/null || [[ -n "$WINDOWS" ]]; then
+        echo "(skipped: needs Ninja, on Linux or macOS)"
+        exit 0
+    fi
+    for example in 11-modules 28-import-std; do
+        for compiler in g++ clang++; do
+            command -v "$compiler" >/dev/null || continue
+            export CXX="$compiler"
+            [[ "$compiler" == g++ ]] && export CC=gcc || export CC=clang
+            # Whether this compiler can build the example at all.
+            rm -rf coldmods && cp -R "$EXAMPLES/$example" coldmods && rm -rf coldmods/target
+            if ! (cd coldmods && "$CX" -q build >/dev/null 2>&1); then
+                echo "(skipped $example with $compiler: it can't build it)"
+                continue
+            fi
+            for backend in cmake ninja; do
+                rm -rf coldmods/target
+                out="$(cd coldmods && CX_BUILD_BACKEND=$backend "$CX" check --all-targets 2>&1)" ||
+                    fail "$backend, $compiler: cx check of $example failed: $out"
+                [[ "$out" != *"warning"* ]] || fail "$backend, $compiler: cx check of $example warned: $out"
+                [[ ! -e coldmods/target/debug/modules && ! -e coldmods/target/debug/triangles ]] ||
+                    fail "$backend, $compiler: cx check linked a binary"
+                (cd coldmods && CX_BUILD_BACKEND=$backend "$CX" expand src/main.cpp >/dev/null 2>&1) ||
+                    fail "$backend, $compiler: cx expand of $example failed"
+                (cd coldmods && CX_BUILD_BACKEND=$backend "$CX" asm src/main.cpp >/dev/null 2>&1) ||
+                    fail "$backend, $compiler: cx asm of $example failed"
+            done
+        done
+    done
+    # GCC under the CMake backend reads the cached std module through cx's module mapper...
+    if [[ -f "$(find "$CX_HOME/std-modules" -name std.gcm 2>/dev/null | head -1)" ]]; then
+        export CXX=g++ CC=gcc
+        rm -rf coldmods && cp -R "$EXAMPLES/28-import-std" coldmods && rm -rf coldmods/target
+        out="$(cd coldmods && CX_BUILD_BACKEND=cmake "$CX" run -- 3 4 5 2>&1)" || fail "the mapped std module failed: $out"
+        grep -q "__gcc-mapper" coldmods/target/debug/build/compile_commands.json || fail "GCC doesn't use cx's module mapper"
+        [[ "$out" != *"cx_std.dir"* ]] || fail "GCC compiled the std module in the build tree: $out"
+        # ...except in a directory with a space, which GCC can't pass to a mapper: CMake builds the module there.
+        rm -rf "cold mods" && mv coldmods "cold mods" && rm -rf "cold mods/target"
+        out="$(cd "cold mods" && CX_BUILD_BACKEND=cmake "$CX" run -- 3 4 5 2>&1)" || fail "import std in a path with a space failed: $out"
+        expect_contains "$out" "cx_std.dir"
+    fi
+)
+cd "$WORK"
+
 step "resolution: versions that need a newer language standard are avoided"
 (
     export CX_REGISTRY="${FILE_URL}$INDEX"
@@ -3863,6 +4002,12 @@ step "resolution: versions that need a newer language standard are avoided"
     edit 's/"deny"/"allow"/' cx.toml
     out="$("$CX" build 2>&1)" || fail "allow refused: $out"
     [[ "$out" != *"needs C++23"* ]] || fail "allow still warned"
+    # What counts is what the public headers need: with an interface-standard, deny takes 2.0.0.
+    edit 's/"allow"/"deny"/' cx.toml
+    edit 's/^standard = 23$/standard = 23\ninterface-standard = 17/' "$INDEX/$(index_file stdpick)"
+    rm cx.lock
+    out="$("$CX" lock 2>&1)" || fail "deny refused a version whose headers need C++17: $out"
+    expect_contains "$(cat cx.lock)" 'version = "2.0.0"'
 )
 cd "$WORK"
 
@@ -4614,6 +4759,58 @@ step "cx semver-check: a removed function needs a major version"
     edit 's/^version = "1.0.1"/version = "2.0.0"/' cx.toml
     out="$("$CX" -q publish 2>&1)" || fail "publishing svlib 2.0.0 failed: $out"
     [[ -f "$SVINDEX/archives/svlib-2.0.0.tar.gz" ]] || fail "svlib 2.0.0 was not published"
+)
+cd "$WORK"
+
+step "cx semver-check: what a module exports is the API, with import std"
+(
+    cd "$WORK"
+    if ! command -v clang++ >/dev/null; then
+        echo "(skipped: Clang is not installed)"
+        exit 0
+    fi
+    # Whether this clang++ can build the std module, as in the "import std" step.
+    export CXX=clang++ CC=clang
+    rm -rf svprobe && "$CX" -q new svprobe --modules --vcs none 2>/dev/null
+    if ! (cd svprobe && "$CX" -q build >/dev/null 2>&1); then
+        echo "(skipped: this clang++ can't build the std module)"
+        exit 0
+    fi
+    SVINDEX="$WORK/svmodindex"
+    rm -rf "$SVINDEX" svmod && mkdir -p "$SVINDEX" svmod/src
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$SVINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$SVINDEX"
+    cd svmod
+    printf '[package]\nname = "svmod"\nversion = "1.0.0"\nstandard = 23\nimport-std = true\ndescription = "Modules"\nlicense = "MIT"\n' \
+        > cx.toml
+    printf 'export module svmod:text;\nimport std;\nexport namespace svmod { std::string shout(const std::string& s) { return s + "!"; } }\n' \
+        > src/text.cppm
+    cat > src/svmod.cppm <<'CPP'
+export module svmod;
+export import :text;
+import std;
+namespace svmod {
+int internal(int x) { return x; }
+export int twice(int x) { return internal(x) * 2; }
+export struct Point { int x = 0; int y = 0; };
+}
+CPP
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing svmod 1.0.0 failed"
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    expect_contains "$("$CX" semver-check 2>&1)" "0 API changes since v1.0.0"
+    # What isn't exported may change; a partition's exports are the module's.
+    edit 's/internal/helper/g' src/svmod.cppm
+    edit 's/std::string shout\(const std::string& s\)/std::string shout(std::string_view s)/; s/return s/return std::string{s}/' src/text.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a changed export: $out"; fi
+    expect_contains "$out" "shout"
+    expect_contains "$out" "(src/text.cppm)"
+    [[ "$out" != *"helper"* && "$out" != *"internal"* ]] || fail "semver-check compared what isn't exported: $out"
+    edit 's/export int twice/int twice/' src/svmod.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a removed export"; fi
+    expect_contains "$out" 'removed:  `svmod::twice(int)` (src/svmod.cppm)'
+    printf 'export module svmod;\nexport int broken(\n' > src/svmod.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a module that doesn't compile"; fi
+    expect_contains "$out" "the module \`svmod\`"
 )
 cd "$WORK"
 

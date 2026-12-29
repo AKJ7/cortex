@@ -281,6 +281,9 @@ struct SyclSettings {
 struct BuildSettings {
     std::vector<std::string> defines;       // target_compile_definitions
     std::vector<std::string> flags;         // target_compile_options
+    /** `c-flags` and `cxx-flags`: compile options of the C or the C++ sources only, after `flags`. */
+    std::vector<std::string> c_flags = {};
+    std::vector<std::string> cxx_flags = {};
     std::vector<std::string> link_flags;    // target_link_options
     std::vector<std::string> link_libraries; // extra libraries (e.g. "m", "pthread")
     std::vector<std::string> include_dirs;  // extra include directories (relative to package root)
@@ -549,6 +552,9 @@ struct ProfileSpec {
     // Added to [build]'s, after the inherited profile's.
     std::vector<std::string> defines;
     std::vector<std::string> flags;
+    /** `c-flags` and `cxx-flags`: only for the sources of that language. */
+    std::vector<std::string> c_flags = {};
+    std::vector<std::string> cxx_flags = {};
     std::vector<std::string> link_flags;
 };
 
@@ -607,6 +613,13 @@ struct Manifest {
     std::optional<std::string> default_run;
     Language language = Language::Cxx;
     int standard = 23; // C++ standard, or C standard when language == C
+    /**
+     * `package.interface-standard`: the standard the public headers need, when it is older than
+     * `standard`. See public_standard().
+     */
+    std::optional<int> interface_standard = std::nullopt;
+    /** `package.c-standard`: the standard of a C++ package's C sources; nullopt: the compiler's default. */
+    std::optional<int> c_standard = std::nullopt;
     /**
      * The profile whose `standard` replaced `package.standard` in this build (members only, set by
      * apply_profile_standard()); nullopt: `standard` is `package.standard`.
@@ -693,6 +706,8 @@ struct Manifest {
 
     [[nodiscard]] bool is_workspace_resolution() const { return !workspace_members.empty(); }
 
+    /** The standard the public headers need: what a dependent must at least compile with. */
+    [[nodiscard]] int public_standard() const { return interface_standard.value_or(standard); }
     [[nodiscard]] std::filesystem::path manifest_path() const { return root / kManifestName; }
     [[nodiscard]] std::filesystem::path lockfile_path() const { return root / kLockfileName; }
     [[nodiscard]] std::filesystem::path target_dir() const { return root / "target"; }

@@ -1041,6 +1041,17 @@ private:
         return out;
     }
 
+    /** Flags of one language's sources, marked for Compile::words(). */
+    static void add_language_flags(std::vector<std::string>& out, const std::vector<std::string>& c,
+                                   const std::vector<std::string>& cxx) {
+        for (const auto& f : c) {
+            out.push_back(std::string{kOnlyC} + f);
+        }
+        for (const auto& f : cxx) {
+            out.push_back(std::string{kOnlyCxx} + f);
+        }
+    }
+
     /// The root's (members') profile settings: opt-level, debug info, defines and flags.
     void member_flags(std::vector<std::string>& flags, std::vector<std::string>& defines) const {
         const auto& p = s_.profile;
@@ -1066,6 +1077,7 @@ private:
             defines.push_back(d);
         }
         flags.insert(flags.end(), p.flags.begin(), p.flags.end());
+        add_language_flags(flags, p.c_flags, p.cxx_flags);
         if (p.coverage && !p.coverage_all) {
             const auto coverage = coverage_flags();
             flags.insert(flags.end(), coverage.begin(), coverage.end());
@@ -1113,6 +1125,12 @@ private:
         }
         return language == Language::Cxx ? std::format("-std=c++{}", standard) : std::format("-std=gnu{}", standard);
     }
+
+    /** Before a flag in Compile::flags: only for the C, or only for the C++ sources. */
+    static constexpr std::string_view kOnlyC = "\x01"
+                                               "only-c ";
+    static constexpr std::string_view kOnlyCxx = "\x01"
+                                                 "only-cxx ";
 
     /// The compile settings of one target: CMake's `<DEFINES> <INCLUDES> <FLAGS>`, per language.
     struct Compile {
@@ -1177,7 +1195,12 @@ private:
                                                        "free"
                                                   ? freestanding()
                                                   : no_flags();
-                    if (!it->starts_with('\x01')) {
+                    if (it->starts_with(kOnlyC) || it->starts_with(kOnlyCxx)) {
+                        const auto only = language == Language::C ? kOnlyC : kOnlyCxx;
+                        if (it->starts_with(only)) {
+                            out.push_back(it->substr(only.size()));
+                        }
+                    } else if (!it->starts_with('\x01')) {
                         out.push_back(*it);
                     } else if (const auto l = by_language.find(language); l != by_language.end()) {
                         out.insert(out.end(), l->second.begin(), l->second.end());
@@ -1317,7 +1340,18 @@ private:
                 c.flags.push_back(f.value);
             }
         }
+        const auto own = [](const std::vector<build_model::Scoped<std::string>>& scoped) {
+            std::vector<std::string> out;
+            for (const auto& f : scoped) {
+                if (f.scope != Scope::Interface) {
+                    out.push_back(f.value);
+                }
+            }
+            return out;
+        };
+        add_language_flags(c.flags, own(s.c_flags), own(s.cxx_flags));
         c.flags.insert(c.flags.end(), used.flags.begin(), used.flags.end());
+        add_language_flags(c.flags, used.c_flags, used.cxx_flags);
         if (s.warnings != build_model::Warnings::Off) {
             c.flags.emplace_back("\x01lints");
             c.lints = lint_flags(s.lints);
@@ -2341,6 +2375,9 @@ private:
         if (!s_.cmake_build.empty()) {
             prepare.emplace_back("cx_cmake_dependencies");
         }
+        if (dyndep_) {
+            prepare.emplace_back(kDyndepFile); // the module maps the compile commands name
+        }
         prepare.insert(prepare.end(), module_objects_.begin(), module_objects_.end());
         for (const auto& [name, list] : providers_) {
             for (const auto& provider : list) {
@@ -2630,6 +2667,20 @@ std::string toolchain_identity(const Settings& settings) {
     if (p.reproducible) {
         for (const auto& map : settings.prefix_maps) {
             parts.push_back("map:" + map);
+        }
+    }
+    // CMake's flags for every compile: a toolchain file's, and those of CFLAGS and CXXFLAGS.
+    if (const auto& t = settings.cmake_toolchain) {
+        for (const auto& [language, flags] : t->compile_flags) {
+            for (const auto& f : flags) {
+                parts.push_back(std::format("{}:{}", language == Language::C ? "c" : "c++", f));
+            }
+        }
+        for (const auto& d : t->defines) {
+            parts.push_back("define:" + d);
+        }
+        for (const auto& include : t->includes) {
+            parts.push_back("include:" + include.dir.generic_string());
         }
     }
     // GPU code also depends on the GPU compiler and its architectures (in its flags).

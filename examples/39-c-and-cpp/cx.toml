@@ -1,0 +1,23 @@
+# C and C++ with settings of their own. This C++17 program uses the library in codec/, whose
+# C++ sources are C++23 and whose C source is C11; codec/cx.toml has the keys:
+# `c-standard`, `interface-standard`, `c-flags` and `cxx-flags`.
+#
+#   cx run -- aaabccdd                      # 3a1b2c2d
+#   cx run -- --decode 3a1b2c2d             # aaabccdd
+#   cx test
+#   cx why --flag=-fno-rtti                 # `[build] cxx-flags` of codec: only its C++ sources get it
+#   cx why --source codec/src/rle.c         # the C source's whole command: C11, without -fno-rtti
+[package]
+name = "squeeze"
+version = "0.1.0"
+language = "c++"
+standard = 17
+
+[dependencies]
+codec = { path = "codec" }
+
+# Profiles have both keys, too. These reach this package's own sources, not codec's.
+[profile.small]
+inherits = "release"
+opt-level = "s"
+cxx-flags = ["-fno-exceptions"]

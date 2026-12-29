@@ -230,3 +230,16 @@ TEST_CASE("profile: standard raises package.standard, never lowers it") {
     CHECK_OK(load(dir, "language = \"c\"\nstandard = 99\n[profile.x]\ninherits = \"debug\"\nstandard = 23\n"));
     CHECK_OK(load(dir, "[profile.x]\ninherits = \"debug\"\nstandard = \"c++26\"\n"));
 }
+
+TEST_CASE("profile: c-flags and cxx-flags add up through `inherits`") {
+    TempDir dir;
+    const auto m = load(dir, "[profile.debug]\nc-flags = [\"-fC\"]\ncxx-flags = [\"-fX\"]\n"
+                             "[profile.mine]\ninherits = \"debug\"\ncxx-flags = [\"-fY\"]\n");
+    REQUIRE_OK(m);
+    const auto p = resolve_profile(*m, "mine");
+    REQUIRE_OK(p);
+    CHECK(p->c_flags == std::vector<std::string>{"-fC"});
+    CHECK(p->cxx_flags == std::vector<std::string>{"-fX", "-fY"});
+    CHECK(p->flags.empty());
+    CHECK_ERR(load(dir, "[profile.debug]\nc-flags = \"-fC\"\n"));
+}

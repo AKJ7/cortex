@@ -31,6 +31,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::semver_check {
@@ -93,12 +94,21 @@ struct Api {
 /** @brief Reads a JSON AST dump as it arrives, keeping only the declarations under `include_dir`. */
 class AstReader {
 public:
+    /** @brief What a dump is of. */
+    enum class Source {
+        /** The public headers: every declaration under the directory is the API. */
+        Headers,
+        /** A module interface unit: what it exports is the API. */
+        ModuleUnit,
+    };
+
     /**
      * @brief Starts reading.
      *
-     * @param include_dir The package's `include/` (absolute); files under it are the API
+     * @param dir The package's `include/`, or its root for a module unit (absolute); only files under it matter
+     * @param source What the dump is of
      */
-    explicit AstReader(std::filesystem::path include_dir);
+    explicit AstReader(std::filesystem::path dir, Source source = Source::Headers);
     ~AstReader();
     AstReader(const AstReader&) = delete;
     AstReader& operator=(const AstReader&) = delete;
@@ -128,10 +138,12 @@ private:
  * @brief Reads a whole JSON AST dump (for tests).
  *
  * @param dump The text of `clang -Xclang -ast-dump=json`
- * @param include_dir Files under it are the API
+ * @param dir Files under it are the API
+ * @param source What the dump is of
  * @return The API, or an error
  */
-Result<Api> read_api(std::string_view dump, const std::filesystem::path& include_dir);
+Result<Api> read_api(std::string_view dump, const std::filesystem::path& dir,
+                     AstReader::Source source = AstReader::Source::Headers);
 
 /**
  * @brief Drops the source location from the types Clang names by it.
@@ -214,7 +226,14 @@ Verdict judge(std::string_view package, const Version& from, const Version& to, 
  */
 std::vector<std::string> describe(const std::vector<Change>& changes, bool abi_matters);
 
-/** @brief What the public headers need to compile on their own. */
+/** @brief A dependency's module unit, compiled when the package's own modules import it. */
+struct ModuleSource {
+    std::filesystem::path file = {};
+    /** Where it finds its package's private headers (`src/`). */
+    std::filesystem::path include_dir = {};
+};
+
+/** @brief What the public headers and module interfaces need to compile on their own. */
 struct HeaderSetup {
     /** The Clang that compiles them (`clang++`, or `clang` for C). */
     std::filesystem::path clang = {};
@@ -226,6 +245,10 @@ struct HeaderSetup {
     std::vector<std::string> export_headers = {};
     /** `[package.metadata.cx] semver-check-exclude`: globs of headers to leave out, from the package's root. */
     std::vector<std::string> exclude = {};
+    /** The dependencies' module units. */
+    std::vector<ModuleSource> module_sources = {};
+    /** The BMIs of `std` and `std.compat` for this package's standard, when something may import them. */
+    std::vector<std::pair<std::string, std::filesystem::path>> std_modules = {};
 };
 
 /**
@@ -246,16 +269,17 @@ Result<std::filesystem::path> find_clang(Language language, const std::optional<
 std::vector<std::string> unmatched_excludes(const Manifest& package);
 
 /**
- * @brief Compiles a package's public headers with Clang and reads their API.
+ * @brief Compiles a package's public headers and module interfaces with Clang and reads their API.
  *
  * Writes a translation unit that includes every header in `include/` that isn't excluded, and stand-ins
- * for the generated export headers, into `work_dir`.
+ * for the generated export headers, into `work_dir`. Module interface units are compiled there in the
+ * order their imports need; of them, the exported declarations are the API.
  *
  * @param package The package (its root holds `include/`)
  * @param features Its enabled features, as `CX_FEATURE_*` macros
  * @param setup Clang and what the headers need
  * @param work_dir Where the translation unit and export headers go
- * @return The API, or an error with Clang's first lines when the headers don't compile
+ * @return The API, or an error with Clang's first lines when the headers or modules don't compile
  */
 Result<Api> extract(const Manifest& package, const std::vector<std::string>& features, const HeaderSetup& setup,
                     const std::filesystem::path& work_dir);

@@ -445,6 +445,7 @@ Result<IndexVersion> make_index_entry(
     entry.build_script = m.has_build_scripts();
     entry.language = std::string{to_string(m.language)};
     entry.standard = m.standard;
+    entry.interface_standard = m.interface_standard;
     entry.features = m.features;
     // GPU languages from the sources (the server sees the same files in the archive). A layout
     // that doesn't scan fails the package's verification build anyway.

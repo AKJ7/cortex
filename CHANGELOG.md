@@ -18,10 +18,47 @@ All notable changes to cx are listed here. The format follows
   screen readers instead. Lines of `credentials.toml` are never shown. See
   [Errors in files](docs/src/output.md#errors-in-files).
 
+- **C and C++ as separate languages.** `[build]` and profiles take `c-flags` and
+  `cxx-flags` next to `flags`; `package.c-standard` is the standard of a C++
+  package's C sources; and `package.interface-standard` says what a library's
+  public headers need when that is older than what it compiles with, so a C++23
+  library can be used by, and resolved for, a C++17 package. See
+  [Languages and standards](docs/src/package-layout.md#languages-and-standards).
+
+- **Modules in the developer tools.** `cx semver-check` compares what C++20
+  modules export, with `import std` if they use it, so packages without headers
+  are checked too. `cx check` works on modules in a fresh `target/` with the CMake
+  backend. See
+  [Modules in the developer tools](docs/src/modules.md#modules-in-the-developer-tools).
+
+- **Performance budgets.** `tests/perf.sh` times starting cx, builds with nothing
+  or one file to do, and resolving. CI fails when a change makes one of them
+  slower. The numbers, also compared with CMake, Ninja and Cargo, are in
+  [Performance](docs/src/performance.md).
+
 ### Changed
 
+- With GCC and the CMake backend, `import std` uses the module in cx's cache, as
+  with Clang, instead of compiling it in every build directory (about 2.5 s less
+  for a first build).
+- A changed `CFLAGS`, `CXXFLAGS`, `CUDAFLAGS`, `HIPFLAGS` or `LDFLAGS` takes effect
+  on the next build with the CMake backend, too, not only in a new `target/`. The
+  standard library module of `import std` is built with `CXXFLAGS`.
 - TOML errors about an invalid value or a duplicate key give the column where it
   starts, not where it ends.
+
+### Fixed
+
+- The artifact cache's key with the Ninja backend includes the flags from
+  `CFLAGS`, `CXXFLAGS` and toolchain files, so a library compiled with other
+  flags is never reused.
+- `cx check`, `cx expand` and `cx asm` failed on sources that may import modules
+  when the CMake backend hadn't built them, and `cx expand` and `cx asm` always
+  did with GCC. `cx check` with Clang no longer warns about an unused `-c`.
+- `cx why --source` on a C source of a C++ package no longer lists the package's
+  C++ standard.
+- `cx doc` with `CLANG_ASSISTED_PARSING = YES` in a package's `Doxyfile` works for
+  packages with C++20 modules: the setting is off for them.
 
 ## [1.6.0] - 2026-12-29
 

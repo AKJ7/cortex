@@ -188,6 +188,47 @@ TEST_CASE("ninja_gen: a library, a binary and a test with a dependency") {
     CHECK(header);
 }
 
+TEST_CASE("ninja_gen: flags of one language, and the C sources' own standard") {
+    TempDir dir;
+    REQUIRE_OK(write(dir.path, {{"cx.toml", "[package]\nname = \"mix\"\nstandard = 23\nc-standard = 11\n[build]\n"
+                                            "c-flags = [\"-Wstrict-prototypes\"]\ncxx-flags = [\"-fno-rtti\"]\n"},
+                                {"src/a.cpp", "int a() { return 1; }\n"},
+                                {"src/b.c", "int b(void) { return 2; }\n"}}));
+    auto root = load_manifest(dir.path);
+    REQUIRE_OK(root);
+    Resolution res;
+    res.root = *root;
+    auto layouts = build_model::scan_layouts(res);
+    REQUIRE_OK(layouts);
+    auto debug = profile("debug");
+    debug.c_flags = {"-DONLY_C"};
+    debug.cxx_flags = {"-DONLY_CXX"};
+    auto s = settings(dir.path, debug);
+    s.cc = std_module::Compiler{.program = "/usr/bin/gcc", .kind = std_module::Kind::Gcc, .version = "15.2.0"};
+    const auto out = generate_ninja(res, *layouts, s);
+    REQUIRE_OK(out);
+    // Each source's own command: compile_commands.json has one entry per line group.
+    const auto command = [&](std::string_view source) {
+        const auto file = out->compile_commands.find(std::format("/src/{}\"", source));
+        const auto start = out->compile_commands.rfind('{', file);
+        return file == std::string::npos
+                   ? std::string{}
+                   : out->compile_commands.substr(start, out->compile_commands.find('}', file) - start);
+    };
+    const auto c = command("b.c");
+    const auto cxx = command("a.cpp");
+    CHECK(c.contains("-Wstrict-prototypes"));
+    CHECK(c.contains("-DONLY_C"));
+    CHECK(!c.contains("-DONLY_CXX"));
+    CHECK(c.contains("-std=gnu11"));
+    CHECK(!c.contains("-fno-rtti"));
+    CHECK(cxx.contains("-fno-rtti"));
+    CHECK(cxx.contains("-DONLY_CXX"));
+    CHECK(cxx.contains("-std=c++23"));
+    CHECK(!cxx.contains("-Wstrict-prototypes"));
+    CHECK(!out->build_ninja.contains('\x01'));
+}
+
 TEST_CASE("ninja_gen: cx check waits for the dependencies CMake builds") {
     TempDir dir;
     auto res = project(dir);
@@ -592,6 +633,11 @@ TEST_CASE("ninja_gen: the artifact cache, keyed by cx") {
     auto clang = s;
     clang.cxx = std_module::Compiler{.program = "/usr/bin/clang++", .kind = std_module::Kind::Clang, .version = "21"};
     CHECK(ninja_gen::toolchain_identity(clang) != ninja_gen::toolchain_identity(s));
+    // So are other flags from the environment or a toolchain file, which CMake reports.
+    auto flagged = s;
+    flagged.cmake_toolchain = cmake_external::Toolchain{};
+    flagged.cmake_toolchain->compile_flags[Language::Cxx] = {"-D_GLIBCXX_ASSERTIONS"};
+    CHECK(ninja_gen::toolchain_identity(flagged) != ninja_gen::toolchain_identity(s));
     // A complete entry is used instead of compiling.
     REQUIRE_OK(write(path_of(entry), {{"cx-artifact.ok", ""}, {"library.a", "!<arch>\n"}}));
     const auto hit = generate_ninja(*res, *layouts, s);
@@ -686,7 +732,7 @@ TEST_CASE("ninja_gen: P1689 scans, the dyndep file and module maps") {
         "build cx-modules.dd | obj/cx_m.dir/src/shapes.cppm.o.modmap obj/cx_m_bin.dir/src/main.cpp.o.modmap: "
         "collate obj/cx_m.dir/src/shapes.cppm.o.ddi obj/cx_m_bin.dir/src/main.cpp.o.ddi"));
     CHECK(n.contains("cmd = /bin/cx __ninja-dyndep --dd cx-modules.dd --bmi-dir"));
-    CHECK(n.contains("build cx_check_prepare: phony obj/cx_m.dir/src/shapes.cppm.o"));
+    CHECK(n.contains("build cx_check_prepare: phony cx-modules.dd obj/cx_m.dir/src/shapes.cppm.o"));
 }
 
 #endif // _WIN32

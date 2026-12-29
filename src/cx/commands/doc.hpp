@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cx::doc {
@@ -37,6 +38,8 @@ struct Unit {
     std::vector<std::string> features;     // enabled features
     std::vector<std::string> dependencies; // documented cx packages it depends on, directly or not (sorted)
     bool root = false;                     // asked for (root package, member): gets warnings
+    /** Has module units or imports `std`: Clang's parser is turned off for it (doxyfile_uses_clang()). */
+    bool modules = false;
 };
 
 struct Options {
@@ -54,6 +57,14 @@ std::vector<Unit> plan(const Resolution& resolution, const std::vector<std::stri
 /// (relative paths are relative to the package). Empty when it sets none. What the
 /// freshness stamp hashes, instead of `include/`/`src/`.
 std::vector<std::filesystem::path> doxyfile_inputs(std::string_view text);
+
+/**
+ * @brief Whether a Doxyfile turns on Clang's parser (`CLANG_ASSISTED_PARSING = YES`).
+ *
+ * @param text The Doxyfile
+ * @return Whether the last such setting says yes
+ */
+bool doxyfile_uses_clang(std::string_view text);
 
 /// The Doxygen configuration of one package. `doc_dir` is `target/doc`; `css` the
 /// theme stylesheet, if there is one.

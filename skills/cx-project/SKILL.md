@@ -159,6 +159,11 @@ For every key, read `references/manifest.md`.
   `standard = 23` in a profile tests a newer standard than
   `package.standard` (on every compiler, unlike `flags = ["-std=c++23"]`;
   never lower). `cx bench` uses `release` (`--debug` or `--profile` change it).
+- C and C++ in one package: `[build] c-flags`/`cxx-flags` (also in profiles)
+  reach one language's sources, `package.c-standard = 11` is for the C sources
+  (old C often isn't valid C23, newer compilers' default), and
+  `package.interface-standard = 17` lets C++17 packages use a library that
+  compiles as C++23. `cx why --source src/x.c` shows what a file gets.
 - Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
   "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
   unity build fails when two files define `static` helpers with one name.

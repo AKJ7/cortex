@@ -961,10 +961,10 @@ C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
   `[build] defines` of any package, the profile's `defines`, `CX_FEATURE_<PACKAGE>_<FEATURE>` with
   what enabled the feature (as `cx why NAME[FEATURE]` says), and static libraries'
   `<ID>_STATIC_DEFINE`.
-- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard` or a profile's
-  `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
-  reproducible output, `flags` and `link-flags` (through `inherits`), CMake's build type defaults
-  (`-O3`, `-g`), `[build] flags` and `link-flags`, the members' `[lints]` (or the default
+- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard`, `c-standard`, a library's
+  `interface-standard` or a profile's `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
+  reproducible output, `flags`, `c-flags`, `cxx-flags` and `link-flags` (through `inherits`),
+  CMake's build type defaults (`-O3`, `-g`), the same keys of `[build]`, the members' `[lints]` (or the default
   warnings) and `-Werror`. A flag matches exactly, as a prefix (`-O`), or as one entry of a list
   (`-fsanitize=address` in `-fsanitize=address,undefined`).
 - **`--toolchain`:** the C++ and C compilers (the managed release, or the program and its
@@ -1615,8 +1615,9 @@ Compare the public API with the last published version, and check the version bu
 
 **Usage:** `cx semver-check [OPTIONS]`
 
-Compares the public API (`include/`) with the newest older version in the registry, prints the
-changes, and fails when the version bump is too small for them. Needs Clang. `cx package` and
+Compares the public API (the headers in `include/` and what C++20 modules export) with the newest
+older version in the registry, prints the changes, and fails when the version bump is too small
+for them. Needs Clang. `cx package` and
 `cx publish` run the same check (`--no-semver-check` skips it).
 
 Every header has to compile on its own, with the dependencies and dev-dependencies. To leave one

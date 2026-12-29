@@ -19,6 +19,7 @@
 #include "cx/support/error.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -180,6 +181,39 @@ std::vector<std::string> compile_command(const Request& request, const Module& m
  */
 std::string gcc_mapper(const std::vector<std::pair<std::string, std::filesystem::path>>& bmis);
 
+/**
+ * @brief Reads a GCC module mapper file: gcc_mapper()'s, or the one CMake writes per object.
+ *
+ * @param text Lines of `<name> <path>`; a `$root <directory>` line and comments are left out
+ * @return Module names and their BMIs
+ */
+std::map<std::string, std::string> parse_gcc_mapper(std::string_view text);
+
+/**
+ * @brief Answers one message of GCC to a module mapper program (`-fmodule-mapper=|<program>`).
+ *
+ * GCC sends requests in lines, several at once when all but the last end in ` ;`, and waits for as many
+ * answers written the same way (the protocol of its libcody library).
+ *
+ * @param message The request lines, without the last line's end
+ * @param modules Module names and their BMIs, absolute or relative to the compiler's directory
+ * @return The answer, with its line end
+ */
+std::string gcc_mapper_answer(std::string_view message, const std::map<std::string, std::string>& modules);
+
+/**
+ * @brief `cx __gcc-mapper <modmap> [<name>=<bmi>]...`: GCC's module mapper under the CMake backend.
+ *
+ * CMake's own map of an object names the build's modules only, and GCC takes one mapper. This one answers
+ * from CMake's map and adds the prebuilt BMIs (`std`). It ends when GCC closes its input.
+ *
+ * @param modmap The map CMake wrote for the object
+ * @param prebuilt The other modules
+ * @return Nothing, or an error if the map can't be read
+ */
+Result<void> serve_gcc_mapper(const std::filesystem::path& modmap,
+                              const std::vector<std::pair<std::string, std::string>>& prebuilt);
+
 /** @brief A standard library module built in the cache. */
 struct Built {
     std::string identity;
@@ -209,13 +243,30 @@ Result<std::filesystem::path> cache_root();
 Result<Built> ensure(const Request& request, const std::vector<Module>& modules);
 
 /**
+ * @brief The standard library modules for a tool that runs a compiler itself (`cx semver-check`).
+ *
+ * Asks the compiler what it is, checks it with check_supported(), finds its module sources and
+ * builds them with ensure().
+ *
+ * @param cxx The C++ compiler
+ * @param standard The C++ standard
+ * @param flags The flags the tool compiles with
+ * @return The BMIs and objects, or an error that says what is missing
+ */
+Result<Built> ensure_for(const std::filesystem::path& cxx, int standard, const std::vector<std::string>& flags);
+
+/**
  * @brief How a CMake build gets the module: cx's cached BMI, or CMake builds it from the sources.
+ *
+ * GCC only finds a cached BMI through serve_gcc_mapper(), whose command line GCC splits at spaces
+ * without any quoting, so a path with one means the sources.
  *
  * @param compiler The compiler
  * @param cross Whether the build uses a CMake toolchain file or CMake values whose flags cx doesn't see
- * @return True when the cached BMI is used (Clang, not cross-compiling with CMake's flags)
+ * @param paths The paths a GCC mapper's command line has: cx's own, the project's, the packages', the cache's
+ * @return True when the cached BMI is used (Clang and GCC, not cross-compiling with CMake's flags)
  */
-bool cmake_uses_cache(const Compiler& compiler, bool cross);
+bool cmake_uses_cache(const Compiler& compiler, bool cross, const std::vector<std::filesystem::path>& paths = {});
 
 /**
  * @brief The `-D` arguments that tell the generated CMake where `std` comes from.
@@ -223,10 +274,11 @@ bool cmake_uses_cache(const Compiler& compiler, bool cross);
  * @param request The compiler, standard and flags
  * @param modules The module sources
  * @param built The cached BMIs, when cmake_uses_cache()
- * @return `CX_STD_MODULE` ("cached" or "sources"), `CX_STD_STANDARD`, `CX_STD_IDENTITY`, and the BMIs and
- *         objects or the sources
+ * @param cx_program This program, which is GCC's module mapper with cached BMIs
+ * @return `CX_STD_MODULE` ("cached", "mapper" or "sources"), `CX_STD_STANDARD`, `CX_STD_IDENTITY`, and the BMIs
+ *         and objects, the sources, or both ("mapper", which an unknown CMake may not support)
  */
 std::vector<std::string> cmake_args(const Request& request, const std::vector<Module>& modules,
-                                    const std::optional<Built>& built);
+                                    const std::optional<Built>& built, const std::filesystem::path& cx_program = {});
 
 } // namespace cx::std_module

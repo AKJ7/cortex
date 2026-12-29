@@ -530,6 +530,12 @@ function(cx_profile_settings target)
   if(CX_PROFILE_FLAGS)
     target_compile_options("${target}" PRIVATE ${CX_PROFILE_FLAGS})
   endif()
+  foreach(_cx_lang IN ITEMS C CXX)
+    foreach(_cx_flag IN LISTS CX_PROFILE_${_cx_lang}_FLAGS)
+      string(REPLACE ">" "$<ANGLE-R>" _cx_flag "${_cx_flag}") # would end the generator expression
+      target_compile_options("${target}" PRIVATE "$<$<COMPILE_LANGUAGE:${_cx_lang}>:${_cx_flag}>")
+    endforeach()
+  endforeach()
   if(CX_PROFILE_LINK_FLAGS)
     target_link_options("${target}" PRIVATE ${CX_PROFILE_LINK_FLAGS})
   endif()
@@ -799,7 +805,25 @@ set(_cx_artifact_dirs "")
 // module comes prebuilt from `<cache>/std-modules/`; otherwise CMake builds it here from
 // the sources cx found, as an ordinary module library.
 constexpr std::string_view kStdModule = R"cmake(# --- import std: the standard library module cx prepared
-if(CX_STD_MODULE STREQUAL "cached")
+if(CX_STD_MODULE STREQUAL "mapper")
+  # GCC takes one module mapper, and CMake's knows only this build's modules: cx answers from that
+  # file and adds the prebuilt ones.
+  set(_cx_map_flag "-fmodule-mapper=<MODULE_MAP_FILE>")
+  string(FIND "${CMAKE_CXX_MODULE_MAP_FLAG}" "${_cx_map_flag}" _cx_at)
+  if(_cx_at EQUAL -1)
+    set(CX_STD_MODULE "sources")
+  else()
+    list(JOIN CX_STD_BMIS " " _cx_bmis)
+    string(REPLACE "${_cx_map_flag}" "\"-fmodule-mapper=|${CX_STD_MAPPER} __gcc-mapper <MODULE_MAP_FILE> ${_cx_bmis}\""
+           CMAKE_CXX_MODULE_MAP_FLAG "${CMAKE_CXX_MODULE_MAP_FLAG}")
+    add_library(cx_std INTERFACE IMPORTED GLOBAL)
+    set_property(TARGET cx_std PROPERTY INTERFACE_LINK_LIBRARIES ${CX_STD_OBJECTS})
+    set_property(TARGET cx_std PROPERTY INTERFACE_COMPILE_FEATURES "cxx_std_${CX_STD_STANDARD}")
+  endif()
+endif()
+if(CX_STD_MODULE STREQUAL "mapper")
+  # Done above.
+elseif(CX_STD_MODULE STREQUAL "cached")
   add_library(cx_std INTERFACE IMPORTED GLOBAL)
   foreach(_cx_bmi IN LISTS CX_STD_BMIS)
     set_property(TARGET cx_std APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-fmodule-file=${_cx_bmi}")
@@ -1542,6 +1566,59 @@ private:
         return {};
     }
 
+    /** `[build] c-flags` and `cxx-flags`: options of one language's sources. */
+    void emit_language_flags(const std::string& target, std::string_view scope, const BuildSettings& b,
+                             std::string_view indent = "") {
+        for (const auto& [language, flags] : {std::pair{std::string_view{"C"}, std::cref(b.c_flags)},
+                                              std::pair{std::string_view{"CXX"}, std::cref(b.cxx_flags)}}) {
+            if (flags.get().empty()) {
+                continue;
+            }
+            std::string items;
+            for (const auto& flag : flags.get()) {
+                auto quoted = q(flag);
+                quoted = quoted.substr(1, quoted.size() - 2);
+                // `>` would end the generator expression.
+                for (std::size_t pos = 0; (pos = quoted.find('>', pos)) != std::string::npos;) {
+                    constexpr std::string_view kAngle = "$<ANGLE-R>";
+                    quoted.replace(pos, 1, kAngle);
+                    pos += kAngle.size();
+                }
+                items += std::format(" \"$<$<COMPILE_LANGUAGE:{}>:{}>\"", language, quoted);
+            }
+            line("{}target_compile_options({} {}{})", indent, target, scope, items);
+        }
+    }
+
+    /**
+     * The `c-standard` of a C++ package's C sources: the target's own only. A compile feature would
+     * only be a minimum, and compilers' default C standard is often newer than what old C code needs.
+     */
+    void emit_c_standard(const std::string& target, const Manifest& m, std::string_view indent = "") {
+        if (m.c_standard) {
+            line("{}set_target_properties({} PROPERTIES C_STANDARD {} C_STANDARD_REQUIRED ON)", indent, target,
+                 *m.c_standard);
+        }
+    }
+
+    /**
+     * A target's standards (build_model's add_standards()): what uses a library gets its
+     * `interface-standard`, when it has one.
+     */
+    void emit_standards(const std::string& target, const Manifest& m, std::string_view scope,
+                        std::string_view indent = "") {
+        if (scope == "PUBLIC" && m.interface_standard) {
+            line("{}target_compile_features({} PRIVATE {} INTERFACE {})", indent, target,
+                 compile_feature(m.language, m.standard), compile_feature(m.language, *m.interface_standard));
+        } else {
+            line("{}target_compile_features({} {} {})", indent, target, scope,
+                 compile_feature(m.language, scope == "INTERFACE" ? m.public_standard() : m.standard));
+        }
+        if (scope != "INTERFACE") {
+            emit_c_standard(target, m, indent);
+        }
+    }
+
     /// With `gpu` (the target compiles CUDA or HIP), the warning flags are only for C and C++
     /// sources: nvcc rejects them.
     void emit_settings(const std::string& target, std::string_view scope, std::string_view public_scope,
@@ -1553,6 +1630,7 @@ private:
         if (!b.flags.empty()) {
             line("target_compile_options({} {}{})", target, scope, join_quoted(b.flags));
         }
+        emit_language_flags(target, scope, b);
         if (!b.include_dirs.empty()) {
             std::string dirs;
             for (const auto& d : b.include_dirs) {
@@ -1718,7 +1796,7 @@ private:
         } else {
             line("target_compile_definitions({} PUBLIC {}_STATIC_DEFINE)", lib, upper(id));
         }
-        line("target_compile_features({} PUBLIC {})", lib, compile_feature(m.language, m.standard));
+        emit_standards(lib, m, "PUBLIC");
         if (layout.has_include_dir) {
             line("target_include_directories({}{} PUBLIC {})", lib, is_member ? "" : " SYSTEM",
                  build_interface(m.root / "include"));
@@ -1780,7 +1858,7 @@ private:
             }
             line("add_library({} INTERFACE)", lib);
             line("add_library({} ALIAS {})", library_alias(name), lib);
-            line("target_compile_features({} INTERFACE {})", lib, compile_feature(m.language, m.standard));
+            emit_standards(lib, m, "INTERFACE");
             if (layout.has_include_dir) {
                 line("target_include_directories({}{} INTERFACE {})", lib, is_member ? "" : " SYSTEM",
                      build_interface(m.root / "include"));
@@ -1865,6 +1943,12 @@ private:
         if (!m.build.flags.empty()) {
             line("  target_compile_options({} PRIVATE{})", lib, join_quoted(m.build.flags));
         }
+        emit_language_flags(lib, "PRIVATE", m.build, "  ");
+        if (m.interface_standard) {
+            emit_standards(lib, m, "PRIVATE", "  ");
+        } else {
+            emit_c_standard(lib, m, "  ");
+        }
         line("  generate_export_header({} BASE_NAME {} EXPORT_FILE_NAME \"${{CMAKE_BINARY_DIR}}/cx_export/{}/{}\")",
              lib, id, id, header);
         // Stored after a successful build, atomically: a half-written artifact is never used.
@@ -1889,7 +1973,8 @@ private:
         // What users of the library see is the same either way.
         line("add_library({} ALIAS {})", library_alias(name), lib);
         line("target_compile_definitions({} ${{_cx_scope}} {}_STATIC_DEFINE)", lib, upper(id));
-        line("target_compile_features({} ${{_cx_scope}} {})", lib, compile_feature(m.language, m.standard));
+        line("target_compile_features({} {} {})", lib, m.interface_standard ? "INTERFACE" : "${_cx_scope}",
+             compile_feature(m.language, m.public_standard()));
         if (m.import_std) {
             line("target_link_libraries({} ${{_cx_scope}} cx_std)", lib);
         }
@@ -2184,7 +2269,7 @@ private:
         if (!layout.resources.empty()) {
             line("target_include_directories({} SYSTEM PRIVATE \"{}\")", target, resource_include_dir(name));
         }
-        line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+        emit_standards(target, m, "PRIVATE");
         if (m.import_std) {
             line("target_link_libraries({} PRIVATE cx_std)", target);
         }
@@ -2575,7 +2660,7 @@ private:
             line("set_target_properties({} PROPERTIES OUTPUT_NAME {} RUNTIME_OUTPUT_DIRECTORY "
                  "\"$<1:${{CMAKE_BINARY_DIR}}/{}/{}>\")",
                  target, q(t->name), kToolsDir, name);
-            line("target_compile_features({} PRIVATE {})", target, compile_feature(m.language, m.standard));
+            emit_standards(target, m, "PRIVATE");
             if (m.import_std) {
                 line("target_link_libraries({} PRIVATE cx_std)", target);
             }

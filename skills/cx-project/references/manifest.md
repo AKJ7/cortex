@@ -24,6 +24,8 @@ name = "hello"            # required: letters, digits, - and _, starting with a 
 version = "0.1.0"         # semver; default 0.1.0
 language = "c++"          # "c" or "c++"; default "c++"
 standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)
+interface-standard = 17   # what the public headers need, when older than `standard` (not with modules or import-std)
+c-standard = 11           # the C sources of a C++ package
 description = "..."       # required by `cx publish`
 license = "MIT"           # required by `cx publish`
 usage = "AGENTS.md"       # usage notes for coding agents (`cx info --usage`); default: README's ## Usage
@@ -94,7 +96,9 @@ Code sees `CX_FEATURE_<PACKAGE>_<FEATURE>=1` (upper case, `-`/`+` → `_`).
 ```toml
 [build]
 defines = ["MY_FLAG=1"]
-flags = ["-fno-exceptions"]          # compiler flags (careful: not portable to MSVC)
+flags = ["-ffast-math"]              # compiler flags, C and C++ (careful: not portable to MSVC)
+c-flags = ["-Wstrict-prototypes"]    # C sources only
+cxx-flags = ["-fno-rtti"]            # C++ sources only
 link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m", "pthread"]
 include-dirs = ["third_party"]       # relative to the package
@@ -155,11 +159,11 @@ sanitizers = ["address", "undefined"]   # also "thread", "memory", "leak"
 opt-level = 1              # 0..3, "s", "z"
 debug = true               # debug info
 defines = ["ASAN=1"]
-flags = []
+flags = []                 # also c-flags, cxx-flags
 link-flags = []
 ```
 
-`opt-level`, `debug`, `defines`, `flags`, `link-flags` apply to your own
+`opt-level`, `debug`, `defines`, `flags`, `c-flags`, `cxx-flags`, `link-flags` apply to your own
 package; `sanitizers` and `lto` to every package. Output: `target/<profile>/`.
 
 ## toolchains
@@ -242,7 +246,7 @@ directory. Not with the Ninja backend; never artifact-cached.
 `.cppm`, `.ixx`, `.mpp`, `.cxxm`, `.c++m` in `src/` are module units of the
 library (C++20+, Ninja generator). `import-std = true` (C++23+) works with any
 CMake ≥ 3.28: cx builds the `std` module itself, with Clang 18+ (libc++),
-Clang 19+ or GCC 15+ (libstdc++ 15+), or MSVC 19.35+, and caches Clang's in
+Clang 19+ or GCC 15+ (libstdc++ 15+), or MSVC 19.35+, and caches Clang's and GCC's in
 `<cache>/std-modules/`. `cx new <name> --modules` starts such a project.
 
 ## Build backends

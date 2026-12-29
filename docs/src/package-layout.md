@@ -44,13 +44,53 @@ tests/<name>/main.cpp     one test program per directory, built from every sourc
   [Coverage and fuzzing](testing.md#fuzzing).
 - **Include paths:** `include/` is public, so dependents see it. `src/` is
   private, so your own sources and tests can include internal headers.
-- **Languages:** C and C++ files can be mixed in one package.
+- **Languages:** C and C++ files can be mixed in one package; see
+  [Languages and standards](#languages-and-standards).
 - **Names:** binary, example and benchmark names follow the rules for package
   names. Two targets of the same kind with the same name are an error.
 
 `[[generate]]` entries, a build script (`build.c` or `build.cpp` next to
 `cx.toml`) and a `build.cmake` add generated code and settings; see
 [Code generation and build scripts](build-scripts.md).
+
+## Languages and standards
+
+A package can hold C and C++ sources. `language` and `standard` describe the
+package; the C sources of a C++ package have their own keys:
+
+```toml
+[package]
+name = "codec"
+standard = 23            # the C++ sources
+c-standard = 11          # the C sources; default: the compiler's
+interface-standard = 17  # what the headers in include/ need
+
+[build]
+flags = ["-ffast-math"]           # every source
+c-flags = ["-Wstrict-prototypes"] # C sources
+cxx-flags = ["-fno-rtti"]         # C++ sources
+```
+
+- **`c-flags` and `cxx-flags`** work like `flags`, for one language. Profiles
+  take them too ([Profiles](profiles.md#settings)). Flags that must not reach
+  the other language's compiler (`-fno-rtti`, `-Wstrict-prototypes`) belong
+  there.
+- **`interface-standard`** is for libraries that use a newer standard inside
+  than their public headers need. The library compiles with `standard`, and
+  packages that use it only have to provide `interface-standard`. Its index
+  entry records it, so that
+  [resolution](dependencies.md#language-standards) offers the library to
+  packages with an older standard, and `cx semver-check` compiles the headers
+  with it. It can't be newer than `standard`, nor differ from it in packages
+  with C++20 modules or `import-std`: importers read a module with the
+  standard it was compiled with.
+- **Pure C packages** set `language = "c"` and `standard`; `c-standard` is only
+  for C++ packages.
+
+`cx why --source src/rle.c` lists the standard and flags one source gets, and
+which key sets each.
+[`examples/39-c-and-cpp`](https://github.com/AKJ7/cortex/tree/master/examples/39-c-and-cpp)
+is a C++17 program with a C++23 library that contains older C code.
 
 ## Targets the conventions can't express
 

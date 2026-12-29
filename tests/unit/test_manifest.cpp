@@ -15,7 +15,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <format>
+#include <optional>
 #include <random>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace cx;
 
@@ -771,4 +776,33 @@ targets = ["bin:editor", "test:smoke"]
     CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"a\"]\ntargets = [\"editor\"]\n")); // no kind
     CHECK_ERR(load(dir, package + "[[resource]]\nfiles = [\"a\"]\ntargets = [\"lib:x\"]\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"game\"\nbuild = \"cmake\"\n[[resource]]\nfiles = [\"a\"]\n"));
+}
+
+TEST_CASE("manifest: c-flags, cxx-flags, interface-standard and c-standard") {
+    TempDir dir;
+    const auto m = load(dir, "[package]\nname = \"p\"\nstandard = 23\ninterface-standard = \"c++17\"\nc-standard = 11\n"
+                             "[build]\nc-flags = [\"-fcommon\"]\ncxx-flags = [\"-fno-rtti\"]\n");
+    REQUIRE_OK(m);
+    CHECK_EQ(m->interface_standard, std::optional<int>{17});
+    CHECK_EQ(m->public_standard(), 17);
+    CHECK_EQ(m->c_standard, std::optional<int>{11});
+    CHECK(m->build.c_flags == std::vector<std::string>{"-fcommon"});
+    CHECK(m->build.cxx_flags == std::vector<std::string>{"-fno-rtti"});
+    CHECK_EQ(needed_cx_version(*m).first.to_string(), "1.7.0");
+    CHECK_EQ(needed_cx_version(*m).second, "package.interface-standard");
+
+    const auto refused = [&](std::string_view package) -> std::string {
+        const auto r = load(dir, std::format("[package]\nname = \"p\"\n{}", package));
+        return r ? std::string{} : r.error().message();
+    };
+    CHECK(refused("standard = 17\ninterface-standard = 20\n").contains("is newer than `package.standard = 17`"));
+    CHECK(refused("standard = 23\nimport-std = true\ninterface-standard = 20\n").contains("`import-std = true`"));
+    CHECK(refused("interface-standard = 18\n").contains("unsupported"));
+    CHECK(refused("interface-standard = \"x\"\n").contains("invalid `package.interface-standard` value"));
+    CHECK(refused("language = \"c\"\nc-standard = 11\n").contains("use `standard`"));
+    CHECK(refused("c-standard = 23.5\n").contains("`package.c-standard` must be a number"));
+    // C++98 is older than every later standard, whatever its number.
+    CHECK(refused("standard = 98\ninterface-standard = 11\n").contains("newer than"));
+    CHECK_OK(load(dir, "[package]\nname = \"p\"\nstandard = 11\ninterface-standard = 98\n"));
+    CHECK_OK(load(dir, "[package]\nname = \"p\"\nlanguage = \"c\"\nstandard = 17\ninterface-standard = 99\n"));
 }
