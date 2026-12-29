@@ -241,12 +241,25 @@ hashes by hand. Run it in the index directory, or name the directory with
 `--index <DIR>`:
 
 ```console
+$ cx index init                                     # start the repository, with its CI
 $ cx index import vcpkg ~/src/vcpkg fmt spdlog      # draft entries from vcpkg ports
 $ cx index import conan ~/src/conan-center-index zlib --version 1.3.1
 $ cx index check fmt spdlog@1.15.0                  # build them the way users will
 $ cx index bump fmt                                 # add upstream's newest release
 $ cx index sign --key index.key                     # then sign the changed files
 ```
+
+**`cx index init [DIR]`** writes `config.toml`, a README, `CODEOWNERS` and GitHub
+workflows for the index's repository:
+
+- `check.yml` builds what a pull request changes, on Linux, macOS and Windows.
+- `bump.yml` looks for upstream's releases every night, and opens a pull request
+  for each package that has one.
+- `publish.yml` signs the index after a push to `main`, with the key in the
+  secret `CX_INDEX_KEY`, and publishes it with its website on GitHub Pages.
+
+`search.toml`, the signatures and the website are made when the index is
+published, so they aren't in the repository.
 
 **`cx index import`** reads a vcpkg port (`vcpkg.json` and `portfile.cmake`) or
 a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
@@ -281,11 +294,18 @@ ok = true
 checked = "2026-12-29T10:00:00Z"
 ```
 
+`--changed-since <REF>` checks what the current branch adds or changes compared
+with another branch or commit, instead of the packages you name. Yanked
+versions and those whose `platforms` leave this machine out aren't built. It
+warns about a published version whose archive changed: projects have its
+checksum in their `cx.lock`. A CI checkout needs the whole history
+(`fetch-depth: 0`).
+
 **`cx index bump`** looks for a newer release: in the repository's tags when the
 archive comes from GitHub or GitLab, else by asking for the next patch, minor
 and major versions at the archive's URL. Pre-releases don't count. The new
 entry is the newest one with another URL, checksum and `strip-prefix`; overlay
-files are copied. It is checked before it stays: if it doesn't build, the index
+files are copied. `--all` looks at every package with an upstream archive. It is checked before it stays: if it doesn't build, the index
 is left as it was (`--no-check` keeps it). `--version` names a release itself.
 
 **`cx index site <DIR> <OUT>`** writes a website of plain files: a page per

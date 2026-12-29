@@ -2395,6 +2395,59 @@ cd "$WORK/waveapp"
 expect_contains "$("$CX" add ripple 2>&1)" "is only known to build on"
 )
 
+step "cx index init: a repository whose workflows check what changed and propose upstream's releases"
+(
+cd "$WORK"
+"$CX" -q index init idx
+if out="$("$CX" index init idx 2>&1)"; then fail "an index was overwritten"; fi
+expect_contains "$out" "never overwrites"
+git init -q --bare idx-origin.git
+cd idx
+git init -q -b main && git add . && git commit -qm "Start the index" && git push -q ../idx-origin.git main
+git remote add origin ../idx-origin.git && git fetch -q origin
+upstream() { # VERSION [LINE]
+    local dir="$WORK/stage/tide-$1"
+    mkdir -p "$dir/include/tide" "$INDEX/upstream"
+    printf '#pragma once\ninline int tide() { return 1; }\n%s\n' "${2:-}" > "$dir/include/tide/tide.h"
+    printf '[package]\nname = "tide"\nversion = "%s"\n' "$1" > "$dir/cx.toml"
+    tar -czf "$INDEX/upstream/tide-$1.tar.gz" -C "$WORK/stage" "tide-$1"
+}
+upstream 1.0.0
+mkdir -p ti/de
+printf '[[version]]\nversion = "1.0.0"\nurl = "http://127.0.0.1:%s/upstream/tide-1.0.0.tar.gz"\nstrip-prefix = "tide-1.0.0"\nchecksum = "sha256:%s"\n' \
+    "$PORT" "$(sha256 "$INDEX/upstream/tide-1.0.0.tar.gz")" > ti/de/tide
+# Only what differs from the branch is built.
+out="$("$CX" index check --changed-since origin/main 2>&1)" || fail "checking the changed version failed: $out"
+expect_contains "$out" "Passed tide v1.0.0"
+git add ti && git commit -qm "tide 1.0.0" && git push -q origin main && git fetch -q origin
+expect_contains "$("$CX" index check --changed-since origin/main 2>&1)" "no version to check has changed"
+if out="$("$CX" index check --changed-since nowhere 2>&1)"; then fail "an unknown branch was accepted"; fi
+expect_contains "$out" "git doesn't know \`nowhere\`"
+# bump.yml's script, with a \`gh\` that only writes down what it was asked.
+upstream 1.0.1 '#error broken'
+"$CX" -q index bump --all --no-check
+if [[ -z "$WINDOWS" ]]; then
+    mkdir -p "$WORK/gh-bin"
+    printf '#!/bin/sh\necho "$@" >> "%s/gh.log"\n' "$WORK" > "$WORK/gh-bin/gh" && chmod +x "$WORK/gh-bin/gh"
+    "$PYTHON" -I -c 'import sys, textwrap
+print(textwrap.dedent(open(".github/workflows/bump.yml").read().split("run: |\n")[-1]))' > "$WORK/bump.sh"
+    PATH="$WORK/gh-bin:$PATH" MAIN=origin/main bash -e "$WORK/bump.sh" >/dev/null 2>&1 || fail "bump.yml's script failed"
+    expect_contains "$(cat "$WORK/gh.log")" "pr create --head bump/tide --title tide 1.0.1"
+    expect_contains "$(cat "$WORK/gh.log")" "workflow run check.yml --ref bump/tide"
+    git fetch -q origin
+    git checkout -q -f -B review origin/bump/tide
+    expect_eq "$(git diff --name-only origin/main)" "ti/de/tide"
+    if out="$("$CX" index check --changed-since origin/main 2>&1)"; then fail "a broken release passed the check"; fi
+    expect_contains "$out" "the check failed for \`tide\` 1.0.1"
+    # The next night finds the same release, and leaves the pull request alone.
+    rm "$WORK/gh.log"
+    git checkout -q -f -B main origin/main
+    "$CX" -q index bump --all --no-check
+    PATH="$WORK/gh-bin:$PATH" MAIN=origin/main bash -e "$WORK/bump.sh" >/dev/null 2>&1
+    [[ ! -e "$WORK/gh.log" ]] || fail "the same update was proposed again: $(cat "$WORK/gh.log")"
+fi
+)
+
 step "vendor: builds need neither the registry, git, nor the cache"
 cd "$WORK"
 "$CX" -q new vendapp --vcs none
@@ -3552,6 +3605,116 @@ start_registry "$SVCINDEX" --signing-key "$WORK/api.key" --max-uploads-per-hour 
 stop_registry
 cd "$WORK"
 
+step "cx-registry: its files in an object store, accounts through GitHub, and a worker that checks what is published"
+"$PYTHON" -u -I "$FIXTURES_DIR/registry-service/services.py" "$WORK/objects" > "$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 300); do
+    SERVICES="$(sed -n 's/^port \([0-9]*\).*/\1/p' "$WORK/server.log" | tr -d '\r')"
+    [[ -z "$SERVICES" ]] || break
+    sleep 0.1
+done
+[[ -n "$SERVICES" ]] || fail "the fake services did not start: $(cat "$WORK/server.log")"
+SERVICES="http://127.0.0.1:$SERVICES"
+CLOUDINDEX="$WORK/cloudindex"
+"$CX_REGISTRY_BIN" init "$CLOUDINDEX" --signing-key "$WORK/api.key" 2>/dev/null
+WORKER_TOKEN="$("$CX_REGISTRY_BIN" token add "$CLOUDINDEX" --name worker --scope check 2>/dev/null | tr -d '\r')"
+# GitHub sends browsers back to the registry's own address, so config.toml must have it.
+cloud_port="$("$PYTHON" -I -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' | tr -d '\r')"
+printf 'client-id = "app"\nmin-account-age = "30d"\nurl = "%s"\napi = "%s"\n' "$SERVICES" "$SERVICES" \
+    > "$CLOUDINDEX/.cx-registry/github.toml"
+cloud_registry() { # [ARGS...]: serves the index from the bucket
+    AWS_ACCESS_KEY_ID=test-key AWS_SECRET_ACCESS_KEY="${SECRET:-test-secret}" AWS_REGION=test-1 \
+        CX_GITHUB_CLIENT_SECRET=app-secret "$CX_REGISTRY_BIN" serve "$CLOUDINDEX" --listen "127.0.0.1:$cloud_port" \
+        --signing-key "$WORK/api.key" --storage s3://packages/index --s3-endpoint "$SERVICES" "$@"
+}
+if out="$(cloud_registry 2>&1)"; then fail "accounts without a public address were accepted"; fi
+expect_contains "$out" "signing in with GitHub needs the registry's address"
+edit "s|^api = .*|api = \"http://127.0.0.1:$cloud_port/api\"|" "$CLOUDINDEX/config.toml"
+"$CX" -q index sign --key "$WORK/api.key" "$CLOUDINDEX/config.toml"
+if out="$(SECRET=wrong cloud_registry 2>&1)"; then fail "the object store took a wrong signature"; fi
+expect_contains "$out" "HTTP 403: bad signature"
+# cloud_registry's function would be the background job, so stop_registry could not stop the server.
+start_cloud() {
+    AWS_ACCESS_KEY_ID=test-key AWS_SECRET_ACCESS_KEY=test-secret AWS_REGION=test-1 CX_GITHUB_CLIENT_SECRET=app-secret \
+        "$CX_REGISTRY_BIN" serve "$CLOUDINDEX" --listen "127.0.0.1:$cloud_port" --signing-key "$WORK/api.key" \
+        --storage s3://packages/index --s3-endpoint "$SERVICES" > "$WORK/registry.log" 2>&1 &
+    REGISTRY_PID=$!
+    for _ in $(seq 300); do
+        if grep -q "Listening on" "$WORK/registry.log"; then return 0; fi
+        kill -0 "$REGISTRY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
+}
+start_cloud
+(
+    export CX_REGISTRY="http://127.0.0.1:$cloud_port" XDG_CONFIG_HOME="$WORK/cloud-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx" "$WORK/cloud" && cd "$WORK/cloud"
+    printf '[registries.default]\nindex = "%s"\nkeys = ["%s"]\n' "$CX_REGISTRY" "$(cat "$WORK/api.pub")" \
+        > "$XDG_CONFIG_HOME/cx/config.toml"
+    ann="$("$PYTHON" -I "$FIXTURES_DIR/registry-service/sign_in.py" "$CX_REGISTRY" | tr -d '\r')"
+    [[ -n "$ann" ]] || fail "signing in gave no token"
+    expect_contains "$(cat "$CLOUDINDEX/.cx-registry/users.toml")" "ann-b"
+    # The token from the website publishes, also into the scope that was claimed there.
+    for name in good acme/wrong; do
+        dir="${name#*/}"
+        mkdir -p "$dir/include/$dir"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\ndescription = "d"\nlicense = "MIT"\n' "$name" > "$dir/cx.toml"
+        echo "inline int $dir() { return 1; }" > "$dir/include/$dir/$dir.hpp"
+    done
+    echo '#error this package never compiled' >> wrong/include/wrong/wrong.hpp
+    for dir in good wrong; do
+        (cd "$dir" && CX_TOKEN="$ann" "$CX" publish --no-verify --no-semver-check > ../publish.log 2>&1) ||
+            fail "publishing with the website's token failed: $(cat publish.log)"
+    done
+    # The files are in the bucket, and only the server's own ones in the directory.
+    [[ -f "$WORK/objects/packages/index/go/od/good.sig" ]] || fail "the index is not in the object store"
+    [[ -f "$WORK/objects/packages/index/config.toml.sig" ]] || fail "config.toml was not copied"
+    [[ ! -e "$CLOUDINDEX/go" && ! -e "$WORK/objects/packages/index/.cx-registry" ]] || fail "files in the wrong place"
+    # The worker builds both, and says so; then there is nothing left to do.
+    if out="$(CX_TOKEN="$ann" "$CX" index check --pending 2>&1)"; then fail "a user's token could record checks"; fi
+    expect_contains "$out" "scope \`check\`"
+    out="$(CX_TOKEN="$WORKER_TOKEN" "$CX" index check --pending --profile debug 2>&1)" || fail "the worker failed: $out"
+    expect_contains "$out" "good v1.0.0 builds on"
+    expect_contains "$out" "acme/wrong v1.0.0 fails on"
+    expect_contains "$out" "2 versions checked"
+    expect_contains "$(CX_TOKEN="$WORKER_TOKEN" "$CX" index check --pending 2>&1)" "0 versions checked"
+    expect_eq "$(grep -c '^ok = ' "$WORK/objects/packages/index/checks.toml")" "2"
+    [[ -f "$WORK/objects/packages/index/checks.toml.sig" ]] || fail "checks.toml is not signed"
+)
+# After a restart, everything comes back from the bucket.
+stop_registry
+start_cloud
+(
+    export CX_REGISTRY="http://127.0.0.1:$cloud_port" XDG_CONFIG_HOME="$WORK/cloud-config" CX_HOME="$WORK/cloud/home"
+    cd "$WORK/cloud"
+    "$CX" -q new clouduser --vcs none && cd clouduser
+    "$CX" -q add good 2>/dev/null
+    printf '#include <good/good.hpp>\nint main() { return good() - 1; }\n' > src/main.cpp
+    "$CX" -q run >/dev/null 2>&1 || fail "building with a package from the object store failed"
+    expect_contains "$("$CX" search wrong 2>/dev/null)" "acme/wrong"
+    # The registry built into cx (debug builds take it from a variable) needs no configuration, and is signed.
+    unset CX_REGISTRY
+    export XDG_CONFIG_HOME="$WORK/cloud/no-config" CX_TEST_DEFAULT_REGISTRY="http://127.0.0.1:$cloud_port $(cat "$WORK/api.pub")"
+    if "$CX" search good 2>&1 | grep -q "no registry"; then
+        echo "(skipped: a release build of cx ignores CX_TEST_DEFAULT_REGISTRY)"
+        exit 0
+    fi
+    expect_contains "$("$CX" search good 2>/dev/null)" 'good = "1.0.0"'
+    "$CX" -q index keygen --out "$WORK/cloud/other.key" > "$WORK/cloud/other.pub"
+    if out="$(CX_HOME="$WORK/cloud/home2" CX_TEST_DEFAULT_REGISTRY="http://127.0.0.1:$cloud_port $(cat "$WORK/cloud/other.pub")" \
+        "$CX" search good 2>&1)"; then
+        fail "the built-in registry was used without its signature"
+    fi
+    expect_contains "$out" "signature"
+    # A configured default registry wins, and has nothing to do with the built-in key.
+    expect_contains "$(CX_REGISTRY="${FILE_URL}$WORK/apiindex-plain" "$CX" search good 2>&1 || true)" "apiindex-plain"
+)
+stop_registry
+stop_server
+cd "$WORK"
+
 step "trusted publishing: a CI identity token instead of a stored token"
 # The identity token is a fixture signed with a test key (tests/fixtures/trusted-publishing/), for
 # octo-org/mylib's release.yml in environment `release`, audience cx-registry.test. cx-registry
@@ -4373,34 +4536,31 @@ step "managed GCC: signed releases, a musl cross compiler, and static programs"
         exit 0
     fi
     unset CC CXX
-    rm -rf fake-gcc gcc-served && mkdir -p fake-gcc/gcc-99.2.0/bin fake-gcc/musl-99.2.0/bin gcc-served
-    real_gcc="$(command -v gcc)" real_gxx="$(command -v g++)"
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/gcc-99.2.0/bin/gcc
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/gcc-99.2.0/bin/g++
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-gcc
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-g++
-    chmod +x fake-gcc/*/bin/*
-    "$PYTHON" -I -c 'import sys, tarfile
-for name in sys.argv[2:]:
-    with tarfile.open(f"{sys.argv[1]}/{name}.tar.xz", "w:xz") as t: t.add(f"fake-gcc/{name}", arcname=name)' \
-        gcc-served gcc-99.2.0 musl-99.2.0
+    rm -rf fake-gcc gcc-served && mkdir gcc-served
+    # fake_gcc [TARGET]: an archive as toolchains/build.sh names it, whose programs run the system's GCC.
+    fake_gcc() {
+        local name="gcc-99.2.0-${1:+$1-}linux-x86_64" program
+        mkdir -p "fake-gcc/$name/bin"
+        for program in gcc g++; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$program")" > "fake-gcc/$name/bin/${1:+$1-}$program"
+        done
+        chmod +x "fake-gcc/$name/bin"/*
+        "$PYTHON" -I -c 'import sys, tarfile
+with tarfile.open(f"gcc-served/{sys.argv[1]}.tar.xz", "w:xz") as t: t.add(f"fake-gcc/{sys.argv[1]}", arcname=sys.argv[1])' \
+            "$name"
+    }
+    real_gcc="$(command -v gcc)"
+    fake_gcc && fake_gcc x86_64-linux-musl && fake_gcc arm-none-eabi
     "$CX" -q index keygen --out "$WORK/toolchain.key" > "$WORK/toolchain.pub"
-    sign() { # <statement file>: the one-line signature of its contents
-        "$CX" -q index sign --key "$WORK/toolchain.key" "$1" && cat "$1.sig"
-    }
-    native_sum="$(sha256 gcc-served/gcc-99.2.0.tar.xz)" musl_sum="$(sha256 gcc-served/musl-99.2.0.tar.xz)"
-    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = \nsha256 = %s\n' \
-        "$native_sum" > "$WORK/native.statement"
-    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = x86_64-linux-musl\nsha256 = %s\n' \
-        "$musl_sum" > "$WORK/musl.statement"
-    write_table() { # <native signature> <musl signature>
-        printf 'keys = ["%s"]\n' "$(cat "$WORK/toolchain.pub")"
-        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
-            "$WORK/gcc-served/gcc-99.2.0.tar.xz" "$native_sum" "$1"
-        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\ntarget = "x86_64-linux-musl"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
-            "$WORK/gcc-served/musl-99.2.0.tar.xz" "$musl_sum" "$2"
-    }
-    write_table "$(sign "$WORK/native.statement")" "$(sign "$WORK/musl.statement")" > gcc-compilers.toml
+    # The project's own release tool describes and signs them.
+    "$PYTHON" "$EXAMPLES/../toolchains/release.py" table gcc-served --url "$WORK/gcc-served" \
+        --sign "$WORK/toolchain.key" --cx "$CX" > /dev/null
+    { printf 'keys = ["%s"]\n' "$(cat "$WORK/toolchain.pub")"; cat gcc-served/toolchains.toml; } > gcc-compilers.toml
+    # What it pins is the table it wrote.
+    cp "$EXAMPLES/../src/cx/buildsys/toolchain_pins.hpp" pins.hpp
+    "$PYTHON" "$EXAMPLES/../toolchains/release.py" pin gcc-served/toolchains.toml pins.hpp > /dev/null
+    expect_contains "$(cat pins.hpp)" "std::array<ProjectPin, 3> kProjectPins{{"
+    expect_contains "$(cat pins.hpp)" "$(sha256 gcc-served/gcc-99.2.0-linux-x86_64.tar.xz)"
     has_interpreter() { # <ELF program>: whether it has a PT_INTERP header, i.e. is linked dynamically
         "$PYTHON" -I -c 'import struct, sys
 d = open(sys.argv[1], "rb").read()
@@ -4420,7 +4580,10 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
     printf '#include <cstdio>\nint main() { std::puts("Hello, world!"); }\n' > src/main.cpp
     printf '\n[toolchain]\ncompiler = "gcc@99"\n' >> cx.toml
     # A signature that doesn't match: nothing is installed.
-    write_table "$(sign "$WORK/musl.statement")" "$(sign "$WORK/musl.statement")" > "$WORK/bad-gcc.toml"
+    "$PYTHON" -I -c 'import re, sys
+text = open(sys.argv[1]).read()
+other = re.findall("signature = .*", text)[0]
+print(re.sub("signature = .*", lambda _: other, text))' "$WORK/gcc-compilers.toml" > "$WORK/bad-gcc.toml"
     if out="$(CX_TEST_COMPILERS="$WORK/bad-gcc.toml" "$CX" build 2>&1)"; then fail "a bad signature was accepted"; fi
     expect_contains "$out" "doesn't match cx's toolchain keys"
     [[ ! -e "$CX_HOME/toolchains/gcc-99.2.0-linux-x86_64" ]] || fail "a release with a bad signature was installed"
@@ -4441,6 +4604,14 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
     "$CX" -q build --target x86_64-linux-musl >/dev/null 2>&1 || fail "the dynamic musl build failed"
     has_interpreter target/x86_64-linux-musl/debug/gccapp || fail "static = false still linked statically"
     expect_contains "$("$CX" toolchain list 2>/dev/null)" "(x86_64-linux-musl)"
+    # A bare-metal preset takes the managed cross compiler when there is none in PATH.
+    if ! command -v arm-none-eabi-gcc >/dev/null; then
+        expect_contains "$("$CX" target list 2>/dev/null)" "thumbv7m-none-eabi"
+        [[ ! -e "$CX_HOME/toolchains/gcc-99.2.0-arm-none-eabi-linux-x86_64" ]] || fail "listing targets downloaded one"
+        "$CX" -q target add thumbv7m-none-eabi 2>/dev/null
+        expect_contains "$(cat .cx/config.toml)" "/toolchains/gcc-99.2.0-arm-none-eabi-linux-x86_64/bin/arm-none-eabi-gcc\""
+        rm -r .cx
+    fi
     # Without a managed compiler, a managed target says what to set.
     printf '[package]\nname = "gccapp"\nversion = "0.1.0"\n' > cx.toml
     if out="$("$CX" build --target aarch64-linux-musl 2>&1)"; then fail "an unmanaged musl target was accepted"; fi

@@ -93,6 +93,7 @@ add_library(cx_core STATIC
     src/cx/commands/discover.cpp
     src/cx/commands/dist.cpp
     src/cx/commands/hygiene.cpp
+    src/cx/commands/index_init.cpp
     src/cx/commands/index_tools.cpp
     src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp
@@ -139,6 +140,7 @@ add_library(cx_core STATIC
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/binary.cpp
+    src/cx/registry/accounts.cpp
     src/cx/registry/checks.cpp
     src/cx/registry/index.cpp
     src/cx/registry/index_import.cpp
@@ -147,7 +149,9 @@ add_library(cx_core STATIC
     src/cx/registry/publish.cpp
     src/cx/registry/quota.cpp
     src/cx/registry/search.cpp
+    src/cx/registry/s3_storage.cpp
     src/cx/registry/server.cpp
+    src/cx/registry/server_account.cpp
     src/cx/registry/site.cpp
     src/cx/registry/storage.cpp
     src/cx/registry/trusted_publishing.cpp

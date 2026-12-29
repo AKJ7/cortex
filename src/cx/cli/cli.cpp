@@ -3712,7 +3712,7 @@ Result<path> index_dir(const Matches& m) {
     const path dir{m.value("index").value_or(".")};
     if (!fs::is_regular_file(dir / "config.toml")) {
         return fail("`{}` is not a cx registry index (it has no config.toml); name the index directory with `--index`, "
-                    "or start one with a `config.toml` that sets `dl = \"archives/{{name}}-{{version}}.tar.gz\"`",
+                    "or start one with `cx index init`",
                     dir.string());
     }
     return dir;
@@ -3761,11 +3761,70 @@ Result<int> index_import(const Matches& m) {
     });
 }
 
+/// `cx index check --pending`: what a cx-registry has no results for.
+Result<int> index_check_pending(const Matches& m) {
+    if (!m.trailing().empty() || m.value("index") || m.value("header") || m.flag("record") ||
+        m.value("changed-since")) {
+        return fail_kind(ErrorKind::Usage, "`--pending` takes its packages from the registry, so it doesn't go with "
+                                           "names, `--index`, `--changed-since`, `--header` or `--record`");
+    }
+    const auto targets = m.values("target");
+    if (targets.size() > 1) {
+        return fail_kind(ErrorKind::Usage, "`--pending` checks one target; run one cx per target");
+    }
+    index_tools::WorkerOptions options{.registry = m.value("registry"),
+                                       .target = targets.empty() ? std::nullopt : std::optional{targets.front()}};
+    if (const auto profiles = m.values("profile"); !profiles.empty()) {
+        options.profiles = profiles;
+    }
+    if (const auto every = m.value("every")) {
+        auto seconds = time::parse_duration(*every);
+        if (!seconds || *seconds < 1) {
+            return fail_kind(ErrorKind::Usage, "`--every` needs a time such as `5m`, not `{}`", *every);
+        }
+        options.every = *seconds;
+    }
+    return index_tools::check_pending(options).transform([](std::size_t count) {
+        term::status("Finished", "{} version{} checked", count, count == 1 ? "" : "s");
+        return 0;
+    });
+}
+
 /// `cx index check <NAME[@VERSION]>...`: the version, else the newest.
 Result<int> index_check(const Matches& m) {
-    const auto& specs = m.trailing();
-    if (specs.empty()) {
-        return fail_kind(ErrorKind::Usage, "name the packages to check: `cx index check <NAME[@VERSION]>...`");
+    if (m.flag("pending")) {
+        return index_check_pending(m);
+    }
+    if (m.value("registry") || m.value("every")) {
+        return fail_kind(ErrorKind::Usage, "`--registry` and `--every` need `--pending`");
+    }
+    auto specs = m.trailing();
+    const auto since = m.value("changed-since");
+    if (specs.empty() != since.has_value()) {
+        return fail_kind(ErrorKind::Usage, "{}",
+                         since ? "`--changed-since` finds the packages itself, so it doesn't go with names"
+                               : "name the packages to check: `cx index check <NAME[@VERSION]>...`, or use "
+                                 "`--changed-since <REF>`");
+    }
+    if (since) {
+        const auto targets = m.values("target");
+        if (targets.size() > 1) {
+            return fail_kind(ErrorKind::Usage, "`--changed-since` checks one target at a time");
+        }
+        auto changed = index_dir(m).and_then([&](const path& index) {
+            return index_tools::changed_versions(index, *since,
+                                                 targets.empty() ? cfg::host() : cfg::from_triple(targets.front()));
+        });
+        if (!changed) {
+            return forward_error(changed);
+        }
+        if (changed->empty()) {
+            term::status("Finished", "no version to check has changed since `{}`", *since);
+            return 0;
+        }
+        for (const auto& subject : *changed) {
+            specs.push_back(std::format("{}@{}", subject.name, subject.version));
+        }
     }
     return index_dir(m).and_then([&](const path& index) -> Result<int> {
         std::vector<std::string> failed;
@@ -3828,11 +3887,26 @@ Result<int> index_check(const Matches& m) {
 
 /// `cx index bump <NAME>...`
 Result<int> index_bump(const Matches& m) {
-    const auto& names = m.trailing();
-    if (names.empty() || (m.value("version") && names.size() != 1)) {
+    auto names = m.trailing();
+    const bool all = m.flag("all");
+    if (names.empty() != all || (m.value("version") && names.size() != 1)) {
         return fail_kind(ErrorKind::Usage, "{}",
-                         names.empty() ? "name the packages to look for newer releases of: `cx index bump <NAME>...`"
-                                       : "`--version` needs exactly one package");
+                         names.empty() && !all
+                             ? "name the packages to look for newer releases of: `cx index bump <NAME>...`, or use "
+                               "`--all`"
+                         : all && !names.empty() ? "`--all` takes every package, so it doesn't go with names"
+                                                 : "`--version` needs exactly one package");
+    }
+    if (all) {
+        auto found = index_dir(m).and_then(index_tools::upstream_packages);
+        if (!found) {
+            return forward_error(found);
+        }
+        names = std::move(*found);
+        if (names.empty()) {
+            term::status("Finished", "no package of the index has an upstream `url`");
+            return 0;
+        }
     }
     return index_dir(m).and_then([&](const path& index) -> Result<int> {
         std::size_t failed = 0;
@@ -3865,6 +3939,13 @@ Result<int> index_bump(const Matches& m) {
 
 Result<int> cmd_index(const Matches& m) {
     const auto action = *m.subcommand();
+    if (action == "init") {
+        const path dir{m.positional(0).value_or(".")};
+        return index_tools::init(dir).transform([&] {
+            term::status("Created", "an index in `{}`; its README.md says how to publish it", dir.string());
+            return 0;
+        });
+    }
     if (action == "import") {
         return index_import(m);
     }
@@ -6745,7 +6826,7 @@ Result<int> cmd_tools(const Matches& m) {
 // --- target presets ----------------------------------------------
 
 Result<int> target_list() {
-    const auto env = presets::Environment::system();
+    const auto env = presets::Environment::system(compilers::Fetch::Ignore);
     std::println("{}", bold(std::format("{:<28} {:<10} {}", "TARGET", "SDK", "RUNNER")));
     for (const auto& preset : presets::all()) {
         auto found = presets::settings(preset.triple, {}, env);
@@ -6778,7 +6859,8 @@ Result<int> target_add(const Matches& m) {
                     "there instead",
                     project->root_manifest().manifest_path().string(), triple);
     }
-    auto settings = presets::settings(triple, {.api = m.value("api")}, presets::Environment::system());
+    auto settings =
+        presets::settings(triple, {.api = m.value("api")}, presets::Environment::system(compilers::Fetch::Download));
     if (!settings) {
         return forward_error(settings);
     }
@@ -7635,6 +7717,11 @@ const std::vector<Entry>& commands() {
             {completing({"DIR", "The index directory (default: .)", false}, Complete::Dir)},
             {completing({"key", 0, "FILE", "Also sign search.toml with this secret key"}, Complete::File)},
             std::nullopt},
+           {"init",
+            "Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it",
+            {completing({"DIR", "Where to write it (default: .)", false}, Complete::Dir)},
+            {},
+            std::nullopt},
            trailing_names({"import",
                            "Draft entries from vcpkg ports or Conan recipes",
                            {{"KIND", "What to read: `vcpkg` or `conan`", true, {"vcpkg", "conan"}},
@@ -7654,7 +7741,11 @@ const std::vector<Entry>& commands() {
                             Complete::Profile),
                  {"target", 0, "TRIPLE", "Cross-compile for this target instead of the host (repeatable)", true},
                  {"header", 0, "HEADER", "The header the test program includes (`\"\"`: none)"},
-                 {"record", 0, "", "Write the results into the index's checks.toml"}},
+                 {"record", 0, "", "Write the results into the index's checks.toml"},
+                 {"changed-since", 0, "REF", "Check what was added or changed since this branch or commit"},
+                 {"pending", 0, "", "Check what a `cx-registry` has no result for, and send it the results"},
+                 {"registry", 0, "NAME", "The registry of `--pending` (default: the default one)"},
+                 {"every", 0, "TIME", "With `--pending`: look for new versions this often (`5m`), forever"}},
                 "The packages, as `NAME` (its newest version) or `NAME@VERSION`"},
                Complete::None),
            trailing_names({"bump",
@@ -7662,6 +7753,7 @@ const std::vector<Entry>& commands() {
                            {},
                            {kIndexDir,
                             {"version", 0, "VERSION", "Upstream's version to add (default: the newest)"},
+                            {"all", 0, "", "Every package with an upstream archive"},
                             {"no-check", 0, "", "Don't build the new version"},
                             {"dry-run", 0, "", "Print the new entries instead of adding them"}},
                            "The packages"},

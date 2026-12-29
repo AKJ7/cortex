@@ -9,6 +9,7 @@
 
 #include "cx/buildsys/cache.hpp"
 #include "cx/config/credential.hpp"
+#include "cx/config/default_registry.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/support/fs.hpp"
@@ -71,10 +72,6 @@ Result<void> check_mirror(std::string_view url, std::string_view where) {
         return fail("`{}` must be an https://, http:// or file:// URL, or a directory", where);
     }
     return {};
-}
-
-std::string token_variable(const std::optional<std::string>& name) {
-    return name ? "CX_TOKEN_" + env_suffix(*name) : std::string{"CX_TOKEN"};
 }
 
 bool valid_registry_name(std::string_view name) {
@@ -694,10 +691,30 @@ Config& global() {
 
 } // namespace
 
+std::string token_variable(const std::optional<std::string>& name) {
+    return name ? "CX_TOKEN_" + env_suffix(*name) : std::string{"CX_TOKEN"};
+}
+
 const Entry* Config::find(std::string_view key) const {
     auto it = entries.find(key);
     return it == entries.end() ? nullptr : &it->second;
 }
+
+namespace {
+
+/// The public index's URL and keys. Debug builds read them from `CX_TEST_DEFAULT_REGISTRY`
+/// (`<URL> <KEYS>`) when it is set, for the end-to-end test.
+std::pair<std::string, std::string> default_registry() {
+#ifndef NDEBUG
+    if (const auto test = env("CX_TEST_DEFAULT_REGISTRY")) {
+        const auto space = test->find(' ');
+        return {test->substr(0, space), space == std::string::npos ? std::string{} : test->substr(space + 1)};
+    }
+#endif
+    return {std::string{kDefaultRegistryUrl}, std::string{kDefaultRegistryKeys}};
+}
+
+} // namespace
 
 std::string registry_name(const std::optional<std::string>& name) { return name.value_or("default"); }
 
@@ -708,6 +725,9 @@ Result<std::string> Config::registry_url(const std::optional<std::string>& name)
     }
     if (const auto* entry = find("registries." + registry_name(name))) {
         return entry->value.as_string();
+    }
+    if (const auto& [url, _] = default_registry(); !url.empty() && registry_name(name) == "default") {
+        return url;
     }
     if (name) {
         return fail("registry `{0}` is not configured: run `cx config set registries.{0} <URL>`, or set {1} to its "
@@ -952,7 +972,17 @@ std::vector<std::string> Config::keys(const std::optional<std::string>& name) co
     if (auto it = registry_keys.find(registry_name(name)); it != registry_keys.end()) {
         return it->second;
     }
-    return {};
+    // The public index is signed, and nobody has to configure that. Only for its own URL: another
+    // registry named `default` has its own keys, or none.
+    std::vector<std::string> out;
+    const auto& [url, built_in] = default_registry();
+    if (const auto used = registry_url(name); url.empty() || !used || *used != url) {
+        return out;
+    }
+    for (const auto part : built_in | std::views::split(',')) {
+        out.emplace_back(part.begin(), part.end());
+    }
+    return out;
 }
 
 std::optional<std::string> Config::color() const {

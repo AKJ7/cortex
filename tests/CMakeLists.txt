@@ -1,5 +1,6 @@
 add_executable(cx_unit_tests
     unit/main.cpp
+    unit/test_accounts.cpp
     unit/test_agent.cpp
     unit/test_archive.cpp
     unit/test_args.cpp
@@ -69,6 +70,7 @@ add_executable(cx_unit_tests
     unit/test_script.cpp
     unit/test_server.cpp
     unit/test_registry_service.cpp
+    unit/test_s3_storage.cpp
     unit/test_std_module.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp

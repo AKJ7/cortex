@@ -206,6 +206,24 @@ std::vector<std::string> all_owners(const Owners& owners, const Owners& scopes, 
     return out;
 }
 
+Result<Users> load_users(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Users{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_users(text, file.string());
+    });
+}
+
+Result<Owners> load_owners(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Owners{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_owners(text, file.string());
+    });
+}
+
+Result<Owners> load_scopes(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Owners{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_scopes(text, file.string());
+    });
+}
+
 bool owns(const Owners& owners, const Users& users, std::string_view package, std::string_view user) {
     const auto it = owners.find(package);
     if (it == owners.end() || !users.has_user(user)) {

@@ -3,11 +3,12 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx index import`, `check`, `bump` and `site`.
+ * @brief `cx index import`, `check`, `bump` and `site`; index_init.cpp has `init`.
  */
 #include "cx/commands/index_tools.hpp"
 
 #include "cx/buildsys/provision.hpp"
+#include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/diff.hpp"
 #include "cx/formats/sha256.hpp"
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <format>
 #include <map>
 #include <print>
@@ -33,6 +35,7 @@
 #include <ranges>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace cx::index_tools {
@@ -41,7 +44,6 @@ namespace {
 using registry::IndexVersion;
 using std::filesystem::path;
 
-/// A README longer than this isn't one.
 /// How many versions bump() tries when it can only guess URLs.
 constexpr int kMaxProbes = 50;
 
@@ -238,10 +240,22 @@ std::vector<std::string> headers_in(const path& dir, bool recursive) {
     return out;
 }
 
+/// `.cx/config.toml` of the check's project: the registry, whose index is signed by `keys`.
+std::string consumer_config(const std::string& url, const std::vector<std::string>& keys) {
+    std::string list;
+    for (const auto& key : keys) {
+        list += (list.empty() ? "" : ", ") + toml::quote(key);
+    }
+    return std::format("[registries.index-check]\nindex = {}\nkeys = [{}]\n", toml::quote(url), list);
+}
+
 /// The registry URL a check uses for the index: another one than its users', so that the
 /// check has a cache of its own, which it can empty.
-Result<std::string> check_url(const path& index) {
-    return fs::absolute(index).transform([](const path& dir) {
+Result<std::string> check_url(const CheckOptions& options) {
+    if (options.registry) {
+        return *options.registry + (options.registry->ends_with('/') ? "." : "/.");
+    }
+    return fs::absolute(options.index).transform([](const path& dir) {
         auto text = dir.generic_string();
         while (text.size() > 1 && text.ends_with('/')) {
             text.pop_back();
@@ -450,32 +464,45 @@ std::optional<std::string> main_header(const std::vector<std::string>& files, st
 }
 
 Result<bool> check(const CheckOptions& options) {
-    auto versions = versions_of(options.index, options.name);
-    if (!versions) {
-        return forward_error(versions);
-    }
-    const auto entry = std::ranges::find(*versions, options.version, &IndexVersion::version);
-    if (entry == versions->end()) {
-        return fail("`{}` {} is not in the index `{}`", options.name, options.version, options.index.string());
-    }
     const auto platform = options.target.value_or(std::string{provision::host_platform().value_or("unknown")});
     auto self = process::current_executable();
     auto temp = TempDir::create();
-    auto url = check_url(options.index);
+    auto url = check_url(options);
     if (!self || !temp || !url) {
         return std::unexpected(!self ? self.error() : !temp ? temp.error() : url.error());
     }
     // The archive and overlay are fetched and checked anew, and nothing stays in the cache.
-    auto index = registry::Index::open(*url, "index-check");
+    std::vector<signing::PublicKey> keys;
+    for (const auto& text : options.keys) {
+        auto key = signing::parse_public_key(text);
+        if (!key) {
+            return forward_error(key);
+        }
+        keys.push_back(*key);
+    }
+    auto index = registry::Index::open(*url, "index-check", {}, std::move(keys));
     if (!index) {
         return forward_error(index);
     }
     if (auto emptied = fs::remove_all(index->cache_directory()); !emptied) {
         return forward_error(emptied);
     }
+    auto versions = options.registry ? index->versions(options.name).transform([](const auto* list) { return *list; })
+                                     : versions_of(options.index, options.name);
+    if (!versions) {
+        return forward_error(versions);
+    }
+    const auto entry = std::ranges::find(*versions, options.version, &IndexVersion::version);
+    if (entry == versions->end()) {
+        return fail("`{}` {} is not in the index `{}`", options.name, options.version,
+                    options.registry.value_or(options.index.string()));
+    }
     term::status("Checking", "{} v{} on {}", options.name, options.version, platform);
     std::optional<std::string> header = options.header;
     auto sources = index->fetch(options.name, *entry);
+    if (!sources && options.registry && sources.error().kind() == ErrorKind::Network) {
+        return forward_error(sources); // says nothing about the package
+    }
     if (sources && !header) {
         header = main_header(headers_in(*sources / "include", true), options.name);
         if (!header) {
@@ -492,8 +519,18 @@ Result<bool> check(const CheckOptions& options) {
         header.reset();
     }
     const auto dir = temp->dir() / "check";
-    if (auto written = write_consumer(dir, options, *entry, header); !written) {
+    auto written = write_consumer(dir, options, *entry, header).and_then([&] {
+        return fs::write_file(dir / ".cx" / "config.toml", consumer_config(*url, options.keys));
+    });
+    if (!written) {
         return forward_error(written);
+    }
+    std::vector<std::pair<std::string, std::string>> env{{"CX_REGISTRY_INDEX_CHECK", *url},
+                                                         {"CX_ARTIFACT_CACHE", "false"},
+                                                         {"CX_ARTIFACT_STORE", ""},
+                                                         {"CX_VENDOR", ""}};
+    for (const auto& variable : options.hidden_variables) {
+        env.emplace_back(variable, "");
     }
     bool ok = sources.has_value();
     if (!ok) {
@@ -507,19 +544,14 @@ Result<bool> check(const CheckOptions& options) {
         if (options.target) {
             argv.insert(argv.end(), {"--target", *options.target});
         }
-        auto built = process::run(argv, {.cwd = dir,
-                                         .stdout_to_stderr = true,
-                                         .env = {{"CX_REGISTRY_INDEX_CHECK", *url},
-                                                 {"CX_ARTIFACT_CACHE", "false"},
-                                                 {"CX_ARTIFACT_STORE", ""},
-                                                 {"CX_VENDOR", ""}}});
+        auto built = process::run(argv, {.cwd = dir, .stdout_to_stderr = true, .env = env});
         if (!built) {
             return forward_error(built);
         }
         ok = built->ok();
     }
     (void)fs::remove_all(index->cache_directory());
-    if (options.record) {
+    if (options.record && !options.registry) {
         auto recorded = registry::record_check(options.index, {.name = options.name,
                                                                .version = options.version.to_string(),
                                                                .platform = platform,
@@ -533,6 +565,225 @@ Result<bool> check(const CheckOptions& options) {
         term::status("Passed", "{} v{} on {}", options.name, options.version, platform);
     }
     return ok;
+}
+
+Result<std::vector<Subject>> changed_versions(const path& index, const std::string& since,
+                                              const cfg::Platform& platform) {
+    const auto git = [&](std::vector<std::string> args) {
+        args.insert(args.begin(), {"git", "-C", index.string()});
+        return process::run(args, {.capture_stdout = true, .silence_stderr = true});
+    };
+    auto base = git({"merge-base", "--end-of-options", since, "HEAD"});
+    if (!base) {
+        return forward_error(base);
+    }
+    if (!base->ok()) {
+        return fail("git doesn't know `{}` in `{}`, or it has no commit in common with the current branch; in CI, "
+                    "check out the whole history (`fetch-depth: 0`)",
+                    since, index.string());
+    }
+    auto commit = base->stdout_text;
+    commit.erase(commit.find_last_not_of("\r\n") + 1);
+    auto packages = registry::collect_packages(index);
+    if (!packages) {
+        return forward_error(packages);
+    }
+    std::vector<Subject> out;
+    for (const auto& package : *packages) {
+        const auto file = registry::index_path(package.name);
+        // Fails for a package that is new.
+        const auto old_text = git({"show", std::format("{}:./{}", commit, file)});
+        if (!old_text) {
+            return std::unexpected(old_text.error());
+        }
+        auto old = old_text->ok() ? registry::parse_index_file(old_text->stdout_text, package.name,
+                                                               std::format("{}:{}", since, file))
+                                  : Result<std::vector<IndexVersion>>{std::vector<IndexVersion>{}};
+        if (!old) {
+            return forward_error(old);
+        }
+        for (const auto& version : package.versions) {
+            const auto before = std::ranges::find(*old, version.version, &IndexVersion::version);
+            if (before != old->end()) {
+                if (registry::serialize_index_version(*before) == registry::serialize_index_version(version)) {
+                    continue;
+                }
+                if (before->checksum != version.checksum) {
+                    term::warn(std::format("the archive of `{}` {} changed, but projects have its checksum in their "
+                                           "`cx.lock`; yank it and add a new version instead",
+                                           package.name, version.version));
+                }
+            }
+            if (version.yanked) {
+                continue;
+            }
+            if (!registry::builds_on(version, platform)) {
+                term::note(std::format("`{}` {} doesn't list this platform in `platforms`, so it isn't built here",
+                                       package.name, version.version));
+                continue;
+            }
+            out.push_back({.name = package.name, .version = version.version});
+        }
+    }
+    return out;
+}
+
+Result<std::vector<Subject>> parse_pending(std::string_view text, std::string_view origin) {
+    return toml::parse(text, origin).and_then([&](const toml::Table& doc) -> Result<std::vector<Subject>> {
+        std::vector<Subject> out;
+        const auto* list = toml::find(doc, "version");
+        if (list == nullptr) {
+            return out;
+        }
+        if (!list->is_array()) {
+            return fail("in `{}`: expected `[[version]]` tables", origin);
+        }
+        for (const auto& item : list->as_array()) {
+            const auto* name = item.is_table() ? toml::find(item.as_table(), "name") : nullptr;
+            const auto* version = item.is_table() ? toml::find(item.as_table(), "version") : nullptr;
+            if (name == nullptr || !name->is_string() || !is_valid_package_name(name->as_string()) ||
+                version == nullptr || !version->is_string()) {
+                return fail("in `{}`: a `[[version]]` needs a package's `name` and a `version`", origin);
+            }
+            auto parsed = Version::parse(version->as_string());
+            if (!parsed) {
+                return forward_error(parsed);
+            }
+            out.push_back({.name = name->as_string(), .version = std::move(*parsed)});
+        }
+        return out;
+    });
+}
+
+Result<std::size_t> check_pending(const WorkerOptions& options) {
+    const auto& config = config::current();
+    const auto registry = config::registry_name(options.registry);
+    auto url = registry::registry_url(options.registry);
+    if (!url) {
+        return forward_error(url);
+    }
+    auto index = registry::Index::open(*url, options.registry, config::token_source(options.registry));
+    if (!index) {
+        return forward_error(index);
+    }
+    if (!index->api()) {
+        return fail("the registry `{}` has no `api`, so it keeps no list of versions to check; `cx index check "
+                    "--record` checks the entries of an index directory",
+                    registry);
+    }
+    // Without a working compiler every package would be reported as broken.
+    const auto self = process::current_executable();
+    auto temp = TempDir::create();
+    if (!self || !temp) {
+        return std::unexpected(!self ? self.error() : temp.error());
+    }
+    const std::vector<std::string> secrets{config::token_variable(std::nullopt),
+                                           config::token_variable(options.registry)};
+    auto proven = fs::write_file(temp->dir() / "cx.toml", "[package]\nname = \"cx-index-check\"\n")
+                      .and_then([&] { return fs::write_file(temp->dir() / "src" / "main.cpp", "int main() {}\n"); })
+                      .and_then([&] {
+                          std::vector<std::string> argv{self->string(), "-q", "build"};
+                          if (options.target) {
+                              argv.insert(argv.end(), {"--target", *options.target});
+                          }
+                          return process::run(argv, {.cwd = temp->dir(), .stdout_to_stderr = true});
+                      });
+    if (!proven) {
+        return forward_error(proven);
+    }
+    if (!proven->ok()) {
+        return fail_kind(ErrorKind::Build, "this machine can't build an empty program, so it can't check packages");
+    }
+    const auto platform = options.target.value_or(std::string{provision::host_platform().value_or("unknown")});
+    const auto pending_url =
+        std::format("{}/v1/checks/pending?platform={}", *index->api(), registry::url_encode(platform));
+    const auto send = [&](http::Request request) -> Result<http::Response> {
+        return http::get(request).and_then([&](http::Response response) -> Result<http::Response> {
+            if (response.status == 401 || response.status == 403) {
+                return fail_kind(ErrorKind::Network,
+                                 "the registry `{}` refused: {}; checking needs a token without a user and with the "
+                                 "scope `check` (`cx-registry token add <ROOT> <NAME> --scope check`)",
+                                 registry, response.body);
+            }
+            if (!response.ok()) {
+                return std::unexpected(index->status_error(response.status, request.url));
+            }
+            return response;
+        });
+    };
+    std::size_t checked = 0;
+    while (true) {
+        std::set<std::pair<std::string, std::string>> tried;
+        while (true) {
+            auto pending = index->api_request(pending_url).and_then(send).and_then([&](const http::Response& response) {
+                return parse_pending(response.body, pending_url);
+            });
+            if (!pending) {
+                if (!options.every || pending.error().kind() != ErrorKind::Network) {
+                    return forward_error(pending);
+                }
+                term::warn(pending.error().message()); // the server may be restarting
+                break;
+            }
+            std::erase_if(*pending, [&](const Subject& subject) {
+                return !tried.emplace(subject.name, subject.version.to_string()).second;
+            });
+            if (pending->empty()) {
+                break;
+            }
+            for (const auto& subject : *pending) {
+                const auto ok = check({.registry = *url,
+                                       .keys = config.keys(options.registry),
+                                       .name = subject.name,
+                                       .version = subject.version,
+                                       .profiles = options.profiles,
+                                       .target = options.target,
+                                       .hidden_variables = secrets});
+                if (!ok) {
+                    term::warn(std::format("`{}` {} could not be checked: {}", subject.name, subject.version,
+                                           ok.error().message()));
+                    continue;
+                }
+                auto reported = index
+                                    ->api_request(std::format("{}/v1/packages/{}/{}/check", *index->api(), subject.name,
+                                                              registry::url_encode(subject.version.to_string())))
+                                    .and_then([&](http::Request request) {
+                                        request.method = "PUT";
+                                        request.content_type = "application/toml";
+                                        request.body =
+                                            std::format("platform = {}\nok = {}\n", toml::quote(platform), *ok);
+                                        return send(std::move(request));
+                                    });
+                if (!reported) {
+                    if (!options.every) {
+                        return forward_error(reported);
+                    }
+                    term::warn(reported.error().message());
+                    continue;
+                }
+                term::status("Recorded", "{} v{} {} on {}", subject.name, subject.version, *ok ? "builds" : "fails",
+                             platform);
+                ++checked;
+            }
+        }
+        if (!options.every) {
+            return checked;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds{*options.every});
+    }
+}
+
+Result<std::vector<std::string>> upstream_packages(const path& index) {
+    return registry::collect_packages(index).transform([](const std::vector<registry::SitePackage>& packages) {
+        std::vector<std::string> out;
+        for (const auto& package : packages) {
+            const auto& url = package.versions.back().url;
+            if (url && url->contains("://")) {
+                out.push_back(package.name);
+            }
+        }
+        return out;
+    });
 }
 
 UpstreamPattern upstream_pattern(std::string_view url, std::string_view version) {

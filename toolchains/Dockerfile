@@ -1,0 +1,13 @@
+# What cx's toolchains are built in. Debian 11's glibc 2.31 is the oldest the compilers then run
+# with (release.py's MIN_GLIBC). QEMU is for test.sh. The image and the day of the packages are
+# fixed, so the same archives can be built again: Debian 11 gets no more updates, and its mirrors
+# lose packages.
+FROM debian:11@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+RUN snapshot=http://snapshot.debian.org/archive \
+    && printf 'deb %s bullseye main\ndeb %s bullseye-security main\n' \
+        "$snapshot/debian/20260701T000000Z" "$snapshot/debian-security/20260701T000000Z" > /etc/apt/sources.list \
+    && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/snapshot \
+    && apt-get update && apt-get install -y --no-install-recommends --allow-downgrades \
+        bison bzip2 ca-certificates file flex g++ gawk gcc libc6-dev m4 make patch perl python3 \
+        qemu-system-arm qemu-system-misc qemu-user-static rsync texinfo xz-utils \
+    && rm -rf /var/lib/apt/lists/*

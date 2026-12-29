@@ -158,10 +158,11 @@ std::string package_page(const SitePackage& package, const Site& site, const std
 std::string index_page(const Site& site, const std::set<std::string>& known) {
     std::string body =
         std::format("<h1>{}</h1>\n<p class=\"dim\">{} packages · <a href=\"index.json\">index.json</a> · "
-                    "<a href=\"feed.xml\">new versions</a></p>\n"
+                    "<a href=\"feed.xml\">new versions</a>{}</p>\n"
                     "<input id=\"search\" type=\"search\" placeholder=\"Search\" aria-label=\"Search "
                     "packages\" hidden>\n<div class=\"table\"><table>\n<tbody id=\"packages\">\n",
-                    escape_html(site.title), site.packages.size());
+                    escape_html(site.title), site.packages.size(),
+                    site.account_link ? " · <a href=\"account\">Your account</a>" : "");
     for (const auto& package : site.packages) {
         const auto& shown = newest(package);
         body += std::format("<tr><td>{}</td><td>{}</td><td>{}</td></tr>\n", package_link(known, package.name, ""),

@@ -65,7 +65,7 @@ public:
         files_.insert_or_assign(key, std::string{bytes});
         return {};
     }
-    [[nodiscard]] std::optional<std::uint64_t> size(const std::string& key) const override {
+    [[nodiscard]] Result<std::optional<std::uint64_t>> size(const std::string& key) const override {
         const std::scoped_lock guard{lock_};
         const auto it = files_.find(key);
         return it == files_.end() ? std::nullopt : std::optional<std::uint64_t>{it->second.size()};
@@ -158,12 +158,12 @@ TEST_CASE("registry service: a local storage") {
     const auto missing = storage.read("fm/t/fmt");
     REQUIRE_OK(missing);
     CHECK(!missing->has_value());
-    CHECK(!storage.size("fm/t/fmt"));
+    CHECK(storage.size("fm/t/fmt").value_or(9) == std::optional<std::uint64_t>{});
     REQUIRE_OK(storage.write("fm/t/fmt", "abc"));
     REQUIRE_OK(storage.write("config.toml", ""));
     REQUIRE_OK(storage.write(".cx-registry/tokens.toml", "secret"));
     CHECK_EQ(storage.read("fm/t/fmt")->value_or(""), std::string{"abc"});
-    CHECK_EQ(storage.size("fm/t/fmt"), std::optional<std::uint64_t>{3});
+    CHECK(storage.size("fm/t/fmt").value_or(9) == std::optional<std::uint64_t>{3});
     const auto keys = storage.list();
     REQUIRE_OK(keys);
     CHECK_EQ(*keys, (std::vector<std::string>{"config.toml", "fm/t/fmt"})); // never the server's own files

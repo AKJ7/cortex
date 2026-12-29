@@ -55,9 +55,9 @@ public:
      * @brief The size of a file.
      *
      * @param key Its key
-     * @return The bytes it has, or nullopt if there is no such file
+     * @return The bytes it has, nullopt if there is no such file, or an error if that can't be told
      */
-    [[nodiscard]] virtual std::optional<std::uint64_t> size(const std::string& key) const = 0;
+    [[nodiscard]] virtual Result<std::optional<std::uint64_t>> size(const std::string& key) const = 0;
 
     /**
      * @brief Every file's key.
@@ -75,7 +75,7 @@ public:
 
     [[nodiscard]] Result<std::optional<std::string>> read(const std::string& key) const override;
     Result<void> write(const std::string& key, std::string_view bytes) override;
-    [[nodiscard]] std::optional<std::uint64_t> size(const std::string& key) const override;
+    [[nodiscard]] Result<std::optional<std::uint64_t>> size(const std::string& key) const override;
     [[nodiscard]] Result<std::vector<std::string>> list() const override;
 
 private:

@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include "cx/registry/storage.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstdint>
@@ -60,6 +61,23 @@ std::string serialize_checks(std::vector<Check> checks);
  * @return The checks, empty without a `checks.toml`
  */
 Result<std::vector<Check>> load_checks(const std::filesystem::path& root);
+
+/**
+ * @brief The checks recorded in an index.
+ *
+ * @param storage The index's files
+ * @return The checks, empty without a `checks.toml`
+ */
+Result<std::vector<Check>> load_checks(const Storage& storage);
+
+/**
+ * @brief Records a check in an index's `checks.toml`, replacing the version's last one on that platform.
+ *
+ * @param storage The index's files
+ * @param check The result
+ * @return Nothing, or an error when the file can't be read or written
+ */
+Result<void> record_check(Storage& storage, const Check& check);
 
 /**
  * @brief Records a check in `<root>/checks.toml`, replacing the version's last one on that platform.

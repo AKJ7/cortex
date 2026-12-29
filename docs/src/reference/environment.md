@@ -15,6 +15,8 @@
 | `CX_ARTIFACT_CACHE` | `1` turns the artifact cache on, `0` off (wins over `build.artifact-cache`) |
 | `CX_ARTIFACT_STORE` | the shared artifact store (wins over `build.artifact-store`; see [Build caches](../build-cache.md#a-shared-artifact-store)) |
 | `CX_ARTIFACT_STORE_WRITE` | `1` uploads new artifacts to the store (wins over `build.artifact-store-write`) |
+| `CX_GITHUB_CLIENT_SECRET` | `cx-registry serve`: the secret of the OAuth app for [accounts through GitHub](../publishing.md#accounts-through-github) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | `cx-registry serve --storage s3://...`: the credentials and region of the [object store](../publishing.md#object-stores) |
 | `CX_TOKEN_ARTIFACT_STORE` | token for uploading to the artifact store |
 | `CX_CACHE_AUTO_GC` | an age like `90d`: clean up the cache automatically (wins over `cache.auto-gc`) |
 | `CX_INSTALL_ROOT` | where `cx install` installs (default: `~/.local`) |

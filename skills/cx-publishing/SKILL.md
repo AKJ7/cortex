@@ -83,13 +83,16 @@ over the sources (a `cx.toml`, which makes it `build = "cx"`, or a fixed
 `CMakeLists.txt`) go under `overlays/<name>/<version>/` and are listed with
 their checksums in `[version.overlay]`.
 
-Don't write such entries by hand; four commands maintain a seed index:
+Don't write such entries by hand; these commands maintain a seed index:
 
+- `cx index init ./my-index` starts its git repository, with GitHub workflows that check pull requests, propose
+  upstream's releases every night, and publish the signed index on GitHub Pages (secret `CX_INDEX_KEY`).
 - `cx index import vcpkg <vcpkg>/ports <port>... --index ./my-index` (or `conan
   <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
   notes and fix the entry.
-- `cx index check <pkg>... --index ./my-index` builds versions as a user would.
-- `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked.
+- `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
+  instead of names takes what the branch changes.
+- `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked; `--all` for every package.
 - `cx index site ./my-index ./public` writes a website for it.
 
 `cx help index import` (and the others) has their options.
@@ -118,6 +121,13 @@ To run a private API registry, use `cx-registry` (installed next to cx):
 with a page per package, its sources and download counts), behind
 an HTTPS reverse proxy. It checks every upload against its cx.toml, and
 answers `cx search` (`GET <api>/v1/search`).
+
+For a registry open to the public: `--storage s3://BUCKET[/PREFIX]` (`--s3-endpoint URL`, credentials in the
+`AWS_*` variables) keeps the files in an object store; `DIR/.cx-registry/github.toml` (`client-id`,
+`min-account-age = "30d"`, `scoped-only = true`) plus `CX_GITHUB_CLIENT_SECRET` lets people sign in with GitHub at
+`/account` to make tokens and claim scopes; and `cx index check --pending --every 5m` with a token of scope
+`check` builds what is published and records the results. That worker runs strangers' build scripts: only in an
+isolated machine or container.
 
 Package owners, so publishers decide who else may publish:
 `cx-registry user add DIR alice` (prints alice's token), `cx-registry team add

@@ -201,10 +201,14 @@ $ cx toolchain install --sysroot x86_64-linux-musl   # for Clang
 - **Only without compilers of your own:** a `[target.<triple>]` section with
   `cc`, `cxx` or `cmake-toolchain-file` uses those instead. Without a
   managed `compiler`, a managed target is an error that says what to set.
+- **Bare metal:** `arm-none-eabi` and `riscv64-unknown-elf` GCC with newlib, which
+  [`cx target add`](embedded.md#presets) downloads when PATH has no such
+  compiler. `cx cache gc` keeps a release that a configuration file uses.
 - **Releases** are built by the cx project from source (in a container with
-  an old glibc, so they run on old systems), signed, and pinned like the LLVM
-  releases. None is pinned yet; `cx toolchain list` shows what this cx can
-  download.
+  an old glibc, so they run on systems with glibc 2.31 and newer), signed, and
+  pinned like the LLVM releases. The scripts are in cx's repository
+  (`toolchains/`), and the archives can be rebuilt byte for byte. None is pinned
+  yet; `cx toolchain list` shows what this cx can download.
 
 ## Windows programs with MinGW-w64
 

@@ -53,6 +53,14 @@ Result<DownloadCounts> parse_downloads(std::string_view text, std::string_view o
 std::string format_downloads(const DownloadCounts& counts);
 
 /**
+ * @brief A registry's own address, from its config.toml.
+ *
+ * @param index The index
+ * @return `https://cx.example.com` for an `api` of `https://cx.example.com/api`; empty when it is relative
+ */
+std::string public_address(const Index& index);
+
+/**
  * @brief Decodes `%41` in a part of a URL's path.
  *
  * @param text One part, between two slashes
@@ -95,6 +103,9 @@ public:
      */
     Result<std::optional<Page>> page(std::string_view target, const Storage& storage, const Index& index);
 
+    /** @brief Links the start page to the visitor's account from now on. */
+    void link_accounts() { accounts_ = true; }
+
     /** @brief Makes the pages again before they are shown next: a version was published, yanked or restored. */
     void changed();
 
@@ -136,6 +147,7 @@ private:
                                        const Index& index);
 
     std::filesystem::path data_dir_;
+    bool accounts_ = false;
 
     mutable std::mutex count_lock_;
     std::map<std::string, std::pair<std::string, std::string>> archives_ = {}; // key -> package, version

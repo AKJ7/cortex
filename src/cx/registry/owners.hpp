@@ -85,6 +85,30 @@ Result<Owners> parse_owners(std::string_view text, std::string_view origin);
 std::string format_owners(const Owners& owners);
 
 /**
+ * @brief Reads the file `users.toml`.
+ *
+ * @param file Its path
+ * @return The users and teams, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Users> load_users(const std::filesystem::path& file);
+
+/**
+ * @brief Reads the file `owners.toml`.
+ *
+ * @param file Its path
+ * @return Package -> owners, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Owners> load_owners(const std::filesystem::path& file);
+
+/**
+ * @brief Reads the file `scopes.toml`.
+ *
+ * @param file Its path
+ * @return Scope -> owners, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Owners> load_scopes(const std::filesystem::path& file);
+
+/**
  * @brief Whether a user owns a package, directly or through a team.
  *
  * @param owners Package -> owners
@@ -150,7 +174,7 @@ std::string format_owner_list(const std::vector<std::string>& list);
 
 /** @brief One audit log entry. */
 struct Event {
-    /** "publish", "yank", "unyank", "owner-add", "owner-remove", "scope-add", "scope-remove". */
+    /** "publish", "yank", "unyank", "owner-add", "owner-remove", "scope-add", "scope-remove", "user-add". */
     std::string action;
     std::string package;
     /** The version (publish, yank), or the owners added or removed. */

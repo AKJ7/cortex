@@ -15,6 +15,9 @@
  *   PUT /api/v1/packages/<name>/<version>/yank|unyank  (token scope `yank`)
  *   GET /api/v1/search?q=<text>&limit=<n>             search, answered as
  *                                                      a search.toml (see search.hpp)
+ *   PUT /api/v1/packages/<name>/<version>/check       records a build result (token scope `check`)
+ *   GET /api/v1/checks/pending?platform=<name>        versions without a result there (scope `check`)
+ *   GET /login, /account, ...                         accounts through GitHub (server_account.cpp)
  *   GET|PUT|DELETE /api/v1/packages/<name>/owners      package owners (see owners.hpp)
  *   POST /api/v1/trusted-publishing/token             a CI identity token traded for a
  *                                                      short-lived publish token
@@ -33,8 +36,10 @@
 #pragma once
 
 #include "cx/cli/args.hpp"
+#include "cx/fetch/http.hpp"
 #include "cx/formats/jwt.hpp"
 #include "cx/formats/signing.hpp"
+#include "cx/registry/accounts.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/quota.hpp"
 #include "cx/registry/search.hpp"
@@ -88,7 +93,7 @@ std::string serialize(const HttpResponse& response, bool include_body = true);
 struct Token {
     std::string name;
     std::string sha256;               // of the token, hex
-    std::vector<std::string> scopes;  // "publish", "yank", "owners"
+    std::vector<std::string> scopes;  // "publish", "yank", "owners", "check"
     std::vector<std::string> packages = {}; // globs; empty: every package
     /** The user it belongs to: then only that user's packages, too. */
     std::optional<std::string> user = std::nullopt;
@@ -96,6 +101,14 @@ struct Token {
 
 /// Reads a tokens file (`[[token]]` tables). `origin` names it in errors.
 Result<std::vector<Token>> parse_tokens(std::string_view text, std::string_view origin);
+
+/**
+ * @brief Reads a tokens file from disk.
+ *
+ * @param file Its path
+ * @return The tokens, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<std::vector<Token>> load_tokens(const std::filesystem::path& file);
 
 /// Writes tokens as a tokens file.
 std::string format_tokens(const std::vector<Token>& tokens);
@@ -110,6 +123,12 @@ struct Options {
     std::size_t max_upload = 64U << 20U;
     /** What each publisher may store and upload. */
     QuotaLimits limits = {};
+    /** Accounts through GitHub, with the OAuth app's secret; needs `public_url`. */
+    std::optional<accounts::Settings> github = std::nullopt;
+    /** The registry's address without a final slash, for GitHub to send browsers back to. */
+    std::string public_url = {};
+    /** Sends the requests to GitHub. */
+    accounts::Fetch fetch = http::get;
 };
 
 /// One parameter of a query string (`a=1&q=x+y`), percent-decoded; nullopt if absent.
@@ -153,6 +172,18 @@ private:
     /// After a package's index file changed: its search.toml line (signed) and search_.
     Result<void> refresh_search(const std::string& name);
     HttpResponse publish(const HttpRequest& request, const std::string& name, const Version& version);
+    /** `PUT .../check`: `platform = "linux-x86_64"` and `ok = true`, recorded in checks.toml. */
+    HttpResponse record_check(const HttpRequest& request, const std::string& name, const Version& version);
+    /** `GET /api/v1/checks/pending`: the versions nobody has built on a platform, oldest first. */
+    HttpResponse pending_checks(const HttpRequest& request);
+    /** The account pages (server_account.cpp). */
+    HttpResponse account(const HttpRequest& request);
+    HttpResponse login_callback(const HttpRequest& request);
+    HttpResponse account_add_token(const HttpRequest& request, const accounts::Session& session);
+    HttpResponse account_page(const accounts::Session& session,
+                              const std::optional<std::pair<std::string, std::string>>& fresh);
+    /** What the log says about changes made on the website. */
+    static Token web_token(const accounts::Session& session);
     HttpResponse yank(const HttpRequest& request, const std::string& name, const Version& version, bool yanked);
     /** GET, PUT (add) and DELETE (remove) of a package's owners. */
     HttpResponse owners(const HttpRequest& request, const std::string& name);
@@ -205,6 +236,7 @@ private:
     std::vector<SearchEntry> search_; // every package, for GET /api/v1/search
     std::map<std::string, std::vector<jwt::Key>> jwks_ = {}; // by issuer
     std::vector<Issued> issued_ = {};
+    std::unique_ptr<accounts::Sessions> sessions_ = std::make_unique<accounts::Sessions>();
 };
 
 /**

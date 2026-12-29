@@ -208,6 +208,14 @@ struct Config {
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> template_source(std::string_view name) const;
 };
 
+/**
+ * @brief The environment variable with a registry's token.
+ *
+ * @param name The registry's name; nullopt is the default one
+ * @return `CX_TOKEN`, or `CX_TOKEN_<NAME>`
+ */
+std::string token_variable(const std::optional<std::string>& name);
+
 /// A function that returns the registry's token when a request first needs it, so a
 /// build that makes no requests runs no credential provider.
 std::function<Result<std::optional<std::string>>()> token_source(const std::optional<std::string>& name);

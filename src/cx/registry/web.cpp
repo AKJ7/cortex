@@ -42,13 +42,6 @@ std::string_view content_type(std::string_view key) {
     return key.ends_with(".xml") ? "application/atom+xml; charset=utf-8" : "text/html; charset=utf-8";
 }
 
-/// `https://cx.example.com` from an `api` of `https://cx.example.com/api`; empty when it is relative.
-std::string public_address(const Index& index) {
-    const auto api = index.api().value_or("");
-    const bool http = api.starts_with("https://") || api.starts_with("http://");
-    return http && api.ends_with("/api") ? api.substr(0, api.size() - 4) : std::string{};
-}
-
 std::string join(std::span<const std::string> parts) {
     std::string out;
     for (const auto& part : parts) {
@@ -58,6 +51,12 @@ std::string join(std::span<const std::string> parts) {
 }
 
 } // namespace
+
+std::string public_address(const Index& index) {
+    const auto api = index.api().value_or("");
+    const bool http = api.starts_with("https://") || api.starts_with("http://");
+    return http && api.ends_with("/api") ? api.substr(0, api.size() - 4) : std::string{};
+}
 
 Result<DownloadCounts> parse_downloads(std::string_view text, std::string_view origin) {
     return toml::parse(text, origin).and_then([&](const toml::Table& doc) -> Result<DownloadCounts> {
@@ -188,9 +187,7 @@ Result<std::shared_ptr<const std::map<std::string, std::string>>> Web::pages(con
     if (!packages) {
         return forward_error(packages);
     }
-    auto checks = storage.read(std::string{kChecksFile}).and_then([](const std::optional<std::string>& text) {
-        return text ? parse_checks(*text, kChecksFile) : Result<std::vector<Check>>{std::vector<Check>{}};
-    });
+    auto checks = load_checks(storage);
     if (!checks) {
         return forward_error(checks);
     }
@@ -212,7 +209,8 @@ Result<std::shared_ptr<const std::map<std::string, std::string>>> Web::pages(con
     pages_ = std::make_shared<const std::map<std::string, std::string>>(render_site({.packages = std::move(*packages),
                                                                                      .checks = std::move(*checks),
                                                                                      .base_url = public_address(index),
-                                                                                     .source_links = true}));
+                                                                                     .source_links = true,
+                                                                                     .account_link = accounts_}));
     stale_ = false;
     rendered_ = Clock::now();
     return pages_;

@@ -46,6 +46,8 @@ struct Site {
     std::string title = "cx packages";
     /** Package pages link their versions' sources below `source/` (`cx-registry`'s viewer). */
     bool source_links = false;
+    /** The start page links to `account` (`cx-registry` with accounts). */
+    bool account_link = false;
 };
 
 /**

@@ -25,10 +25,16 @@ Result<void> LocalStorage::write(const std::string& key, std::string_view bytes)
     return fs::write_file(root_ / key, bytes);
 }
 
-std::optional<std::uint64_t> LocalStorage::size(const std::string& key) const {
+Result<std::optional<std::uint64_t>> LocalStorage::size(const std::string& key) const {
     std::error_code ec;
     const auto bytes = std::filesystem::file_size(root_ / key, ec);
-    return ec ? std::nullopt : std::optional<std::uint64_t>{bytes};
+    if (!ec) {
+        return bytes;
+    }
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory) {
+        return std::nullopt;
+    }
+    return fail("could not look at `{}`: {}", (root_ / key).string(), ec.message());
 }
 
 Result<std::vector<std::string>> LocalStorage::list() const {

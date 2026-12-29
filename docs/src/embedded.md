@@ -69,7 +69,8 @@ runner = ["probe-rs", "run", "--chip", "LM3S6965"]   # flash a real board instea
 ## Presets
 
 `cx target add <triple>` writes `[target.<triple>]` to `.cx/config.toml`
-with the GNU cross compilers it finds in PATH (`cc`, `cxx`), CMake's
+with the GNU cross compilers it finds in PATH (`cc`, `cxx`), or the
+[ones cx manages](toolchains.md#managed-cross-toolchains) when PATH has none, CMake's
 `Generic` system, compiler checks that don't link
 (`CMAKE_TRY_COMPILE_TARGET_TYPE = "STATIC_LIBRARY"`), the CPU's flags, and a
 runner:

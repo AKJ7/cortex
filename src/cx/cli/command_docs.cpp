@@ -395,6 +395,11 @@ build options say what to build. See [Reproducible builds](../profiles.md#reprod
 See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#search) and
 [Maintaining an index of upstream libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 )md"},
+{"index init", R"md(
+Writes `config.toml`, a README and three GitHub workflows: one builds the versions a pull request
+changes, one proposes upstream's new releases every night, and one signs the index and publishes it with
+its website on GitHub Pages. It never overwrites a file.
+)md"},
 {"index import", R"md(
 Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
 from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
@@ -406,11 +411,18 @@ written above the entry as `# TODO:` comments. Versions the index has already ar
 Builds each version as a dependency of a small generated program that includes one of its headers,
 in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
 It fails with exit code 6 when a version doesn't build.
+
+`--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
+CI on pull requests. `--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+it asks the registry which versions have no result for this platform, builds them, and sends the
+results. **It runs the build scripts of packages other people published, so run it in a machine or
+container that holds nothing else.**
 )md"},
 {"index bump", R"md(
 Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
 by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
 checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+`--all` goes through every package that has an upstream archive.
 )md"},
 {"index site", R"md(
 Writes plain files that any web server can host. The package pages show the versions, their license,
@@ -651,14 +663,26 @@ proxy.
 `--quota` and `--max-uploads-per-hour` count for each user, and for each repository that publishes
 with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
 administrator's and have no limits.
+
+With `--storage`, the public files live in a bucket of an S3 object store, and `ROOT` keeps only
+`config.toml` and the server's own files. The credentials are `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_REGION`; see [Object stores](../publishing.md#object-stores).
+
+With `ROOT/.cx-registry/github.toml`, people sign in with GitHub to make their own accounts, tokens and
+scopes; see [Accounts through GitHub](../publishing.md#accounts-through-github).
 )md"},
 {"cx-registry token", R"md(
-`add` prints the new token once; the tokens file stores only its SHA-256.
+`add` prints the new token once; the tokens file stores only its SHA-256. The scope `check` is for
+[the worker that builds what is published](../publishing.md#building-what-is-published), and only works
+without `--user`.
 )md"},
 {"cx-registry user", R"md(
 `user add` creates a user and prints their first token (named after them). A user's tokens may
 publish and yank only the packages the user owns; see
 [Package owners](../publishing.md#package-owners).
+
+`user link --github-id <N>` lets a GitHub account sign in as an existing user; see
+[Accounts through GitHub](../publishing.md#accounts-through-github).
 )md"},
 {"cx-registry scope", R"md(
 A scope's owners may publish and yank every `<scope>/<name>` package; nobody else can publish a new

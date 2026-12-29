@@ -604,7 +604,11 @@ Result<void> publish_static(const Index& index, Storage& storage, const std::str
     }
     const auto destination =
         file_url_path(url).transform([](const path& p) { return p.generic_string(); }).value_or(url);
-    if (storage.size(destination)) {
+    auto there = storage.size(destination);
+    if (!there) {
+        return forward_error(there);
+    }
+    if (*there) {
         return fail("`{}` already exists; a published version can't be replaced (publish a new version)",
                     (index.local_root() / destination).string());
     }

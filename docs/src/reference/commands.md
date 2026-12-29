@@ -1214,6 +1214,7 @@ See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#s
 | `cx index keygen` | Write a new secret signing key, and print its public key |
 | `cx index sign` | Sign every index file in a directory, or one file |
 | `cx index search` | Write search.toml (what `cx search` reads) from the index's package files |
+| `cx index init` | Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it |
 | `cx index import` | Draft entries from vcpkg ports or Conan recipes |
 | `cx index check` | Build versions as a user would, with nothing from the cache |
 | `cx index bump` | Add upstream's newest releases of packages |
@@ -1268,6 +1269,22 @@ Write search.toml (what `cx search` reads) from the index's package files
 | --- | --- |
 | `--key <FILE>` | Also sign search.toml with this secret key |
 
+### cx index init
+
+Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it
+
+**Usage:** `cx index init [OPTIONS] [DIR]`
+
+Writes `config.toml`, a README and three GitHub workflows: one builds the versions a pull request
+changes, one proposes upstream's new releases every night, and one signs the index and publishes it with
+its website on GitHub Pages. It never overwrites a file.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[DIR]` | Where to write it (default: .) |
+
 ### cx index import
 
 Draft entries from vcpkg ports or Conan recipes
@@ -1306,6 +1323,12 @@ Builds each version as a dependency of a small generated program that includes o
 in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
 It fails with exit code 6 when a version doesn't build.
 
+`--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
+CI on pull requests. `--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+it asks the registry which versions have no result for this platform, builds them, and sends the
+results. **It runs the build scripts of packages other people published, so run it in a machine or
+container that holds nothing else.**
+
 **Arguments:**
 
 | Argument | Description |
@@ -1321,6 +1344,10 @@ It fails with exit code 6 when a version doesn't build.
 | `--target <TRIPLE>` | Cross-compile for this target instead of the host (repeatable) |
 | `--header <HEADER>` | The header the test program includes (`""`: none) |
 | `--record` | Write the results into the index's checks.toml |
+| `--changed-since <REF>` | Check what was added or changed since this branch or commit |
+| `--pending` | Check what a `cx-registry` has no result for, and send it the results |
+| `--registry <NAME>` | The registry of `--pending` (default: the default one) |
+| `--every <TIME>` | With `--pending`: look for new versions this often (`5m`), forever |
 
 ### cx index bump
 
@@ -1331,6 +1358,7 @@ Add upstream's newest releases of packages
 Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
 by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
 checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+`--all` goes through every package that has an upstream archive.
 
 **Arguments:**
 
@@ -1344,6 +1372,7 @@ checksum and overlay, and checked like `cx index check`; when that fails, the in
 | --- | --- |
 | `--index <DIR>` | The index directory (default: .) |
 | `--version <VERSION>` | Upstream's version to add (default: the newest) |
+| `--all` | Every package with an upstream archive |
 | `--no-check` | Don't build the new version |
 | `--dry-run` | Print the new entries instead of adding them |
 
@@ -2350,6 +2379,13 @@ proxy.
 with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
 administrator's and have no limits.
 
+With `--storage`, the public files live in a bucket of an S3 object store, and `ROOT` keeps only
+`config.toml` and the server's own files. The credentials are `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_REGION`; see [Object stores](../publishing.md#object-stores).
+
+With `ROOT/.cx-registry/github.toml`, people sign in with GitHub to make their own accounts, tokens and
+scopes; see [Accounts through GitHub](../publishing.md#accounts-through-github).
+
 **Arguments:**
 
 | Argument | Description |
@@ -2366,6 +2402,8 @@ administrator's and have no limits.
 | `--max-upload <MIB>` | The largest accepted upload, in MiB (default: 64) |
 | `--quota <MIB>` | What a user's packages may take together, in MiB (default: no limit) |
 | `--max-uploads-per-hour <N>` | How often a user may upload within an hour (default: no limit) |
+| `--storage <URL>` | Keep the index and archives in an object store: s3://&lt;BUCKET&gt;[/&lt;PREFIX&gt;] |
+| `--s3-endpoint <URL>` | The object store's address (default: Amazon's for AWS_REGION) |
 | `--threads <N>` | How many requests are handled at the same time (default: 8) |
 
 ### cx-registry token
@@ -2374,7 +2412,9 @@ Manage publish tokens: `token add|list|remove`
 
 **Usage:** `cx-registry token [OPTIONS] <ACTION> <ROOT> [NAME]`
 
-`add` prints the new token once; the tokens file stores only its SHA-256.
+`add` prints the new token once; the tokens file stores only its SHA-256. The scope `check` is for
+[the worker that builds what is published](../publishing.md#building-what-is-published), and only works
+without `--user`.
 
 **Arguments:**
 
@@ -2389,14 +2429,14 @@ Manage publish tokens: `token add|list|remove`
 | Option | Description |
 | --- | --- |
 | `--name <NAME>` | The new token's name (add) |
-| `--scope <SCOPE>` | publish, yank or owners (repeatable; default: all three with --user, else the first two) |
+| `--scope <SCOPE>` | publish, yank, owners or check (repeatable; default: the first three with --user, else the first two) |
 | `--package <GLOB>` | Only for these packages (repeatable; default: all) |
 | `--user <USER>` | The token's user, who may then only publish packages they own (add) |
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 
 ### cx-registry user
 
-Manage users, who own packages: `user add|list|remove`
+Manage users, who own packages: `user add|list|remove|link`
 
 **Usage:** `cx-registry user [OPTIONS] <ACTION> <ROOT> [NAME]`
 
@@ -2404,18 +2444,22 @@ Manage users, who own packages: `user add|list|remove`
 publish and yank only the packages the user owns; see
 [Package owners](../publishing.md#package-owners).
 
+`user link --github-id <N>` lets a GitHub account sign in as an existing user; see
+[Accounts through GitHub](../publishing.md#accounts-through-github).
+
 **Arguments:**
 
 | Argument | Description |
 | --- | --- |
-| `<ACTION>` | add, list or remove |
+| `<ACTION>` | add, list, remove or link |
 | `<ROOT>` | The index directory |
-| `[NAME]` | The user (add, remove) |
+| `[NAME]` | The user (add, remove, link) |
 
 **Options:**
 
 | Option | Description |
 | --- | --- |
+| `--github-id <N>` | The number of the user's GitHub account (link) |
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 
 ### cx-registry team

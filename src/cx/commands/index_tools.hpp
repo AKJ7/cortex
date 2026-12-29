@@ -3,19 +3,22 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Maintaining an index of upstream libraries: `cx index import`, `check`, `bump` and `site`.
+ * @brief Maintaining an index of upstream libraries: `cx index init`, `import`, `check`, `bump` and `site`.
  *
- * All of them work on a local index directory (a checkout of the index's repository). Entries point at
+ * They work on a local index directory (a checkout of the index's repository). Entries point at
  * upstream's archives, so these commands are what downloads them, hashes them and tries them out.
  */
 #pragma once
 
+#include "cx/project/cfg.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/index_import.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -47,7 +50,11 @@ Result<Imported> import(const std::filesystem::path& index, const registry::Reci
 
 /** @brief What `cx index check` builds. */
 struct CheckOptions {
-    std::filesystem::path index;
+    /** The index directory; unused with `registry`. */
+    std::filesystem::path index = {};
+    /** The URL of a registry to take the version from instead, and the keys that sign its index. */
+    std::optional<std::string> registry = std::nullopt;
+    std::vector<std::string> keys = {};
     std::string name;
     Version version;
     /** The profiles to build, in order. */
@@ -58,6 +65,8 @@ struct CheckOptions {
     std::optional<std::string> header = std::nullopt;
     /** Write the result into the index's `checks.toml`. */
     bool record = false;
+    /** Variables with secrets, which the build doesn't get. */
+    std::vector<std::string> hidden_variables = {};
 };
 
 /**
@@ -70,6 +79,72 @@ struct CheckOptions {
  * @return Whether every profile built, or an error when the check itself couldn't run
  */
 Result<bool> check(const CheckOptions& options);
+
+/** @brief A version of a package. */
+struct Subject {
+    std::string name;
+    Version version;
+};
+
+/**
+ * @brief The versions a branch of the index's repository adds or changes, for `cx index check --changed-since`.
+ *
+ * Yanked versions, and those that don't build on `platform` by their own account, are left out. A published
+ * version whose archive changed gets a warning: projects have its checksum in their lockfiles.
+ *
+ * @param index The index directory, inside a git repository; uncommitted changes count
+ * @param since The branch or commit to compare with, from where the current one left it
+ * @param platform Where they would be built
+ * @return The versions by name, or an error when git doesn't know `since`
+ */
+Result<std::vector<Subject>> changed_versions(const std::filesystem::path& index, const std::string& since,
+                                              const cfg::Platform& platform);
+
+/** @brief What `cx index check --pending` does. */
+struct WorkerOptions {
+    /** The registry's name in the configuration; nullopt is the default one. */
+    std::optional<std::string> registry = std::nullopt;
+    std::vector<std::string> profiles = {"debug", "release"};
+    /** `--target`. */
+    std::optional<std::string> target = std::nullopt;
+    /** Ask again after this many seconds, forever; nullopt stops when nothing is left. */
+    std::optional<std::int64_t> every = std::nullopt;
+};
+
+/**
+ * @brief Builds the versions a `cx-registry` has no result for on this platform, and reports the results.
+ *
+ * A check that couldn't run (a download that failed) is not reported, so that it is tried again.
+ *
+ * @param options Which registry and platform
+ * @return How many versions were checked, or an error when this machine can't build any program or the
+ *         registry refuses
+ */
+Result<std::size_t> check_pending(const WorkerOptions& options);
+
+/**
+ * @brief Reads the answer of `GET /api/v1/checks/pending`.
+ *
+ * @param text The body
+ * @param origin Names it in errors
+ * @return The versions in its order, or an error for a malformed answer
+ */
+Result<std::vector<Subject>> parse_pending(std::string_view text, std::string_view origin);
+
+/**
+ * @brief The files of a new index repository.
+ *
+ * @return Their texts by path
+ */
+std::map<std::string, std::string> repository_files();
+
+/**
+ * @brief Writes repository_files() into a directory, for `cx index init`.
+ *
+ * @param dir The directory, which may exist
+ * @return Nothing, or an error when one of the files exists
+ */
+Result<void> init(const std::filesystem::path& dir);
 
 /**
  * @brief The header a test program can include: the one named after the package, or the only one there is.
@@ -136,6 +211,14 @@ struct BumpOptions {
  * @return The new version, nullopt when there is none, or an error (the index is then as it was)
  */
 Result<std::optional<Version>> bump(const BumpOptions& options);
+
+/**
+ * @brief The packages whose newest version has an upstream archive, which bump() can look for newer ones of.
+ *
+ * @param index The index directory
+ * @return Their names, sorted, or an error when the index can't be read
+ */
+Result<std::vector<std::string>> upstream_packages(const std::filesystem::path& index);
 
 /** @brief What `cx index site` writes. */
 struct SiteOptions {

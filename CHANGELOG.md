@@ -54,6 +54,28 @@ All notable changes to cx are listed here. The format follows
   download counts. See
   [Web pages and download counts](docs/src/publishing.md#web-pages-and-download-counts).
 
+- **An index as a repository.** `cx index init` starts the git repository of an
+  index, with GitHub workflows that build what a pull request changes, propose
+  upstream's new releases every night, and publish the signed index with its
+  website. `cx index check --changed-since` and `cx index bump --all` are what they
+  run. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **`cx-registry` for the public.** `--storage s3://...` keeps the index in an S3
+  object store. People can sign in with GitHub to make their own accounts and
+  tokens and to claim the scopes of their name and organizations. And `cx index
+  check --pending` is a worker that builds every published version and records
+  where it builds. See
+  [Accounts through GitHub](docs/src/publishing.md#accounts-through-github),
+  [Object stores](docs/src/publishing.md#object-stores) and
+  [Building what is published](docs/src/publishing.md#building-what-is-published).
+
+- **Managed compilers for bare metal.** `cx target add thumbv7m-none-eabi` (and the
+  other Cortex-M and RISC-V presets) uses a cross GCC managed by cx when PATH has
+  none, once such a release is pinned. `toolchains/` builds and signs the
+  project's GCC releases. See
+  [Managed cross toolchains](docs/src/toolchains.md#managed-cross-toolchains).
+
 - **Performance budgets.** `tests/perf.sh` times starting cx, builds with nothing
   or one file to do, and resolving. CI fails when a change makes one of them
   slower. The numbers, also compared with CMake, Ninja and Cargo, are in

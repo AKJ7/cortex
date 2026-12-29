@@ -62,22 +62,27 @@ std::string serialize_checks(std::vector<Check> checks) {
     return out;
 }
 
-Result<std::vector<Check>> load_checks(const std::filesystem::path& root) {
-    const auto file = root / kChecksFile;
-    if (!fs::exists(file)) {
-        return std::vector<Check>{};
-    }
-    return fs::read_file(file).and_then([&](const std::string& text) { return parse_checks(text, file.string()); });
+Result<std::vector<Check>> load_checks(const Storage& storage) {
+    return storage.read(std::string{kChecksFile}).and_then([](const std::optional<std::string>& text) {
+        return parse_checks(text.value_or(""), kChecksFile);
+    });
 }
 
-Result<void> record_check(const std::filesystem::path& root, const Check& check) {
-    return load_checks(root).and_then([&](std::vector<Check> checks) {
+Result<std::vector<Check>> load_checks(const std::filesystem::path& root) { return load_checks(LocalStorage{root}); }
+
+Result<void> record_check(Storage& storage, const Check& check) {
+    return load_checks(storage).and_then([&](std::vector<Check> checks) {
         std::erase_if(checks, [&](const Check& c) {
             return c.name == check.name && c.version == check.version && c.platform == check.platform;
         });
         checks.push_back(check);
-        return fs::write_file(root / kChecksFile, serialize_checks(std::move(checks)));
+        return storage.write(std::string{kChecksFile}, serialize_checks(std::move(checks)));
     });
+}
+
+Result<void> record_check(const std::filesystem::path& root, const Check& check) {
+    LocalStorage storage{root};
+    return record_check(storage, check);
 }
 
 } // namespace cx::registry
