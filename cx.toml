@@ -11,9 +11,9 @@ language = "c++"
 standard = 23
 
 [dependencies]
-# libcurl (with mbedTLS, or Schannel on Windows) and Monocypher, fetched and pinned
+# libcurl (with mbedTLS, or Schannel on Windows), Monocypher and miette, fetched and pinned
 # exactly as in the CMake build.
-third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher", "cx_crypto"] }
+third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher", "cx_crypto", "miette::miette"] }
 
 [build]
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.

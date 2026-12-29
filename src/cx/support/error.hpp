@@ -12,11 +12,14 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <format>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace cx {
 
@@ -89,7 +92,31 @@ enum class ErrorKind {
     return "other";
 }
 
-/** @brief A user-facing error message, and what kind of failure it is. */
+/** @brief A range of bytes in a text. */
+struct SourceSpan {
+    std::size_t offset = 0;
+    std::size_t length = 0;
+};
+
+/**
+ * @brief The place in a file an error is about.
+ *
+ * Parsers know only the span. Whoever read the file adds its name and text (Error::in_source), and
+ * only then is the source shown: files with secrets, such as credentials.toml, must never get them.
+ */
+struct ErrorLocation {
+    SourceSpan span;
+    /** What to write under the span: a few words on what is wrong there. */
+    std::string label;
+    /** Other places in the same file that belong to the error, such as the first of two definitions. */
+    std::vector<std::pair<SourceSpan, std::string>> related;
+    /** The file's name, as shown to the user. */
+    std::string source_name;
+    /** The whole file; null until Error::in_source. */
+    std::shared_ptr<const std::string> text;
+};
+
+/** @brief A user-facing error message, what kind of failure it is, and optionally where in a file it is. */
 class Error {
 public:
     explicit Error(std::string message, ErrorKind kind = ErrorKind::Other)
@@ -119,9 +146,68 @@ public:
         return std::move(*this);
     }
 
+    /**
+     * @brief Returns the error with the place it is about, unless it already has one.
+     *
+     * The innermost place wins, as it is the most precise.
+     *
+     * @param span The bytes in the file being parsed
+     * @param label What to write under them: a few words, as the message is right above
+     * @return The error
+     */
+    [[nodiscard]] Error at(SourceSpan span, std::string label) && {
+        if (!location_) {
+            location_ = std::make_shared<const ErrorLocation>(ErrorLocation{
+                .span = span, .label = std::move(label), .related = {}, .source_name = {}, .text = nullptr});
+        }
+        return std::move(*this);
+    }
+
+    /**
+     * @brief Returns the error with another place in the same file that belongs to it.
+     *
+     * Does nothing for an error without a place of its own.
+     *
+     * @param span The other bytes
+     * @param label What to write under them
+     * @return The error
+     */
+    [[nodiscard]] Error also_at(SourceSpan span, std::string label) && {
+        if (location_) {
+            auto located = *location_;
+            located.related.emplace_back(span, std::move(label));
+            location_ = std::make_shared<const ErrorLocation>(std::move(located));
+        }
+        return std::move(*this);
+    }
+
+    /**
+     * @brief Returns the error with the file its place is in, so that the source can be shown.
+     *
+     * Does nothing for an error without a place, or one whose file is already known. Never use it for
+     * a file that may contain secrets.
+     *
+     * @param name The file's name, as shown to the user
+     * @param text The file's whole text, which the spans refer to
+     * @return The error
+     */
+    [[nodiscard]] Error in_source(std::string_view name, std::string_view text) && {
+        if (location_ && !location_->text) {
+            auto located = *location_;
+            located.source_name = name;
+            located.text = std::make_shared<const std::string>(text);
+            location_ = std::make_shared<const ErrorLocation>(std::move(located));
+        }
+        return std::move(*this);
+    }
+
+    /** @brief The place the error is about, or null. Copies of an error share it. */
+    [[nodiscard]] const std::shared_ptr<const ErrorLocation>& location() const noexcept { return location_; }
+
 private:
     std::string message_;
     ErrorKind kind_ = ErrorKind::Other;
+    std::shared_ptr<const ErrorLocation> location_;
 };
 
 template <typename T = void>
@@ -158,6 +244,17 @@ template <typename T>
 /** @brief For use with `transform_error`: `.transform_error(with_kind(ErrorKind::Build))` (see Error::with_kind). */
 [[nodiscard]] inline auto with_kind(ErrorKind kind) {
     return [kind](Error error) { return std::move(error).with_kind(kind); };
+}
+
+/**
+ * @brief For use with `transform_error`: `.transform_error(in_source(path.string(), text))` (see Error::in_source).
+ *
+ * @param name The file's name; must outlive the returned function
+ * @param text The file's text; must outlive the returned function
+ * @return The function
+ */
+[[nodiscard]] inline auto in_source(std::string_view name, std::string_view text) {
+    return [name, text](Error error) { return std::move(error).in_source(name, text); };
 }
 
 } // namespace cx

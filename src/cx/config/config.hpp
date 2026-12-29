@@ -49,6 +49,8 @@ struct Layer {
     std::filesystem::path base = {};
     /** The file it was read from; empty for one made in memory. */
     std::filesystem::path file = {};
+    /** The file's text, for errors that show it; empty for credentials, which are never shown. */
+    std::string text = {};
 };
 
 /** @brief A registry's mirror: where its index and archives are downloaded from. */

@@ -39,6 +39,7 @@
 | `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR` | read by pkg-config for [pkg-config dependencies](../dependencies.md#pkg-config); cx sets the last two from the sysroot when cross-compiling, unless `PKG_CONFIG_LIBDIR` is set |
 | `SSL_CERT_FILE` | CA bundle for HTTPS, instead of the one detected when cx was built |
 | `NO_COLOR` | disables colors (unless `--color=always`) |
+| `NO_GRAPHICS` | shows the source lines below an error as sentences, for screen readers, instead of a drawing |
 | `CLICOLOR_FORCE`, `FORCE_COLOR` | any value except `0` enables colors even when output isn't a terminal |
 | `TERM=dumb` | disables colors |
 

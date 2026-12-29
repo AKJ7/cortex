@@ -65,15 +65,19 @@ Result<Template> parse(std::string_view text, const std::filesystem::path& dir) 
             for (const auto& [name, value] : *table) {
                 const auto context = "placeholders." + name;
                 if (!is_valid_name(name)) {
-                    return fail("in `{}`: invalid placeholder name `{}`: use letters, digits, `-` and `_`", where,
-                                name);
+                    return toml::fail_at_key(value, "not a valid name",
+                                             "in `{}`: invalid placeholder name `{}`: use letters, digits, `-` and `_`",
+                                             where, name);
                 }
                 if (kBuiltins.contains(name)) {
-                    return fail("in `{}`: `{}` is built in; choose another name for `[{}]`", where, name, context);
+                    return toml::fail_at_key(value, "a built-in name",
+                                             "in `{}`: `{}` is built in; choose another name for `[{}]`", where, name,
+                                             context);
                 }
                 if (!value.is_table()) {
-                    return fail("in `{}`: `{}` must be a table, e.g. `[{}]` with `prompt` and `default`", where,
-                                context, context);
+                    return toml::fail_at(value, "expected a table",
+                                         "in `{}`: `{}` must be a table, e.g. `[{}]` with `prompt` and `default`",
+                                         where, context, context);
                 }
                 auto view =
                     TableView::validate(value.as_table(), context,
@@ -95,7 +99,8 @@ Result<Template> load(const std::filesystem::path& dir) {
     if (!fs::exists(file)) {
         return fail("`{}` is not a cx template: it has no `{}`", dir.string(), kTemplateFile);
     }
-    return fs::read_file(file).and_then([&](const std::string& text) { return parse(text, dir); });
+    return fs::read_file(file).and_then(
+        [&](const std::string& text) { return parse(text, dir).transform_error(in_source(file.string(), text)); });
 }
 
 Result<Source> parse_source(std::string_view text, const std::optional<std::string>& tag,

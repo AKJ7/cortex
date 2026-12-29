@@ -124,7 +124,9 @@ Result<Lockfile> load_lockfile(const std::filesystem::path& path) {
         if (has_conflict_markers(text)) {
             return fail("`{}` has merge conflicts; run `cx lock` to resolve them", path.string());
         }
-        return parse_lockfile_text(text).transform_error(context(std::format("`{}` is malformed", path.string())));
+        return parse_lockfile_text(text)
+            .transform_error(in_source(path.string(), text))
+            .transform_error(context(std::format("`{}` is malformed", path.string())));
     });
 }
 

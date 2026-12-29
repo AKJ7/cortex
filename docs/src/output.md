@@ -22,6 +22,31 @@ progress line instead of the build tool's output:
 The output passes through unchanged when stderr isn't a terminal (CI logs, a
 pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
+## Errors in files
+
+An error about a file you wrote shows the place, below the `error:` line:
+
+```text
+error: failed to parse `/home/ada/app/cx.toml`: `package.version` must be a string, found integer
+   ╭─[/home/ada/app/cx.toml:3:11]
+ 2 │ name = "app"
+ 3 │ version = 1
+   ·           ┬
+   ·           ╰── expected a string
+   ╰────
+```
+
+This covers `cx.toml`, `config.toml`, `cx.lock`, `cx-template.toml`, the manifest
+in a single-file program, `[patch]` files, and what `cx init --from` reads. A
+second place is marked too when it matters, such as the first of two definitions.
+An error that isn't about one value may mark its section, or show no lines at all.
+Lines of `credentials.toml` are never shown, because they contain tokens.
+
+The drawing follows [`--color`](reference/commands.md) and uses plain ASCII where
+the terminal has no Unicode. With `NO_GRAPHICS=1` in the environment, it is
+written as sentences, for screen readers. It goes to stderr, and the `error:`
+line is the same either way.
+
 ## `--message-format json`
 
 `build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info`,

@@ -18,6 +18,7 @@ add_executable(cx_unit_tests
     unit/test_conan_xmake.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
+    unit/test_diagnostic.cpp
     unit/test_diff.cpp
     unit/test_dist.cpp
     unit/test_exclude_newer.cpp

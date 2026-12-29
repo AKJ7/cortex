@@ -163,7 +163,8 @@ cmake --install build          # installs `cx` (add --prefix ~/.local for a user
 The first configure downloads and builds cx's dependencies, **libcurl** and,
 on Linux and macOS, **mbedTLS**, which cx uses for HTTPS registries. On
 Windows, libcurl uses Schannel, Windows' own TLS, with the system certificate
-store. The dependencies are pinned to release archives by SHA-256 in
+store. Two smaller ones are **Monocypher** (signatures) and **miette** with its
+**result** library (the source lines in error messages). The dependencies are pinned to release archives by SHA-256 in
 `cmake/Dependencies.cmake`. This takes a minute or two, once.
 
 ### Windows
@@ -206,7 +207,7 @@ cx test                 # the unit tests (tests/unit/, one test program)
   cx is bootstrapped, and it also runs the end-to-end tests.
 - **The same dependencies:** `cx.toml` depends on `cmake/deps`, a small CMake
   project that includes `cmake/Dependencies.cmake`, so both builds fetch the
-  same pinned libcurl, mbedTLS and Monocypher.
+  same pinned libcurl, mbedTLS, Monocypher and miette.
 - **One version:** `package.version` in `cx.toml`. The CMake build reads it
   from there and checks that the `CX_VERSION` define in `[build]` agrees.
 

@@ -15,7 +15,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -23,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -97,10 +100,59 @@ public:
     /** @brief Records the line of the value's key: the parser does, for messages that point into a file. */
     void set_line(std::size_t line) { line_ = line; }
 
+    /** @brief The bytes of the value in the document (of the header, for a table with one); empty if it wasn't parsed.
+     */
+    [[nodiscard]] SourceSpan span() const { return span_; }
+    /** @brief Records the bytes of the value: the parser does, for errors that show the source. */
+    void set_span(SourceSpan span) { span_ = span; }
+    /** @brief The bytes of the value's key; those of span() for a table with a header. */
+    [[nodiscard]] SourceSpan key_span() const { return key_span_.length != 0 ? key_span_ : span_; }
+    /** @brief Records the bytes of the value's key. */
+    void set_key_span(SourceSpan span) { key_span_ = span; }
+
 private:
     Storage data_;
     std::size_t line_ = 0;
+    SourceSpan span_;
+    SourceSpan key_span_;
 };
+
+/**
+ * @brief For use with `transform_error`: places an error that has no place yet at a value.
+ *
+ * @param value The value; one that wasn't parsed from a document changes nothing
+ * @param label What to write under it: a few words
+ * @return The function
+ */
+[[nodiscard]] inline auto located(const Value& value, std::string label) {
+    return [span = value.span(), label = std::move(label)](Error error) {
+        return span.length == 0 ? std::move(error) : std::move(error).at(span, label);
+    };
+}
+
+/**
+ * @brief Creates an error result placed at a value: `return fail_at(value, "expected a table", "`x` must be ...");`
+ *
+ * @param value The value
+ * @param label What to write under it: a few words
+ * @param fmt The message's format string
+ * @param args Its arguments
+ * @return The error result
+ */
+template <typename... Args>
+[[nodiscard]] std::unexpected<Error> fail_at(const Value& value, std::string label, std::format_string<Args...> fmt,
+                                             Args&&... args) {
+    return std::unexpected(located(value, std::move(label))(Error{std::format(fmt, std::forward<Args>(args)...)}));
+}
+
+/** @brief Like fail_at, but placed at the value's key: for an error about its name. */
+template <typename... Args>
+[[nodiscard]] std::unexpected<Error> fail_at_key(const Value& value, std::string label, std::format_string<Args...> fmt,
+                                                 Args&&... args) {
+    Error error{std::format(fmt, std::forward<Args>(args)...)};
+    const auto span = value.key_span();
+    return std::unexpected(span.length == 0 ? std::move(error) : std::move(error).at(span, std::move(label)));
+}
 
 /// Looks up a key in a table; nullptr when missing.
 const Value* find(const Table& table, std::string_view key);
@@ -117,7 +169,8 @@ const Value* find(const Table& table, std::string_view key);
  */
 const Value* find_path(const Table& table, std::initializer_list<std::string_view> path);
 
-/// Parses a TOML document. Errors read "<source>:<line>:<col>: ...".
+/// Parses a TOML document. Errors read "<source>:<line>:<col>: ..." and carry the span, but not the
+/// text: the caller adds that with `in_source` when the file can be shown.
 Result<Table> parse(std::string_view text, std::string_view source_name = "<input>");
 
 /// Reads and parses a file.

@@ -12,10 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <format>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::script {
@@ -90,6 +92,55 @@ Result<std::string> with_defaults(const std::string& text, const path& file) {
         }
         return out;
     });
+}
+
+/// `error`, whose place is in the manifest `text` (the block's, perhaps with cx's defaults added), placed
+/// in the script itself. Without a place if it is about a default, which the script doesn't contain.
+Error in_script(Error error, std::string_view text, std::string_view source, const std::optional<Block>& block,
+                const path& file) {
+    const auto location = error.location();
+    if (!location) {
+        return error;
+    }
+    Error out{error.message(), error.kind()};
+    if (!block) {
+        return out;
+    }
+    const auto parsed = lines_of(text);
+    const auto written = lines_of(block->toml);
+    const auto lines = lines_of(source);
+    // The defaults are one group of added lines.
+    const auto added = parsed.size() - std::min(parsed.size(), written.size());
+    const auto first = static_cast<std::size_t>(std::ranges::mismatch(parsed, written).in1 - parsed.begin());
+    const auto in_source_file = [&](SourceSpan span) -> std::optional<SourceSpan> {
+        const auto before = text.substr(0, span.offset);
+        auto line = static_cast<std::size_t>(std::ranges::count(before, '\n'));
+        const auto column = before.size() - (before.rfind('\n') + 1); // npos + 1 is 0
+        if (added > 0 && line >= first) {
+            if (line < first + added) {
+                return std::nullopt;
+            }
+            line -= added;
+        }
+        const auto at = block->begin + 1 + line;
+        if (at >= lines.size()) {
+            return std::nullopt;
+        }
+        const auto prefix = std::min(lines[at].size(), std::string_view{"// "}.size());
+        const auto start = static_cast<std::size_t>(lines[at].data() - source.data()) + prefix + column;
+        return SourceSpan{.offset = start, .length = span.length};
+    };
+    const auto main = in_source_file(location->span);
+    if (!main) {
+        return out;
+    }
+    out = std::move(out).at(*main, location->label);
+    for (const auto& [span, label] : location->related) {
+        if (const auto mapped = in_source_file(span)) {
+            out = std::move(out).also_at(*mapped, label);
+        }
+    }
+    return std::move(out).in_source(file.string(), source);
 }
 
 } // namespace
@@ -183,10 +234,20 @@ std::string package_name(const path& file) {
 }
 
 Result<Manifest> parse(std::string_view source, const path& file, const path& root) {
+    std::optional<Block> block;
     return find_block(source)
-        .and_then(
-            [&](const std::optional<Block>& block) { return with_defaults(block ? block->toml : std::string{}, file); })
-        .and_then([&](const std::string& text) { return parse_manifest(text, file.parent_path()); })
+        .and_then([&](std::optional<Block> found) {
+            block = std::move(found);
+            const auto toml = block ? block->toml : std::string{};
+            return with_defaults(toml, file).transform_error([&](Error error) {
+                return in_script(std::move(error), toml, source, block, file);
+            });
+        })
+        .and_then([&](const std::string& text) {
+            return parse_manifest(text, file.parent_path()).transform_error([&](Error error) {
+                return in_script(std::move(error), text, source, block, file);
+            });
+        })
         .transform([&](Manifest m) {
             // Paths stay relative to the script's directory, while the package lives in `root`.
             for (auto& dir : m.build.include_dirs) {

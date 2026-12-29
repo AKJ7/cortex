@@ -329,14 +329,16 @@ public:
                 ++pos_;
             }
             if (pos_ == start) {
-                return fail("line {}: expected a command name, found `{}`", line_, text_[pos_]);
+                return fail_from(pos_, "expected a command name", "line {}: expected a command name, found `{}`", line_,
+                                 text_[pos_]);
             }
             CMakeCommand command{.name = lower(text_.substr(start, pos_ - start)), .arguments = {}, .line = line};
             while (pos_ < text_.size() && (text_[pos_] == ' ' || text_[pos_] == '\t')) {
                 ++pos_;
             }
             if (pos_ >= text_.size() || text_[pos_] != '(') {
-                return fail("line {}: expected `(` after `{}`", line_, command.name);
+                return fail_from(start, "expected `(` after this", "line {}: expected `(` after `{}`", line_,
+                                 command.name);
             }
             ++pos_;
             if (auto args = arguments(command.arguments); !args) {
@@ -347,6 +349,14 @@ public:
     }
 
 private:
+    /// An error about the text from `start` to the current position, at least one character.
+    template <typename... Args>
+    [[nodiscard]] std::unexpected<Error> fail_from(std::size_t start, std::string label,
+                                                   std::format_string<Args...> fmt, Args&&... args) const {
+        return std::unexpected(Error{std::format(fmt, std::forward<Args>(args)...)}.at(
+            {.offset = start, .length = pos_ > start ? pos_ - start : 1}, std::move(label)));
+    }
+
     std::string_view text_;
     std::size_t pos_ = 0;
     int line_ = 1;
@@ -372,6 +382,7 @@ private:
 
     Result<std::string> bracket(std::size_t open_length) {
         const std::string close = "]" + std::string(open_length - 2, '=') + "]";
+        const auto start = pos_;
         for (std::size_t i = 0; i < open_length; ++i) {
             advance();
         }
@@ -381,7 +392,8 @@ private:
         }
         const auto end = text_.find(close, pos_);
         if (end == std::string_view::npos) {
-            return fail("line {}: unterminated bracket `{}`", line_, std::string(open_length, '['));
+            return fail_from(start, "never closed", "line {}: unterminated bracket `{}`", line_,
+                             std::string(open_length, '['));
         }
         std::string out{text_.substr(pos_, end - pos_)};
         while (pos_ < end + close.size()) {
@@ -416,12 +428,13 @@ private:
     Result<void> arguments(std::vector<CMakeArgument>& out) {
         int depth = 0;
         const auto open_line = line_;
+        const auto open = pos_ - 1; // the `(` before the arguments
         while (true) {
             if (auto skipped = skip_space_and_comments(); !skipped) {
                 return skipped;
             }
             if (pos_ >= text_.size()) {
-                return fail("line {}: missing `)`", open_line);
+                return fail_from(open, "never closed", "line {}: missing `)`", open_line);
             }
             const char c = text_[pos_];
             if (c == ')') {
@@ -441,8 +454,8 @@ private:
                     return std::unexpected(text.error());
                 }
                 out.push_back({.text = std::move(*text), .quoted = true});
-            } else if (const auto open = bracket_open(); open != 0) {
-                auto text = bracket(open);
+            } else if (const auto length = bracket_open(); length != 0) {
+                auto text = bracket(length);
                 if (!text) {
                     return std::unexpected(text.error());
                 }
@@ -455,6 +468,7 @@ private:
 
     Result<std::string> quoted() {
         const auto start_line = line_;
+        const auto start = pos_;
         advance(); // "
         std::string out;
         while (pos_ < text_.size() && text_[pos_] != '"') {
@@ -476,7 +490,7 @@ private:
             advance();
         }
         if (pos_ >= text_.size()) {
-            return fail("line {}: unterminated string", start_line);
+            return fail_from(start, "never closed", "line {}: unterminated string", start_line);
         }
         advance(); // "
         return out;
@@ -616,7 +630,10 @@ public:
         }
         auto commands = tokenize_cmake(*text);
         if (!commands) {
-            return std::unexpected(Error{std::format("`{}`: {}", file.string(), commands.error().message())});
+            return std::unexpected(std::move(commands)
+                                       .error()
+                                       .in_source(file.string(), *text)
+                                       .with_context(std::format("`{}`", file.string())));
         }
         const auto dir = file.parent_path();
         const auto shown = relative(file);
@@ -1531,7 +1548,10 @@ Result<void> CMakeScanner::add_subdirectory(Frame& frame, const CMakeCommand& co
     }
     auto commands = tokenize_cmake(*text);
     if (!commands) {
-        return std::unexpected(Error{std::format("`{}`: {}", file.string(), commands.error().message())});
+        return std::unexpected(std::move(commands)
+                                   .error()
+                                   .in_source(file.string(), *text)
+                                   .with_context(std::format("`{}`", file.string())));
     }
     const bool own_project = std::ranges::any_of(*commands, [](const CMakeCommand& c) { return c.name == "project"; });
     if (own_project) {
@@ -2074,7 +2094,8 @@ Result<Draft> from_cmake(const path& file, const path& package_dir) {
 Result<Draft> from_vcpkg(std::string_view json_text, std::string_view file) {
     auto document = json::parse(json_text);
     if (!document) {
-        return fail("`{}`: {}", file, document.error().message());
+        return std::unexpected(
+            std::move(document).error().in_source(file, json_text).with_context(std::format("`{}`", file)));
     }
     if (document->as_object() == nullptr) {
         return fail("`{}`: expected a JSON object", file);

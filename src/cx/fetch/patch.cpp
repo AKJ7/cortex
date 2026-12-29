@@ -59,19 +59,21 @@ bool changes_crlf_file(const diff::FilePatch& file, const std::filesystem::path&
 /// The patches of `text`: with LF line ends after a CRLF checkout, except for files that have CRLF themselves.
 Result<std::vector<diff::FilePatch>> parse(const std::string& text, std::string_view written,
                                            const std::filesystem::path& root) {
-    auto as_written = diff::parse(text, written);
+    auto as_written = diff::parse(text, written).transform_error(in_source(written, text));
     const auto normalized = without_autocrlf(text);
     if (!as_written || normalized == text) {
         return as_written;
     }
-    return diff::parse(normalized, written).transform([&](std::vector<diff::FilePatch> files) {
-        for (std::size_t i = 0; i < files.size() && i < as_written->size(); ++i) {
-            if (changes_crlf_file(files[i], root)) {
-                files[i] = std::move((*as_written)[i]);
+    return diff::parse(normalized, written)
+        .transform_error(in_source(written, normalized))
+        .transform([&](std::vector<diff::FilePatch> files) {
+            for (std::size_t i = 0; i < files.size() && i < as_written->size(); ++i) {
+                if (changes_crlf_file(files[i], root)) {
+                    files[i] = std::move((*as_written)[i]);
+                }
             }
-        }
-        return files;
-    });
+            return files;
+        });
 }
 
 } // namespace

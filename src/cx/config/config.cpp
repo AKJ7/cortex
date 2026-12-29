@@ -326,9 +326,8 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
 Result<void> merge_layer(const Layer& layer, Config& out) {
     const auto add = [&](std::string key, toml::Value value) -> Result<void> {
         return check_value(key, value)
-            .transform([&] {
-                out.entries.insert_or_assign(std::move(key), Entry{std::move(value), layer.origin});
-            })
+            .transform_error(toml::located(value, "not a valid value"))
+            .transform([&] { out.entries.insert_or_assign(std::move(key), Entry{std::move(value), layer.origin}); })
             .transform_error(context(std::format("in {}", layer.origin)));
     };
     const auto section = [&](const TableView& top, std::string_view name,
@@ -646,13 +645,29 @@ Result<void> merge_credentials(const Layer& layer, Config& out) {
         });
 }
 
-Result<std::optional<Layer>> read_layer(const path& file, std::string origin, path base) {
+/// A layer remembers its text so that errors can show the line. Credentials must not: the lines
+/// around a mistake there contain tokens.
+enum class ShowSource { Yes, No };
+
+Result<std::optional<Layer>> read_layer(const path& file, std::string origin, path base, ShowSource show) {
     if (!fs::is_regular_file(file)) {
         return std::optional<Layer>{};
     }
-    return toml::parse_file(file).transform([&](toml::Table table) {
-        return std::optional{
-            Layer{.origin = std::move(origin), .table = std::move(table), .base = std::move(base), .file = file}};
+    return fs::read_file(file).and_then([&](std::string text) {
+        const auto name = file.string();
+        auto table = toml::parse(text, name);
+        if (show == ShowSource::Yes) {
+            table = std::move(table).transform_error(in_source(name, text));
+        } else {
+            text.clear();
+        }
+        return std::move(table).transform([&](toml::Table parsed) {
+            return std::optional{Layer{.origin = std::move(origin),
+                                       .table = std::move(parsed),
+                                       .base = std::move(base),
+                                       .file = file,
+                                       .text = std::move(text)}};
+        });
     });
 }
 
@@ -1022,7 +1037,11 @@ std::optional<path> find_project_file(const path& start) {
 Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> credentials) {
     Config config;
     for (const auto& layer : layers) {
-        if (auto r = merge_layer(layer, config); !r) {
+        auto r = merge_layer(layer, config);
+        if (!r && !layer.text.empty()) {
+            r = std::move(r).transform_error(in_source(layer.file.string(), layer.text));
+        }
+        if (!r) {
             return forward_error(r);
         }
         if (!layer.file.empty()) {
@@ -1042,7 +1061,8 @@ Result<Config> load(const path& cwd) {
         .and_then([&](const path& dir) -> Result<Config> {
             std::vector<Layer> layers;
             const auto user_file = dir / "config.toml";
-            auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
+            auto user =
+                read_layer(user_file, std::format("user config `{}`", user_file.string()), dir, ShowSource::Yes);
             if (!user) {
                 return forward_error(user);
             }
@@ -1051,7 +1071,7 @@ Result<Config> load(const path& cwd) {
             }
             if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
                 auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
-                                          project_file->parent_path().parent_path());
+                                          project_file->parent_path().parent_path(), ShowSource::Yes);
                 if (!project) {
                     return forward_error(project);
                 }
@@ -1068,7 +1088,8 @@ Result<Config> load(const path& cwd) {
                                     credentials_file.string()));
                 } else {
                     auto parsed =
-                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
+                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir,
+                                   ShowSource::No);
                     if (!parsed) {
                         return forward_error(parsed);
                     }

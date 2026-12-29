@@ -174,7 +174,9 @@ private:
                 ++column;
             }
         }
-        return fail("invalid JSON at line {}, column {}: {}", line, column, what);
+        return std::unexpected(Error{std::format("invalid JSON at line {}, column {}: {}", line, column, what)}.at(
+            {.offset = pos_, .length = pos_ < text_.size() && text_[pos_] != '\n' ? std::size_t{1} : 0},
+            std::string{what}));
     }
 
     void space() {

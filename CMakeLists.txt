@@ -151,6 +151,7 @@ add_library(cx_core STATIC
     src/cx/resolve/version_set.cpp
     src/cx/solver/pubgrub.cpp
     src/cx/solver/report.cpp
+    src/cx/support/diagnostic.cpp
     src/cx/support/fs.cpp
     src/cx/support/lock_posix.cpp
     src/cx/support/lock_win.cpp
@@ -179,7 +180,7 @@ add_custom_command(
 target_sources(cx_core PRIVATE "${_cx_skills_data}")
 target_compile_definitions(cx_core PUBLIC "CX_VERSION=\"${PROJECT_VERSION}\"")
 target_compile_features(cx_core PUBLIC cxx_std_23)
-target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto)
+target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto miette::miette)
 
 if(MSVC)
     # /utf-8: the sources are UTF-8 (e.g. the box-drawing characters of `cx tree`).

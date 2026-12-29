@@ -11,7 +11,10 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
+#include <expected>
 #include <format>
+#include <utility>
 
 namespace cx::diff {
 namespace {
@@ -141,6 +144,17 @@ std::string strip_first(std::string_view path) {
 
 Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view source) {
     const auto lines = split_lines(text).lines;
+    // An error about a line (from 0).
+    const auto fail_on = [&]<typename... Args>(std::size_t number, std::string label, std::format_string<Args...> fmt,
+                                               Args&&... args) {
+        std::size_t start = 0;
+        for (std::size_t n = 0; n < number; ++n) {
+            start = std::min(text.find('\n', start), text.size() - 1) + 1;
+        }
+        const auto length = std::min(text.find('\n', start), text.size()) - start;
+        return std::unexpected(Error{std::format(fmt, std::forward<Args>(args)...)}.at(
+            {.offset = start, .length = length}, std::move(label)));
+    };
     std::vector<FilePatch> out;
     bool git_section = false;
     for (std::size_t i = 0; i < lines.size(); ++i) {
@@ -150,9 +164,10 @@ Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view sou
             continue;
         }
         if (line.starts_with("GIT binary patch") || (line.starts_with("Binary files ") && line.ends_with(" differ"))) {
-            return fail("`{}` line {}: binary patches are not supported; ship the file as a text diff, or depend on "
-                        "a fixed release",
-                        source, i + 1);
+            return fail_on(i, "binary patch",
+                           "`{}` line {}: binary patches are not supported; ship the file as a text diff, or depend on "
+                           "a fixed release",
+                           source, i + 1);
         }
         if (!line.starts_with("--- ") || i + 1 >= lines.size() || !std::string_view{lines[i + 1]}.starts_with("+++ ")) {
             continue;
@@ -163,7 +178,7 @@ Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view sou
         file.git = git_section;
         git_section = false;
         if (!file.old_path && !file.new_path) {
-            return fail("`{}` line {}: both sides of the file are /dev/null", source, i + 1);
+            return fail_on(i, "no file to change", "`{}` line {}: both sides of the file are /dev/null", source, i + 1);
         }
         i += 2;
         // The hunks, until something that isn't one.
@@ -171,7 +186,8 @@ Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view sou
             auto hunk = hunk_header(lines[i]);
             if (!hunk) {
                 if (std::string_view{lines[i]}.starts_with("@@")) {
-                    return fail("`{}` line {}: malformed hunk header `{}`", source, i + 1, lines[i]);
+                    return fail_on(i, "not `@@ -<line>,<count> +<line>,<count> @@`",
+                                   "`{}` line {}: malformed hunk header `{}`", source, i + 1, lines[i]);
                 }
                 break;
             }
@@ -195,8 +211,9 @@ Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view sou
                     ++i; // a "No newline" marker between lines
                     continue;
                 } else {
-                    return fail("`{}` line {}: the hunk at line {} ends early: expected {} old and {} new lines",
-                                source, i + 1, hunk->patch_line, hunk->old_count, hunk->new_count);
+                    return fail_on(i, "not a line of the hunk",
+                                   "`{}` line {}: the hunk at line {} ends early: expected {} old and {} new lines",
+                                   source, i + 1, hunk->patch_line, hunk->old_count, hunk->new_count);
                 }
                 hunk->lines.push_back({kind, std::string{rest}});
                 ++i;
@@ -212,8 +229,9 @@ Result<std::vector<FilePatch>> parse(std::string_view text, std::string_view sou
                 }
             }
             if (old_seen != hunk->old_count || new_seen != hunk->new_count) {
-                return fail("`{}`: the hunk at line {} is cut off: expected {} old and {} new lines", source,
-                            hunk->patch_line, hunk->old_count, hunk->new_count);
+                return fail_on(hunk->patch_line - 1, "this hunk is too short",
+                               "`{}`: the hunk at line {} is cut off: expected {} old and {} new lines", source,
+                               hunk->patch_line, hunk->old_count, hunk->new_count);
             }
             file.hunks.push_back(std::move(*hunk));
         }

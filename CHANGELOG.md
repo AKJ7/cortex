@@ -7,6 +7,20 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Errors show the line they are about.** A mistake in `cx.toml`, `config.toml`,
+  `cx.lock`, a template, a script's manifest, a patch or a file read by `cx init
+  --from` is shown with the lines around it and marked, drawn by
+  [miette](https://github.com/AKJ7/miette). `NO_GRAPHICS=1` prints sentences for
+  screen readers instead. Lines of `credentials.toml` are never shown. See
+  [Errors in files](docs/src/output.md#errors-in-files).
+
+### Changed
+
+- TOML errors about an invalid value or a duplicate key give the column where it
+  starts, not where it ends.
+
 ## [1.6.0] - 2026-12-29
 
 ### Added

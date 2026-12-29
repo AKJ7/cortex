@@ -1,8 +1,16 @@
+/**
+ * @file toml_schema.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Schema checks for TOML tables.
+ */
 #include "cx/formats/toml_schema.hpp"
 
 #include "cx/support/term.hpp"
 
 #include <algorithm>
+#include <format>
 
 namespace cx::toml_schema {
 
@@ -60,7 +68,9 @@ std::string TableView::qualified(std::string_view key) const {
 
 Result<void> TableView::check(std::string_view key, const toml::Value& v, Kind kind) const {
     const auto mismatch = [&](std::string_view expected, const toml::Value& got) -> Result<void> {
-        return fail("`{}` must be {}, found {}", qualified(key), expected, got.type_name());
+        return std::unexpected(
+            Error{std::format("`{}` must be {}, found {}", qualified(key), expected, got.type_name())}.at(
+                got.span(), std::format("expected {}", expected)));
     };
     switch (kind) {
     case Kind::String: return v.is_string() ? Result<void>{} : mismatch("a string", v);

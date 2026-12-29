@@ -76,6 +76,7 @@
 #include "cx/registry/server.hpp"
 #include "cx/registry/trusted_publishing.hpp"
 #include "cx/resolve/resolver.hpp"
+#include "cx/support/diagnostic.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
 #include "cx/support/term.hpp"
@@ -2846,7 +2847,9 @@ Result<int> lock_merge(const Matches& m) {
                 return parse_conflicted_lockfile(text).transform(
                     [](const ConflictedLockfile& c) { return merge_lockfiles(c.ours, c.theirs, c.base).merged; });
             }
-            return parse_lockfile_text(text).transform_error(context(std::format("`{}` is malformed", file)));
+            return parse_lockfile_text(text)
+                .transform_error(in_source(file, text))
+                .transform_error(context(std::format("`{}` is malformed", file)));
         });
     };
     auto base_lock = read(*base);
@@ -8493,7 +8496,7 @@ int main(int argc, char** argv) {
     try {
         std::optional<ErrorKind> failure;
         const int code = *dispatch(args).or_else([&](const Error& error) -> Result<int> {
-            term::error(error.message());
+            diagnostic::print(error);
             failure = error.kind();
             return exit_code(error.kind());
         });
@@ -8523,7 +8526,7 @@ int registry_main(int argc, char** argv) {
     // The same last-resort guard as main().
     try {
         return *registry::server::run(args).or_else([](const Error& error) -> Result<int> {
-            term::error(error.message());
+            diagnostic::print(error);
             return exit_code(error.kind());
         });
     } catch (const std::exception& e) {

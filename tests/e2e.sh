@@ -401,6 +401,33 @@ before="$(cat cx.toml)"
 if "$CX" -q add nope --path ../does-not-exist 2>/dev/null; then fail "add of missing path succeeded"; fi
 expect_eq "$(cat cx.toml)" "$before"
 
+step "errors show the line they are about"
+(
+    mkdir -p "$WORK/diagnostics/src" && cd "$WORK/diagnostics"
+    echo 'int main() {}' > src/main.cpp
+    printf '[package]\nname = "diagnostics"\nversion = 1\n' > cx.toml
+    status=0
+    out="$("$CX" metadata 2>&1 >/dev/null)" || status=$?
+    expect_eq "$status" 3
+    expect_contains "$out" "error: failed to parse"
+    expect_contains "$out" "cx.toml:3:11]"
+    expect_contains "$out" "expected a string"
+    [[ "$out" != *$'\x1b'* ]] || fail "NO_COLOR is ignored: $out"
+    expect_contains "$(NO_GRAPHICS=1 "$CX" metadata 2>&1 || true)" "snippet line 3: version = 1"
+    printf '[package]\nname = "diagnostics"\n\n[build]\nbackend = "make"\nbackend = "ninja"\n' > cx.toml
+    out="$("$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "first defined here"
+    expect_contains "$out" "defined again"
+    # Credentials are never shown, not even next to the mistake.
+    printf '[package]\nname = "diagnostics"\n' > cx.toml
+    mkdir -p config/cx
+    printf '[registries.default]\ntoken = "s3cret"\ntoken = "s3cret"\n' > config/cx/credentials.toml
+    chmod 600 config/cx/credentials.toml
+    out="$(XDG_CONFIG_HOME="$PWD/config" "$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "duplicate key"
+    [[ "$out" != *s3cret* ]] || fail "a token was printed: $out"
+)
+
 step "failing test is reported"
 mkdir -p tests
 cat > tests/fails.cpp <<'EOF'
@@ -3843,7 +3870,7 @@ step "minimum cx version: newer manifests stop, newer index versions are avoided
     edit 's/^cx-version = .*/cx-version = "99.0"\nfuture-key = 1/' future/cx.toml
     if out="$(cd future && "$CX" build 2>&1)"; then fail "a manifest for cx 99 built"; fi
     expect_contains "$out" '`future` needs cx 99.0 or newer (this is cx '
-    [[ "$out" != *"future-key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
+    [[ "$out" != *"unused manifest key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
     rm -rf future
     for spec in 1.0.0:1.0 2.0.0:99.0; do
         version="${spec%%:*}"

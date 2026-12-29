@@ -130,8 +130,38 @@ private:
     // live in Box allocations, so these addresses stay valid when Values move.
     std::set<const void*> frozen_;
 
+    // The key or table header being parsed, for errors about it.
+    SourceSpan key_;
+
+    /// An error at the current position. These messages are short enough to be the label too.
     [[nodiscard]] std::unexpected<Error> error(std::string_view message) const {
-        return fail("{}:{}:{}: {}", source_, line_, pos_ - line_start_ + 1, message);
+        const bool on_character = !eof() && peek() != '\n' && peek() != '\r';
+        return error_at({.offset = pos_, .length = on_character ? std::size_t{1} : 0}, std::string{message}, message);
+    }
+
+    /// An error about a part of the current line.
+    [[nodiscard]] std::unexpected<Error> error_at(SourceSpan span, std::string label, std::string_view message) const {
+        return std::unexpected(
+            Error{std::format("{}:{}:{}: {}", source_, line_, span.offset - line_start_ + 1, message)}.at(
+                span, std::move(label)));
+    }
+
+    /// An error about a second definition, which also shows the first one.
+    [[nodiscard]] std::unexpected<Error> error_again(const Value& first, std::string label,
+                                                     std::string_view message) const {
+        auto again = error_at(key_, std::move(label), message);
+        return first.key_span().length == 0
+                   ? again
+                   : std::unexpected(std::move(again).error().also_at(first.key_span(), "first defined here"));
+    }
+
+    /// From `start` to the current position, without trailing whitespace.
+    [[nodiscard]] SourceSpan span_from(std::size_t start) const {
+        auto end = pos_;
+        while (end > start && (text_[end - 1] == ' ' || text_[end - 1] == '\t')) {
+            --end;
+        }
+        return {.offset = start, .length = end - start};
     }
 
     [[nodiscard]] bool eof() const { return pos_ >= text_.size(); }
@@ -214,8 +244,9 @@ private:
             while (!eof() && (is_bare_char(peek()) || peek() == '/')) {
                 advance();
             }
-            return error(std::format("a key with a `/` needs quotes: write \"{}\" in quotes",
-                                     text_.substr(start, pos_ - start)));
+            return error_at(span_from(start), "needs quotes",
+                            std::format("a key with a `/` needs quotes: write \"{}\" in quotes",
+                                        text_.substr(start, pos_ - start)));
         }
         return std::string{text_.substr(start, pos_ - start)};
     }
@@ -247,11 +278,13 @@ private:
         if (it == table.end()) {
             it = table.emplace(key, Value{Table{}}).first;
             it->second.set_line(line_);
+            it->second.set_span(key_);
         }
         Value& v = it->second;
         if (v.is_table()) {
             if (frozen_.contains(&v.as_table())) {
-                return error(std::format("cannot extend inline table '{}'", key));
+                return error_again(v, "can't add to an inline table",
+                                   std::format("cannot extend inline table '{}'", key));
             }
             return &v.as_table();
         }
@@ -259,7 +292,7 @@ private:
             v.as_array().back().is_table()) {
             return &v.as_array().back().as_table();
         }
-        return error(std::format("key '{}' is already defined as a {}", key, v.type_name()));
+        return error_again(v, "not a table", std::format("key '{}' is already defined as a {}", key, v.type_name()));
     }
 
     /// Walks all but the last key of a dotted path, creating tables as needed.
@@ -280,6 +313,7 @@ private:
     }
 
     Result<Table*> parse_header(Table& root) {
+        const auto start = pos_;
         advance(); // '['
         const bool array_of_tables = peek() == '[';
         if (array_of_tables) {
@@ -294,6 +328,7 @@ private:
             if (!closed) {
                 return forward_error(closed);
             }
+            key_ = span_from(start);
             return descend_path(root, path, true).and_then([&](Table* parent) {
                 return array_of_tables ? append_table(*parent, path.back()) : open_table(*parent, path.back());
             });
@@ -304,13 +339,16 @@ private:
         auto it = parent.find(key);
         if (it == parent.end()) {
             it = parent.emplace(key, Value{Array{}}).first;
+            it->second.set_span(key_);
         }
         if (!it->second.is_array() || frozen_.contains(&it->second.as_array())) {
-            return error(std::format("key '{}' is not an array of tables", key));
+            return error_again(it->second, "not an array of tables",
+                               std::format("key '{}' is not an array of tables", key));
         }
         auto& array = it->second.as_array();
         array.emplace_back(Table{});
         array.back().set_line(line_);
+        array.back().set_span(key_);
         return &array.back().as_table();
     }
 
@@ -318,9 +356,11 @@ private:
         if (auto it = parent.find(key); it != parent.end() && it->second.is_table()) {
             Table* existing = &it->second.as_table();
             if (explicit_tables_.contains(existing) || frozen_.contains(existing)) {
-                return error(std::format("table '{}' is defined more than once", key));
+                return error_again(it->second, "defined again",
+                                   std::format("table '{}' is defined more than once", key));
             }
             explicit_tables_.insert(existing);
+            it->second.set_span(key_); // its own header, rather than the subtable's that came first
             return existing;
         }
         return descend(parent, key, true).transform([&](Table* table) {
@@ -331,15 +371,18 @@ private:
 
     Result<void> parse_key_value(Table& table) {
         const auto key_line = line_;
+        const auto key_start = pos_;
         return parse_dotted_key().and_then([&](std::vector<std::string> path) -> Result<void> {
+            key_ = span_from(key_start);
+            const auto key = key_; // a nested table changes it
             skip_whitespace();
             auto target = expect_char('=', "expected '=' after key").and_then([&] {
                 skip_whitespace();
                 return descend_path(table, path, false);
             });
-            return std::move(target).and_then([&](Table* t) -> Result<void> {
-                if (t->contains(path.back())) {
-                    return error(std::format("duplicate key '{}'", path.back()));
+            return std::move(target).and_then([&, key](Table* t) -> Result<void> {
+                if (const auto first = t->find(path.back()); first != t->end()) {
+                    return error_again(first->second, "defined again", std::format("duplicate key '{}'", path.back()));
                 }
                 // Each part of a dotted key is a table of its own.
                 depth_ += path.size() - 1;
@@ -347,6 +390,7 @@ private:
                 depth_ -= path.size() - 1;
                 return std::move(parsed).transform([&](Value value) {
                     value.set_line(key_line);
+                    value.set_key_span(key);
                     auto [it, _] = t->emplace(path.back(), std::move(value));
                     freeze_inline(it->second);
                 });
@@ -384,6 +428,14 @@ private:
     }
 
     Result<Value> parse_value() {
+        const auto start = pos_;
+        return parse_any_value().transform([&](Value value) {
+            value.set_span({.offset = start, .length = pos_ - start});
+            return value;
+        });
+    }
+
+    Result<Value> parse_any_value() {
         const char c = peek();
         if (c == '"') {
             return parse_basic_string().transform(to_value);
@@ -491,7 +543,7 @@ private:
             digits.remove_prefix(1);
             // std::from_chars takes a sign of its own.
             if (digits.empty() || digits.front() == '+' || digits.front() == '-') {
-                return error(std::format("invalid value '{}'", token));
+                return error_at(span_from(start), "not a TOML value", std::format("invalid value '{}'", token));
             }
         }
         int base = 10;
@@ -509,7 +561,7 @@ private:
         if (base == 10 && digits.find_first_of(".eE") != std::string_view::npos) {
             const auto d = number::parse_double(digits);
             if (!d) {
-                return error(std::format("invalid float '{}'", token));
+                return error_at(span_from(start), "not a number", std::format("invalid float '{}'", token));
             }
             return Value{negative ? -*d : *d};
         }
@@ -518,7 +570,7 @@ private:
         auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), magnitude, base);
         const auto highest = static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0);
         if (ec != std::errc{} || ptr != digits.data() + digits.size() || magnitude > highest) {
-            return error(std::format("invalid value '{}'", token));
+            return error_at(span_from(start), "not a TOML value", std::format("invalid value '{}'", token));
         }
         return Value{static_cast<std::int64_t>(negative ? 0 - magnitude : magnitude)};
     }
