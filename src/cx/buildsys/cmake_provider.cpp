@@ -66,6 +66,9 @@ std::map<std::string, std::string> provided_packages(const Resolution& resolutio
         const auto version = pkg.version ? pkg.version->to_string() : std::string{};
         out.emplace(lower(pkg.name), version);
         out.emplace(lower(to_identifier(pkg.name)), version);
+        if (!package_scope(pkg.name).empty()) {
+            out.emplace(lower(package_base_name(pkg.name)), version); // `acme/zlib` answers find_package(ZLIB)
+        }
         for (const auto& target : pkg.declaration.targets) {
             if (const auto colons = target.find("::"); colons != std::string::npos) {
                 out.emplace(lower(target.substr(0, colons)), version);

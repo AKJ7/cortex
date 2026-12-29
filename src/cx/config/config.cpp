@@ -113,7 +113,9 @@ constexpr std::string_view kKnownKeys =
     "`tools.autoreconf`, `tools.llvm-profdata`, `tools.llvm-cov`, `tools.gcov`, `tools.pkg-config`, "
     "`tools.gdb`, `tools.lldb`, `tools.devenv`, `tools.conan`, `tools.xmake`, `conan.profile`, `conan.remotes`, "
     "`conan.home`, "
-    "`tools.mirror`, `cache.auto-gc`, `build.artifact-store`, `build.artifact-store-write`, "
+    "`tools.mirror`, `cache.auto-gc`, `archive.max-size`, "
+    "`archive.max-entries`, `archive.max-ratio`, `archive.max-path`, `build.artifact-store`, "
+    "`build.artifact-store-write`, "
     "`build.artifact-keys`, `build.artifact-signing-key`, `build.compile-commands`, `build.backend`";
 
 /// The words of an alias: a string split on whitespace, or a list of strings as they are.
@@ -145,6 +147,11 @@ constexpr std::array<std::string_view, 19> kToolNames{
 
 /// "clang-format" -> "CX_CLANG_FORMAT".
 std::string tool_variable(std::string_view name) { return "CX_" + env_suffix(name); }
+
+/// The limits of `archive.*` that are plain numbers (`archive.max-size` is a size).
+bool is_archive_count(std::string_view key) {
+    return key == "archive.max-entries" || key == "archive.max-ratio" || key == "archive.max-path";
+}
 
 bool is_tools_key(std::string_view key) {
     if (!key.starts_with("tools.")) {
@@ -206,6 +213,19 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
     if (key == "net.retries") {
         if (!value.is_integer() || value.as_integer() < 0 || value.as_integer() > 100) {
             return fail("`net.retries` must be a number from 0 to 100");
+        }
+        return {};
+    }
+    if (key == "archive.max-size") {
+        const auto size = value.is_string() ? cache::parse_size(value.as_string()) : Result<std::uintmax_t>{0};
+        if (!size || *size == 0) {
+            return fail("`archive.max-size` must be a size like \"8GiB\"");
+        }
+        return {};
+    }
+    if (is_archive_count(key)) {
+        if (!value.is_integer() || value.as_integer() < 1) {
+            return fail("`{}` must be a positive number", key);
         }
         return {};
     }
@@ -343,7 +363,8 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                 {"target", Kind::Table},
                                 {"tools", Kind::Table},
                                 {"registry", Kind::Table},
-                                {"cache", Kind::Table}},
+                                {"cache", Kind::Table},
+                                {"archive", Kind::Table}},
                                "config", layer.origin)
         .and_then([&](const TableView& top) -> Result<void> {
             // A relative path is relative to the file's project, not the current directory.
@@ -589,7 +610,14 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                                     {"module-scan", Kind::String}});
                 })
                 .and_then([&] { return section(top, "term", {{"color", Kind::String}}); })
-                .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); });
+                .and_then([&] { return section(top, "cache", {{"auto-gc", Kind::String}}); })
+                .and_then([&] {
+                    return section(top, "archive",
+                                   {{"max-size", Kind::String},
+                                    {"max-entries", Kind::Integer},
+                                    {"max-ratio", Kind::Integer},
+                                    {"max-path", Kind::Integer}});
+                });
         });
 }
 
@@ -765,6 +793,21 @@ std::optional<bool> Config::offline() const {
         return entry->value.as_bool();
     }
     return std::nullopt;
+}
+
+archive::Limits Config::archive_limits() const {
+    archive::Limits limits;
+    if (const auto* entry = find("archive.max-size")) {
+        limits.max_size = cache::parse_size(entry->value.as_string()).value_or(limits.max_size);
+    }
+    for (const auto& [key, limit] : {std::pair{"archive.max-entries", std::ref(limits.max_entries)},
+                                     std::pair{"archive.max-ratio", std::ref(limits.max_ratio)},
+                                     std::pair{"archive.max-path", std::ref(limits.max_path)}}) {
+        if (const auto* entry = find(key)) {
+            limit.get() = static_cast<std::uint64_t>(entry->value.as_integer());
+        }
+    }
+    return limits;
 }
 
 unsigned Config::retries() const {
@@ -1073,7 +1116,7 @@ Result<void> check_key(std::string_view key) {
         key == "build.artifact-cache" || key == "cache.auto-gc" || key == "build.artifact-store" ||
         key == "build.artifact-store-write" || key == "build.artifact-keys" || key == "build.artifact-signing-key" ||
         key == "build.compile-commands" || is_tools_key(key) || key.starts_with("token.") || key == "conan.profile" ||
-        key == "conan.remotes" || key == "conan.home") {
+        key == "conan.remotes" || key == "conan.home" || key == "archive.max-size" || is_archive_count(key)) {
         return {};
     }
     return fail("unknown configuration key `{}`; the known keys are {}", key, kKnownKeys);
@@ -1095,7 +1138,7 @@ Result<toml::Value> parse_setting(std::string_view key, std::string_view text) {
             }
             return toml::Value{text == "true"};
         }
-        if (key == "net.retries" || key == "build.jobs") {
+        if (key == "net.retries" || key == "build.jobs" || is_archive_count(key)) {
             return integer();
         }
         if (key == "build.artifact-store-write") {

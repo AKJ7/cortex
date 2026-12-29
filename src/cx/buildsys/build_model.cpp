@@ -37,6 +37,8 @@ Result<std::map<std::string, PackageLayout>> scan_layouts(const Resolution& reso
             add_generated_sources(layout, manifest, generated_dir(resolution.root.target_dir(), name));
             // GPU sources behind features that are off aren't built, and need no toolkit.
             drop_disabled_gpu_sources(layout, manifest, features);
+            // `[lib] modules` only while their features are on.
+            add_optional_module_units(layout, manifest, features);
             layouts.emplace(name, std::move(layout));
         });
     };
@@ -114,6 +116,14 @@ std::vector<std::filesystem::path> generator_inputs(const Manifest& manifest, co
 }
 
 namespace {
+
+/** Where a package's standard comes from: a profile's `standard` (members), else `package.standard`. */
+std::string standard_origin(const Manifest& m, std::string_view package) {
+    if (m.standard_profile) {
+        return std::format("`profile.{}.standard`, for `{}`", *m.standard_profile, package);
+    }
+    return std::format("`package.standard` of `{}`", package);
+}
 
 using std::filesystem::path;
 
@@ -615,7 +625,7 @@ private:
         }
         s.standards.push_back({.value = {.language = m.language, .year = m.standard},
                                .scope = pub,
-                               .origin = std::format("`package.standard` of `{}`", pkg.name)});
+                               .origin = standard_origin(m, pkg.name)});
         if (m.import_std) {
             s.import_std = pub;
         }
@@ -661,7 +671,7 @@ private:
             auto& s = t.settings;
             s.standards.push_back({.value = {.language = m.language, .year = m.standard},
                                    .scope = Scope::Private,
-                                   .origin = std::format("`package.standard` of `{}`", pkg.name)});
+                                   .origin = standard_origin(m, pkg.name)});
             if (m.import_std) {
                 s.import_std = Scope::Private;
             }
@@ -796,7 +806,7 @@ private:
         }
         if (role == Role::Test) {
             t.harness = target.harness;
-            t.test_name = plan_.members.size() > 1 ? pkg.name + "/" + target.name : target.name;
+            t.test_name = plan_.members.size() > 1 ? package_file_name(pkg.name) + "/" + target.name : target.name;
         }
         auto& s = t.settings;
         const auto layout_origin = std::format("the layout of `{}`", pkg.name);
@@ -809,7 +819,7 @@ private:
         }
         s.standards.push_back({.value = {.language = m.language, .year = m.standard},
                                .scope = Scope::Private,
-                               .origin = std::format("`package.standard` of `{}`", pkg.name)});
+                               .origin = standard_origin(m, pkg.name)});
         if (m.import_std) {
             s.import_std = Scope::Private;
         }

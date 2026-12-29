@@ -54,6 +54,15 @@ int kind_order(std::string_view kind) {
     return static_cast<int>(std::ranges::find(kOrder, kind) - kOrder.begin());
 }
 
+/// `name = "requirement"` for `[dependencies]`, naming the registry when it isn't the default one.
+std::string dependency_line(const std::string& name, const std::string& requirement,
+                            const std::optional<std::string>& registry) {
+    const auto version = toml::quote(requirement);
+    return std::format("{} = {}", toml::format_key(name),
+                       registry ? std::format("{{ version = {}, registry = {} }}", version, toml::quote(*registry))
+                                : version);
+}
+
 } // namespace
 
 Result<registry::Index> open_index(const std::string& url, const std::optional<std::string>& name) {
@@ -69,11 +78,12 @@ Result<registry::Index> open_index(const std::string& url, const std::optional<s
     return registry::Index::open(url, name, config::token_source(name), std::move(keys));
 }
 
-std::string format_search(const std::vector<registry::SearchEntry>& entries) {
+std::string format_search(const std::vector<registry::SearchEntry>& entries,
+                          const std::optional<std::string>& registry) {
     std::vector<std::string> lefts;
     std::size_t width = 0;
     for (const auto& e : entries) {
-        lefts.push_back(std::format("{} = {}", toml::format_key(e.name), toml::quote(e.version)));
+        lefts.push_back(dependency_line(e.name, e.version, registry));
         width = std::max(width, lefts.back().size());
     }
     std::string out;
@@ -129,7 +139,7 @@ Result<const registry::IndexVersion*> pick_version(const std::string& name,
 
 std::string format_info(const std::string& name, const std::vector<registry::IndexVersion>& versions,
                         const registry::IndexVersion& shown, const std::string& source_url,
-                        const std::string& registry_url) {
+                        const std::string& registry_url, const std::optional<std::string>& registry) {
     using term::Style;
     constexpr auto kOut = term::Stream::Out;
     const auto label = [](std::string_view text) { return term::paint_padded(text, 13, Style::Header, kOut); };
@@ -141,6 +151,9 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     out += "\n";
     if (shown.license) {
         out += std::format("{}{}\n", label("license:"), *shown.license);
+    }
+    if (shown.links) {
+        out += std::format("{}{}\n", label("links:"), *shown.links);
     }
     if (const auto language = language_name(shown); !language.empty()) {
         out += std::format("{}{}\n", label("standard:"), language);
@@ -156,8 +169,7 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     }
     out += std::format("{}{}\n", label("source:"), source_url);
     out += std::format("{}{}\n", label("registry:"), registry_url);
-    out += std::format("{}{} = {}\n", label("add with:"), toml::format_key(name),
-                       toml::quote("^" + shown.version.to_string()));
+    out += std::format("{}{}\n", label("add with:"), dependency_line(name, "^" + shown.version.to_string(), registry));
     if (!shown.features.empty()) {
         out += "\n" + term::paint("features:", Style::Header, kOut) + "\n";
         for (const auto& [feature, enables] : shown.features) {
@@ -211,6 +223,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("yanked", shown.yanked);
     out.set("description", optional(shown.description));
     out.set("license", optional(shown.license));
+    out.set("links", optional(shown.links));
     out.set("language", optional(shown.language));
     out.set("standard", shown.standard ? json::Value{*shown.standard} : json::Value{});
     out.set("build", shown.cx_package ? "cx" : "cmake");

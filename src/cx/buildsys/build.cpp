@@ -41,6 +41,7 @@
 #include <optional>
 #include <print>
 #include <ranges>
+#include <set>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -133,6 +134,18 @@ std::string cmake_list(const std::vector<std::string> &items) {
     return out;
 }
 
+#ifdef _WIN32
+/// Whether a build directory uses Ninja, or will: the generator is chosen by the first configure.
+bool uses_ninja(const path& build_dir) {
+    const auto cache = build_dir / "CMakeCache.txt";
+    if (fs::exists(cache)) {
+        return fs::read_file(cache).value_or("").find("CMAKE_GENERATOR:INTERNAL=Ninja") != std::string::npos;
+    }
+    const auto ninja = provision::locate(provision::Tool::Ninja);
+    return ninja && ninja->has_value();
+}
+#endif
+
 Result<void> configure(const path &source_dir, const path &build_dir, const path &output_dir, const Profile &profile,
                        const Toolchain &toolchain, const std::string &install_lib,
                        const std::vector<std::string> &extra_args = {}) {
@@ -168,6 +181,18 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
     };
     const auto toolchain_args = toolchain.cmake_args();
     args.insert(args.end(), toolchain_args.begin(), toolchain_args.end());
+#ifdef _WIN32
+    // With Ninja, CMake takes a `c++` or `g++` in PATH before MSVC; cx's order starts with MSVC.
+    // The Visual Studio generators choose their own compiler and reject another one.
+    if (!toolchain.cc && !toolchain.cxx && !toolchain.toolchain_file && !toolchain.triple && uses_ninja(build_dir)) {
+        const auto c = default_c_compiler();
+        const auto cxx = default_cxx_compiler();
+        if (c && cxx) {
+            args.push_back("-DCMAKE_C_COMPILER=" + c->generic_string());
+            args.push_back("-DCMAKE_CXX_COMPILER=" + cxx->generic_string());
+        }
+    }
+#endif
     auto launcher = compiler_launcher();
     if (!launcher) {
         return forward_error(launcher);
@@ -208,7 +233,7 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
         (void)fs::remove_all(build_dir / "CMakeFiles");
     }
     const bool fresh = !fs::exists(build_dir / "CMakeCache.txt");
-    // `compiler = "msvc"` outside a developer prompt (no `cl` in PATH): Ninja would not
+    // `compiler = "msvc"` where cx couldn't set up MSVC's environment (no `cl` in PATH): Ninja would not
     // find MSVC, but CMake's default generator, Visual Studio's, does.
     const bool visual_studio = toolchain.compiler.family == compilers::Family::Msvc && !toolchain.cc &&
                                !toolchain.cxx && !process::find_program("cl");
@@ -234,6 +259,22 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
 
 /// Package roots and names, to attribute compiler diagnostics.
 using PackageRoots = std::vector<std::pair<path, std::string>>;
+
+/**
+ * @brief Whether `[[generate]]` steps need a build of their own before the sources.
+ *
+ * With cl, Ninja records the headers a source includes relative to the build tree, while the build
+ * names a generated one by its absolute path. To Ninja these are two files, and it looks at the
+ * included one before the generator rewrites it: the sources would only be compiled again by the
+ * next build.
+ */
+bool generators_first() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
 
 /** The `--timings` collector of the build, when there is one. */
 using MaybeCollector = std::optional<std::reference_wrapper<timings::Collector>>;
@@ -364,7 +405,8 @@ std::vector<path> library_files(const path &output_dir, const Manifest &m) {
 }
 
 /// {"reason":"artifact",...} for each file a member's build produced.
-void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOptions &options) {
+void emit_artifacts(const BuiltPackage &p, const path &output_dir, const path &build_dir, const Profile &profile,
+                    bool qualify_tests, const BuildOptions &options) {
     const auto emit = [&](std::string_view kind, std::string_view name, const path &file) {
         if (!fs::exists(file)) {
             return;
@@ -382,11 +424,21 @@ void emit_artifacts(const BuiltPackage &p, const path &output_dir, const BuildOp
         }
     }
     for (const auto &t : p.layout.targets) {
-        const bool wanted = t.kind == Target::Kind::Bin ||
-                            (t.kind == Target::Kind::Example && options.build_examples) ||
+        // `--example <NAME>` builds one example by its target.
+        const auto named = [&] {
+            return std::ranges::contains(options.targets, executable_target(p.manifest.name, t));
+        };
+        const bool wanted = t.kind == Target::Kind::Bin || (t.kind == Target::Kind::Test && options.build_tests) ||
+                            (t.kind == Target::Kind::Example && (options.build_examples || named())) ||
                             (t.kind == Target::Kind::Bench && options.build_benches) ||
                             (t.kind == Target::Kind::Fuzz && options.build_fuzz);
-        if (wanted && features_enabled(t, p.features)) {
+        if (!wanted || !features_enabled(t, p.features)) {
+            continue;
+        }
+        if (t.kind == Target::Kind::Test) {
+            emit(to_string(t.kind), t.name,
+                 test_program_path(build_dir, profile, p.manifest.name, t, qualify_tests));
+        } else {
             emit(t.kind == Target::Kind::Bin ? std::string_view{"bin"} : to_string(t.kind), t.name,
                  executable_path(output_dir, t));
         }
@@ -710,7 +762,6 @@ std::optional<path> find_archiver(const std_module::Compiler& compiler, bool lto
     return std::nullopt;
 }
 
-/// The Ninja backend's plan for a build, or (second) why it can't build it.
 /// The CMake project of a Ninja-backend build's dependencies cx doesn't build and of its toolchain
 /// (cmake_gen's generate_external_cmake()), configured in `<build_dir>/cmake-deps/` with the
 /// file-API queries, as the CMake backend would configure (cmake_external.hpp). Returns its build tree.
@@ -748,6 +799,7 @@ Result<path> configure_shim(const Resolution& resolution, const Profile& profile
         .transform([&] { return deps_build; });
 }
 
+/// The Ninja backend's plan for a build, or (second) why it can't build it.
 Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolution& resolution,
                                                                     const Profile& profile, const Toolchain& toolchain,
                                                                     const BuildOptions& options,
@@ -764,6 +816,10 @@ Result<std::pair<std::optional<NinjaPlan>, std::string>> plan_ninja(const Resolu
         return forward_error(build_plan);
     }
     if (auto reason = ninja_gen::unsupported(*build_plan, request)) {
+        return Plan{std::nullopt, std::move(*reason)};
+    }
+    const auto platform = toolchain.triple ? cfg::from_triple(*toolchain.triple) : cfg::host();
+    if (auto reason = ninja_gen::unsupported_for(*build_plan, platform)) {
         return Plan{std::nullopt, std::move(*reason)};
     }
     auto ninja = provision::locate(provision::Tool::Ninja);
@@ -1332,11 +1388,51 @@ Result<std::vector<std::string>> build_host_tools(const Resolution &resolution, 
         .transform([&] { return std::move(args); });
 }
 
+std::vector<std::string> generator_targets(const Resolution& resolution, const std::vector<std::string>& packages,
+                                           bool host_tools) {
+    std::set<std::string> seen;
+    std::set<std::string> targets;
+    std::vector<std::string> pending = packages;
+    const auto follow = [&](const std::vector<std::string>& names) {
+        pending.insert(pending.end(), names.begin(), names.end());
+    };
+    while (!pending.empty()) {
+        const auto name = std::move(pending.back());
+        pending.pop_back();
+        if (!seen.insert(name).second) {
+            continue;
+        }
+        const auto* pkg = resolution.find(name);
+        const bool root = pkg == nullptr && name == resolution.root.name;
+        if (root) {
+            follow(resolution.root_dependencies);
+            follow(resolution.root_dev_dependencies);
+        } else if (pkg != nullptr) {
+            follow(pkg->dependencies);
+        }
+        if (!host_tools && (root || pkg != nullptr)) {
+            follow(root ? resolution.root_build_dependencies : pkg->build_dependencies);
+        }
+        if (root ? !resolution.root.generators.empty()
+                 : pkg != nullptr && pkg->manifest && !pkg->manifest->generators.empty()) {
+            targets.insert(generator_target(name));
+        }
+    }
+    return {targets.begin(), targets.end()};
+}
+
 Result<path> generate(const Resolution &resolution) {
     const auto dir = resolution.root.target_dir() / "cx";
     return generate_cmake(resolution)
         .and_then([&](const std::string &text) { return fs::write_if_changed(dir / "CMakeLists.txt", text); })
         .transform([&](bool) { return dir; });
+}
+
+path test_program_path(const path& build_dir, const Profile& profile, std::string_view package, const Target& test,
+                       bool qualify) {
+    const auto file = executable_target(package, test, qualify) + std::string{executable_suffix()};
+    const auto in_configuration = build_dir / std::string{profile.cmake_build_type()} / file;
+    return !fs::exists(build_dir / file) && fs::exists(in_configuration) ? in_configuration : build_dir / file;
 }
 
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace) {
@@ -1359,6 +1455,42 @@ std::vector<std::string> member_targets(const BuiltPackage &package, const Build
         }
     }
     return out;
+}
+
+Result<void> apply_profile_standard(Resolution &resolution, const Profile &profile) {
+    if (!profile.standard) {
+        return {};
+    }
+    if (!resolution.root.is_workspace_resolution()) {
+        if (auto applied = apply_profile_standard(resolution.root, profile); !applied) {
+            return applied;
+        }
+    }
+    for (auto &pkg : resolution.packages) {
+        if (pkg.manifest && std::ranges::contains(resolution.root.workspace_members, pkg.name)) {
+            if (auto applied = apply_profile_standard(*pkg.manifest, profile); !applied) {
+                return applied;
+            }
+        }
+    }
+    return {};
+}
+
+Result<std::map<std::string, cmake_external::Usage>>
+dependency_usage(const Resolution& resolution, const Toolchain& toolchain, const path& work_dir) {
+    std::vector<std::string> packages;
+    for (const auto& pkg : resolution.packages) {
+        if (pkg.kind != ResolvedPackage::Kind::Native) { // the ones the project has probes for
+            packages.push_back(pkg.name);
+        }
+    }
+    if (packages.empty()) {
+        return std::map<std::string, cmake_external::Usage>{};
+    }
+    return resolve_profile(resolution.root, "debug").and_then([&](const Profile& profile) {
+        return configure_shim(resolution, profile, toolchain, {}, work_dir, work_dir, {})
+            .and_then([&](const path& dir) { return cmake_external::read(dir, packages); });
+    });
 }
 
 Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options) {
@@ -1411,6 +1543,10 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
             return resolution;
         })
         .and_then([&](Resolution resolution) -> Result<BuildResult> {
+            // A profile's `standard` replaces the members' before anything reads it.
+            if (auto applied = apply_profile_standard(resolution, profile); !applied) {
+                return forward_error(applied);
+            }
             // Build scripts first: what they report joins the packages' settings for both backends.
             note_build_scripts(resolution);
             phase_start = Clock::now();
@@ -1619,9 +1755,22 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         env.emplace_back("SOURCE_DATE_EPOCH", *epoch);
                         env.emplace_back("ZERO_AR_DATE", "1"); // Apple's ar and ld64
                     }
-                    auto compiled =
-                        compile(build_dir, jobs, profile, !options.package && !options.check_only, targets, roots,
-                                collected(), env, ninja_plan ? std::optional<path>{ninja_plan->ninja} : std::nullopt);
+                    const auto ninja = ninja_plan ? std::optional<path>{ninja_plan->ninja} : std::nullopt;
+                    Result<void> compiled;
+                    if (generators_first() && !options.check_only) {
+                        std::vector<std::string> names;
+                        for (const auto& p : packages) {
+                            names.push_back(p.manifest.name);
+                        }
+                        const auto generators = generator_targets(resolution, names, toolchain.triple.has_value());
+                        if (!generators.empty()) {
+                            compiled = compile(build_dir, jobs, profile, false, generators, roots, collected(), env, ninja);
+                        }
+                    }
+                    compiled = std::move(compiled).and_then([&] {
+                        return compile(build_dir, jobs, profile, !options.package && !options.check_only, targets, roots,
+                                       collected(), env, ninja);
+                    });
                     timed("compile", phase_start);
                     if (!compiled && messages::json_mode()) {
                         auto done = messages::message("build-finished");
@@ -1672,7 +1821,8 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     for (const auto &p : packages) {
                         note_skipped(p.layout, p.features, options);
                         if (messages::json_mode()) {
-                            emit_artifacts(p, output_dir, options);
+                            emit_artifacts(p, output_dir, build_dir, profile, resolution.root.workspace_members.size() > 1,
+                                           options);
                         }
                     }
                     // `cx check` reports when it has checked the sources, not here.

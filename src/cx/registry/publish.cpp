@@ -141,6 +141,10 @@ Result<std::vector<std::string>> package_files(const Manifest& m) {
                 target_paths.push_back(path{g.command.front()}.lexically_normal().generic_string());
             }
         }
+        // `[lib] modules` are part of the package whether or not their feature is on.
+        if (m.lib_modules) {
+            target_paths.insert(target_paths.end(), m.lib_modules->files.begin(), m.lib_modules->files.end());
+        }
         constexpr std::array kDirs{"include", "src", "tests", "examples", "benches", "fuzz"};
         std::vector<std::string> out;
         for (const auto& file : all) {
@@ -269,6 +273,12 @@ Result<std::string> inline_dependency(const Dependency& dep) {
     if (dep.is_public) {
         fields.push_back(std::format("public = {}", *dep.is_public ? "true" : "false"));
     }
+    if (dep.license) {
+        fields.push_back("license = " + toml::quote(*dep.license));
+    }
+    if (dep.links) {
+        fields.push_back("links = " + toml::quote(*dep.links));
+    }
     std::string out = "{ ";
     for (std::size_t i = 0; i < fields.size(); ++i) {
         out += (i == 0 ? "" : ", ") + fields[i];
@@ -370,7 +380,7 @@ Result<PackageArchive> build_archive(const Manifest& m, const path& target_dir) 
                 }
             }
         }
-        const auto prefix = std::format("{}-{}", m.name, m.version);
+        const auto prefix = std::format("{}-{}", package_file_name(m.name), m.version);
         std::vector<archive::File> entries;
         for (const auto& file : files) {
             auto content = fs::read_file(m.root / file).and_then([&](std::string text) {
@@ -443,6 +453,7 @@ Result<IndexVersion> make_index_entry(
     }
     entry.description = m.description;
     entry.license = m.license;
+    entry.links = m.links;
     // Without `package.cx-version`, the newest key the manifest uses says.
     entry.cx_version = cx_version_text(m.cx_version.value_or(needed_cx_version(m).first));
     std::vector<std::pair<const Dependency*, bool>> declared; // (dependency, is a build-dependency)
@@ -484,6 +495,87 @@ Result<IndexVersion> make_index_entry(
                                       .build = is_build});
     }
     return entry;
+}
+
+Result<std::vector<std::size_t>> publish_order(std::span<const Manifest> packages) {
+    std::vector<std::size_t> order;
+    std::vector<std::size_t> stack;
+    const std::function<Result<void>(std::size_t)> visit = [&](std::size_t i) -> Result<void> {
+        if (std::ranges::contains(order, i)) {
+            return {};
+        }
+        if (const auto start = std::ranges::find(stack, i); start != stack.end()) {
+            std::string cycle;
+            for (auto it = start; it != stack.end(); ++it) {
+                cycle += packages[*it].name + " -> ";
+            }
+            return fail("the members depend on each other in a cycle, so none of them can be published first: {}{}",
+                        cycle, packages[i].name);
+        }
+        stack.push_back(i);
+        for (std::size_t j = 0; j < packages.size(); ++j) {
+            const auto needs = [&](const std::vector<Dependency>& deps) {
+                return std::ranges::contains(deps, packages[j].name, &Dependency::name);
+            };
+            if (needs(packages[i].dependencies) || needs(packages[i].build_dependencies)) {
+                if (auto r = visit(j); !r) {
+                    return r;
+                }
+            }
+        }
+        stack.pop_back();
+        order.push_back(i);
+        return {};
+    };
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (auto r = visit(i); !r) {
+            return forward_error(r);
+        }
+    }
+    return order;
+}
+
+bool has_version(const std::vector<IndexVersion>& versions, std::string_view version) {
+    return std::ranges::any_of(versions, [&](const IndexVersion& v) { return v.version.to_string() == version; });
+}
+
+Result<void>
+check_member_dependencies(const Manifest& package, std::span<const Manifest> members,
+                          const std::vector<std::string>& publishing,
+                          const std::function<Result<std::vector<Version>>(const std::string&)>& published) {
+    for (const auto* list : {&package.dependencies, &package.build_dependencies}) {
+        for (const auto& dep : *list) {
+            const auto member = std::ranges::find(members, dep.name, &Manifest::name);
+            if (member == members.end()) {
+                continue;
+            }
+            if (dep.kind == Dependency::Kind::Path) {
+                return fail("`{0}` depends on the member `{1}` by path, which means nothing outside the workspace; "
+                            "write `{2} = \"^{3}\"` {4} instead (inside the workspace, `{1}` is still the member)",
+                            package.name, dep.name, toml::format_key(dep.name), member->version,
+                            dep.inherited ? "in `[workspace.dependencies]`" : "in its cx.toml");
+            }
+            if (dep.kind != Dependency::Kind::Registry) {
+                continue;
+            }
+            const auto version = Version::parse(member->version);
+            if (version && std::ranges::contains(publishing, dep.name) && dep.registry.versions.contains(*version)) {
+                continue;
+            }
+            auto versions = published(dep.name);
+            if (!versions) {
+                return forward_error(versions);
+            }
+            if (std::ranges::any_of(*versions, [&](const Version& v) { return dep.registry.versions.contains(v); })) {
+                continue;
+            }
+            return fail("`{}` depends on the member `{}` {}, which the registry doesn't have{}", package.name, dep.name,
+                        dep.registry.requirement,
+                        member->publish ? std::format("; publish it too (`-p {}`, or `--workspace`)", dep.name)
+                                        : std::string{", and the member has `publish = false`"});
+        }
+    }
+    return {};
 }
 
 Result<void> publish_static(const Index& index, const std::string& name, const PackageArchive& archive,
@@ -550,7 +642,7 @@ Result<void> publish_api(const Index& index, const std::string& name, const Pack
 }
 
 Result<void> check_binary_url(const IndexBinary& binary, std::string_view name, std::string_view version) {
-    const auto prefix = std::format("binaries/{}/{}/", name, version);
+    const auto prefix = std::format("binaries/{}/{}/", package_file_name(name), version);
     const std::string_view file = std::string_view{binary.url}.substr(std::min(prefix.size(), binary.url.size()));
     if (!binary.url.starts_with(prefix) || file.empty() || file.find_first_of("/\\") != std::string_view::npos ||
         file.starts_with('.')) {
@@ -582,7 +674,7 @@ dist_binaries(const std::filesystem::path& dir, std::string_view name, std::stri
                     return fail("`{}` doesn't match its SHA-256 in `{}`; run `cx dist` again",
                                 (dir / asset.file).string(), manifest.string());
                 }
-                const auto path = std::format("binaries/{}/{}/{}", name, version, asset.file);
+                const auto path = std::format("binaries/{}/{}/{}", package_file_name(name), version, asset.file);
                 out.first.push_back(
                     {.platform = asset.platform, .url = path, .checksum = "sha256:" + asset.sha256, .bins = bins});
                 out.second.push_back({.path = path, .bytes = std::move(*bytes)});

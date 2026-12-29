@@ -328,3 +328,114 @@ protoc = "^29"
     REQUIRE_OK(inline_fmt);
     CHECK_EQ(*inline_fmt, "{ version = \"^11\", public = true }");
 }
+
+namespace {
+
+Manifest member(std::string name, std::vector<std::string> dependencies) {
+    Manifest m;
+    m.name = std::move(name);
+    m.version = "1.2.0";
+    for (auto& dep : dependencies) {
+        Dependency d;
+        d.name = std::move(dep);
+        d.kind = Dependency::Kind::Registry;
+        d.registry.requirement = "^1.0";
+        d.registry.versions = *VersionSet::parse_requirement("^1.0");
+        m.dependencies.push_back(std::move(d));
+    }
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("publish: members in dependency order") {
+    std::vector<Manifest> members{member("app", {"http", "fmt"}), member("core", {}), member("http", {"core"}),
+                                  member("zoo", {})};
+    auto order = registry::publish_order(members);
+    REQUIRE_OK(order);
+    CHECK(*order == (std::vector<std::size_t>{1, 2, 0, 3}));
+    // Build-dependencies count, dev-dependencies aren't published.
+    members[1].build_dependencies = member("", {"zoo"}).dependencies;
+    members[1].dev_dependencies = member("", {"app"}).dependencies;
+    order = registry::publish_order(members);
+    REQUIRE_OK(order);
+    CHECK(*order == (std::vector<std::size_t>{3, 1, 2, 0}));
+
+    members[1] = member("core", {"app"});
+    const auto cycle = registry::publish_order(members);
+    REQUIRE(!cycle);
+    CHECK(cycle.error().message().ends_with("published first: app -> http -> core -> app"));
+}
+
+TEST_CASE("publish: a member's dependencies on other members") {
+    std::vector<Manifest> members{member("core", {}), member("http", {"core", "fmt"})};
+    std::vector<Version> in_registry;
+    const auto published = [&](const std::string&) -> Result<std::vector<Version>> { return in_registry; };
+    const auto check = [&](std::vector<std::string> publishing) {
+        return registry::check_member_dependencies(members[1], members, publishing, published);
+    };
+    CHECK_OK(check({"core", "http"}));
+    auto missing = check({"http"});
+    REQUIRE(!missing);
+    CHECK_EQ(missing.error().message(), "`http` depends on the member `core` ^1.0, which the registry doesn't have; "
+                                        "publish it too (`-p core`, or `--workspace`)");
+    members[0].publish = false;
+    missing = check({"http"});
+    REQUIRE(!missing);
+    CHECK(missing.error().message().ends_with("and the member has `publish = false`"));
+    in_registry = {*Version::parse("1.1.0")};
+    CHECK_OK(check({"http"}));
+    // The member's own version must fit the requirement, or an older one in the registry.
+    members[0].version = "2.0.0";
+    CHECK_OK(check({"core", "http"}));
+    in_registry.clear();
+    CHECK_ERR(check({"core", "http"}));
+
+    members[1].dependencies[0].kind = Dependency::Kind::Path;
+    const auto path = check({"core", "http"});
+    REQUIRE(!path);
+    CHECK(path.error().message().find("write `core = \"^2.0.0\"` in its cx.toml instead") != std::string::npos);
+}
+
+TEST_CASE("publish: versions the registry has, and staged versions over an index") {
+    registry::IndexVersion v;
+    v.version = *Version::parse("1.0.0");
+    v.yanked = true;
+    CHECK(registry::has_version({v}, "1.0.0")); // a yanked version can't be published again either
+    CHECK(!registry::has_version({v}, "1.0.1"));
+    CHECK(!registry::has_version({}, "1.0.0"));
+
+    const TempDir dir;
+    REQUIRE_OK(fs::write_file(dir.path / "config.toml", "dl = \"archives/{name}-{version}.tar.gz\"\n"));
+    REQUIRE_OK(fs::write_file(dir.path / registry::index_path("core"),
+                              "[[version]]\nversion = \"1.0.0\"\nchecksum = \"sha256:00\"\n"
+                              "[[version]]\nversion = \"2.0.0\"\nchecksum = \"sha256:01\"\n"));
+    auto index = registry::Index::open(dir.path.string());
+    REQUIRE_OK(index);
+    const auto staged = [&](std::string_view version) {
+        registry::IndexVersion entry;
+        entry.version = *Version::parse(version);
+        entry.checksum = "sha256:staged";
+        entry.cx_package = true;
+        return registry::StagedPackage{.name = "core", .version = entry, .dir = dir.path / "unpacked"};
+    };
+    index->stage({staged("1.5.0"), staged("2.0.0")});
+    const auto versions = index->versions("core");
+    REQUIRE_OK(versions);
+    REQUIRE((*versions)->size() == 3);
+    CHECK_EQ((**versions)[1].version.to_string(), "1.5.0");
+    CHECK_EQ((**versions)[2].checksum, "sha256:staged"); // replaces the published one
+    const auto fetched = index->fetch("core", (**versions)[1]);
+    REQUIRE_OK(fetched);
+    CHECK(*fetched == dir.path / "unpacked"); // used where it is, never copied into the cache
+}
+
+TEST_CASE("publish: package.publish") {
+    const auto closed = parse_manifest("[package]\nname = \"a\"\npublish = false\n", "/tmp/a");
+    REQUIRE_OK(closed);
+    CHECK(!closed->publish);
+    CHECK_EQ(needed_cx_version(*closed).second, "package.publish");
+    const auto open = parse_manifest("[package]\nname = \"a\"\n", "/tmp/a");
+    REQUIRE_OK(open);
+    CHECK(open->publish);
+}

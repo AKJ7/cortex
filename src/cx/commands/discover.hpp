@@ -22,9 +22,15 @@ namespace cx::discover {
 /// Opens the registry at `url`, with its configured name's token and signing keys.
 Result<registry::Index> open_index(const std::string& url, const std::optional<std::string>& name);
 
-/// `cx search` output: `name = "version"  # description` lines, ready for cx.toml, with
-/// the comments aligned.
-std::string format_search(const std::vector<registry::SearchEntry>& entries);
+/**
+ * @brief `cx search` output: `name = "version"  # description` lines, ready for cx.toml, with the comments aligned.
+ *
+ * @param entries The matches, in the order to print them
+ * @param registry The registry's name with `--registry`, written into every line; none for the default one
+ * @return The lines
+ */
+std::string format_search(const std::vector<registry::SearchEntry>& entries,
+                          const std::optional<std::string>& registry = std::nullopt);
 
 /// The version `cx info NAME[@REQ]` shows: the exact version, else the newest matching
 /// the requirement (or any, without one) that isn't yanked, preferring releases.
@@ -32,10 +38,20 @@ Result<const registry::IndexVersion*> pick_version(const std::string& name,
                                                    const std::vector<registry::IndexVersion>& versions,
                                                    const std::optional<std::string>& requirement);
 
-/// `cx info`: one version of a package, and the list of all of them.
+/**
+ * @brief `cx info`: one version of a package, and the list of all of them.
+ *
+ * @param name The package's name
+ * @param versions Every version in the index
+ * @param shown The version to describe
+ * @param source_url Where its archive is
+ * @param registry_url The registry's URL
+ * @param registry The registry's name with `--registry`, for the line to add to cx.toml; none for the default one
+ * @return The text to print
+ */
 std::string format_info(const std::string& name, const std::vector<registry::IndexVersion>& versions,
                         const registry::IndexVersion& shown, const std::string& source_url,
-                        const std::string& registry_url);
+                        const std::string& registry_url, const std::optional<std::string>& registry = std::nullopt);
 json::Value info_message(const std::string& name, const std::vector<registry::IndexVersion>& versions,
                          const registry::IndexVersion& shown, const std::string& source_url,
                          const std::string& registry_url);

@@ -139,6 +139,10 @@ crates.io:
 | 2 | `2/<name>` |
 | 3 | `3/<first letter>/<name>` |
 | 4 or more | `<first two>/<next two>/<name>` |
+| [scoped](publishing.md#scoped-packages), `<scope>/<name>` | `scopes/<scope>/<name>` |
+
+In file names, a scoped package's `/` is a dot: `{name}` in `dl` becomes
+`acme.zlib`, so archives stay in one directory.
 
 Each package file is TOML, with one `[[version]]` table per published version.
 Publishing a version ([`cx publish`](publishing.md)) appends a block:
@@ -157,6 +161,7 @@ language = "c++"                # with standard: what its cx.toml asks for (cx p
 standard = 20
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 published = "2026-11-30T12:00:00Z"   # when it was published (RFC 3339, UTC), for exclude-newer and cooldown
+links = "z"                     # the native library it provides, from `[lib] links`
 languages = ["cuda"]            # GPU languages of its sources ("cuda", "hip"): it needs that toolkit
 
 [version.dependencies]

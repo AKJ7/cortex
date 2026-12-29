@@ -7,13 +7,14 @@
  */
 #include "cx/buildsys/toolchain.hpp"
 
+#include "cx/buildsys/msvc.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
 
-#include <array>
 #include <cstdlib>
 #include <format>
+#include <initializer_list>
 
 namespace cx {
 namespace {
@@ -82,6 +83,50 @@ Result<Toolchain> use_managed_cross(Toolchain out, const compilers::ManagedTarge
     return out;
 }
 
+/// `--target <arch>-w64-mingw32` without compilers of the user's own: the MinGW-w64 GCC (or
+/// llvm-mingw's Clang) in PATH, whose programs carry the triple.
+Result<Toolchain> use_mingw(Toolchain out, const std::string& triple, const std::string& processor) {
+    const auto find = [&](std::string_view gcc, std::string_view clang) {
+        auto found = process::find_program(std::format("{}-{}", triple, gcc));
+        return found ? found : process::find_program(std::format("{}-{}", triple, clang));
+    };
+    if (!out.cc) {
+        out.cc = find("gcc", "clang");
+        out.cc_key = "--target";
+    }
+    if (!out.cxx) {
+        out.cxx = find("g++", "clang++");
+        out.cxx_key = "--target";
+    }
+    if (!out.cc || !out.cxx) {
+        return fail("`--target {0}` needs MinGW-w64, but `{0}-{1}` was not found in PATH; install it (Debian and "
+                    "Ubuntu: `g++-mingw-w64`, Fedora: `mingw64-gcc-c++`, Arch: `mingw-w64-gcc`, Homebrew: "
+                    "`mingw-w64`, or llvm-mingw), or add `[target.{0}]` with your own `cc` and `cxx` to cx.toml or "
+                    "`.cx/config.toml`",
+                    triple, out.cc ? "g++" : "gcc");
+    }
+    // On Windows itself (MSYS2), CMake would take a set system name for a cross build.
+    if (cfg::host().os != "windows") {
+        out.cmake_defines.try_emplace("CMAKE_SYSTEM_NAME", "Windows");
+        out.cmake_defines.try_emplace("CMAKE_SYSTEM_PROCESSOR", processor);
+    }
+    if (const auto windres = process::find_program(triple + "-windres")) {
+        out.cmake_defines.try_emplace("CMAKE_RC_COMPILER", windres->generic_string());
+    }
+    return out;
+}
+
+#ifndef _WIN32
+std::optional<std::filesystem::path> first_program(std::initializer_list<std::string> names) {
+    for (const auto& name : names) {
+        if (auto found = process::find_program(name)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+#endif
+
 } // namespace
 
 std::vector<std::string> Toolchain::cmake_args() const {
@@ -118,30 +163,18 @@ std::filesystem::path Toolchain::output_dir(const std::filesystem::path& target_
 
 std::optional<std::filesystem::path> default_cxx_compiler() {
 #ifdef _WIN32
-    constexpr std::array<const char*, 4> kNames{"cl", "clang-cl", "g++", "clang++"};
+    return msvc::default_compiler(true, process::find_program);
 #else
-    constexpr std::array<const char*, 3> kNames{"c++", "g++", "clang++"};
+    return first_program({"c++", "g++", "clang++"});
 #endif
-    for (const auto* name : kNames) {
-        if (auto found = process::find_program(name)) {
-            return found;
-        }
-    }
-    return std::nullopt;
 }
 
 std::optional<std::filesystem::path> default_c_compiler() {
 #ifdef _WIN32
-    constexpr std::array<const char*, 4> kNames{"cl", "clang-cl", "gcc", "clang"};
+    return msvc::default_compiler(false, process::find_program);
 #else
-    constexpr std::array<const char*, 3> kNames{"cc", "gcc", "clang"};
+    return first_program({"cc", "gcc", "clang"});
 #endif
-    for (const auto* name : kNames) {
-        if (auto found = process::find_program(name)) {
-            return found;
-        }
-    }
-    return std::nullopt;
 }
 
 Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& config,
@@ -170,11 +203,13 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
     std::string cxx_key = "toolchain.cxx";
     // A Linux triple cx has toolchains for, without compilers of the user's own.
     std::optional<compilers::ManagedTarget> cross;
+    std::optional<std::string> mingw; // or a MinGW-w64 triple: CMake's name of its processor
     if (triple) {
         const auto in_manifest = root.platforms.find(*triple);
         const auto in_config = config.platforms.find(*triple);
         cross = compilers::managed_target(*triple);
-        if (in_manifest == root.platforms.end() && in_config == config.platforms.end() && !cross) {
+        mingw = compilers::mingw_processor(*triple);
+        if (in_manifest == root.platforms.end() && in_config == config.platforms.end() && !cross && !mingw) {
             std::string known;
             for (const auto& [t, _] : root.platforms) {
                 known += (known.empty() ? "" : ", ") + t;
@@ -199,9 +234,11 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
         }
         if (merged.cc || merged.cxx || merged.toolchain_file) {
             cross.reset(); // the section's own compilers
+            mingw.reset();
         }
-        // musl programs are linked statically unless the target says otherwise.
-        out.static_link = merged.static_link.value_or(cfg::from_triple(*triple).env == "musl");
+        // musl programs are linked statically unless the target says otherwise; so are MinGW-w64's,
+        // which would need libstdc++'s, libgcc's and winpthreads' DLLs next to them.
+        out.static_link = merged.static_link.value_or(mingw || cfg::from_triple(*triple).env == "musl");
         out.triple = triple;
         out.toolchain_file = merged.toolchain_file;
         out.sysroot = merged.sysroot;
@@ -229,6 +266,22 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
         cxx = env;
         cxx_key = "CXX";
     }
+    std::optional<compilers::Spec> spec;
+    if (compiler) {
+        auto parsed = compilers::parse_spec(*compiler);
+        if (!parsed) {
+            return forward_error(parsed);
+        }
+        spec = std::move(*parsed);
+    }
+    // MSVC's environment, before anything is looked up in PATH. Only the compilers that name MSVC
+    // need it to exist; the default ("system") goes on with whatever else is in PATH.
+    if (!triple && !(cc && cxx && !msvc::needs_environment(*cc) && !msvc::needs_environment(*cxx))) {
+        const bool required = spec && (spec->family == compilers::Family::Msvc || spec->clang_cl) && !(cc && cxx);
+        if (auto loaded = msvc::load(required ? spec->text() : "system"); !loaded && required) {
+            return std::unexpected(Error{std::format("{} ({})", loaded.error().message(), compiler_origin)});
+        }
+    }
     if (cc) {
         auto found = find_compiler(*cc, cc_key);
         if (!found) {
@@ -245,11 +298,7 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
         out.cxx = std::move(*found);
         out.cxx_key = cxx_key;
     }
-    if (compiler) {
-        auto spec = compilers::parse_spec(*compiler);
-        if (!spec) {
-            return forward_error(spec);
-        }
+    if (spec) {
         out.compiler = *spec;
         out.compiler_origin = compiler_origin;
     }
@@ -257,27 +306,34 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
     if (out.cc && out.cxx) {
         return out;
     }
+    if (mingw) {
+        return use_mingw(out, *triple, *mingw);
+    }
     if (cross) {
         return use_managed_cross(out, *cross, fetch, compiler_origin);
     }
-    if (out.compiler.family == compilers::Family::Msvc) {
-        // CMake's Visual Studio generator finds MSVC itself; cx only checks it is there.
-        auto vs = compilers::find_visual_studio();
-        if (!vs) {
-            return std::unexpected(Error{std::format("{} ({})", vs.error().message(), compiler_origin)});
+    if (out.compiler.family == compilers::Family::Msvc || out.compiler.clang_cl) {
+        // Checked again: load() has nothing to do in a Developer Prompt, or for a `--target`.
+        if (!process::find_program("cl")) {
+            if (auto vs = compilers::find_visual_studio(out.compiler.text()); !vs) {
+                return std::unexpected(Error{std::format("{} ({})", vs.error().message(), compiler_origin)});
+            }
         }
-    } else if (out.compiler.managed()) {
+    }
+    if (out.compiler.managed()) {
         auto release = compilers::resolve(out.compiler, fetch, compiler_origin);
         if (!release) {
             return forward_error(release);
         }
         if (*release) {
             if (!out.cc) {
-                out.cc = compilers::c_compiler(**release);
+                out.cc = out.compiler.clang_cl ? compilers::program(**release, "clang-cl")
+                                               : compilers::c_compiler(**release);
                 out.cc_key = "toolchain.compiler";
             }
             if (!out.cxx) {
-                out.cxx = compilers::cxx_compiler(**release);
+                out.cxx = out.compiler.clang_cl ? compilers::program(**release, "clang-cl")
+                                                : compilers::cxx_compiler(**release);
                 out.cxx_key = "toolchain.compiler";
             }
             out.managed = std::move(*release);

@@ -22,6 +22,9 @@ server (API registry).
   newest older version in the registry and refuse a bump that's too small
   (`has breaking changes for a patch release`; `--no-semver-check` skips it).
   `cx semver-check` shows the changes on their own (`--baseline 1.4.0`).
+  Class templates' public members count too. Every header must compile on its
+  own (dev-dependencies are available), else publishing fails; leave one out
+  with `[package.metadata.cx] semver-check-exclude = ["include/x/win32.hpp"]`.
 - Usage notes for coding agents: a `## Usage` section in the README, or
   `usage = "AGENTS.md"` in `[package]` (packaged; `cx info <name> --usage`
   prints it).
@@ -36,9 +39,16 @@ server (API registry).
 $ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, fuzz/, LICENSE*, README*)
 $ cx semver-check            # API changes since the last published version, and whether the bump allows them
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
-$ cx publish --dry-run       # all checks, no upload
+$ cx publish --dry-run       # all checks, no upload (without a registry: those that need none)
 $ cx publish                 # to the default registry (or --registry NAME)
+$ cx publish --workspace     # every member, in dependency order (or -p A -p B)
 ```
+
+- **Workspaces:** members to be published depend on each other by version
+  (`core = "^1.2"`, still the member inside the workspace), never by `path`.
+  cx packages and builds all of them before the first upload and skips versions
+  the registry has, so a rerun continues an interrupted release. Keep a member
+  out with `publish = false` in its `[package]`.
 
 - Adjust files with `[package] include = ["data/**"]` / `exclude = [...]`.
   Generator inputs, `build.c`/`build.cpp` and `build.cmake` are included
@@ -105,6 +115,12 @@ last owner; the administrator uses `cx-registry owner add|remove DIR <pkg>
 a user keep working as before. `DIR/.cx-registry/log.toml` records every
 publish, yank and owner change.
 
+Scoped packages: `name = "acme/zlib"` belongs to the scope `acme`. The
+administrator creates it (`cx-registry scope add DIR acme --owner team:infra`;
+also `scope list`, `scope remove`); only the scope's owners publish into it.
+`cx`, `std` and `cortex` are reserved. A token without a user needs the package
+glob `acme/*`.
+
 ## Yanking
 
 ```console
@@ -154,6 +170,7 @@ download them instead of compiling (`--build` forces a source build).
 | --- | --- |
 | `needs a description and a license` | add both to `[package]` |
 | `is a path dependency` / `git dependency` | publish that dependency first, then depend on its version |
+| `depends on the member ... by path` | write the version requirement the message gives; it still builds the member |
 | `comes from the registry at ..., but the package is published to ...` | all dependencies must come from the target registry |
 | `already in the registry` | bump `package.version` |
 | `HTTP 401` / `403` | `cx login --registry NAME` or set `CX_TOKEN_<NAME>` |

@@ -580,13 +580,26 @@ std::vector<Explanation> all_flags(const Context& context) {
         {
             Explanation e{.subject = standard_flag(*m), .steps = {}, .applies_to = {}, .packages = {name}};
             const auto* written = locator.find(m->manifest_path(), {"package", "standard"});
-            e.steps.push_back(
+            if (m->standard_profile) {
+                const auto root = context.resolution.root.manifest_path();
+                const std::string_view section = *m->standard_profile;
+                e.steps.push_back(
+                    {.relation = "set by",
+                     .text = std::format("profile.{}.standard = {}", section, m->standard),
+                     .location = locator.where(root, {"profile", section, "standard"})});
+                e.steps.push_back({.relation = "instead of",
+                                   .text = written != nullptr
+                                               ? std::format("package.standard of `{}`", name)
+                                               : std::format("the default standard of `{}`", name)});
+            } else {
+                e.steps.push_back(
                 {.relation = "set by",
                  .text = written != nullptr ? std::format("package.standard = {} of `{}`", m->standard, name)
                                             : std::format("the default standard of `{}` ({} {})", name,
                                                           m->language == Language::C ? "C" : "C++", m->standard),
                  .location =
                      written != nullptr ? locator.where(m->manifest_path(), {"package", "standard"}) : std::string{}});
+            }
             e.steps.push_back({.relation = "through",
                                .text = "CMake's compile features, which add it only when the compiler's default is "
                                        "older"});
@@ -797,12 +810,23 @@ std::vector<Explanation> explain_toolchain(const Manifest& root, const config::C
                                      : (config.toolchain.cc ? *config.toolchain.cc : root.toolchain.cc.value_or("")))),
                  .location = location});
             drop(std::format("toolchain.{}", field), location);
+        } else if (key == "--target") {
+            const auto triple = toolchain.triple.value_or("");
+            e.steps.push_back({.relation = "chosen by",
+                               .text = std::format("--target {0}, the first of {0}-{1} and {0}-{2} in PATH", triple,
+                                                   cxx ? "g++" : "gcc", cxx ? "clang++" : "clang"),
+                               .location = ""});
         } else {
+#ifdef _WIN32
+            const auto order = std::format("cx's default on Windows, the first of MSVC, clang-cl, {}",
+                                           cxx ? "g++ and clang++" : "gcc and clang");
+#else
+            const auto order = std::format("CMake's default, the first of {} in PATH",
+                                           cxx ? "c++, g++ and clang++" : "cc, gcc and clang");
+#endif
             e.steps.push_back(
                 {.relation = "chosen by",
-                 .text = std::format("CMake's default, the first of {} in PATH (nothing sets toolchain.{}, "
-                                     "toolchain.compiler or {})",
-                                     cxx ? "c++, g++ and clang++" : "cc, gcc and clang", field, env),
+                 .text = std::format("{} (nothing sets toolchain.{}, toolchain.compiler or {})", order, field, env),
                  .location = ""});
         }
         e.steps.insert(e.steps.end(), lower.begin(), lower.end());

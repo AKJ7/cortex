@@ -8,6 +8,7 @@ new resolutions skip it.
 $ cx package                          # target/package/mylib-1.2.0.tar.gz, built once to check it
 $ cx publish                          # package and publish to the default registry
 $ cx publish --registry internal --dry-run
+$ cx publish --workspace              # every member, in dependency order
 $ cx yank mylib@1.2.0                 # and `cx yank mylib@1.2.0 --undo`
 $ cx semver-check                     # compare the API with the last published version
 ```
@@ -73,23 +74,106 @@ $ cx publish --no-semver-check        # skip the check
   into a JSON AST (`-Xclang -ast-dump=json`), once for each version; the
   baseline's archive comes from the registry like a dependency's. Clang is
   the project's compiler if it is Clang, else `clang++` in PATH. Dependencies'
-  headers come from the current resolution, and cx writes stand-ins for the
-  generated `<name>/export.h(pp)`.
+  headers, those of dev-dependencies included, come from the current
+  resolution, and cx writes stand-ins for the generated
+  `<name>/export.h(pp)`. When a header doesn't compile with the usual include
+  directories, cx configures the CMake dependencies once to learn which ones
+  their targets really export.
 - **What counts:** removed functions, types, variables and enumerators;
   changed parameter or return types; lost default arguments; class layout
   (members added before others, reordered or retyped; new bases; virtual
-  functions added or reordered) and enumerator values. Template definitions,
-  function bodies and anything in a `detail` or anonymous namespace are not
-  compared; templates count by name. Macros are not compared yet.
+  functions added or reordered) and enumerator values. Function bodies, macros
+  and anything in a `detail` or anonymous namespace are not compared.
+- **Class templates** count with their public and protected members, by name
+  and signature, and so do their partial specializations:
+
+  ```
+  removed:  `mylib::Box<>::get() const` (include/mylib/box.hpp)
+  ```
+
+  Renaming a template parameter is no change. Layout, private members,
+  `noexcept` and `requires` clauses aren't compared, nor are the members of
+  full specializations (`template <> class Box<int>`), which Clang's AST
+  doesn't tell apart from instantiations.
+- **Lambdas and unnamed types** are compared without their source location, so
+  a function that returns a lambda doesn't change when it moves.
 - **API and ABI:** layout and enumerator values only change the ABI. That
   only counts for `[lib] kind = "shared"` or `"both"`: a static library is
   rebuilt by its users. For shared libraries, cx also builds both versions
   and runs libabigail's `abidiff` on them when it is installed: removed or
   changed functions and variables (such as one that takes a struct whose
   layout changed) are an ABI break, added ones an addition.
-- **Not a hard gate:** when the check can't run (no Clang, no registry, the
-  baseline's headers don't compile on their own, offline), `cx package` and
-  `cx publish` warn and go on. `cx semver-check` itself fails then.
+- **When the check can't run** for a reason outside the package (no Clang, no
+  registry, offline, a baseline whose headers don't compile), `cx package`
+  and `cx publish` warn and go on. `cx semver-check` itself fails then.
+- **Headers that don't compile:** when it's this version's headers that don't
+  compile on their own, all three fail, since nothing was compared. Fix the
+  header, or leave it out (see below).
+
+### Leaving headers out
+
+A header that needs something cx doesn't manage (a platform's SDK, another
+compiler) can be left out of the check, by its path from the package's root.
+Globs work too:
+
+```toml
+[package.metadata.cx]
+semver-check-exclude = ["include/mylib/win32.hpp"]
+```
+
+It applies to both versions, and always comes from the current `cx.toml`. A
+pattern that matches no header is a warning.
+
+## Checking a release without a registry
+
+`cx publish --dry-run` runs every check and uploads nothing. Without a
+configured registry it still checks the metadata and the dependencies'
+sources, packages, and builds the archive, then says what it left out:
+
+```
+warning: no registry is configured: the version, the dependencies' registry and the API were not checked
+```
+
+With `--registry` or `--index`, and for a real `cx publish`, the registry is
+needed.
+
+## Publishing a workspace
+
+`cx publish --workspace` publishes every member of a
+[workspace](workspaces.md), and `-p A -p B` the members named. `cx package`
+takes the same options.
+
+```console
+$ cx publish --workspace --dry-run    # package and check every member, upload nothing
+$ cx publish --workspace
+$ cx publish -p core -p cli
+```
+
+Members that are published must depend on each other by **version**, since a
+path means nothing outside the workspace:
+
+```toml
+# cli/cx.toml
+[dependencies]
+core = "^1.2"      # inside the workspace this is still the member `core`
+```
+
+- **Order:** a member comes after the members it depends on. A cycle between
+  members is an error.
+- **Everything is checked first:** cx packages, compares the API of and builds
+  every member before it uploads the first one. A member is built against the
+  packages just made of the members before it, as if they were already in the
+  registry. When one fails, nothing was uploaded.
+- **Versions already in the registry** are skipped with a note, so running the
+  command again after an interrupted upload goes on where it stopped. Bump the
+  versions of the members you want to release.
+- **Members that aren't for publishing** say so with `publish = false` in
+  `[package]`. `--workspace` skips them, and naming one with `-p` is an error,
+  as is publishing a member that depends on one.
+- **A member left out:** when `-p` names a member whose dependency is another
+  member that the registry doesn't have yet, cx says to publish that one too.
+
+`--binaries` takes one package at a time.
 
 ## What a registry requires
 
@@ -161,6 +245,9 @@ The API, for anyone writing a registry server:
 | `DELETE <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | remove owners |
 | `POST <api>/v1/trusted-publishing/token` | `{"token": "<OIDC identity token>"}` | [trusted publishing](#trusted-publishing-from-ci): `{"token": "...", "expires": "<RFC 3339>", "packages": [...]}` (optional) |
 
+- **A scoped package's `<name>`** is two path parts,
+  `/v1/packages/acme/zlib/1.3.0`. No version is mistaken for a name, because
+  versions start with a digit and names with a letter.
 - **The index entry** is the exact `[[version]]` block to append to the
   package's index file, including the archive's `checksum`. The server should
   check that the checksum matches the archive and that the version is new.
@@ -263,6 +350,48 @@ $ cx owner remove fmt-extras bob
   action, package, version or owners, user and token name), so an
   administrator can answer "who published this?".
 - **Static registries** have no server, so `cx owner` says so and fails.
+
+### Scoped packages
+
+A package can be named `<scope>/<name>`, such as `acme/zlib`. The scope says
+who publishes it, and only its owners can publish anything in it, so nobody
+else can take a name that looks like theirs. Names without a scope stay as
+they are.
+
+```toml
+[package]
+name = "acme/zlib"
+```
+
+On `cx-registry`, the administrator creates scopes and says who owns them:
+
+```console
+$ cx-registry scope add /srv/cx acme --owner team:infra --owner alice
+$ cx-registry scope list /srv/cx
+acme  owners=alice, team:infra
+$ cx-registry scope remove /srv/cx acme --owner alice    # one owner
+$ cx-registry scope remove /srv/cx acme                  # the scope
+```
+
+- **Names:** both parts follow the rules for package names, and there is one
+  scope at most. `cx`, `std` and `cortex` are reserved, and two scopes can't
+  differ only in case.
+- **Publishing and yanking** a scoped package with a user's token needs that
+  user to own the scope, directly or through a team, or to own the package.
+  Publishing never creates a scope.
+- **Owners of one package:** `cx owner add acme/zlib bob` lets `bob` publish
+  that package without the rest of the scope. `cx owner list` shows both kinds.
+- **Tokens without a user** publish what their package globs allow: `acme/*`
+  is the scope, while `acme` is only the package of that name.
+- **Handing a scope over** means changing its owners. Its packages keep their
+  names, because lockfiles refer to them. Removing a scope leaves its packages
+  published, and nobody can add to them until it's created again.
+- **Files:** `<ROOT>/.cx-registry/scopes.toml` (scope → owners), never served;
+  changes are in `log.toml` too.
+- **Static registries** accept any scope: whoever can write to the index
+  decides.
+
+See [Scoped packages](dependencies.md#scoped-packages) for using one.
 
 ### Trusted publishing from CI
 

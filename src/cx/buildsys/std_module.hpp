@@ -56,6 +56,16 @@ struct Compiler {
 };
 
 /**
+ * @brief Turns what `cl` or `clang-cl` made of the probe file into the macros parse_predefines() reads.
+ *
+ * `cl` can't print its macros, so the probe has a line `cx_<name> = "<value>"` for each it needs.
+ *
+ * @param preprocessed The preprocessed probe file
+ * @return `#define` lines; clang-cl's have Clang's macros besides MSVC's
+ */
+std::string msvc_macros(std::string_view preprocessed);
+
+/**
  * @brief Reads a compiler's kind, version and standard library from its predefined macros.
  *
  * @param macros The output of `<cxx> -dM -E` on a file that includes `<version>`

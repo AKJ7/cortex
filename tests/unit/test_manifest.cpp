@@ -675,16 +675,21 @@ json = []
 [package.metadata.cx]
 used-dependencies = ["spdlog"]
 skip-feature-sets = [["json", "fmt"], []]
+semver-check-exclude = ["include/meta/testing.hpp"]
 )");
     REQUIRE_OK(m);
     CHECK_EQ(m->metadata_cx.used_dependencies, std::vector<std::string>{"spdlog"});
     REQUIRE(m->metadata_cx.skip_feature_sets.size() == 2);
     CHECK_EQ(m->metadata_cx.skip_feature_sets[0], (std::vector<std::string>{"fmt", "json"}));
     CHECK(m->metadata_cx.skip_feature_sets[1].empty());
+    CHECK_EQ(m->metadata_cx.semver_check_exclude, std::vector<std::string>{"include/meta/testing.hpp"});
 
     CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nused-dependencies = [\"nope\"]\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nskip-feature-sets = [[\"nope\"]]\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nskip-feature-sets = [\"json\"]\n"));
+    // Only the headers in `include/` are checked, so nothing else can be left out.
+    CHECK_ERR(
+        load(dir, "[package]\nname = \"meta\"\n[package.metadata.cx]\nsemver-check-exclude = [\"testing.hpp\"]\n"));
     CHECK_ERR(load(dir, "[package]\nname = \"meta\"\n[package.metadata]\ncx = 1\n"));
     // Unknown keys under metadata.cx are cx's own, so they warn.
     const auto before = term::warning_count();

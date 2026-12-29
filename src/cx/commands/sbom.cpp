@@ -129,11 +129,12 @@ std::set<std::string> closure(const Resolution& res, const std::vector<std::stri
     return seen;
 }
 
-/// The SPDX id of a package: `.` can't be in package names, so it stands in for `_`.
+/// The SPDX id of a package: `.` can't be in package names, so it stands in for `_`, and `..` for the
+/// `/` of a scoped name.
 std::string spdx_id(std::string_view name) {
     std::string id = "SPDXRef-Package-";
     for (const char c : name) {
-        id += c == '_' ? '.' : c;
+        id += c == '_' ? std::string{"."} : c == '/' ? std::string{".."} : std::string{c};
     }
     return id;
 }

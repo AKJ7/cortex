@@ -185,6 +185,18 @@ Usage difference(const json::Value& probe, const json::Value& base, const std::f
 std::vector<std::string> split_fragment(std::string_view fragment, Shell shell = Shell::Posix);
 
 /**
+ * @brief Tells whether a compile flag sets the language standard.
+ *
+ * A dependency's or probe's standard never reaches cx's own targets, whose standard comes from
+ * their package: `-std=` (GCC, Clang, nvcc), `-std:` (cl, as CMake's compile features write it)
+ * and `/std:` (cl, as hand-written options write it).
+ *
+ * @param flag One word of a command line
+ * @return Whether the word is a standard flag
+ */
+bool is_standard_flag(std::string_view flag);
+
+/**
  * @brief Groups link-line words into items, each option with the argument it takes.
  *
  * `-framework`, `-weak_framework`, `-needed_framework` and `-Xlinker` take the next word

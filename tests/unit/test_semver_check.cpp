@@ -14,7 +14,10 @@
 #include "cx/commands/semver_check.hpp"
 #include "cx/formats/json.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <format>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,7 +63,7 @@ Value type(std::string_view t) { return Object{{"qualType", t}}; }
 
 /// A function with `(name, type)` parameters, the last `defaults` of which have default arguments.
 Value function(std::string_view name, std::string_view fn_type, std::vector<std::pair<std::string, std::string>> params,
-               std::size_t defaults = 0, Object extra = {}) {
+               std::size_t defaults = 0, Object extra = {}, std::string_view kind = "FunctionDecl") {
     Array inner;
     for (std::size_t i = 0; i < params.size(); ++i) {
         Object p{{"type", type(params[i].second)}};
@@ -70,7 +73,7 @@ Value function(std::string_view name, std::string_view fn_type, std::vector<std:
         inner.push_back(node("ParmVarDecl", params[i].first, std::move(p)));
     }
     extra.insert(extra.begin(), {"type", type(fn_type)});
-    return node("FunctionDecl", name, std::move(extra), std::move(inner));
+    return node(kind, name, std::move(extra), std::move(inner));
 }
 
 Value options(std::vector<std::pair<std::string, std::string>> fields, std::vector<std::string> virtuals) {
@@ -138,12 +141,44 @@ std::string after_dump() {
         node("NamespaceDecl", "detail", {}, Array{function("helper2", "int ()", {})})});
 }
 
+Value parameter(std::string_view name, int index) {
+    return node("TemplateTypeParmDecl", name, Object{{"tagUsed", "typename"}, {"depth", 0}, {"index", index}});
+}
+
+Value method(std::string_view name, std::string_view fn_type,
+             std::vector<std::pair<std::string, std::string>> params = {}) {
+    return function(name, fn_type, std::move(params), 0, {}, "CXXMethodDecl");
+}
+
+/// `template <typename T, typename E> class Box`, with its public members first, then the private ones.
+Value box(Array members, Array hidden = {}, std::string_view t = "T", std::string_view e = "E", Array instances = {}) {
+    Array inner{node("AccessSpecDecl", "", Object{{"access", "public"}})};
+    std::ranges::move(members, std::back_inserter(inner));
+    inner.push_back(node("AccessSpecDecl", "", Object{{"access", "private"}}));
+    std::ranges::move(hidden, std::back_inserter(inner));
+    Array all{
+        parameter(t, 0), parameter(e, 1),
+        node("CXXRecordDecl", "Box", Object{{"tagUsed", "class"}, {"completeDefinition", true}}, std::move(inner))};
+    std::ranges::move(instances, std::back_inserter(all));
+    return node("ClassTemplateDecl", "Box", {}, std::move(all));
+}
+
 std::vector<std::string> texts(const std::vector<semver_check::Change>& changes) {
     std::vector<std::string> out;
     for (const auto& line : semver_check::describe(changes, true)) {
         out.push_back(line);
     }
     return out;
+}
+
+/// What `compare` says about two versions of the declarations in namespace `lib`.
+std::vector<std::string> changes_between(Array before, Array after) {
+    const auto old_api = semver_check::read_api(dump(std::move(before)), "/p/include");
+    const auto new_api = semver_check::read_api(dump(std::move(after)), "/p/include");
+    if (!old_api || !new_api) {
+        return {"the dump could not be read"};
+    }
+    return texts(semver_check::compare(*old_api, *new_api));
 }
 
 } // namespace
@@ -212,6 +247,69 @@ TEST_CASE("semver-check: changes are classified") {
           });
     // Nothing changed: nothing to report.
     CHECK(semver_check::compare(*before, *before).empty());
+}
+
+TEST_CASE("semver-check: types named by their location compare without it") {
+    using semver_check::without_locations;
+    CHECK_EQ(without_locations("(lambda at /p/include/a.hpp:12:3)"), "(lambda)");
+    CHECK_EQ(without_locations("(lambda at /my dir/v1 (old)/a.hpp:12:3) (std::string)"), "(lambda) (std::string)");
+    CHECK_EQ(without_locations("pair<(lambda at /a.hpp:1:2), (lambda at /b (1).hpp:3:4)>"), "pair<(lambda), (lambda)>");
+    CHECK_EQ(without_locations("(lambda at C:\\\\p\\\\a.hpp:12:3)"), "(lambda)");
+    CHECK_EQ(without_locations("lib::(unnamed struct at /p/a.hpp:1:2)"), "lib::(unnamed struct)");
+    CHECK_EQ(without_locations("(anonymous enum at /p/a.hpp:1:2) *"), "(anonymous enum) *");
+    CHECK_EQ(without_locations("int (const char *, (anonymous namespace)::X)"),
+             "int (const char *, (anonymous namespace)::X)");
+    CHECK_EQ(without_locations("(lambda at nowhere)"), "(lambda at nowhere)");
+
+    const auto returning = [](std::string_view place) {
+        return Array{function("context", std::format("(lambda at {}) (int)", place), {{"x", "int"}})};
+    };
+    CHECK(changes_between(returning("/a/lib.hpp:5:10"), returning("/b c/x (2)/lib.hpp:5:10")).empty());
+    CHECK(changes_between(returning("/a/lib.hpp:5:10"), returning("/a/lib.hpp:9:10")).empty());
+}
+
+TEST_CASE("semver-check: the public members of class templates") {
+    constexpr std::string_view kFile = " (include/lib/lib.hpp)";
+    const auto line = [&](std::string_view what, std::string_view text) {
+        return std::format("  {:<9} {}{}", std::string{what} + ":", text, kFile);
+    };
+    const auto get = [] { return method("get", "T () const"); };
+    const auto map = [] { return method("map", "E (T, int)", {{"value", "T"}, {"n", "int"}}); };
+    using Lines = std::vector<std::string>;
+
+    CHECK(changes_between({box({get(), map()})}, {box({get(), map()})}).empty());
+    CHECK(changes_between({box({get(), map()})}, {box({get()})}) ==
+          Lines{line("removed", "`lib::Box<>::map(T, int)`")});
+    CHECK(changes_between({box({get()})}, {box({get(), map()})}) == Lines{line("added", "`lib::Box<>::map(T, int)`")});
+    // Made private: gone for callers. Private members don't count otherwise.
+    CHECK(changes_between({box({get(), map()})}, {box({get()}, {map()})}) ==
+          Lines{line("removed", "`lib::Box<>::map(T, int)`")});
+    CHECK(changes_between({box({get()}, {map()})}, {box({get()})}).empty());
+    CHECK(changes_between({box({map()})}, {box({method("map", "E (T, long)", {{"value", "T"}, {"n", "long"}})})}) ==
+          Lines{line("changed", "`lib::Box<>::map(T, int)` is now `lib::Box<>::map(T, long)`")});
+    CHECK(changes_between({box({get()})}, {box({method("get", "E () const")})}) ==
+          Lines{line("changed", "the type of `lib::Box<>::get() const` is now `E () const` (was `T () const`)")});
+}
+
+TEST_CASE("semver-check: what doesn't change a class template's API") {
+    const auto members = [](std::string_view t, std::string_view e) {
+        return Array{method("get", std::format("{} () const", t)),
+                     method("map", std::format("{} ({}, typename {}::type)", e, t, t),
+                            {{"value", std::string{t}}, {"n", std::format("typename {}::type", t)}})};
+    };
+    // Renamed parameters are the same ones, but swapped ones aren't.
+    CHECK(changes_between({box(members("T", "E"))}, {box(members("U", "Error"), {}, "U", "Error")}).empty());
+    CHECK(!changes_between({box(members("T", "E"))}, {box(members("T", "E"), {}, "E", "T")}).empty());
+    // An instantiation only says what the headers happen to use.
+    const auto instance = [] {
+        return node("ClassTemplateSpecializationDecl", "Box",
+                    Object{{"tagUsed", "class"}, {"completeDefinition", true}}, Array{method("only_int", "int ()")});
+    };
+    CHECK(changes_between({box(members("T", "E"))}, {box(members("T", "E"), {}, "T", "E", {instance()})}).empty());
+    // Nor does the layout count, which depends on the arguments: only that a public member is there.
+    const auto field = [](std::string_view name) { return node("FieldDecl", name, Object{{"type", type("T")}}); };
+    CHECK(changes_between({box({field("a"), field("b")})}, {box({field("b"), field("a")}, {field("c")})}).empty());
+    CHECK_EQ(changes_between({box({field("a"), field("b")})}, {box({field("a")})}).size(), 1u);
 }
 
 TEST_CASE("semver-check: what each version bump allows") {

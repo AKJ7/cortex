@@ -9,10 +9,12 @@
 
 #include "cx/buildsys/provision.hpp"
 #include "cx/config/config.hpp"
+#include "cx/fetch/git.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/lock.hpp"
 #include "cx/support/term.hpp"
 
 #include <algorithm>
@@ -21,7 +23,12 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <format>
 #include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace cx::cache {
 namespace {
@@ -122,9 +129,37 @@ Keep keep_for_current_project() {
     return lock ? keep_for(*lock) : Keep{};
 }
 
+/// The lock of an entry other cx processes may be writing: git databases and checkouts, and
+/// unpacked registry packages.
+std::optional<path> lock_of(const Entry& entry) {
+    // "git/db/<repo>", "git/checkouts/<repo>/<commit>", "registry/<index>/src/<name>-<version>"
+    std::vector<std::string> parts;
+    auto cache = entry.path;
+    for (const auto& part : path{entry.key}) {
+        parts.push_back(part.string());
+        cache = cache.parent_path();
+    }
+    if (entry.kind == Kind::Git && parts.size() >= 3) {
+        return git::lock_file(cache, parts[2]);
+    }
+    if (entry.kind == Kind::Registry && parts.size() == 4 && parts[2] == "src") {
+        return registry_lock_file(entry.path);
+    }
+    return std::nullopt;
+}
+
 Result<std::uintmax_t> remove(const std::vector<const Entry*>& entries) {
     std::uintmax_t freed = 0;
     for (const auto* e : entries) {
+        // Not under a cx that is fetching into it or checking it out.
+        std::optional<FileLock> lock;
+        if (const auto file = lock_of(*e)) {
+            auto acquired = FileLock::acquire(*file, std::format("the cache entry `{}`", e->key));
+            if (!acquired) {
+                return forward_error(acquired);
+            }
+            lock = std::move(*acquired);
+        }
         auto removed = fs::remove_all(e->path);
         if (!removed) {
             return forward_error(removed);
@@ -173,6 +208,10 @@ Result<Kind> parse_kind(std::string_view text) {
     return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
                 "scripts, patched, conan, std-modules or runs)",
                 text);
+}
+
+path registry_lock_file(const path& unpacked) {
+    return unpacked.parent_path().parent_path() / "locks" / (unpacked.filename().string() + ".lock");
 }
 
 void touch(const path& entry) { touched().insert(entry); }
@@ -290,13 +329,14 @@ Keep keep_for(const Lockfile& lock) {
     Keep keep;
     for (const auto& p : lock.packages) {
         if (p.source.starts_with("registry+")) {
-            keep.registry.insert(std::format("{}-{}", p.name, p.version));
+            keep.registry.insert(std::format("{}-{}", package_file_name(p.name), p.version));
         }
         if (!p.patches.empty()) {
-            keep.patched.insert(std::format("{}-{}", p.name, p.version));
+            keep.patched.insert(std::format("{}-{}", package_file_name(p.name), p.version));
         }
         if (p.source.starts_with("git+")) {
-            const auto repo = std::format("{}-{}", p.name, fs::hex(fs::fnv1a(git_url(p.source))).substr(0, 12));
+            const auto repo =
+                std::format("{}-{}", package_file_name(p.name), fs::hex(fs::fnv1a(git_url(p.source))).substr(0, 12));
             keep.git.insert("db/" + repo);
             if (p.commit) {
                 keep.git.insert(std::format("checkouts/{}/{}", repo, p.commit->substr(0, 12)));
@@ -411,7 +451,7 @@ Result<std::uintmax_t> parse_size(std::string_view text) {
     if (ec != std::errc{} || it == units.end()) {
         return fail("invalid size `{}`: use a number and B, KiB, MiB or GiB (or KB, MB, GB), e.g. `10GiB`", text);
     }
-    return n * it->second;
+    return n > UINTMAX_MAX / it->second ? UINTMAX_MAX : n * it->second;
 }
 
 std::string format_size(std::uintmax_t bytes) {

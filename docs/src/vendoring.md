@@ -2,7 +2,8 @@
 
 Some builds can't reach a registry or a git host at all: air-gapped networks,
 hermetic CI, distribution packaging. `--offline` only helps when the cache was
-filled earlier on the same machine. Vendoring puts the dependency sources in a
+filled earlier on the same machine ([`cx fetch`](reference/commands.md#cx-fetch)
+does that). Vendoring puts the dependency sources in a
 directory you can commit or copy around instead.
 
 ```console

@@ -1,0 +1,29 @@
+# Scoped packages: `acme/text` is the package `text` of the scope `acme`, and has nothing to do
+# with the package `text`. On a `cx-registry`, only the scope's owners can publish into it.
+#
+#   cx run -- hello big world                          # HELLO BIG WORLD (3 words)
+#   cx run --features title -- hello big world         # Hello Big World (3 words)
+#   cx run --features frame -- hello big world         # [ HELLO BIG WORLD (3 words) ]
+#   cx tree                                            # acme/text v1.0.0 and text v2.1.0
+#   cx info acme/text --registry demo
+#   cx add acme/text --registry demo                   # writes the quoted key below
+#
+# To make one: `cx new hello --lib --name acme/hello`. The registry's administrator creates
+# the scope first: `cx-registry scope add <dir> acme --owner alice`.
+[package]
+name = "scoped_packages"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+# The quotes are TOML's: a bare key can't contain a `/`.
+[dependencies]
+"acme/text" = { version = "^1", registry = "demo" }
+text = { version = "^2", registry = "demo" }
+"acme/frame" = { path = "frame", optional = true }
+
+[features]
+# A feature of a scoped dependency: <scope>/<name>/<feature>.
+title = ["acme/text/title"]
+# An optional scoped dependency needs `dep:` ("acme/frame" alone is the feature `frame` of `acme`).
+frame = ["dep:acme/frame"]

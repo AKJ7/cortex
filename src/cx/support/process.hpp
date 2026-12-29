@@ -117,6 +117,15 @@ void catch_interrupts();
  */
 bool interrupted();
 
+/**
+ * @brief Sets a variable in cx's own environment, which every program cx starts inherits.
+ *
+ * @param name The variable's name
+ * @param value Its value; an empty one removes the variable on Windows
+ * @return Nothing, or an error if the system refuses it
+ */
+Result<void> set_environment(const std::string& name, const std::string& value);
+
 /// Looks up an executable in PATH.
 std::optional<std::filesystem::path> find_program(const std::string& name);
 

@@ -8,6 +8,7 @@
 #include "cx/buildsys/timings.hpp"
 
 #include "cx/formats/json.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
@@ -297,7 +298,10 @@ std::string attribute(std::string_view output, const Attribution& attribution) {
     constexpr std::string_view kDeps = "_deps/";
     if (output.starts_with(kDeps)) {
         const auto rest = output.substr(kDeps.size());
-        return std::string{rest.substr(0, rest.find('/'))};
+        // The directory is the package's package_file_name(); names have no dots of their own.
+        std::string name{rest.substr(0, rest.find('/'))};
+        std::ranges::replace(name, '.', '/');
+        return name;
     }
     const auto best = [&](std::string_view name) -> std::optional<std::string> {
         std::optional<std::string> found;

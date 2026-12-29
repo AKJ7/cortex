@@ -6,8 +6,10 @@
  * @brief Man pages (`cx completions man <DIR>`), written as roff from the command table.
  *
  * Like the completion scripts, the pages come from the declarations in `cli/args`: every
- * command, subcommand, argument and option is in them without extra work. A command's text
- * is its one-line summary; the longer explanations stay in the book, which every page names.
+ * command, subcommand, argument and option is in them without extra work. A page's
+ * DESCRIPTION is the command's summary and long description, and each option has its help and
+ * details (`cli/command_docs`, `args::Option::details`), as `--help` and the book's commands
+ * reference show them; links become their text, and every page names the book.
  */
 #pragma once
 

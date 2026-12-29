@@ -29,6 +29,10 @@ A feature lists what it enables:
 | `"zlib/KEY=VALUE"` | the CMake option `KEY` of a plain CMake dependency (see below) |
 | `"zlib?/KEY=VALUE"` | the same, only if the dependency is enabled anyway |
 
+For a [scoped](dependencies.md#scoped-packages) dependency these are
+`"dep:acme/zlib"`, `"acme/zlib/simd"` and `"acme/zlib/KEY=VALUE"`; the short
+form without `dep:` isn't available.
+
 ## Using features in code
 
 Every enabled feature becomes a compile definition named after the package

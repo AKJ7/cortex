@@ -32,6 +32,7 @@ default-run = "tool"      # the binary `cx run` runs when there are several
 import-std = false        # `import std;` (C++23; cx builds the module, see the modules notes below)
 include = ["data/**"]     # extra files for `cx package`
 exclude = ["tests/big/**"] # files `cx package` leaves out
+publish = true            # false: `cx publish` never publishes it (cx 1.6)
 ```
 
 `standard` also accepts strings like `"c++20"` or `"c17"`.
@@ -66,6 +67,7 @@ shared = { workspace = true, features = ["extra"] }              # from [workspa
 | `options` | plain CMake | `KEY=VALUE` cache variables set before `add_subdirectory` |
 | `optional` | all but dev | only included when a feature enables it |
 | `features`, `default-features` | registry, git, path | features of the dependency |
+| `links` | all | the native library it provides (`"z"`), when its own cx.toml has no `[lib] links`; two providers of one are an error (cx 1.6) |
 | `workspace` | members | `true`: the declaration from `[workspace.dependencies]` |
 
 A git or path dependency with a `cx.toml` is a cx package (its dependencies are

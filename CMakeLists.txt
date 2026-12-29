@@ -60,6 +60,7 @@ add_library(cx_core STATIC
     src/cx/buildsys/compile_commands.cpp
     src/cx/buildsys/conan_xmake.cpp
     src/cx/buildsys/compilers.cpp
+    src/cx/buildsys/msvc.cpp
     src/cx/buildsys/cmake_external.cpp
     src/cx/buildsys/cmake_gen.cpp
     src/cx/buildsys/cmake_provider.cpp
@@ -81,6 +82,8 @@ add_library(cx_core STATIC
     src/cx/cli/cli.cpp
     src/cx/cli/completions.cpp
     src/cx/cli/manpages.cpp
+    src/cx/cli/markup.cpp
+    src/cx/cli/command_docs.cpp
     src/cx/cli/external.cpp
     src/cx/cli/mcp.cpp
     src/cx/cli/messages.cpp
@@ -115,6 +118,7 @@ add_library(cx_core STATIC
     src/cx/formats/diff.cpp
     src/cx/formats/json.cpp
     src/cx/formats/jwt.cpp
+    src/cx/formats/limits.cpp
     src/cx/formats/sha256.cpp
     src/cx/formats/signing.cpp
     src/cx/formats/spdx.cpp
@@ -140,6 +144,7 @@ add_library(cx_core STATIC
     src/cx/registry/search.cpp
     src/cx/registry/server.cpp
     src/cx/registry/trusted_publishing.cpp
+    src/cx/resolve/links.cpp
     src/cx/resolve/lockfile.cpp
     src/cx/resolve/resolver.cpp
     src/cx/resolve/semver.cpp
@@ -147,6 +152,8 @@ add_library(cx_core STATIC
     src/cx/solver/pubgrub.cpp
     src/cx/solver/report.cpp
     src/cx/support/fs.cpp
+    src/cx/support/lock_posix.cpp
+    src/cx/support/lock_win.cpp
     src/cx/support/net_posix.cpp
     src/cx/support/net_win.cpp
     src/cx/support/number.cpp
@@ -176,7 +183,8 @@ target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto)
 
 if(MSVC)
     # /utf-8: the sources are UTF-8 (e.g. the box-drawing characters of `cx tree`).
-    target_compile_options(cx_core PUBLIC /utf-8 PRIVATE /W4)
+    # /bigobj: a debug build of cli.cpp has more sections than an object file may have by default.
+    target_compile_options(cx_core PUBLIC /utf-8 /bigobj PRIVATE /W4)
     # getenv() and friends are fine for cx; their _s variants are not portable.
     target_compile_definitions(cx_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()

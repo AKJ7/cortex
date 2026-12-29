@@ -66,8 +66,11 @@ struct ResourceFile {
 
 struct PackageLayout {
     std::vector<std::filesystem::path> library_sources;
-    /// C++20 module interface units in src/ (.cppm, .ixx, ...), part of the library.
+    /// C++20 module interface units in src/ (.cppm, .ixx, ...), part of the library, plus the
+    /// `[lib] modules` units once add_optional_module_units() found their features on.
     std::vector<std::filesystem::path> module_units;
+    /** `[lib] modules`' units, sorted; part of the library only through add_optional_module_units(). */
+    std::vector<std::filesystem::path> optional_module_units = {};
     std::vector<Target> targets; // sorted by kind, then name
     bool has_include_dir = false;
     bool has_src_dir = false;
@@ -134,6 +137,30 @@ std::vector<std::string> gpu_languages(const PackageLayout& layout);
  */
 void drop_disabled_gpu_sources(PackageLayout& layout, const Manifest& manifest,
                                const std::vector<std::string>& features);
+
+/**
+ * @brief Adds `[lib] modules`' units to the library's when all its `required-features` are on.
+ *
+ * Without the features the package builds as if they didn't exist: a header-only package stays
+ * an INTERFACE library and needs no module support from CMake or the compiler.
+ *
+ * @param layout The package's layout, from scan_layout()
+ * @param manifest The package's manifest
+ * @param features The package's enabled features
+ */
+void add_optional_module_units(PackageLayout& layout, const Manifest& manifest,
+                               const std::vector<std::string>& features);
+
+/**
+ * @brief The directories CMake's `CXX_MODULES` file set is relative to.
+ *
+ * `src/` for the units in it, the directory of each other unit, then only those not inside another.
+ *
+ * @param layout The package's layout
+ * @param root The package's root directory
+ * @return The base directories, sorted
+ */
+std::vector<std::filesystem::path> module_base_dirs(const PackageLayout& layout, const std::filesystem::path& root);
 
 /**
  * @brief Expands the globs of a package's `[[resource]]` entries.

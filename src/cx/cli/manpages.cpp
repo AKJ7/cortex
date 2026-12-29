@@ -7,6 +7,8 @@
  */
 #include "cx/cli/manpages.hpp"
 
+#include "cx/cli/markup.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -80,11 +82,49 @@ std::string described(std::string_view help, const std::vector<std::string>& cho
         }
         out += std::format(" (one of {})", values);
     }
-    if (repeatable && !help.contains("(repeatable)")) {
+    if (repeatable && !help.contains("repeatable")) {
         out += " (repeatable)";
     }
     return out;
 }
+
+/** Inline Markdown as roff: links become their text, code spans bold (through escape()). */
+std::string inline_roff(std::string_view text) { return escape(markup::plain(text)); }
+
+/** A long text (`cli/markup`'s subset) as roff: paragraphs, bulleted items, literal code, subsections. */
+std::string long_text(std::string_view text) {
+    std::string out;
+    for (const auto& block : markup::parse(text)) {
+        switch (block.kind) {
+        case markup::Block::Kind::Paragraph: out += ".PP\n" + inline_roff(block.text) + "\n"; break;
+        case markup::Block::Kind::Item: out += ".IP \\(bu 2\n" + inline_roff(block.text) + "\n"; break;
+        case markup::Block::Kind::Heading: out += ".SS " + escape(block.text) + "\n"; break;
+        case markup::Block::Kind::Code: {
+            // Code is printed as written: backticks are characters, not fonts.
+            std::string code;
+            bool line_start = true;
+            for (const char c : block.text) {
+                if (line_start && (c == '.' || c == '\'')) {
+                    code += "\\&";
+                }
+                line_start = c == '\n';
+                switch (c) {
+                case '\\': code += "\\e"; break;
+                case '-': code += "\\-"; break;
+                case '`': code += "\\(ga"; break;
+                default: code += c; break;
+                }
+            }
+            out += ".PP\n.RS 4\n.nf\n" + code + "\n.fi\n.RE\n";
+            break;
+        }
+        }
+    }
+    return out;
+}
+
+/** An option's details after its help, as the reference joins them. */
+std::string details(const Option& o) { return o.details.empty() ? "" : ". " + inline_roff(o.details); }
 
 /** One `.TP` entry: a term, then its indented description. */
 std::string entry(std::string_view term, std::string_view text) { return std::format(".TP\n{}\n{}\n", term, text); }
@@ -157,9 +197,7 @@ Page page(const Command& command, std::string_view version) {
     std::string out = title(name, version);
     out += std::format(".SH NAME\n{} \\- {}\n", escape(name), escape(command.summary));
     out += ".SH SYNOPSIS\n" + synopsis(command);
-    out += std::format(".SH DESCRIPTION\n{}\n.PP\nSee the commands reference of The cx Book, {}, for details and "
-                       "examples.\n",
-                       escape(command.summary), book_url());
+    out += std::format(".SH DESCRIPTION\n{}\n{}", escape(command.summary), long_text(command.description));
     if (!command.subcommands.empty()) {
         out += ".SH COMMANDS\n";
         for (const auto& sub : command.subcommands) {
@@ -178,7 +216,7 @@ Page page(const Command& command, std::string_view version) {
     }
     out += ".SH OPTIONS\n";
     for (const auto& o : command.options) {
-        out += entry(option_term(o), described(o.help, o.choices, o.repeatable));
+        out += entry(option_term(o), described(o.help, o.choices, o.repeatable) + details(o));
     }
     out += entry("\\fB\\-h\\fR, \\fB\\-\\-help\\fR", "Print help.");
     // The parent command (`cx-cache` for `cx-cache-gc`), else cx(1), and the subcommands.
@@ -214,7 +252,7 @@ std::vector<Page> pages(std::span<const Command> commands, const Command& global
     text += entry("\\fBcx help\\fR \\fI<COMMAND>\\fR", "Print help for a command.");
     text += ".SH OPTIONS\n";
     for (const auto& o : globals.options) {
-        text += entry(option_term(o), described(o.help, o.choices, o.repeatable));
+        text += entry(option_term(o), described(o.help, o.choices, o.repeatable) + details(o));
     }
     text += ".SH ENVIRONMENT\nThe environment variables cx reads are listed in the book's configuration chapter. "
             "\\fBNO_COLOR\\fR turns colors off; \\fBCX_HOME\\fR moves cx's cache.\n";

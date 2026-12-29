@@ -111,4 +111,6 @@ tag-prefix = "v"
   entry leaves them out.
 - **`metadata.cx`** is cx's own, for opting out of optional checks, and its
   keys are checked: `used-dependencies` and `skip-feature-sets` (see
-  [Unused dependencies](dev-tools.md#unused-dependencies)).
+  [Unused dependencies](dev-tools.md#unused-dependencies)), and
+  `semver-check-exclude` (see
+  [Leaving headers out](publishing.md#leaving-headers-out)).

@@ -1,0 +1,60 @@
+# Fuzzes cx's own parsers (fuzz/) with libFuzzer, AddressSanitizer and UBSan: a minute per
+# target on every change, ten every night. A crash fails the job and its input is uploaded;
+# the fix adds the input to fuzz/corpus/<target>/ (the unit tests replay those) and a unit test.
+name: fuzz
+
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CC: clang-20
+      CXX: clang++-20
+      SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '600' || '60' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # libclang-rt has libFuzzer and the sanitizers' runtimes, llvm the symbolizer for their reports.
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 llvm-20 libclang-rt-20-dev
+
+      # Downloads the dependencies' archives: see ci.yml.
+      - name: Configure
+        run: |
+          for attempt in 1 2 3; do
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::configure attempt $attempt failed; retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
+          done
+
+      - name: Build cx
+        run: cmake --build build --parallel 4 --target cx
+
+      - name: Fuzz every target
+        run: ./build/cx fuzz run --all --time "$SECONDS_PER_TARGET"
+
+      - name: Upload the inputs that crashed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: target/fuzz/artifacts/
+          if-no-files-found: ignore

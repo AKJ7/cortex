@@ -1,0 +1,11 @@
+
+[[package]]
+name = "a"
+[package.extra]
+x = 1
+
+[[package]]
+name = "b"
+
+[[package]]
+name = "c"

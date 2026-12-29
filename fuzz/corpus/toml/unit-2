@@ -1,0 +1,6 @@
+
+list = [1, 2,
+  3, # comment
+]
+deps = { git = "https://x", tag = "v1", opts = ["a", "b"] }
+empty = {}

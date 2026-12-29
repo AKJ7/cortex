@@ -1,8 +1,14 @@
+/**
+ * @file install.hpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief `cx install` and `cx uninstall`: installing a package into a prefix, and removing it again.
+ *
+ * Installs a package's binaries (and, with `--lib`, its library, headers and CMake package
+ * config), and records every installed file in `<root>/.cx-installed.toml`.
+ */
 #pragma once
-
-// `cx install` and `cx uninstall`: installs a package's binaries (and,
-// with `--lib`, its library, headers and CMake package config) into a prefix, and
-// records every installed file in `<root>/.cx-installed.toml`.
 
 #include "cx/support/error.hpp"
 
@@ -10,24 +16,54 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cx::install {
 
 inline constexpr std::string_view kRecordFile = ".cx-installed.toml";
 
+/** @brief An installed package, as `.cx-installed.toml` records it. */
 struct Record {
     std::string name;
     std::string version;
     std::string source;
-    std::vector<std::string> files; // relative to the root, `/`-separated, sorted
+    /** Relative to the root, `/`-separated, sorted. */
+    std::vector<std::string> files;
 };
 
-/// `--root`, else $CX_INSTALL_ROOT, else ~/.local (%LOCALAPPDATA%\cx\install on Windows).
+/**
+ * @brief Where `cx install` installs without `--root`.
+ *
+ * @return `$CX_INSTALL_ROOT`, else `~/.local` (`%LOCALAPPDATA%/cx/install` on Windows), or an error if none is known
+ */
 Result<std::filesystem::path> default_root();
 
+/**
+ * @brief Reads the installed packages of a prefix.
+ *
+ * @param root The prefix
+ * @return The records (none without a record file), or an error if the file is invalid
+ */
 Result<std::vector<Record>> read_records(const std::filesystem::path& root);
+
+/**
+ * @brief Writes the installed packages of a prefix.
+ *
+ * @param root The prefix
+ * @param records Every package installed there
+ * @return Nothing, or an error if the file can't be written
+ */
 Result<void> write_records(const std::filesystem::path& root, std::vector<Record> records);
+
+/**
+ * @brief Reads the files listed in an `install_manifest_<component>.txt` that CMake wrote.
+ *
+ * @param text The manifest: one absolute path per line, with CRLF line ends on Windows
+ * @param root The prefix
+ * @return The files, relative to `root` where they are below it, sorted
+ */
+std::vector<std::string> manifest_files(std::string_view text, const std::filesystem::path& root);
 
 /**
  * @brief Runs `cmake --install` for `components` (or copies the Ninja backend's list).
@@ -43,7 +79,13 @@ Result<std::vector<std::string>> run(const std::filesystem::path& build_dir, con
                                      const std::vector<std::string>& components, std::string_view config,
                                      bool strip = false);
 
-/// Removes files (relative to `root`) and then directories they leave empty.
+/**
+ * @brief Removes files and then the directories they leave empty.
+ *
+ * @param root The prefix
+ * @param files The files, relative to `root`; missing ones are skipped
+ * @return The number of files removed, or an error if one can't be removed
+ */
 Result<std::size_t> remove_files(const std::filesystem::path& root, const std::vector<std::string>& files);
 
 } // namespace cx::install

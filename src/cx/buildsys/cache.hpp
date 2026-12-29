@@ -66,6 +66,14 @@ struct Entry {
     bool superseded = false;   // a tool release cx no longer pins, or an interrupted compiler install
 };
 
+/**
+ * @brief The lock file of an unpacked registry package, held while it's unpacked or removed.
+ *
+ * @param unpacked `<cache>/registry/<index>/src/<name>-<version>`
+ * @return `<cache>/registry/<index>/locks/<name>-<version>.lock`
+ */
+std::filesystem::path registry_lock_file(const std::filesystem::path& unpacked);
+
 /// Records that cx used a cache entry during this run.
 void touch(const std::filesystem::path& entry);
 

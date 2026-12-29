@@ -202,6 +202,7 @@ _cx_reply() {
 _cx_dynamic() {
     local IFS=$'\n' found
     found="$(command cx __complete "$1" "${COMP_WORDS[@]:1:COMP_CWORD-1}" 2>/dev/null)"
+    found="${found//$'\r'/}" # Git Bash on Windows
     local extra="${2:-}"
     COMPREPLY=($(compgen -W "$found"$'\n'"${extra// /$'\n'}" -- "$cur"))
 }
@@ -1012,12 +1013,27 @@ const args::Command& global_options() {
         "",
         {},
         {{"quiet", 'q', "", "Do not print cx status messages"},
-         {"verbose", 'v', "", "Print the commands cx runs"},
+         {.long_name = "verbose",
+          .short_name = 'v',
+          .value_name = "",
+          .help = "Print the commands cx runs",
+          .details = "Also its HTTP requests, and the full output of CMake and the build tool."},
          {"color", 0, "WHEN", "Use colors: auto (default), always or never", false, false, {"auto", "always", "never"}},
          {"offline", 0, "", "Never use the network; use cached registry data and git clones"},
-         {"list", 0, "", "List commands, aliases and external `cx-*` commands"},
-         {"version", 'V', "", "Print cx's version"},
-         {"help", 'h', "", "Print help"}},
+         {.long_name = "list",
+          .value_name = "",
+          .help = "List commands, aliases and external `cx-*` commands",
+          .details = "See [Aliases and external commands](../extending.md)."},
+         {.long_name = "version",
+          .short_name = 'V',
+          .value_name = "",
+          .help = "Print cx's version",
+          .details = "`cx version` prints the package's version instead."},
+         {.long_name = "help",
+          .short_name = 'h',
+          .value_name = "",
+          .help = "Print help",
+          .details = "`--help` with the commands' descriptions and the options' details, `-h` without."}},
         std::nullopt};
     return globals;
 }

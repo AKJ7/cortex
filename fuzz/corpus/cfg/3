@@ -1,0 +1,1 @@
+cfg(any(windows, target_env = "musl",))

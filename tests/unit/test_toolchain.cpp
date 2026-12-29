@@ -161,15 +161,21 @@ TEST_CASE("compilers: specs and versions") {
     REQUIRE_OK(msvc);
     CHECK(msvc->family == std::optional{compilers::Family::Msvc});
     CHECK(!msvc->managed());
-    for (const auto* text : {"clang", "clang@22", "clang@22.1", "clang@22.1.8", "gcc@14"}) {
+    for (const auto* text : {"clang", "clang@22", "clang@22.1", "clang@22.1.8", "clang-cl", "clang-cl@22", "gcc@14"}) {
         auto spec = compilers::parse_spec(text);
         REQUIRE_OK(spec);
         CHECK(spec->managed());
         CHECK_EQ(spec->text(), std::string{text});
     }
-    for (const auto* text : {"", "clang@", "clang@x", "clang@22.", "clang@1.2.3.4", "icc@1", "msvc@17", "Clang@22"}) {
+    for (const auto* text :
+         {"", "clang@", "clang@x", "clang@22.", "clang@1.2.3.4", "icc@1", "msvc@17", "Clang@22", "clang-cl@"}) {
         CHECK_ERR(compilers::parse_spec(text));
     }
+    // clang-cl is another driver of the same releases.
+    const auto clang_cl = compilers::parse_spec("clang-cl@22");
+    REQUIRE_OK(clang_cl);
+    CHECK(clang_cl->clang_cl);
+    CHECK(clang_cl->family == std::optional{compilers::Family::Clang});
     CHECK(compilers::matches("", "22.1.8"));
     CHECK(compilers::matches("22", "22.1.8"));
     CHECK(compilers::matches("22.1", "22.1.8"));
@@ -405,6 +411,75 @@ sha256 = "1111111111111111111111111111111111111111111111111111111111111111"
              std::string{provision::host_platform().value_or("").starts_with("windows") ? "aarch64-linux-gnu-gcc.exe"
                                                                                         : "aarch64-linux-gnu-gcc"});
 }
+
+#ifndef _WIN32
+TEST_CASE("toolchain: compilers that only exist on Windows") {
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    TempDir dir;
+    for (const std::string name : {"msvc", "clang-cl@22"}) {
+        const auto m = load(dir, std::format("[toolchain]\ncompiler = \"{}\"\n", name));
+        REQUIRE_OK(m);
+        const auto toolchain = resolve_toolchain(*m, config::Config{}, std::nullopt, compilers::Fetch::Ignore);
+        REQUIRE(!toolchain);
+        CHECK(toolchain.error().message().contains(
+            std::format("`toolchain.compiler` is \"{}\", which only exists on Windows", name)));
+    }
+}
+
+TEST_CASE("toolchain: MinGW-w64 targets use the cross compiler in PATH") {
+    CHECK_EQ(compilers::mingw_processor("i686-w64-mingw32"), std::optional<std::string>{"i686"});
+    CHECK(!compilers::mingw_processor("x86_64-pc-windows-msvc").has_value());
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    TempDir dir;
+    const auto bin = dir.path / "bin";
+    const Unset path{"PATH", bin.c_str()};
+    const auto plain = load(dir, "");
+    REQUIRE_OK(plain);
+    const auto resolve = [&](const Manifest& m) {
+        return resolve_toolchain(m, config::Config{}, "x86_64-w64-mingw32");
+    };
+    const auto add = [&](const std::string& name) {
+        (void)fs::write_file(bin / name, "#!/bin/sh\n");
+        std::error_code ec;
+        std::filesystem::permissions(bin / name, std::filesystem::perms::owner_all, ec);
+    };
+    const auto missing = resolve(*plain);
+    REQUIRE(!missing);
+    CHECK(missing.error().message().contains("`x86_64-w64-mingw32-gcc` was not found in PATH"));
+
+    for (const auto* name : {"gcc", "clang++", "windres"}) {
+        add(std::string{"x86_64-w64-mingw32-"} + name);
+    }
+    const auto found = resolve(*plain);
+    REQUIRE_OK(found);
+    CHECK_EQ(found->cc, std::optional{bin / "x86_64-w64-mingw32-gcc"});
+    CHECK_EQ(found->cxx, std::optional{bin / "x86_64-w64-mingw32-clang++"}); // llvm-mingw
+    CHECK(found->static_link);
+    const auto args = found->cmake_args();
+    CHECK(std::ranges::contains(args, std::string{"-DCMAKE_SYSTEM_NAME=Windows"}));
+    CHECK(std::ranges::contains(args, std::string{"-DCMAKE_SYSTEM_PROCESSOR=x86_64"}));
+    CHECK(std::ranges::contains(args, "-DCMAKE_RC_COMPILER=" + (bin / "x86_64-w64-mingw32-windres").string()));
+
+    // A section can add a runner or link dynamically; one with compilers is the user's own toolchain.
+    const auto section = load(dir, "[target.x86_64-w64-mingw32]\nrunner = \"wine\"\nstatic = false\n");
+    REQUIRE_OK(section);
+    const auto with_runner = resolve(*section);
+    REQUIRE_OK(with_runner);
+    CHECK_EQ(with_runner->runner, std::vector<std::string>{"wine"});
+    CHECK(!with_runner->static_link);
+    CHECK(with_runner->cc.has_value());
+    add("my-gcc");
+    const auto own = load(dir, "[target.x86_64-w64-mingw32]\ncc = \"my-gcc\"\ncxx = \"my-gcc\"\n");
+    REQUIRE_OK(own);
+    const auto users = resolve(*own);
+    REQUIRE_OK(users);
+    CHECK_EQ(users->cxx, std::optional{bin / "my-gcc"});
+    CHECK(!users->static_link);
+    CHECK(!users->cmake_defines.contains("CMAKE_SYSTEM_NAME"));
+}
+#endif
 
 TEST_CASE("toolchain: managed targets and static musl programs") {
     const Unset cc{"CC"};

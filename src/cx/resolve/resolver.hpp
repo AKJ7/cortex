@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -56,6 +57,8 @@ struct ResolvedPackage {
     std::vector<std::string> feature_options = {};
     /** The SPDX license expression: the declaration's `license`, else its cx.toml's, else its index entry's. */
     std::optional<std::string> license = std::nullopt;
+    /** The native library it provides: its cx.toml's `[lib] links`, else the declaration's, else its index entry's. */
+    std::optional<std::string> links = std::nullopt;
 };
 
 struct Resolution {
@@ -79,6 +82,10 @@ struct FeatureSelection {
     bool no_default_features = false;
     bool all_features = false;
 };
+
+namespace registry {
+struct Staging;
+}
 
 struct ResolveOptions {
     /// Ignore cx.lock entirely: newest versions, git refs re-resolved (`cx update`).
@@ -107,6 +114,13 @@ struct ResolveOptions {
     std::optional<ResolverTime> cooldown = std::nullopt;
     /** "Now" for the cooldown, in Unix seconds; nullopt: time::now(). */
     std::optional<std::int64_t> now = std::nullopt;
+    /**
+     * Fail when two packages claim the same native library (`links`). Off for commands that take every
+     * platform and feature at once (`cx fetch`, `cx vendor`, the policy): no build contains all of it.
+     */
+    bool check_links = true;
+    /** Versions about to be published, laid over their registry's index (`cx publish --workspace`). */
+    std::shared_ptr<const registry::Staging> staging = nullptr;
 };
 
 /**

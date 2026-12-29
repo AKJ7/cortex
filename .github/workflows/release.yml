@@ -6,6 +6,7 @@
 #   1. Set `package.version` (and `CX_VERSION` in `[build] defines`) in cx.toml.
 #   2. Move CHANGELOG.md's [Unreleased] entries under `## [<version>] - <date>`.
 #   3. Commit, then `git tag v<version> && git push origin v<version>`.
+# A stable release also moves the major version's tag (`v1`), which setup-cx's users name.
 # Running the workflow by hand (workflow_dispatch) builds and tests everything, and
 # publishes nothing.
 #
@@ -165,7 +166,7 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write     # create the release
+      contents: write     # create the release, move the major version's tag
       id-token: write     # build provenance
       attestations: write
     env:
@@ -212,6 +213,15 @@ jobs:
           flags=()
           [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
           gh release create "v$VERSION" target/dist/* --title "cx $VERSION" --notes-file notes.md --verify-tag "${flags[@]}"
+
+      # `uses: AKJ7/cortex/setup-cx@v1` follows the newest stable release, as actions' major tags do
+      # (`actions/checkout@v7`). Pre-releases never move it.
+      - name: Move the major version's tag
+        if: ${{ !contains(env.VERSION, '-') }}
+        run: |
+          major="v${VERSION%%.*}"
+          git tag -f "$major" "v$VERSION^{commit}"
+          git push -f origin "refs/tags/$major"
 
   # The packages of every channel, from the published release's files.
   channels:

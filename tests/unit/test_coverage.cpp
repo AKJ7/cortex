@@ -156,6 +156,11 @@ TEST_CASE("coverage: what the build says about its compiler") {
     CHECK(info->backend == coverage::Backend::Gcc);
     CHECK_EQ(info->compiler.generic_string(), "/usr/bin/g++");
     CHECK_EQ(info->version, "15.2.0");
+    // As CMake writes it on Windows.
+    const auto crlf = coverage::parse_build_info("backend=gcc\r\ncompiler=C:/mingw64/bin/g++.exe\r\nversion=15.2.0\r\n");
+    REQUIRE_OK(crlf);
+    CHECK(crlf->backend == coverage::Backend::Gcc);
+    CHECK_EQ(crlf->version, std::string{"15.2.0"});
     CHECK_ERR(coverage::parse_build_info("backend=msvc\n"));
     CHECK_ERR(coverage::parse_build_info("compiler=x\n"));
     CHECK(coverage::profile_pattern("/t/profiles").ends_with("%p-%m.profraw"));

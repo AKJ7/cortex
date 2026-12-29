@@ -8,17 +8,53 @@
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <thread>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace cx::fs {
 namespace {
 
 std::unexpected<Error> fs_error(std::string_view action, const path& p, const std::error_code& ec) {
     return fail("could not {} `{}`: {}", action, p.string(), ec.message());
+}
+
+/// A suffix no other process or thread uses now: two that write the same file (in the shared cache)
+/// must not rename each other's half-written one.
+std::string temporary_suffix() {
+    static std::atomic<unsigned> count{0};
+#ifdef _WIN32
+    const auto pid = ::_getpid();
+#else
+    const auto pid = ::getpid();
+#endif
+    return std::format(".cx-tmp-{}-{}", pid, count++);
+}
+
+/// std::filesystem::rename, which on Windows fails for a moment while another process or thread
+/// has the destination open (another writer, a virus scanner): tried again for about a second.
+void replace_file(const path& from, const path& to, std::error_code& ec) {
+    std::filesystem::rename(from, to, ec);
+#ifdef _WIN32
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    const auto busy = [&] { return ec.value() == 5 || ec.value() == 32 || ec.value() == 33; };
+    for (int wait = 1; ec && busy() && wait <= 512; wait *= 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{wait});
+        std::filesystem::rename(from, to, ec);
+    }
+#endif
 }
 
 } // namespace
@@ -40,17 +76,22 @@ Result<void> write_file(const path& file, std::string_view content) {
     const auto prepare = file.has_parent_path() ? fs::create_directories(file.parent_path()) : Result<void>{};
     return prepare.and_then([&]() -> Result<void> {
         auto tmp = file;
-        tmp += ".cx-tmp";
+        tmp += temporary_suffix();
         {
             std::ofstream out{tmp, std::ios::binary | std::ios::trunc};
             out.write(content.data(), static_cast<std::streamsize>(content.size()));
             if (!out) {
+                out.close();
+                std::error_code ignored;
+                std::filesystem::remove(tmp, ignored);
                 return fail("could not write `{}`", file.string());
             }
         }
         std::error_code ec;
-        std::filesystem::rename(tmp, file, ec);
+        replace_file(tmp, file, ec);
         if (ec) {
+            std::error_code ignored;
+            std::filesystem::remove(tmp, ignored);
             return fs_error("write", file, ec);
         }
         return {};
@@ -140,7 +181,7 @@ Result<void> remove_file(const path& file) {
 
 Result<void> rename(const path& from, const path& to) {
     std::error_code ec;
-    std::filesystem::rename(from, to, ec);
+    replace_file(from, to, ec);
     if (ec) {
         return fs_error("move", from, ec);
     }

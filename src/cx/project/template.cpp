@@ -64,7 +64,7 @@ Result<Template> parse(std::string_view text, const std::filesystem::path& dir) 
         if (const auto* table = top->table("placeholders")) {
             for (const auto& [name, value] : *table) {
                 const auto context = "placeholders." + name;
-                if (!is_valid_package_name(name)) {
+                if (!is_valid_name(name)) {
                     return fail("in `{}`: invalid placeholder name `{}`: use letters, digits, `-` and `_`", where,
                                 name);
                 }

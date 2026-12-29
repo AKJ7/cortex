@@ -75,8 +75,8 @@ the existing C and C++ ecosystem is usable from day one.
 
 ## Status
 
-cx runs on Linux and macOS. Windows (MSVC) support is new: it is built and
-tested in CI, but hasn't seen much use yet. Not there yet:
+cx runs on Linux, macOS and Windows (MSVC, clang-cl and MinGW-w64), and all
+three are tested in CI. Windows has seen the least use so far. Not there yet:
 
 - a public registry: [`cx-registry`](publishing.md#running-a-registry-cx-registry)
   is meant for small teams, and a seed index of existing libraries is only

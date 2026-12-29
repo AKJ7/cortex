@@ -1,0 +1,19 @@
+version = 2
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = "path+."
+dependencies = ["fmt"]
+
+[[package]]
+name = "fmt"
+<<<<<<< HEAD
+version = "11.1.0"
+||||||| base
+version = "11.0.0"
+=======
+version = "11.2.0"
+>>>>>>> topic
+source = "registry+https://reg.example/index"
+checksum = "sha256:ab"

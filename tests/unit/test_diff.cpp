@@ -304,3 +304,51 @@ TEST_CASE("patch: patched copies in the cache") {
     missing.files_as_written = {"nope.patch"};
     CHECK_ERR(patch::hashes(missing));
 }
+
+TEST_CASE("patch: a patch file checked out with CRLF line ends") {
+    const auto crlf = [](std::string_view text) {
+        std::string out;
+        for (const char c : text) {
+            out += c == '\n' ? std::string{"\r\n"} : std::string{c};
+        }
+        return out;
+    };
+    TempDir dir;
+    const ScopedHome home{dir.path / "home"};
+    const auto file = dir.path / "fix.patch";
+    const PatchSpec spec{.name = "p", .files = {file}, .files_as_written = {"fix.patch"}, .source = {}};
+    const auto patched = [&](const std::string& name, const std::string& source) -> Result<std::string> {
+        return fs::write_file(dir.path / name / "a.txt", source)
+            .and_then([&] { return patch::hashes(spec); })
+            .and_then([&](const std::vector<std::string>& hashes) {
+                return patch::apply({.name = name,
+                                     .version = "1.0.0",
+                                     .source = dir.path / name,
+                                     .identity = "sha256:aa",
+                                     .spec = spec,
+                                     .hashes = hashes});
+            })
+            .and_then([](const std::filesystem::path& copy) { return fs::read_file(copy / "a.txt"); });
+    };
+    const std::string headers = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n";
+    const std::string body = " one\n-two\n+TWO\n";
+    // The lockfile's hash is the committed file's, and the patch applies to sources with LF.
+    REQUIRE_OK(fs::write_file(file, crlf(headers + body)));
+    const auto hashes = patch::hashes(spec);
+    REQUIRE_OK(hashes);
+    CHECK_EQ(hashes->front(), "sha256:" + sha256_hex(headers + body));
+    const auto lf = patched("lf", "one\ntwo\n");
+    REQUIRE_OK(lf);
+    CHECK_EQ(*lf, std::string{"one\nTWO\n"});
+    // Sources with CRLF themselves: also with the LF headers `git diff` writes.
+    const auto same = patched("crlf", "one\r\ntwo\r\n");
+    REQUIRE_OK(same);
+    CHECK_EQ(*same, std::string{"one\r\nTWO\r\n"});
+    REQUIRE_OK(fs::write_file(file, headers + crlf(body)));
+    const auto git = patched("git", "one\r\ntwo\r\n");
+    REQUIRE_OK(git);
+    CHECK_EQ(*git, std::string{"one\r\nTWO\r\n"});
+    const auto git_hashes = patch::hashes(spec);
+    REQUIRE_OK(git_hashes);
+    CHECK_EQ(git_hashes->front(), "sha256:" + sha256_hex(headers + crlf(body)));
+}

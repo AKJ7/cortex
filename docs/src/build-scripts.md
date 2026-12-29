@@ -40,7 +40,9 @@ outputs = ["logo.hpp"]
   code.
 - **The tool:** a program looked up in `PATH`, or a file of the package
   (`tools/embed.sh`). A tool that isn't there fails when CMake configures,
-  naming the generator and the tool.
+  naming the generator and the tool. Windows can't run a script as a program:
+  for a package that builds there too, name the interpreter
+  (`["python", "tools/embed.py", ...]`) or use a build-dependency's program.
 - **Packaging:** `cx package` includes the generator inputs and a tool file
   of the package.
 

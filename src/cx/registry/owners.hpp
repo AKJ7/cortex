@@ -9,11 +9,13 @@
  *
  *   users.toml   `[[user]] name = "alice"` and `[[team]] name = "infra" members = [...]`
  *   owners.toml  `[owners] <package> = ["alice", "team:infra"]`
+ *   scopes.toml  `[scopes] <scope> = ["team:acme"]`: who may publish `<scope>/<name>` packages
  *   log.toml     one `[[event]]` per publish, yank and owner change, appended
  *
  * A token with a `user` may publish and yank only the packages that user owns,
  * directly or through a team; the first publish of a package makes its user the only
- * owner. Tokens without a user work as before (their scopes and package globs only).
+ * owner. A scope's owners own every package in it, and only they can publish a new one; the
+ * administrator creates scopes. Tokens without a user work as before (their scopes and package globs only).
  */
 #pragma once
 
@@ -93,6 +95,33 @@ std::string format_owners(const Owners& owners);
 bool owns(const Owners& owners, const Users& users, std::string_view package, std::string_view user);
 
 /**
+ * @brief Reads `scopes.toml`: scope -> its owners, as in `owners.toml`.
+ *
+ * @param text The file's text
+ * @param origin Names it in errors
+ * @return The scopes, or an error for a malformed file
+ */
+Result<Owners> parse_scopes(std::string_view text, std::string_view origin);
+
+/**
+ * @brief Writes `scopes.toml`, sorted.
+ *
+ * @param scopes The scopes and their owners
+ * @return The file's text
+ */
+std::string format_scopes(const Owners& scopes);
+
+/**
+ * @brief Everyone who owns a package: its own owners and, for `<scope>/<name>`, the scope's.
+ *
+ * @param owners The packages' owners
+ * @param scopes The scopes' owners
+ * @param package The package
+ * @return The owners, sorted, each once
+ */
+std::vector<std::string> all_owners(const Owners& owners, const Owners& scopes, std::string_view package);
+
+/**
  * @brief Checks that an owner names a user or a team that exists.
  *
  * @param users The users and teams
@@ -120,7 +149,7 @@ std::string format_owner_list(const std::vector<std::string>& list);
 
 /** @brief One audit log entry. */
 struct Event {
-    /** "publish", "yank", "unyank", "owner-add", "owner-remove". */
+    /** "publish", "yank", "unyank", "owner-add", "owner-remove", "scope-add", "scope-remove". */
     std::string action;
     std::string package;
     /** The version (publish, yank), or the owners added or removed. */

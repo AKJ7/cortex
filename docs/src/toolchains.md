@@ -33,7 +33,7 @@ builds with the same compiler:
 
 ```toml
 [toolchain]
-compiler = "clang@22"        # or "clang@22.1.8", "clang" (the newest), "msvc", "system" (the default)
+compiler = "clang@22"        # or "clang@22.1.8", "clang" (the newest), "clang-cl@22", "msvc", "system" (the default)
 ```
 
 ```console
@@ -58,7 +58,11 @@ $ cx toolchain remove clang@22.1.8
   Linux builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, RHEL 10),
   which cx checks before downloading. On macOS, the SDK still comes from
   Xcode's Command Line Tools; on Windows, the libraries and Windows SDK from
-  Visual Studio, so build from a developer prompt.
+  Visual Studio, which cx [finds itself](#windows).
+- **clang-cl (Windows):** `clang-cl@22` is the same release through its
+  MSVC-compatible driver: it takes MSVC's flags and uses its headers and
+  libraries. CMake builds it (the [Ninja backend](#build-backends) knows only
+  `cl` on Windows), and [`import std`](modules.md#import-std) needs MSVC.
 - **GCC:** GCC publishes no binaries, so the cx project builds its own
   (native compilers, cross compilers and musl sysroots, see
   [Managed cross toolchains](#managed-cross-toolchains)) and signs them.
@@ -66,10 +70,8 @@ $ cx toolchain remove clang@22.1.8
   so, and you install GCC yourself and keep `compiler = "system"`, with
   `CC`/`CXX` or `cc`/`cxx`.
 - **MSVC:** never downloaded (its license forbids it). `compiler = "msvc"`
-  checks with `vswhere` that Visual Studio with the C++ tools is installed,
-  and outside a developer prompt builds with CMake's Visual Studio generator
-  instead of Ninja, which finds MSVC itself. Elsewhere than Windows it is an
-  error.
+  is an error where Visual Studio with the C++ tools isn't installed, and on
+  other platforms than Windows. See [Windows](#windows).
 - **What's unpacked:** an LLVM archive is 1.5 to 2 GB and unpacks to about
   10 GB, almost all of it LLVM's own developer tools. cx keeps the compilers,
   `lld`, the `llvm-*` binutils, the sanitizers' symbolizer, the coverage
@@ -105,6 +107,26 @@ $ cx toolchain remove clang@22.1.8
   cache's keys include the compiler, so a team on the same managed release
   shares hits.
 
+## Windows
+
+`compiler = "system"`, the default, means MSVC when Visual Studio (or its
+Build Tools) is installed, else `clang-cl`, MinGW's `g++` or `clang++` from
+`PATH`, in this order.
+
+- **No Developer Prompt needed:** cx finds the newest Visual Studio with
+  `vswhere` and works out what `vcvarsall.bat` would set (`PATH`, `INCLUDE`,
+  `LIB`, ...) from its directories: the installation's default MSVC version
+  and the newest Windows SDK, for the machine's own architecture. The
+  programs cx starts inherit it. Visual Studio's own CMake and Ninja are used
+  when there are no others in `PATH`.
+- **A Developer Prompt wins:** in one, cx changes nothing, so you can still
+  choose another toolset or SDK with `vcvarsall.bat`'s arguments.
+- **`CC` and `CXX`** win as everywhere. With `g++` or `gcc` in both, cx
+  doesn't look for Visual Studio.
+- **When something is missing** (the C++ workload, a Windows SDK),
+  `compiler = "msvc"` says what to install; the default goes on with the
+  next compiler.
+
 ## Cross-compiling
 
 ```toml
@@ -135,7 +157,8 @@ $ cx test  --target aarch64-linux-gnu     # ctest runs the tests through the run
   each other. `cx clean --target <triple>` removes only that target's output.
 - **Unknown targets:** `--target x` without a `[target.x]` section is an error
   that lists the known targets (except the
-  [managed cross targets](#managed-cross-toolchains)).
+  [managed cross targets](#managed-cross-toolchains) and
+  [MinGW-w64](#windows-programs-with-mingw-w64)).
 - **Static programs:** `static = true` in `[target.<triple>]` links
   executables with `-static`. It is the default for musl targets
   (`*-linux-musl`); `static = false` turns it off.
@@ -182,6 +205,31 @@ $ cx toolchain install --sysroot x86_64-linux-musl   # for Clang
   an old glibc, so they run on old systems), signed, and pinned like the LLVM
   releases. None is pinned yet; `cx toolchain list` shows what this cx can
   download.
+
+## Windows programs with MinGW-w64
+
+```console
+$ sudo apt install g++-mingw-w64-x86-64      # or mingw-w64 from Homebrew, llvm-mingw, ...
+$ cx build --target x86_64-w64-mingw32       # target/x86_64-w64-mingw32/debug/app.exe
+```
+
+`x86_64-w64-mingw32`, `i686-w64-mingw32` and `aarch64-w64-mingw32` need no
+`[target.*]` section: cx uses `<triple>-gcc` and `<triple>-g++` from `PATH`
+(or `<triple>-clang`, as llvm-mingw names them), and says what to install when
+they are missing.
+
+- **Static by default:** programs link libstdc++, libgcc and winpthreads
+  statically, so one `.exe` runs on its own. `static = false` turns it off;
+  then ship those DLLs with it.
+- **Running them:** `[target.x86_64-w64-mingw32] runner = "wine"` lets
+  `cx run` and `cx test` work on Linux and macOS.
+- **Your own compilers:** `cc` and `cxx` (or a toolchain file) in
+  `[target.x86_64-w64-mingw32]` replace all of this.
+- **DLLs** (`lib.kind = "shared"` or `"both"`) are built by the CMake
+  backend.
+- **`std::print`:** with GCC 14 and newer it needs `[build] link-flags =
+  ["-lstdc++exp"]` on Windows; GCC 13 has no `<print>`.
+- **Example:** [`examples/37-windows-programs`](https://github.com/AKJ7/cortex/tree/master/examples/37-windows-programs).
 
 ## Build backends
 
@@ -250,7 +298,7 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
 - **Compilers:** GCC and Clang on Linux and macOS, MSVC (`cl`) on Windows,
   found as CMake would (`CC`/`CXX`, the toolchain, else `cc`/`c++` in PATH),
   and Ninja from PATH or cx's managed one. MSVC needs its developer
-  environment (`INCLUDE` and `LIB`, as a Developer Command Prompt sets them);
+  environment, which cx sets up itself (see [Windows](#windows));
   cx writes cl's rules (`/showIncludes`), `lib` and `link`, names libraries
   `<name>.lib` and DLLs `<name>.dll` with their import libraries, and copies a
   program's DLLs next to it. A `[[generate]]` program is found in PATH when

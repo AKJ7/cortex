@@ -118,24 +118,31 @@ std::vector<SearchEntry> rank(const std::vector<SearchEntry>& entries, std::stri
 }
 
 Result<std::vector<SearchEntry>> collect_search_entries(const std::filesystem::path& root) {
+    constexpr std::string_view kScopes = "scopes/";
     std::vector<SearchEntry> out;
     std::error_code ec;
     std::filesystem::recursive_directory_iterator it{root, ec};
     for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
-        const auto name = it->path().filename().string();
+        const auto filename = it->path().filename().string();
         if (it->is_directory(ec)) {
-            if (name.starts_with('.')) {
+            if (filename.starts_with('.')) {
                 it.disable_recursion_pending();
             }
             continue;
         }
         // Package files are exactly where index_path() puts them ("fm/t/fmt"); that tells
         // them apart from config.toml, archives, overlays and signatures.
-        if (!is_valid_package_name(name)) {
+        if (!is_valid_name(filename)) {
             continue;
         }
         auto rel = fs::relative(it->path(), root);
-        if (!rel || rel->generic_string() != index_path(name)) {
+        if (!rel) {
+            continue;
+        }
+        const auto relative = rel->generic_string();
+        const auto name =
+            relative.starts_with(kScopes) ? relative.substr(kScopes.size()) : filename; // "scopes/acme/zlib"
+        if (!is_valid_package_name(name) || relative != index_path(name)) {
             continue;
         }
         auto parsed = fs::read_file(it->path()).and_then([&](const std::string& text) {

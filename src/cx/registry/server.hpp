@@ -29,6 +29,7 @@
  */
 #pragma once
 
+#include "cx/cli/args.hpp"
 #include "cx/formats/jwt.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/registry/index.hpp"
@@ -102,6 +103,14 @@ struct Options {
 /// One parameter of a query string (`a=1&q=x+y`), percent-decoded; nullopt if absent.
 std::optional<std::string> query_param(std::string_view query, std::string_view key);
 
+/**
+ * @brief Splits what follows `/api/v1/packages/`: the package's name, scoped or not, and the rest.
+ *
+ * @param parts The path's parts, e.g. {"acme", "zlib", "1.3.1", "yank"}
+ * @return The name ("acme/zlib") and the parts after it ({"1.3.1", "yank"})
+ */
+std::pair<std::string, std::vector<std::string>> split_api_path(std::span<const std::string> parts);
+
 /// The request handling, without sockets.
 class Registry {
 public:
@@ -157,6 +166,13 @@ private:
 /// Accepts connections on `host:port` and answers them with `registry` until the
 /// process is stopped. Prints the address it listens on (with the bound port).
 Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port);
+
+/**
+ * @brief `cx-registry`'s commands, with their long descriptions, for its help and cx's reference.
+ *
+ * @return The commands, each with `program` set to `cx-registry`
+ */
+std::vector<args::Command> command_table();
 
 /// `cx-registry <command> ...` (the arguments after the program name). Errors are
 /// printed by the caller, cli::registry_main.

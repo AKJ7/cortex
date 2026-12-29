@@ -1,0 +1,6 @@
+--- a/file.txt
++++ b/file.txt
+@@ -4 +4 @@
+-four
++4
+\ No newline at end of file

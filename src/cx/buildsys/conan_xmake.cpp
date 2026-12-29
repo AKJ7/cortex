@@ -18,6 +18,7 @@
 #include "cx/formats/json.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/project/manifest.hpp"
+#include "cx/resolve/links.hpp"
 #include "cx/resolve/resolver.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
@@ -153,7 +154,7 @@ std::string comparable(std::string_view name) {
     return out;
 }
 
-/// The names a resolved package goes by: its cx name and its name where it comes from.
+/// The names a resolved package goes by: its cx name, its name where it comes from, and its `links`.
 std::vector<std::string> aliases_of(const ResolvedPackage& pkg) {
     std::vector<std::string> out{comparable(pkg.name)};
     const auto add = [&](std::string_view name) {
@@ -168,27 +169,10 @@ std::vector<std::string> aliases_of(const ResolvedPackage& pkg) {
     case ResolvedPackage::Kind::System: add(pkg.declaration.system.package); break;
     default: break;
     }
+    if (pkg.links) {
+        add(*pkg.links);
+    }
     return out;
-}
-
-/// "`zlib` 1.3.1 from the registry": where a resolved package comes from, for the overlap warning.
-std::string described(const ResolvedPackage& pkg) {
-    const auto& decl = pkg.declaration;
-    switch (pkg.kind) {
-    case ResolvedPackage::Kind::System: return std::format("the system package `{}`", decl.system.package);
-    case ResolvedPackage::Kind::Vcpkg: return std::format("the vcpkg port `{}`", decl.vcpkg.port);
-    case ResolvedPackage::Kind::Conan: return std::format("`{}` from Conan", decl.conan.reference.to_string());
-    case ResolvedPackage::Kind::Xmake: return std::format("`{}` from xmake", decl.xmake.to_string());
-    default: break;
-    }
-    const auto version = pkg.version ? " " + pkg.version->to_string() : std::string{};
-    switch (decl.kind) {
-    case Dependency::Kind::Registry: return std::format("`{}`{} from the registry", pkg.name, version);
-    case Dependency::Kind::Git: return std::format("`{}`{} from `{}`", pkg.name, version, decl.git.url);
-    case Dependency::Kind::Path:
-        return std::format("`{}`{} from the path `{}`", pkg.name, version, decl.path.path.generic_string());
-    default: return std::format("`{}`{}", pkg.name, version);
-    }
 }
 
 } // namespace
@@ -740,10 +724,11 @@ std::vector<std::string> overlaps(const Resolution& resolution, const std::vecto
                 fix = std::format("to use {}'s for every package, add `{} = {{ {} = \"{}\" }}` to the root's cx.toml",
                                   conan ? "Conan" : "xmake", pkg.name, conan ? "conan" : "xmake", spec);
             }
-            out.insert(std::format("`{}` may be linked twice: {}, and `{}` from {} (in `{}`); two copies of a "
-                                   "library in one program can fail to link or misbehave; {}",
-                                   pkg.name, described(pkg), spec, conan ? "Conan" : "xmake",
-                                   conan ? "cx-conan.lock" : "cx-xmake.lock", fix));
+            out.insert(links::clash(
+                pkg.name,
+                {links::describe(pkg), std::format("`{}` from {} (in `{}`)", spec, conan ? "Conan" : "xmake",
+                                                   conan ? "cx-conan.lock" : "cx-xmake.lock")},
+                fix));
         }
     }
     return {out.begin(), out.end()};

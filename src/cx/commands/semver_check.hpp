@@ -12,8 +12,10 @@
  * functions by signature, types, variables, enumerators and the layout of classes. The
  * comparison classifies each difference as an addition, an API break (callers stop
  * compiling) or an ABI break (the layout changes, which matters for shared libraries),
- * and the version bump says what's allowed. Templates count by name only; function
- * bodies and anything in a `detail` or anonymous namespace are ignored.
+ * and the version bump says what's allowed. Class templates and their partial
+ * specializations count with their members, but without a layout, which isn't fixed.
+ * Template parameters are compared by position, not by name. Function bodies, `requires`
+ * clauses and anything in a `detail` or anonymous namespace are ignored.
  */
 #pragma once
 
@@ -26,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,8 +39,14 @@ namespace cx::semver_check {
 struct Function {
     /** "ns::parse(std::string_view, int)", as written in the headers. */
     std::string display = {};
-    /** The function's type with typedefs resolved: return type, parameters, qualifiers. */
-    std::string type = {};
+    /** "ns::parse": what overloads share. */
+    std::string name = {};
+    /**
+     * The function's type with typedefs resolved: return type, parameters, qualifiers. Keyed by
+     * the text compared (template parameters by position), with the text to show. More than one
+     * for the overloads of a class template that only differ in their `requires` clauses.
+     */
+    std::map<std::string, std::string> types = {};
     /** How many parameters have default arguments. */
     std::size_t defaults = 0;
     std::string file = {};
@@ -50,6 +59,9 @@ struct Entity {
     /** What it stands for: an alias's type, a variable's type, an enumerator's value. */
     std::string detail = {};
     std::string file = {};
+    /** The key and the detail as written, when they name template parameters. */
+    std::optional<std::string> shown_name = std::nullopt;
+    std::optional<std::string> shown_detail = std::nullopt;
 };
 
 /** @brief A data member of a class. */
@@ -120,6 +132,18 @@ private:
  * @return The API, or an error
  */
 Result<Api> read_api(std::string_view dump, const std::filesystem::path& include_dir);
+
+/**
+ * @brief Drops the source location from the types Clang names by it.
+ *
+ * `(lambda at /p/include/a.hpp:12:3)` becomes `(lambda)`; the same for `(unnamed struct at ...)` and
+ * `(anonymous enum at ...)`. The path differs between two versions' directories, and callers can't
+ * name such a type.
+ *
+ * @param type A type as Clang spells it
+ * @return The type without locations
+ */
+std::string without_locations(std::string_view type);
 
 /** @brief How much a change matters. */
 enum class Level {
@@ -200,6 +224,8 @@ struct HeaderSetup {
     std::vector<std::string> defines = {};
     /** Packages whose `<name>/export.h(pp)` the headers may include, besides the package's own. */
     std::vector<std::string> export_headers = {};
+    /** `[package.metadata.cx] semver-check-exclude`: globs of headers to leave out, from the package's root. */
+    std::vector<std::string> exclude = {};
 };
 
 /**
@@ -212,9 +238,17 @@ struct HeaderSetup {
 Result<std::filesystem::path> find_clang(Language language, const std::optional<std::filesystem::path>& compiler);
 
 /**
+ * @brief The `semver-check-exclude` patterns of a package that no header matches: typos, or files that moved.
+ *
+ * @param package The package (its root holds `include/`)
+ * @return The patterns, as written
+ */
+std::vector<std::string> unmatched_excludes(const Manifest& package);
+
+/**
  * @brief Compiles a package's public headers with Clang and reads their API.
  *
- * Writes a translation unit that includes every header in `include/`, and stand-ins
+ * Writes a translation unit that includes every header in `include/` that isn't excluded, and stand-ins
  * for the generated export headers, into `work_dir`.
  *
  * @param package The package (its root holds `include/`)

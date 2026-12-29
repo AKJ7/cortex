@@ -194,3 +194,39 @@ TEST_CASE("profile: reproducible is inherited") {
     CHECK_EQ(needed_cx_version(*m).second, std::string{"profile.<name>.reproducible"});
     CHECK_ERR(load(dir, "[profile.release]\nreproducible = \"yes\"\n"));
 }
+
+TEST_CASE("profile: standard raises package.standard, never lowers it") {
+    TempDir dir;
+    auto m = load(dir, "standard = 20\n[profile.cxx23]\ninherits = \"debug\"\nstandard = 23\n"
+                       "[profile.cxx23-opt]\ninherits = \"cxx23\"\nopt-level = 2\n");
+    REQUIRE_OK(m);
+    auto cxx23 = resolve_profile(*m, "cxx23-opt");
+    REQUIRE_OK(cxx23);
+    REQUIRE(cxx23->standard.has_value());
+    CHECK_EQ(*cxx23->standard, 23);
+    CHECK_EQ(cxx23->standard_section, std::string{"cxx23"});
+    CHECK_EQ(needed_cx_version(*m).second, std::string{"profile.<name>.standard"});
+    auto debug = resolve_profile(*m, "debug");
+    REQUIRE_OK(debug);
+    CHECK(!debug->standard.has_value());
+
+    Manifest member = *m;
+    REQUIRE_OK(apply_profile_standard(member, *cxx23));
+    CHECK_EQ(member.standard, 23);
+    CHECK_EQ(member.standard_profile, std::optional<std::string>{"cxx23"});
+    // Without a profile standard, the member keeps its own.
+    Manifest unchanged = *m;
+    REQUIRE_OK(apply_profile_standard(unchanged, *debug));
+    CHECK_EQ(unchanged.standard, 20);
+    CHECK(!unchanged.standard_profile);
+
+    // Lower than package.standard, or no standard of the language: errors when cx.toml is read.
+    const auto lower = load(dir, "standard = 20\n[profile.old]\ninherits = \"debug\"\nstandard = 17\n");
+    REQUIRE(!lower);
+    CHECK(lower.error().message().contains("only raise the standard"));
+    CHECK_ERR(load(dir, "[profile.x]\ninherits = \"debug\"\nstandard = 22\n"));
+    CHECK_ERR(load(dir, "language = \"c\"\n[profile.x]\ninherits = \"debug\"\nstandard = 26\n"));
+    // C's years wrap: C23 is newer than C99.
+    CHECK_OK(load(dir, "language = \"c\"\nstandard = 99\n[profile.x]\ninherits = \"debug\"\nstandard = 23\n"));
+    CHECK_OK(load(dir, "[profile.x]\ninherits = \"debug\"\nstandard = \"c++26\"\n"));
+}

@@ -13,6 +13,7 @@
 PROJECT_NAME           = "The cx Book"
 PROJECT_BRIEF          = "cx: a package manager and build tool for C and C++"
 PROJECT_LOGO           = docs/theme/logo.png
+PROJECT_ICON           = docs/theme/logo.png
 OUTPUT_DIRECTORY       = docs/book
 
 # --- input: the book's pages, not cortex's C++ sources ---------------------------
@@ -42,11 +43,13 @@ DISABLE_INDEX          = YES
 FULL_SIDEBAR           = YES
 HTML_COLORSTYLE        = AUTO_LIGHT
 # The book's style (docs/theme/): cx.css restyles Doxygen's pages for reading and for
-# phones; the footer loads cx.js, the phone layout's menu.
+# phones; the footer loads cx.js: the search and the phone layout's menu.
 HTML_EXTRA_STYLESHEET  = docs/theme/cx.css
 HTML_EXTRA_FILES       = docs/theme/cx.js
 HTML_FOOTER            = docs/theme/footer.html
-SEARCHENGINE           = YES
+# cx.js searches the pages' full text. Doxygen's own search only knows headings, and with
+# DISABLE_INDEX its 1.18 pages never start it.
+SEARCHENGINE           = NO
 QUIET                  = YES
 WARNINGS               = YES
 WARN_IF_UNDOCUMENTED   = NO

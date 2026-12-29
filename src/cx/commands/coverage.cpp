@@ -541,6 +541,9 @@ Result<BuildInfo> parse_build_info(std::string_view text) {
         const auto newline = text.find('\n');
         auto line = text.substr(0, newline);
         text.remove_prefix(newline == std::string_view::npos ? text.size() : newline + 1);
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1); // CMake writes text files with CRLF on Windows
+        }
         const auto eq = line.find('=');
         if (eq == std::string_view::npos) {
             continue;

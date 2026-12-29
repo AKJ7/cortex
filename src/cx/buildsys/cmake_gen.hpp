@@ -40,6 +40,14 @@ inline constexpr std::string_view kFuzzTarget = "cx_fuzz";
 /// module interfaces, never objects of ordinary sources.
 inline constexpr std::string_view kCheckTarget = "cx_check_prepare";
 
+/**
+ * @brief The target of a package's `[[generate]]` outputs, in both backends.
+ *
+ * @param package The package's name
+ * @return `cx_gen_<id>`
+ */
+std::string generator_target(std::string_view package);
+
 /// Generates the CMakeLists.txt that builds the root package and all its dependencies.
 Result<std::string> generate_cmake(const Resolution& resolution);
 

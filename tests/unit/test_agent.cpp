@@ -139,19 +139,27 @@ TEST_CASE("agent: the Markdown reference names values and repetition once") {
 }
 
 TEST_CASE("agent: the Markdown reference of one command") {
-    const args::Command command{"demo",
-                                "Do a demo",
-                                {{"NAME", "What to demo", true}},
-                                {{"release", 'r', "", "Use release | mode"},
-                                 {"format", 0, "FMT", "The output format", false, false, {"human", "json"}},
-                                 {"feature", 'F', "LIST", "Features", true}},
-                                "Passed on",
-                                {{"go", "Start it", {}, {{"fast", 0, "", "Quickly"}}, std::nullopt}}};
-    CHECK_EQ(args::help_markdown(command, 2), R"(## `cx demo`
+    args::Command command{"demo",
+                          "Do a demo",
+                          {{"NAME", "What to demo", true}},
+                          {{"release", 'r', "", "Use release | mode"},
+                           {"format", 0, "FMT", "The output format", false, false, {"human", "json"}},
+                           {"feature", 'F', "LIST", "Features", true}},
+                          "Passed on",
+                          {{"go", "Start it", {}, {{"fast", 0, "", "Quickly"}}, std::nullopt}}};
+    command.description = "Demos things.\n\n### More\n\nSee [Profiles](../profiles.md).";
+    command.options[1].details = "See [Output](../output.md).";
+    CHECK_EQ(args::help_markdown(command, 2), R"(## cx demo
 
 Do a demo
 
 **Usage:** `cx demo [OPTIONS] <COMMAND> <NAME> [-- <ARGS>...]`
+
+Demos things.
+
+### More
+
+See [Profiles](../profiles.md).
 
 **Arguments:**
 
@@ -165,7 +173,7 @@ Do a demo
 | Option | Description |
 | --- | --- |
 | `-r, --release` | Use release \| mode |
-| `--format <FMT>` | The output format (one of `human`, `json`) |
+| `--format <FMT>` | The output format (one of `human`, `json`). See [Output](../output.md). |
 | `-F, --feature <LIST>` | Features (repeatable) |
 | `-h, --help` | Print help |
 
@@ -175,7 +183,7 @@ Do a demo
 | --- | --- |
 | `cx demo go` | Start it |
 
-### `cx demo go`
+### cx demo go
 
 Start it
 
@@ -187,7 +195,7 @@ Start it
 | --- | --- |
 | `--fast` | Quickly |
 | `-r, --release` | Use release \| mode |
-| `--format <FMT>` | The output format (one of `human`, `json`) |
+| `--format <FMT>` | The output format (one of `human`, `json`). See [Output](../output.md). |
 | `-F, --feature <LIST>` | Features (repeatable) |
 | `-h, --help` | Print help |
 )");

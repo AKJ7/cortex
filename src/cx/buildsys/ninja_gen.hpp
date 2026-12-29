@@ -25,6 +25,7 @@
 #include "cx/buildsys/std_module.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/formats/json.hpp"
+#include "cx/project/cfg.hpp"
 #include "cx/project/layout.hpp"
 #include "cx/project/profile.hpp"
 #include "cx/resolve/resolver.hpp"
@@ -126,6 +127,15 @@ std::variant<TargetFlags, std::string> target_flags(const std::map<std::string, 
  * @return The reason, or nullopt
  */
 std::optional<std::string> unsupported_with(const Profile& profile, const std_module::Compiler& compiler);
+
+/**
+ * @brief Why the Ninja backend can't build a plan for a target platform: DLLs with MinGW.
+ *
+ * @param plan The build plan
+ * @param platform The platform built for
+ * @return The reason, or nullopt
+ */
+std::optional<std::string> unsupported_for(const build_model::Plan& plan, const cfg::Platform& platform);
 
 /**
  * @brief Why a compiler can't build C++20 modules with the Ninja backend.

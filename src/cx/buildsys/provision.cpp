@@ -442,10 +442,10 @@ Result<void> unpack(std::string_view archive, const Download& download, std::str
         });
     }
     if (url.ends_with(".zip") || url.ends_with(".whl")) {
-        return zip::extract(archive, into);
+        return zip::extract(archive, into, archive::Limits::unlimited()); // its pinned SHA-256 was checked
     }
     // .tar.gz: CMake on Linux and macOS, Doxygen on Linux, Python.
-    archive::ExtractOptions options;
+    archive::ExtractOptions options{.limits = archive::Limits::unlimited()};
     if (download.program_only) {
         options.only.emplace_back(download.program);
     }
@@ -613,11 +613,10 @@ Result<Choice> choose(Tool tool) {
     // A program: a path (relative ones were made absolute when the config was read),
     // or a name looked up in PATH.
     std::optional<path> program;
-    if (has_separator(value)) {
-        if (fs::is_regular_file(value)) {
-            program = path{value};
-        }
+    if (has_separator(value) && fs::is_regular_file(value)) {
+        program = path{value};
     } else {
+        // On Windows also a path without its `.exe`.
         program = process::find_program(value);
     }
     if (!program) {

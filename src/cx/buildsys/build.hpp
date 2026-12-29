@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "cx/buildsys/cmake_external.hpp"
 #include "cx/buildsys/timings.hpp"
 #include "cx/buildsys/toolchain.hpp"
 #include "cx/project/layout.hpp"
@@ -15,7 +16,9 @@
 #include "cx/resolve/resolver.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace cx {
@@ -75,9 +78,59 @@ struct BuildResult {
 /// `manifest` is the root package, or a workspace's root from workspace_root_manifest().
 Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options);
 
+/**
+ * @brief Where a test program is. Unlike the other programs, tests stay in the build tree.
+ *
+ * @param build_dir The build tree, `target/<profile>/cx-ninja` or `target/<profile>/build`
+ * @param profile The profile; multi-config generators have a directory for its build type
+ * @param package The test's package
+ * @param test The test target
+ * @param qualify The project is a workspace with several members, so the package is part of the name
+ * @return The program's path; the one without a build type's directory if there is no such file
+ */
+std::filesystem::path test_program_path(const std::filesystem::path& build_dir, const Profile& profile,
+                                        std::string_view package, const Target& test, bool qualify);
+
 /// The CMake targets of one member's library and binaries (what `-p` builds), plus its
 /// tests, examples or benches when requested.
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace);
+
+/**
+ * @brief The generator targets a build of some packages needs: theirs and their dependencies'.
+ *
+ * @param resolution The resolved packages
+ * @param packages Names of the packages that are built
+ * @param host_tools Whether build-dependencies are built apart, for the host (`--target`)
+ * @return `generator_target()` of each package with a `[[generate]]`, sorted
+ */
+std::vector<std::string> generator_targets(const Resolution& resolution, const std::vector<std::string>& packages,
+                                           bool host_tools);
+
+/**
+ * @brief Gives the root package, or every workspace member, the profile's `standard`.
+ *
+ * Dependencies keep their own `package.standard`, as with the other root-only settings.
+ *
+ * @param resolution The resolution, whose members' manifests change in place
+ * @param profile The resolved profile
+ * @return Nothing, or an error if the standard is older than a member's or not of its language
+ */
+Result<void> apply_profile_standard(Resolution &resolution, const Profile &profile);
+
+/**
+ * @brief What users of the dependencies cx doesn't build itself get, asked from CMake.
+ *
+ * Configures the dependencies with their targets, as the Ninja backend does, but builds nothing.
+ * The first time is slow.
+ *
+ * @param resolution The resolution; the root's dev-dependencies count too
+ * @param toolchain The toolchain to configure with
+ * @param work_dir The directory for the project and its build tree
+ * @return Each such dependency's usage by name (none: nothing is configured), or an error when CMake is
+ *         missing or fails
+ */
+Result<std::map<std::string, cmake_external::Usage>>
+dependency_usage(const Resolution& resolution, const Toolchain& toolchain, const std::filesystem::path& work_dir);
 
 /// Writes the generated CMake project for a resolution; returns its directory.
 Result<std::filesystem::path> generate(const Resolution &resolution);

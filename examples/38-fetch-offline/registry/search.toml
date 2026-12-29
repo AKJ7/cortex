@@ -1,0 +1,11 @@
+# The packages in this index, for `cx search`. Written by cx; regenerate it with `cx index search`.
+
+[[package]]
+name = "roman"
+version = "1.0.0"
+description = "Roman numerals"
+
+[[package]]
+name = "utf8console"
+version = "1.0.0"
+description = "Switches the Windows console to UTF-8"

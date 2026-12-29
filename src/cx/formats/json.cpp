@@ -203,7 +203,7 @@ private:
 
     Result<Value> parse_value(int depth) {
         if (depth > kMaxDepth) {
-            return error("nested too deeply");
+            return error(std::format("arrays and objects are nested more than {} levels deep", kMaxDepth));
         }
         space();
         if (pos_ >= text_.size()) {

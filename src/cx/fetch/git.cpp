@@ -1,13 +1,31 @@
+/**
+ * @file git.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Git dependencies: shallow databases, checkouts per commit, and small git queries.
+ */
 #include "cx/fetch/git.hpp"
 
 #include "cx/buildsys/cache.hpp"
 
 #include "cx/fetch/http.hpp"
+#include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/lock.hpp"
 #include "cx/support/process.hpp"
 #include "cx/support/term.hpp"
 
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <optional>
 #include <set>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace cx::git {
 namespace {
@@ -29,7 +47,7 @@ std::string trim(std::string s) {
 }
 
 std::string repo_key(const std::string& name, const GitSource& source) {
-    return std::format("{}-{}", name, fs::hex(fs::fnv1a(source.url)).substr(0, 12));
+    return std::format("{}-{}", package_file_name(name), fs::hex(fs::fnv1a(source.url)).substr(0, 12));
 }
 
 Result<path> db_dir(const std::string& name, const GitSource& source) {
@@ -132,10 +150,43 @@ Result<void> fetch_ref(const path& db, const std::string& name, const GitSource&
     });
 }
 
-/// Makes sure the database exists and has the source's ref, fetched once per run.
-Result<path> ensure_db(const std::string& name, const GitSource& source) {
+/// Touched when a ref was fetched, for the processes that waited meanwhile.
+path fetch_stamp(const path& db, const GitSource& source) {
+    return db / "cx-fetched" / fs::hex(fs::fnv1a(local_ref(source)));
+}
+
+/// The lock on a repository's database and checkouts, and since when this process wanted it.
+struct RepoLock {
+    FileLock lock;
+    std::filesystem::file_time_type asked;
+
+    /// Whether another process fetched the source's ref while this one waited for it.
+    [[nodiscard]] bool fetched_meanwhile(const path& db, const GitSource& source) const {
+        std::error_code ec;
+        const auto when = std::filesystem::last_write_time(fetch_stamp(db, source), ec);
+        return lock.waited() && !ec && when >= asked;
+    }
+};
+
+Result<RepoLock> lock_repository(const std::string& name, const GitSource& source) {
+    const auto asked = std::filesystem::file_time_type::clock::now();
+    return fs::cache_dir()
+        .and_then([&](const path& cache) {
+            return FileLock::acquire(lock_file(cache, repo_key(name, source)),
+                                     std::format("the git cache of `{}`", name));
+        })
+        .transform([&](FileLock lock) { return RepoLock{.lock = std::move(lock), .asked = asked}; });
+}
+
+/// Makes sure the database exists and has the source's ref, fetched once per run (or by the
+/// process this one waited for).
+Result<path> ensure_db(const std::string& name, const GitSource& source, const RepoLock& lock) {
     return require_git().and_then([&] { return db_dir(name, source); }).and_then([&](path db) -> Result<path> {
         if (fetched().contains(db)) {
+            return db;
+        }
+        if (lock.fetched_meanwhile(db, source)) {
+            fetched().insert(db);
             return db;
         }
         if (http::offline()) {
@@ -156,6 +207,7 @@ Result<path> ensure_db(const std::string& name, const GitSource& source) {
             term::status("Updating", "{} ({})", name, source.url);
         }
         return created.and_then([&] { return fetch_ref(db, name, source, fresh); }).transform([&] {
+            (void)fs::write_file(fetch_stamp(db, source), "");
             fetched().insert(db);
             return db;
         });
@@ -164,12 +216,13 @@ Result<path> ensure_db(const std::string& name, const GitSource& source) {
 
 /// Returns a database that contains `commit`: fetching the source's ref, then the commit
 /// by itself, then everything, until it does.
-Result<path> db_with_commit(const std::string& name, const GitSource& source, const std::string& commit) {
+Result<path> db_with_commit(const std::string& name, const GitSource& source, const std::string& commit,
+                            const RepoLock& lock) {
     return db_dir(name, source).and_then([&](path db) -> Result<path> {
         if (fs::exists(db / "HEAD") && rev_parse(db, commit)) {
             return pin(db, commit).transform([&] { return db; }); // a database of an older cx has no pins
         }
-        return ensure_db(name, source).and_then([&](path fresh) -> Result<path> {
+        return ensure_db(name, source, lock).and_then([&](path fresh) -> Result<path> {
             if (!rev_parse(fresh, commit) && !http::offline()) {
                 // A locked commit the ref has moved past (a branch), or a short rev.
                 const bool alone = git({"-C", fresh.string(), "fetch", "--quiet", "--depth=1", source.url, commit},
@@ -190,11 +243,51 @@ Result<path> db_with_commit(const std::string& name, const GitSource& source, co
     });
 }
 
+/// checkout() without a finished checkout, under the repository's lock.
+Result<path> make_checkout(const std::string& name, const GitSource& source, const std::string& commit, const path& dir,
+                           const RepoLock& lock) {
+    return db_with_commit(name, source, commit, lock)
+        .and_then([&](const path& db) {
+            term::status("Checkout", "{} @ {}", name, commit.substr(0, 12));
+            return fs::remove_all(dir)
+                .and_then([&](std::uintmax_t) { return fs::create_directories(dir.parent_path()); })
+                .and_then([&] { return git({"clone", "--quiet", "--no-checkout", db.string(), dir.string()}); })
+                .and_then([&] {
+                    // A clone takes branches and tags only. From a shallow database that can
+                    // leave out a commit only cx's pin reaches (a locked commit the branch has
+                    // moved past), so fetch the pin itself.
+                    return git({"-C", dir.string(), "fetch", "--quiet", "--update-shallow", "origin",
+                                std::format("+refs/cx/commits/{}:refs/cx/commit", commit)});
+                });
+        })
+        .and_then(
+            [&] { return git({"-C", dir.string(), "-c", "advice.detachedHead=false", "checkout", "--quiet", commit}); })
+        .and_then([&]() -> Result<void> {
+            if (!fs::exists(dir / ".gitmodules")) {
+                return {};
+            }
+            // Point relative submodule URLs at the original remote, not the local db.
+            return git({"-C", dir.string(), "remote", "set-url", "origin", source.url}).and_then([&] {
+                return git({"-C", dir.string(), "submodule", "update", "--quiet", "--init", "--recursive"});
+            });
+        })
+        .and_then([&] { return fs::write_file(dir / ".cx-ok", commit + "\n"); })
+        .transform([&] { return dir; });
+}
+
 } // namespace
 
+path lock_file(const path& cache, const std::string& repository) {
+    return cache / "git" / "locks" / (repository + ".lock");
+}
+
 Result<std::string> resolve(const std::string& name, const GitSource& source) {
+    auto lock = lock_repository(name, source);
+    if (!lock) {
+        return forward_error(lock);
+    }
     // In the bare clone, HEAD points at the remote's default branch.
-    return ensure_db(name, source).and_then([&](const path& db) -> Result<std::string> {
+    return ensure_db(name, source, *lock).and_then([&](const path& db) -> Result<std::string> {
         auto commit = resolve_in(db, source);
         if (!commit) {
             return fail("could not find {} in `{}` for dependency `{}`", describe_ref(source), source.url, name);
@@ -212,41 +305,23 @@ Result<path> checkout(const std::string& name, const GitSource& source, const st
         if (fs::exists(ok_marker)) {
             return dir;
         }
-        return db_with_commit(name, source, commit)
-            .and_then([&](const path& db) {
-                term::status("Checkout", "{} @ {}", name, commit.substr(0, 12));
-                return fs::remove_all(dir)
-                    .and_then([&](std::uintmax_t) { return fs::create_directories(dir.parent_path()); })
-                    .and_then([&] { return git({"clone", "--quiet", "--no-checkout", db.string(), dir.string()}); })
-                    .and_then([&] {
-                        // A clone takes branches and tags only. From a shallow database that can
-                        // leave out a commit only cx's pin reaches (a locked commit the branch has
-                        // moved past), so fetch the pin itself.
-                        return git({"-C", dir.string(), "fetch", "--quiet", "--update-shallow", "origin",
-                                    std::format("+refs/cx/commits/{}:refs/cx/commit", commit)});
-                    });
-            })
-            .and_then([&] {
-                return git({"-C", dir.string(), "-c", "advice.detachedHead=false", "checkout", "--quiet", commit});
-            })
-            .and_then([&]() -> Result<void> {
-                if (!fs::exists(dir / ".gitmodules")) {
-                    return {};
-                }
-                // Point relative submodule URLs at the original remote, not the local db.
-                return git({"-C", dir.string(), "remote", "set-url", "origin", source.url}).and_then([&] {
-                    return git({"-C", dir.string(), "submodule", "update", "--quiet", "--init", "--recursive"});
-                });
-            })
-            .and_then([&] { return fs::write_file(ok_marker, commit + "\n"); })
-            .transform([&] { return dir; });
+        return lock_repository(name, source).and_then([&](const RepoLock& lock) -> Result<path> {
+            if (fs::exists(ok_marker)) {
+                return dir; // made by the process this one waited for
+            }
+            return make_checkout(name, source, commit, dir, lock);
+        });
     });
 }
 
 Result<void> verify_commit(const std::string& name, const GitSource& source, const std::string& commit) {
+    auto lock = lock_repository(name, source);
+    if (!lock) {
+        return forward_error(lock);
+    }
     // Fetched again (`cx verify` doesn't trust the cache), then the commit itself if the ref moved on.
-    return ensure_db(name, source)
-        .and_then([&](const path&) { return db_with_commit(name, source, commit); })
+    return ensure_db(name, source, *lock)
+        .and_then([&](const path&) { return db_with_commit(name, source, commit, *lock); })
         .and_then([&](const path& db) -> Result<void> {
             if (source.tag) {
                 const auto tagged = rev_parse(db, source.ref());

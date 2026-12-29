@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <span>
 #include <utility>
@@ -163,7 +164,8 @@ constexpr std::array<std::uint8_t, 30> kDistExtra{0, 0, 0, 0, 1, 1, 2, 2,  3,  3
                                                   6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
 /// Decodes one block's symbols until end-of-block.
-Result<void> codes(Bits& bits, const Huffman& lit, const Huffman& dist, std::string& out, std::size_t limit) {
+Result<void> codes(Bits& bits, const Huffman& lit, const Huffman& dist, std::string& out, std::size_t limit,
+                   bool& exceeded) {
     for (;;) {
         const int sym = lit.decode(bits);
         if (bits.overrun()) {
@@ -174,6 +176,7 @@ Result<void> codes(Bits& bits, const Huffman& lit, const Huffman& dist, std::str
         }
         if (sym < 256) {
             if (out.size() >= limit) {
+                exceeded = true;
                 return fail("the data is larger than its recorded size");
             }
             out.push_back(static_cast<char>(sym));
@@ -200,6 +203,7 @@ Result<void> codes(Bits& bits, const Huffman& lit, const Huffman& dist, std::str
             return fail("invalid compressed data (distance too far back)");
         }
         if (out.size() + len > limit) {
+            exceeded = true;
             return fail("the data is larger than its recorded size");
         }
         const std::size_t start = out.size();
@@ -231,7 +235,7 @@ const std::pair<Huffman, Huffman>& fixed_codes() {
     return codes;
 }
 
-Result<void> dynamic_block(Bits& bits, std::string& out, std::size_t limit) {
+Result<void> dynamic_block(Bits& bits, std::string& out, std::size_t limit, bool& exceeded) {
     const unsigned nlen = bits.take(5) + 257;
     const unsigned ndist = bits.take(5) + 1;
     const unsigned ncode = bits.take(4) + 4;
@@ -285,7 +289,7 @@ Result<void> dynamic_block(Bits& bits, std::string& out, std::size_t limit) {
     if (!lit.build(std::span{lengths}.first(nlen)) || !dist.build(std::span{lengths}.subspan(nlen, ndist))) {
         return fail("invalid compressed data (over-subscribed code)");
     }
-    return codes(bits, lit, dist, out, limit);
+    return codes(bits, lit, dist, out, limit, exceeded);
 }
 
 // --- zip ----------------------------------------------------------------------
@@ -304,8 +308,9 @@ constexpr std::uint32_t kLocalSignature = 0x04034b50;
 
 /// A name that stays inside the destination directory.
 bool safe_name(std::string_view name) {
+    // The operating system ends a name at a NUL, so what follows one would escape the check below.
     if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos ||
-        name.find(':') != std::string_view::npos) {
+        name.find(':') != std::string_view::npos || name.find('\0') != std::string_view::npos) {
         return false;
     }
     std::size_t start = 0;
@@ -320,8 +325,8 @@ bool safe_name(std::string_view name) {
 }
 
 /// Decodes into `out`, returning the bytes of `data` used. `limit` is a size cap, not a
-/// size to reserve: gzip has no reliable size up front.
-Result<std::size_t> inflate_into(std::string_view data, std::size_t limit, std::string& out) {
+/// size to reserve: gzip has no reliable size up front. `exceeded` is set when that is why it failed.
+Result<std::size_t> inflate_into(std::string_view data, std::size_t limit, std::string& out, bool& exceeded) {
     Bits bits{data};
     for (bool last = false; !last;) {
         last = bits.take(1) == 1;
@@ -335,15 +340,16 @@ Result<std::size_t> inflate_into(std::string_view data, std::size_t limit, std::
                 return fail("invalid compressed data (stored block length)");
             }
             if (out.size() + len > limit) {
+                exceeded = true;
                 return fail("the data is larger than its recorded size");
             }
             for (std::uint32_t i = 0; i < len; ++i) {
                 out.push_back(static_cast<char>(bits.take(8)));
             }
         } else if (type == 1) {
-            block = codes(bits, fixed_codes().first, fixed_codes().second, out, limit);
+            block = codes(bits, fixed_codes().first, fixed_codes().second, out, limit, exceeded);
         } else if (type == 2) {
-            block = dynamic_block(bits, out, limit);
+            block = dynamic_block(bits, out, limit, exceeded);
         } else {
             return fail("invalid compressed data (block type 3)");
         }
@@ -362,17 +368,21 @@ Result<std::size_t> inflate_into(std::string_view data, std::size_t limit, std::
 Result<std::string> inflate(std::string_view data, std::size_t limit) {
     std::string out;
     if (limit != SIZE_MAX) {
-        out.reserve(limit); // zip entries record their size
+        // Zip entries record their size, but the archive may lie: deflate can't expand more than 1032 times.
+        out.reserve(std::min(limit, data.size() > SIZE_MAX / 1032 ? limit : data.size() * 1032));
     }
-    return inflate_into(data, limit, out).transform([&](std::size_t) { return std::move(out); });
+    bool exceeded = false;
+    return inflate_into(data, limit, out, exceeded).transform([&](std::size_t) { return std::move(out); });
 }
 
 Result<Inflated> inflate_prefix(std::string_view data, std::size_t limit) {
     Inflated inflated;
-    return inflate_into(data, limit, inflated.data).transform([&](std::size_t consumed) {
-        inflated.consumed = consumed;
-        return std::move(inflated);
-    });
+    auto consumed = inflate_into(data, limit, inflated.data, inflated.exceeded);
+    if (!consumed && !inflated.exceeded) {
+        return forward_error(consumed);
+    }
+    inflated.consumed = consumed.value_or(0);
+    return inflated;
 }
 
 Result<std::vector<Entry>> entries(std::string_view archive) {
@@ -469,10 +479,22 @@ Result<std::string> read(std::string_view archive, const Entry& entry) {
         .transform_error(context(std::format("could not unpack `{}`", entry.name)));
 }
 
-Result<void> extract(std::string_view archive, const std::filesystem::path& dest) {
+Result<void> extract(std::string_view archive, const std::filesystem::path& dest, const archive::Limits& limits) {
     auto list = entries(archive);
     if (!list) {
         return forward_error(list);
+    }
+    // read() holds every entry to its recorded size, so their sum is what unpacking takes.
+    if (auto ok = limits.check_entries(list->size()); !ok) {
+        return ok;
+    }
+    std::uint64_t total = 0;
+    for (const auto& entry : *list) {
+        total += entry.size;
+        if (auto ok = limits.check_path(entry.name).and_then([&] { return limits.check_size(total, archive.size()); });
+            !ok) {
+            return ok;
+        }
     }
     for (const auto& entry : *list) {
         if (!safe_name(entry.name)) {

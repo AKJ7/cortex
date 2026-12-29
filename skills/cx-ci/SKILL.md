@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: AKJ7/cortex/setup-cx@v1   # installs cx, caches its downloads, annotates diagnostics
         with:
-          version: 1.5.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
+          version: 1.6.0                  # optional: pin cx (default: latest; cx-version in cx.toml is checked)
       - run: cx build --locked --all-targets
       - run: cx test --locked --no-fail-fast --timeout 300 --junit target/junit.xml
       - run: cx fmt --check
@@ -76,7 +76,7 @@ Why each flag matters:
           - { os: ubuntu-24.04, cxx: g++-14 }
           - { os: ubuntu-24.04, cxx: clang++-20 }   # `sudo apt-get install -y clang-20` first
           - { os: macos-latest }
-          - { os: windows-latest }      # run in a VS developer shell (e.g. ilammy/msvc-dev-cmd)
+          - { os: windows-latest }      # cx finds MSVC itself, no developer shell needed
     env:
       CXX: ${{ matrix.cxx }}            # CC/CXX win over [toolchain] in cx.toml
 ```
@@ -85,6 +85,10 @@ Or let cx provide the compiler: with `[toolchain] compiler = "clang@22"` in
 cx.toml, the runner needs no compiler package. Cache `~/.cache/cx/toolchains`
 (the release is ~1.5 GB unpacked) and run `cx toolchain install` before a
 `--locked` build, which never downloads a compiler.
+
+To download everything in one cacheable step (a Docker layer, say), run
+`cx fetch --tools --locked` after copying only the `cx.toml` files, `cx.lock`
+and `[patch]` files, then `cx build --offline` after copying the sources.
 
 C++23 code that uses `std::expected` needs Clang 19 or newer on Linux: with
 Clang 18 (Ubuntu 24.04's default), libstdc++ hides it ("no template named

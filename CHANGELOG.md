@@ -7,6 +7,150 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-29
+
+### Added
+
+- **Scoped packages.** Packages can be named `<scope>/<name>`, such as
+  `acme/zlib`, and only the scope's owners publish into it. `cx-registry scope
+  add|list|remove` manages scopes. Names without a scope work as before. See
+  [Scoped packages](docs/src/publishing.md#scoped-packages).
+- **Publishing a workspace.** `cx publish --workspace` (or `-p A -p B`)
+  publishes the members in dependency order: all of them are packaged, checked
+  and built against each other before the first upload, and versions the
+  registry already has are skipped. `cx package` takes the same options, and
+  `package.publish = false` keeps a member out. See
+  [Publishing a workspace](docs/src/publishing.md#publishing-a-workspace).
+- **`links`.** `[lib] links = "z"` (or `links` on a dependency) says which
+  native library a package provides, and two packages in one build that provide
+  the same one are an error that names both. See
+  [One copy of a native library](docs/src/dependencies.md#one-copy-of-a-native-library).
+- **Limits for archives.** Packages that unpack to more than
+  `archive.max-size`, `max-entries`, `max-ratio` or `max-path` allow are
+  refused; nesting in TOML, SPDX expressions and conditions is limited too. See
+  [Hostile archives](docs/src/security.md#hostile-archives).
+- **Tests and named examples as `artifact` messages.** With
+  `--message-format json`, `cx build --tests` reports where each test program
+  is, and `cx build --example <name>` where the example is, so that editors
+  can debug them. See [Build output and JSON](docs/src/output.md).
+- **`cx fetch`** downloads and checks everything `cx.lock` names, for every
+  platform or one `--target`, without building; `--tools` adds the compiler,
+  CMake and Ninja. `cx build --offline` then works. See
+  [Continuous integration](docs/src/ci.md).
+- **MSVC without a Developer Prompt.** On Windows cx finds Visual Studio and
+  the Windows SDK itself, and prefers MSVC to a `g++` in `PATH`. See
+  [Windows](docs/src/toolchains.md#windows).
+- **`toolchain.compiler = "clang-cl"`** (or `clang-cl@22`): a managed Clang
+  that uses MSVC's headers and libraries.
+- **`--target x86_64-w64-mingw32`** (also `i686` and `aarch64`) builds Windows
+  programs with the MinGW-w64 in `PATH`, without a `[target.*]` section. See
+  [MinGW-w64](docs/src/toolchains.md#windows-programs-with-mingw-w64).
+- **`standard` in profiles.** `[profile.cxx23] standard = 23` builds the
+  package (in a workspace, the members) with a newer standard than
+  `package.standard`, on GCC, Clang and MSVC alike; lowering it is an error.
+  `cx metadata` reports each package's `language` and `standard`. See
+  [Profiles](docs/src/profiles.md#testing-another-standard).
+- **Optional module units.** `[lib] modules = { files = ["modules/*.cppm"],
+  required-features = ["module"] }` builds module units outside `src/` only
+  when the feature is on, so a header-only package can offer `import name;`
+  without requiring module support from every user. See
+  [C++20 modules](docs/src/modules.md#optional-module-units).
+- **Long help.** `cx <command> --help` and `cx help <command>` now explain
+  the command (behavior, examples, related settings) and add details to its
+  options; `-h` stays the short form. The man pages carry the same text, and
+  `cx help --format json` has `description`, each option's `details` and each
+  exit code's `meaning`. The book's
+  [commands reference](docs/src/reference/commands.md) is now generated from
+  the same command table, so all of them always agree.
+- **`cx bench --release` and `--debug`.** `--release` is accepted as for
+  `build`, `run` and `test` (it is already the default); `--debug` benchmarks
+  the debug profile.
+- **`semver-check-exclude`** in `[package.metadata.cx]` leaves headers out of
+  `cx semver-check`. See
+  [Leaving headers out](docs/src/publishing.md#leaving-headers-out).
+- **`cx publish --dry-run` works without a registry,** and says which checks it
+  skipped.
+
+### Changed
+
+- **`cx semver-check` compares the members of class templates.** Public and
+  protected members of class templates and their partial specializations count
+  by name and signature, so a release that passed before can now be refused
+  for removing or changing one. See
+  [API checks](docs/src/publishing.md#api-checks-cx-semver-check).
+- **`cx package` and `cx publish` fail when the package's own headers don't
+  compile** in the API check, instead of warning and publishing unchecked.
+
+### Security
+
+- **Archives could create symbolic links outside the destination** by making
+  one link through another. Links below a link, and links that go up again after
+  one, are refused now, as are names with a NUL byte.
+- **Small archives could use up memory or disk:** a zip entry's claimed size was
+  reserved in memory before reading it, and copies made for hard links weren't
+  counted.
+- **Deeply nested TOML, SPDX expressions and `cfg(...)` conditions** could
+  overflow the stack.
+
+### Fixed
+
+- **A dependency's `license`** was ignored unless it was declared with
+  `workspace = true`, so `cx sbom` and `[policy]` never saw it.
+- **TOML numbers:** `+-5`, `--1.5` and `0x-5` are errors, and the lowest 64-bit
+  integer is read.
+- **SPDX expressions with two exceptions,** `(MIT WITH a) WITH b`, are errors.
+- **Short `cx fuzz` runs** spent most of their time looking up function names
+  for libFuzzer's log.
+- **Windows: writing a file another thread or process has open** (the shared
+  cache, a virus scanner) failed at once; cx now tries again for a second.
+- **`cx info` and `cx search` with `--registry <name>`** suggested dependency
+  lines without the registry, which would have looked in the default one.
+- **clang-cl: reproducible builds** passed MSVC's `/pathmap`, which clang-cl
+  rejects.
+- **A MinGW DLL with the Ninja backend** was named and linked like a Linux
+  shared library; such builds go to CMake now.
+- **`cx semver-check` no longer reports a function that returns a lambda** as
+  changed in every release: source locations aren't part of a type.
+- **`cx semver-check` finds the headers of CMake dependencies** that keep them
+  in other places than `include/`, such as GoogleTest, by asking CMake.
+- **Several cx processes can share a cache.** Fetching the same git dependency
+  or unpacking the same package at once made some of them fail; now one does
+  it while the others wait, and `cx cache gc` waits too.
+- **Windows: a changed `[[generate]]` output** (a header) only reached the sources
+  that include it one build late.
+- **Windows: `cx uninstall` left the files of a CMake-built package behind,**
+  such as everything `cx install --lib` installs, and reinstalling left files the
+  new version no longer has. Packages installed with an older cx need
+  `cx install` once more before `cx uninstall` finds their files.
+- **MSVC with the Ninja backend:** C++20 modules failed to build, and so did
+  every source without a compiler cache such as `ccache`; packages with
+  `precompiled-headers` failed in debug builds.
+- **MSVC: debug builds no longer link incrementally.** After two builds within
+  moments, the program could keep the old code of a changed library.
+- **MSVC: `reproducible = true` maps paths.** The compiler ignored `/pathmap`,
+  because it needs `/experimental:deterministic` too.
+- **Windows: `[patch] files` in a git checkout.** Git's default settings give
+  patch files CRLF line ends, so they didn't apply and changed `cx.lock`; those
+  line ends no longer count.
+- **Windows: `cx test --coverage` with GCC** failed with "unknown coverage back
+  end".
+- **Windows: `tools.<name>`** (and `CX_CMAKE` and the like) may name a program's
+  path without `.exe`, and bash completion works in Git Bash.
+- **MSVC: a CMake dependency's standard no longer overrides the package's.**
+  A dependency that declares `cxx_std_17` added `-std:c++17` after the
+  package's `-std:c++20` with the Ninja backend; every spelling (`-std=`,
+  `-std:`, `/std:`) is now left out of dependencies' usage requirements.
+- **`cx bench --help`** names `release` as the default profile, and so do
+  `cx install`, `cx x` and `cx dist` (`[dist] profile` first) for theirs.
+- **`--jobs`' help** names `build.jobs`, which it falls back to.
+- **`uses: AKJ7/cortex/setup-cx@v1` resolves.** Each stable release moves the
+  `v1` tag, as the docs and the action promise.
+- **The book's search works,** and covers the pages' full text instead of
+  only headings (`/` or Ctrl+K opens it). The sidebar's title no longer
+  overlaps the search box, long chapter names wrap, the sidebar and outline
+  keep their widths and can be collapsed, and pages link to the previous and next chapter.
+- **The modules chapter asks for GCC 15,** and names what GCC 14 fails on.
+
 ## [1.5.0] - 2026-12-19
 
 ### Changed
@@ -1019,7 +1163,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AKJ7/cortex/compare/v1.2.0...v1.3.0

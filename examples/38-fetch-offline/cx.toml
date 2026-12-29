@@ -1,0 +1,29 @@
+# `cx fetch` downloads and checks everything cx.lock names, and builds nothing. After it, a
+# build needs no network: for a flight, a CI job without network access, or a container image
+# whose downloads have a layer of their own (see Dockerfile).
+#
+#   cx fetch                        # Fetched 2 packages for every platform; writes cx.lock
+#   cx run --offline -- 2026        # 2026 = MMXXVI
+#   cx fetch --locked               # in CI: fails if cx.lock is missing or out of date
+#   cx fetch --target x86_64-unknown-linux-gnu      # without utf8console, which is for Windows
+#   cx fetch --tools                # the managed compiler, CMake and Ninja too
+#
+# The registry here is a directory, which is always at hand. To see the cache at work, serve it
+# over HTTP, fetch, and stop the server before building:
+#
+#   python3 -m http.server 8000 --directory registry &
+#   export CX_REGISTRY_MIRROR_DEMO=http://localhost:8000
+#   cx fetch && kill %1
+#   cx run --offline -- 2026        # built from cx's cache alone
+[package]
+name = "fetch_offline"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+roman = { version = "^1", registry = "demo" }
+
+# Fetched on every platform (the cache may be for another one), built only on Windows.
+[target.'cfg(windows)'.dependencies]
+utf8console = { version = "^1", registry = "demo" }

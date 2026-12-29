@@ -25,16 +25,22 @@ add_executable(cx_unit_tests
     unit/test_external.cpp
     unit/test_firmware.cpp
     unit/test_foreign.cpp
+    unit/test_fuzz_corpus.cpp
     unit/test_gpu.cpp
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
+    unit/test_install.cpp
     unit/test_layout.cpp
+    unit/test_limits.cpp
+    unit/test_links.cpp
     unit/test_lints.cpp
+    unit/test_lock.cpp
     unit/test_lockfile.cpp
     unit/test_manifest.cpp
     unit/test_manifest_edit.cpp
     unit/test_manpages.cpp
+    unit/test_markup.cpp
     unit/test_mcp.cpp
     unit/test_mirror.cpp
     unit/test_number.cpp
@@ -42,6 +48,7 @@ add_executable(cx_unit_tests
     unit/test_policy.cpp
     unit/test_prebuilt.cpp
     unit/test_process.cpp
+    unit/test_msvc.cpp
     unit/test_ninja_gen.cpp
     unit/test_build_plan.cpp
     unit/test_build_script.cpp
@@ -56,6 +63,7 @@ add_executable(cx_unit_tests
     unit/test_semver.cpp
     unit/test_semver_check.cpp
     unit/test_reproducible.cpp
+    unit/test_scopes.cpp
     unit/test_script.cpp
     unit/test_server.cpp
     unit/test_std_module.cpp

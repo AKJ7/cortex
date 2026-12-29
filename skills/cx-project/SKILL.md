@@ -47,6 +47,7 @@ src/main.cpp              the binary named after the package
 src/bin/<name>.cpp        more binaries (or src/bin/<name>/main.cpp + helpers)
 src/**.cpp                everything else: library sources
 src/**.cppm               C++20 module units of the library (needs Ninja)
+                          optional ones elsewhere: [lib] modules = { files = ["modules/*.cppm"], required-features = ["module"] }
 src/**.cu, src/**.hip     CUDA / HIP sources (needs the toolkit; see below)
 examples/<name>.cpp       examples: cx run --example <name> (no name lists them)
 benches/<name>.cpp        benchmarks: cx bench
@@ -155,6 +156,9 @@ For every key, read `references/manifest.md`.
   does `reproducible = true` (maps paths to `.`/`/cx`, fixes the date with
   `SOURCE_DATE_EPOCH`, writes `target/<profile>/cx-outputs.sha256`; check it
   with `cx verify --rebuild --release`).
+  `standard = 23` in a profile tests a newer standard than
+  `package.standard` (on every compiler, unlike `flags = ["-std=c++23"]`;
+  never lower). `cx bench` uses `release` (`--debug` or `--profile` change it).
 - Faster builds of your own code: `[build] precompiled-headers = ["<vector>",
   "src/pch.hpp"]`, and `unity = true` in a profile (`unity-batch-size`). A
   unity build fails when two files define `static` helpers with one name.
@@ -177,7 +181,9 @@ For every key, read `references/manifest.md`.
   `cc`/`cxx`) makes every machine build with the same Clang; cx downloads
   the official LLVM release into its cache on first build. `cx toolchain
   list`, `cx toolchain install [clang@22]`, `cx toolchain remove clang@22.1.8`.
-  Linux needs glibc 2.35+. `"msvc"` finds Visual Studio; GCC has no
+  Linux needs glibc 2.35+. On Windows the default already is MSVC, found
+  without a developer prompt; `"clang-cl@22"` is Clang with MSVC's libraries.
+  `--target x86_64-w64-mingw32` needs only MinGW-w64 in PATH. GCC has no
   pinned downloads yet (use `"system"`, the default). With a managed
   compiler, `--target x86_64-linux-musl` (static programs), `aarch64-linux-gnu`
   and the other managed targets need no `[target.*]` section
@@ -233,7 +239,7 @@ fmt = "^11"
 ```
 
 Members use `fmt = { workspace = true }` and depend on each other with
-`path`. At the root, commands work on every member; inside a member, on that
+`path`, or by version (`core = "^1.2"`) if they're published. At the root, commands work on every member; inside a member, on that
 member; `-p <name>` picks one. A package inside the tree that isn't listed is
 an error: add it to `members` or `exclude`.
 

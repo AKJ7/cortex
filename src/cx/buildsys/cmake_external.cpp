@@ -88,6 +88,10 @@ Result<void> request(const path& build_dir) {
     return {};
 }
 
+bool is_standard_flag(std::string_view flag) {
+    return flag.starts_with("-std=") || flag.starts_with("-std:") || flag.starts_with("/std:");
+}
+
 std::vector<std::vector<std::string>> link_items(const std::vector<std::string>& words) {
     static constexpr std::string_view kWithArgument[] = {"-framework", "-weak_framework", "-needed_framework",
                                                          "-Xlinker"};
@@ -214,7 +218,7 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
     }
     for (auto& flag : minus(fragments(array_of(group, "compileCommandFragments"), shell),
                             fragments(array_of(base_group, "compileCommandFragments"), shell))) {
-        if (!flag.starts_with("-std=")) {
+        if (!is_standard_flag(flag)) {
             out.flags.push_back(std::move(flag));
         }
     }
@@ -421,7 +425,7 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
         if (language) {
             // A target's standard is its own (the probe has none, so CMake chose one for it).
             auto flags = fragments(array_of(group, "compileCommandFragments"), kHostShell);
-            std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std=") || f.starts_with("-std:"); });
+            std::erase_if(flags, [](const std::string& f) { return is_standard_flag(f); });
             out.compile_flags[*language] = std::move(flags);
         }
         return group;
@@ -453,7 +457,7 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
     for (const auto& [language, probe] : {std::pair{"CUDA", "cx_probe__cuda"}, std::pair{"HIP", "cx_probe__hip"}}) {
         if (const auto it = reply->probes.find(probe); it != reply->probes.end()) {
             auto flags = fragments(array_of(compile_group(it->second), "compileCommandFragments"), kHostShell);
-            std::erase_if(flags, [](const std::string& f) { return f.starts_with("-std="); });
+            std::erase_if(flags, [](const std::string& f) { return is_standard_flag(f); });
             out.gpu[language].flags = std::move(flags);
         }
     }

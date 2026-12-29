@@ -50,6 +50,9 @@ vendor = "vendor" # build from vendored sources (see Vendoring)
 [audit]
 database = "https://github.com/example/advisory-db"  # for `cx audit`
 
+[archive]         # what unpacking a package may use, see Security
+max-size = "4GiB"
+
 [tools]           # see External tools
 cmake = "auto"    # "auto", "system", "managed", or a program
 clang-format = "managed"
@@ -83,6 +86,10 @@ keys = ["ed25519:…"]
 | `build.artifact-keys` | list of `"ed25519:<base64>"` | | none: entries need no signature |
 | `build.artifact-signing-key` | file | | none: uploads aren't signed |
 | `cache.auto-gc` | an age like `"90d"`, or `"off"` | `CX_CACHE_AUTO_GC` | off ([Build caches](build-cache.md#cleaning-up-the-cache)) |
+| `archive.max-size` | a size like `"8GiB"` | | `"4GiB"` ([Security](security.md#hostile-archives)) |
+| `archive.max-entries` | number | | `500000` |
+| `archive.max-ratio` | number | | `250` |
+| `archive.max-path` | number of bytes | | `4096` |
 | `source.vendor` | directory | `CX_VENDOR` | none ([Vendoring](vendoring.md)) |
 | `audit.database` | git URL or directory | `CX_AUDIT_DB` | none ([Security](security.md)) |
 | `registries.<name>.keys` | list of `"ed25519:<base64>"` | | none ([Security](security.md)) |

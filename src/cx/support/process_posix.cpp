@@ -168,6 +168,13 @@ std::vector<std::string> child_environment(const std::vector<std::pair<std::stri
 
 } // namespace
 
+Result<void> set_environment(const std::string& name, const std::string& value) {
+    if (setenv(name.c_str(), value.c_str(), 1) != 0) {
+        return fail("could not set the environment variable `{}`", name);
+    }
+    return {};
+}
+
 std::optional<std::filesystem::path> find_program(const std::string& name) {
     if (name.find('/') != std::string::npos) {
         if (::access(name.c_str(), X_OK) == 0) {

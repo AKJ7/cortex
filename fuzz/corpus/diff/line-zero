@@ -1,0 +1,5 @@
+--- a/file.txt
++++ b/file.txt
+@@ -0,1 +0,1 @@
+-one
++1

@@ -235,6 +235,9 @@ $ cx fuzz run --all --time 60              # every target in turn, e.g. in CI
   required-features = ["parsing"]
   ```
 
+- **Quiet by default:** cx passes `-print_funcs=0`, because looking up the name
+  of every newly reached function can take longer than the fuzzing itself. Add
+  `-- -print_funcs=2` to see them.
 - **Clang only:** libFuzzer ships with Clang. With GCC or MSVC the build fails
   with a message that says how to choose Clang: `[toolchain] cxx =
   "clang++"`, `compiler = "clang@22"` (a [managed Clang](toolchains.md#managed-compilers))

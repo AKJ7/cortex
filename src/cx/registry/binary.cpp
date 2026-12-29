@@ -8,6 +8,7 @@
 #include "cx/registry/binary.hpp"
 
 #include "cx/buildsys/provision.hpp"
+#include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
 #include "cx/formats/sha256.hpp"
@@ -82,10 +83,11 @@ Result<std::vector<std::filesystem::path>> unpack_binary(const Index& index, con
         .and_then([&](const std::string& bytes) {
             return fs::remove_all(dir).and_then([&](std::uintmax_t) -> Result<void> {
                 // cx dist writes zip archives for Windows, .tar.gz files for everything else.
+                const auto limits = config::current().archive_limits();
                 if (bytes.starts_with("PK")) {
-                    return zip::extract(bytes, dir);
+                    return zip::extract(bytes, dir, limits);
                 }
-                return archive::extract_tar_gz(bytes, dir);
+                return archive::extract_tar_gz(bytes, dir, {.limits = limits});
             });
         })
         .and_then([&]() { return fs::list_files(dir, true); })

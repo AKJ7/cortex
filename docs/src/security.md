@@ -5,6 +5,7 @@ What cx protects against, and how.
 | Threat | Protection |
 | --- | --- |
 | A corrupted or tampered archive | its `sha256:` checksum in the index, checked on every unpack |
+| An archive made to fill the disk or write elsewhere | [limits and path checks](#hostile-archives) while unpacking |
 | A compromised network path | TLS with certificate verification, always |
 | A compromised index | [signed index files](#signed-indexes), when the registry signs them |
 | Dependency confusion | [one name, one registry](#dependency-confusion) |
@@ -76,6 +77,39 @@ error: `mathx` is locked from `registry+https://cx.corp.example/index`, but `app
 from `registry+https://registry.example.com/index`; with --locked, cx won't switch a package's
 source. If the change is intended, run without --locked to update cx.lock
 ```
+
+## Hostile archives
+
+A checksum says that an archive is the published one, not that it is harmless.
+cx unpacks packages, prebuilt binaries and shared artifacts with its own
+readers, which refuse:
+
+- **paths that leave the destination:** absolute ones, `..`, and names with a
+  NUL byte;
+- **links that leave it:** a link's target must stay inside, and no link may be
+  made through another link or go up again after one;
+- **archives past a limit.** The error names the limit and its
+  [setting](configuration.md#settings):
+
+| Setting | Limit | Default |
+| --- | --- | --- |
+| `archive.max-size` | what one archive unpacks to, copies for hard links included | 4 GiB |
+| `archive.max-entries` | files, directories and links | 500000 |
+| `archive.max-ratio` | unpacked size as a multiple of the archive's; not checked below 64 MiB | 250 |
+| `archive.max-path` | bytes in one path | 4096 |
+
+```console
+$ cx config set archive.max-size 8GiB
+```
+
+Compilers and tools that cx downloads itself have no such limits: their
+checksums are built into cx. TOML files, SPDX expressions and `cfg(...)`
+conditions may be nested 128 levels deep, and JSON 256. `cx-registry` limits
+requests with `--max-upload`, and an upload may unpack to at most 16 times
+that.
+
+cx's own readers are fuzzed in CI, on every change and for longer every night
+(`fuzz/` in the repository).
 
 ## Auditing
 

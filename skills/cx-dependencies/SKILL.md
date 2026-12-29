@@ -81,6 +81,11 @@ $ cx add fmt --vcpkg --features color               # needs vcpkg: set VCPKG_ROO
   none of the files include; keep one with
   `[package.metadata.cx] used-dependencies = ["name"]`.
 
+Scoped packages, `<scope>/<name>`, need quotes in `cx.toml`:
+`"acme/zlib" = "^1.3"` (`cx add acme/zlib`). The target is `acme::zlib`, macros
+start with `ACME_ZLIB_`, and features are written `"acme/zlib/simd"` and
+`"dep:acme/zlib"`.
+
 ## Linking the right target
 
 For cx packages and configure/SCons projects, cx links `<name>::<name>`
@@ -232,6 +237,10 @@ the dependency's version moved: check `cx tree -i zlib`. Patches can't change
 the dependency's `cx.toml`, and only the root's `[patch]` counts.
 
 ## Offline and air-gapped builds
+
+`cx fetch` downloads everything `cx.lock` names (every platform; `--tools` adds
+the compiler and build tools), so a later `cx build --offline` works on the
+same machine. For machines that never had the network, vendor instead:
 
 - `--offline` (or `net.offline = true`) never touches the network; cached
   registry data and git clones are used, and anything missing is an error.

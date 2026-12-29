@@ -30,10 +30,15 @@ fmt = "^11.1"
 name = "cli"
 
 [dependencies]
-core = { path = "../core" }       # members depend on each other with path dependencies
+core = "^1.2"                     # the member `core`; `{ path = "../core" }` works too
 fmt = { workspace = true }        # the declaration from [workspace.dependencies]
 ```
 
+- **Members depend on each other** by version or by path. Either way it's the
+  member that is built, never a published version, and no registry is needed.
+  Use a version for members you [publish](publishing.md#publishing-a-workspace):
+  a published package can't have path dependencies. The member's
+  `package.version` must match the requirement.
 - **`members`:** directories relative to the root. A `*` matches one
   directory level (`plugins/*`), `**` any number. Every member needs a
   `cx.toml`.
@@ -108,8 +113,12 @@ only in the workspace root, for every member.
   candidates, pick one with `--bin`.
 - **`cx tree`:** one tree per member. `cx why` and `cx tree --invert` start
   from the workspace.
-- **`cx add`, `cx remove`, `cx package`, `cx publish`:** edit or publish one
-  package, so they run in a member's directory.
+- **`cx package`, `cx publish`:** with `--workspace` every member, in
+  dependency order; `-p` can be repeated. Without either they work on one
+  package, in its directory. See
+  [Publishing a workspace](publishing.md#publishing-a-workspace).
+- **`cx add`, `cx remove`:** edit one package, so they run in a member's
+  directory.
 - **`--features`, `--no-default-features`:** apply to one member, so they
   need `-p` at the workspace root. `--all-features` works for every member.
 
