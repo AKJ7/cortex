@@ -446,6 +446,7 @@ Result<IndexVersion> make_index_entry(
     entry.language = std::string{to_string(m.language)};
     entry.standard = m.standard;
     entry.interface_standard = m.interface_standard;
+    entry.freestanding = m.freestanding;
     entry.features = m.features;
     // GPU languages from the sources (the server sees the same files in the archive). A layout
     // that doesn't scan fails the package's verification build anyway.
@@ -579,38 +580,53 @@ check_member_dependencies(const Manifest& package, std::span<const Manifest> mem
     return {};
 }
 
+Result<std::string> archive_key(const Index& index, const std::string& name, const IndexVersion& version) {
+    const auto url = index.archive_url(name, version);
+    if (http::is_http_url(url)) {
+        return fail("the registry's `dl` template points at `{}`, outside the index's directory", url);
+    }
+    return file_url_path(url).transform([](const path& file) { return file.generic_string(); }).value_or(url);
+}
+
 Result<void> publish_static(const Index& index, const std::string& name, const PackageArchive& archive,
                             const IndexVersion& entry) {
-    const auto& root = index.local_root();
+    LocalStorage storage{index.local_root()};
+    return publish_static(index, storage, name, archive, entry);
+}
+
+Result<void> publish_static(const Index& index, Storage& storage, const std::string& name,
+                            const PackageArchive& archive, const IndexVersion& entry) {
     const auto url = index.archive_url(name, entry.version);
     if (http::is_http_url(url)) {
         return fail("the registry's `dl` template points at `{}`; cx can only copy archives into a local "
                     "directory. Upload `{}` there yourself, or use an `api` registry",
                     url, archive.path.string());
     }
-    const path destination = file_url_path(url).value_or(root / url);
-    if (fs::exists(destination)) {
+    const auto destination =
+        file_url_path(url).transform([](const path& p) { return p.generic_string(); }).value_or(url);
+    if (storage.size(destination)) {
         return fail("`{}` already exists; a published version can't be replaced (publish a new version)",
-                    destination.string());
+                    (index.local_root() / destination).string());
     }
-    const auto index_file = root / index_path(name);
     for (const auto& binary : archive.binaries) {
-        if (auto written = fs::write_file(root / binary.path, binary.bytes); !written) {
+        if (auto written = storage.write(binary.path, binary.bytes); !written) {
             return forward_error(written);
         }
     }
+    const auto index_file = index_path(name);
     // The archive first: the index must never name an archive that isn't there.
-    return fs::write_file(destination, archive.bytes)
-        .and_then([&] { return fs::exists(index_file) ? fs::read_file(index_file) : Result<std::string>{""}; })
-        .and_then([&](std::string text) {
+    return storage.write(destination, archive.bytes)
+        .and_then([&] { return storage.read(index_file); })
+        .and_then([&](const std::optional<std::string>& existing) {
             // Append, never rewrite: index files only grow (design doc §4.3).
+            auto text = existing.value_or("");
             if (!text.empty()) {
                 text += text.ends_with("\n\n") ? "" : (text.ends_with('\n') ? "\n" : "\n\n");
             }
             text += serialize_index_version(entry);
-            return fs::write_file(index_file, text);
+            return storage.write(index_file, text);
         })
-        .and_then([&] { return update_search_file(root, name); });
+        .and_then([&] { return update_search_file(storage, name); });
 }
 
 std::string upload_body(std::string_view entry_text, const PackageArchive& archive) {

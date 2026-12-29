@@ -298,6 +298,14 @@ Clients use it like any HTTP registry (`registries.company =
   served with ETags, so clients' conditional requests work. Files and
   directories starting with `.` are never served. `--max-upload <MIB>` limits
   uploads (default 64); an upload may unpack to at most 16 times that.
+  `--threads <N>` requests are handled at the same time (default 8).
+- **Limits per user:** `--quota <MIB>` is what a user's published archives and
+  prebuilt binaries may take together (then uploads fail with HTTP 403), and
+  `--max-uploads-per-hour <N>` how often they may upload, accepted or not
+  (HTTP 429). Both count for all of a user's tokens together, and for each
+  repository and workflow that publishes with [trusted
+  publishing](#trusted-publishing-from-ci). Tokens without a user are the
+  administrator's and have no limits. Without these options there are none.
 
 Before it writes anything, the server checks each upload: the token and its
 scope, that the checksum matches the archive, that the archive contains
@@ -311,9 +319,29 @@ for static mirrors.
 
 The index directory has the same layout as a static registry, so it can also
 be served by any static web server, copied with `rsync`, or published to with
-`cx publish --index`. The server handles one request at a time: run one per
-directory. It has no TLS; put it behind a reverse proxy such as Caddy or nginx
-for `https://`.
+`cx publish --index`. Clients can publish at the same time; run only one
+server per directory. The other `cx-registry` commands may run next to it. It
+has no TLS; put it behind a reverse proxy such as Caddy or nginx for
+`https://`.
+
+### Web pages and download counts
+
+`cx-registry serve` also is a website, for everyone who can read the index:
+
+- **`/`** lists the packages, and `/packages/<name>/` shows one: its versions
+  with a line to copy, features, dependencies, which packages use it, its
+  README, its downloads, and the build results in the index's `checks.toml`, if
+  [`cx index check`](registries.md#maintaining-an-index-of-upstream-libraries)
+  recorded any. They are the pages `cx index site` writes, with `index.json`
+  and `feed.xml`, and always up to date. An `index.html` of your own in the
+  index directory replaces the first one. The README is that of the newest
+  version, kept when it is published through the server.
+- **`/source/<name>/<version>/`** shows the files of a published archive as
+  text. Versions whose archive is on another server have none.
+- **Downloads** are counted per version, once for every time the server sends
+  an archive, in `<ROOT>/.cx-registry/downloads.toml`. cx downloads a version
+  once per machine, and a proxy or CDN that answers from its cache isn't
+  counted. The pages show new counts within a minute.
 
 ### Package owners
 

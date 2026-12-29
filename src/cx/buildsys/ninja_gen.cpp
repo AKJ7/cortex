@@ -1326,7 +1326,10 @@ private:
         }
         const auto global = global_compile_flags();
         c.flags.insert(c.flags.end(), global.begin(), global.end());
-        if (s.position_independent && !msvc()) {
+        // Freestanding code gets none: it would need a global offset table, which most linker scripts for
+        // boards don't copy to RAM.
+        const bool pic = s.position_independent && !s_.firmware.freestanding;
+        if (pic && !msvc()) {
             c.flags.emplace_back("-fPIC");
         }
         if (s.hidden_visibility && !msvc()) {
@@ -1369,7 +1372,7 @@ private:
         if (t.reuse_pch_from) {
             // The static library's precompiled header serves its programs too, with its -fPIC.
             if (const auto pch = pchs_.find(*t.reuse_pch_from); pch != pchs_.end()) {
-                if (!msvc()) {
+                if (!msvc() && !s_.firmware.freestanding) {
                     c.flags.emplace_back("-fPIC");
                 }
                 c.pch = pch->second;
@@ -1391,7 +1394,7 @@ private:
             words.insert(words.end(), tool->second.flags.begin(), tool->second.flags.end());
             words.push_back(std::format("-std=c++{}", *standard));
             const bool nvcc = tool->second.id == "NVIDIA";
-            if (s.position_independent) {
+            if (pic) {
                 words.emplace_back(nvcc ? "-Xcompiler=-fPIC" : "-fPIC");
             }
             for (const auto& f : s.flags) {
@@ -2654,6 +2657,7 @@ std::string toolchain_identity(const Settings& settings) {
     parts.push_back(settings.sysroot ? settings.sysroot->generic_string() : std::string{});
     parts.push_back(settings.target.compiler_target);
     parts.push_back(settings.apple_arch);
+    parts.emplace_back(settings.firmware.freestanding ? "freestanding" : "");
     std::string sanitizers;
     for (const auto& s : p.sanitizers) {
         sanitizers += s + ",";

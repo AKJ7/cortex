@@ -17,6 +17,7 @@
 #include "cx/buildsys/cmake_provider.hpp"
 #include "cx/buildsys/compilers.hpp"
 #include "cx/buildsys/conan_xmake.hpp"
+#include "cx/buildsys/firmware.hpp"
 #include "cx/buildsys/install.hpp"
 #include "cx/buildsys/lints.hpp"
 #include "cx/buildsys/ninja_gen.hpp"
@@ -40,6 +41,7 @@
 #include "cx/commands/dist.hpp"
 #include "cx/commands/doc.hpp"
 #include "cx/commands/hygiene.hpp"
+#include "cx/commands/index_tools.hpp"
 #include "cx/commands/inspect.hpp"
 #include "cx/commands/policy.hpp"
 #include "cx/commands/sbom.hpp"
@@ -71,6 +73,7 @@
 #include "cx/project/workspace.hpp"
 #include "cx/registry/binary.hpp"
 #include "cx/registry/index.hpp"
+#include "cx/registry/index_import.hpp"
 #include "cx/registry/publish.hpp"
 #include "cx/registry/search.hpp"
 #include "cx/registry/server.hpp"
@@ -175,6 +178,7 @@ const Option kPlatform =
              "See [Toolchains](../toolchains.md).");
 const Option kJobs{"jobs", 'j', "N", "Number of parallel jobs (default: `build.jobs`, else the number of CPUs)"};
 const Option kLocked{"locked", 0, "", "Fail if cx.lock needs to change"};
+const Option kIndexDir = completing({"index", 0, "DIR", "The index directory (default: .)"}, Complete::Dir);
 const Option kDenyWarnings = detailed(
     {"deny-warnings", 0, "", "Treat the package's warnings as errors (also CX_DENY_WARNINGS=1)"},
     "Dependencies are never compiled with warnings. See [Warnings and lints](../profiles.md#warnings-and-lints).");
@@ -981,9 +985,7 @@ Result<int> cmd_build(const Matches& m) {
 /// isn't shown.
 Result<int> run_executable(const path& program, const std::vector<std::string>& args,
                            const std::vector<std::string>& runner = {}, const std::vector<std::string>& env = {}) {
-    std::vector<std::string> argv = runner;
-    argv.push_back(program.string());
-    argv.insert(argv.end(), args.begin(), args.end());
+    auto argv = firmware::run_command(runner, program.string(), args);
     auto shown = argv;
     if (auto cwd = fs::current_path()) {
         if (auto rel = fs::relative(program, *cwd)) {
@@ -1993,13 +1995,12 @@ Result<int> cmd_bench(const Matches& m) {
                     (void)fs::remove_file(output);
                     auto args = bench::output_arguments(harness, output);
                     args.insert(args.end(), m.trailing().begin(), m.trailing().end());
-                    std::vector<std::string> argv = result.toolchain.runner;
-                    argv.push_back(executable_path(result.output_dir, *target).string());
+                    const auto argv = firmware::run_command(result.toolchain.runner,
+                                                            executable_path(result.output_dir, *target).string(), args);
                     term::status("Running", "`{}`{}", target->name,
                                  harness == bench::Harness::None ? std::string{}
                                                                  : std::format(" ({})", bench::to_string(harness)));
                     std::fflush(stderr);
-                    argv.insert(argv.end(), args.begin(), args.end());
                     // With --message-format json, stdout only carries JSON: the bench's output goes to stderr.
                     auto run = process::run(argv, {.stdout_to_stderr = json,
                                                    .env = {{std::string{bench::kOutputVariable}, output.string()}}});
@@ -2412,6 +2413,33 @@ void warn_missing_gpu_toolkit(const ResolvedPackage& pkg) {
     }
 }
 
+/**
+ * @brief Warns when the index lists where a version builds, and this machine isn't among it.
+ *
+ * @param registry The registry's configured name, or none for the default one
+ * @param name The added package
+ * @param version Its resolved version
+ */
+void warn_other_platform(const std::optional<std::string>& registry, const std::string& name, const Version& version) {
+    (void)registry::registry_url(registry)
+        .and_then([&](const std::string& url) { return discover::open_index(url, registry); })
+        .and_then([&](registry::Index index) {
+            return index.versions(name, true).transform([&](const std::vector<registry::IndexVersion>* versions) {
+                const auto entry = std::ranges::find(*versions, version, &registry::IndexVersion::version);
+                if (entry == versions->end() || registry::builds_on(*entry, cfg::host())) {
+                    return;
+                }
+                std::string list;
+                for (const auto& platform : entry->platforms) {
+                    list += std::format("{}`{}`", list.empty() ? "" : ", ", platform);
+                }
+                term::warn(std::format("`{}` {} is only known to build on {}, not on this machine; see "
+                                       "`[target.<platform>.dependencies]` (`cx add --platform`)",
+                                       name, version, list));
+            });
+        });
+}
+
 Result<Resolution> apply_manifest_change(const ManifestDoc& doc, const std::string& original,
                                          const std::string& updated) {
     return doc.write(updated)
@@ -2669,6 +2697,9 @@ Result<int> cmd_add(const Matches& m) {
                             const auto* pkg = resolution.find(name);
                             if (pkg != nullptr) {
                                 warn_missing_gpu_toolkit(*pkg);
+                            }
+                            if (registry && pkg != nullptr && pkg->version && !platform) {
+                                warn_other_platform(m.value("registry"), name, *pkg->version);
                             }
                             if (!registry || requirement || pkg == nullptr || !pkg->version) {
                                 return std::string{};
@@ -3676,8 +3707,192 @@ Result<std::vector<path>> index_files(const path& dir) {
     return out;
 }
 
+/// `--index <DIR>`, else the current directory; it must be an index.
+Result<path> index_dir(const Matches& m) {
+    const path dir{m.value("index").value_or(".")};
+    if (!fs::is_regular_file(dir / "config.toml")) {
+        return fail("`{}` is not a cx registry index (it has no config.toml); name the index directory with `--index`, "
+                    "or start one with a `config.toml` that sets `dl = \"archives/{{name}}-{{version}}.tar.gz\"`",
+                    dir.string());
+    }
+    return dir;
+}
+
+/// `cx index import vcpkg|conan <DIR> <NAME>...`
+Result<int> index_import(const Matches& m) {
+    const auto kind = *m.positional(0);
+    const path from{*m.positional(1)};
+    const auto& names = m.trailing();
+    const auto version = m.value("version");
+    if (kind != "vcpkg" && kind != "conan") {
+        return fail_kind(ErrorKind::Usage, "cx can't import from `{}`; use `vcpkg` or `conan`", kind);
+    }
+    if (names.empty()) {
+        return fail_kind(ErrorKind::Usage, "name the {} to import: `cx index import {} {} <NAME>...`",
+                         kind == "vcpkg" ? "ports" : "recipes", kind, from.string());
+    }
+    if (version && (kind == "vcpkg" || names.size() != 1)) {
+        return fail_kind(ErrorKind::Usage, "{}",
+                         kind == "vcpkg" ? "a vcpkg port has one version, so `--version` doesn't apply; check out the "
+                                           "vcpkg commit with the version you want"
+                                         : "`--version` needs exactly one recipe");
+    }
+    return index_dir(m).and_then([&](const path& index) -> Result<int> {
+        std::size_t failed = 0;
+        for (const auto& name : names) {
+            auto done = (kind == "vcpkg" ? registry::from_vcpkg_port(from, name)
+                                         : registry::from_conan_recipe(from, name, version))
+                            .and_then([&](const registry::Recipe& recipe) {
+                                return index_tools::import(index, recipe, m.flag("dry-run"));
+                            });
+            if (done) {
+                continue;
+            }
+            if (names.size() == 1) {
+                return forward_error(done);
+            }
+            term::warn(std::format("`{}` was not imported: {}", name, done.error().message()));
+            ++failed;
+        }
+        if (failed > 0) {
+            return fail("{} of {} packages could not be imported", failed, names.size());
+        }
+        return 0;
+    });
+}
+
+/// `cx index check <NAME[@VERSION]>...`: the version, else the newest.
+Result<int> index_check(const Matches& m) {
+    const auto& specs = m.trailing();
+    if (specs.empty()) {
+        return fail_kind(ErrorKind::Usage, "name the packages to check: `cx index check <NAME[@VERSION]>...`");
+    }
+    return index_dir(m).and_then([&](const path& index) -> Result<int> {
+        std::vector<std::string> failed;
+        for (const auto& spec : specs) {
+            const auto at = spec.find('@');
+            const auto name = spec.substr(0, at);
+            index_tools::CheckOptions options{
+                .index = index, .name = name, .version = {}, .header = m.value("header"), .record = m.flag("record")};
+            if (!is_valid_package_name(name)) {
+                return fail("invalid package name `{}`: {}", name, package_name_rule(name));
+            }
+            if (const auto profiles = m.values("profile"); !profiles.empty()) {
+                options.profiles = profiles;
+            }
+            auto version =
+                fs::read_file(index / registry::index_path(name))
+                    .transform_error([&](const Error&) {
+                        return Error{std::format("`{}` is not in the index `{}`", name, index.string())};
+                    })
+                    .and_then([&](const std::string& text) {
+                        return registry::parse_index_file(text, name, (index / registry::index_path(name)).string());
+                    })
+                    .and_then([&](const std::vector<registry::IndexVersion>& versions) {
+                        return discover::pick_version(name, versions,
+                                                      at == std::string::npos ? std::nullopt
+                                                                              : std::optional{spec.substr(at + 1)})
+                            .transform([](const registry::IndexVersion* v) { return v->version; });
+                    });
+            if (!version) {
+                return forward_error(version);
+            }
+            options.version = std::move(*version);
+            // An empty target is the host.
+            auto targets = m.values("target");
+            if (targets.empty()) {
+                targets.emplace_back();
+            }
+            for (const auto& target : targets) {
+                options.target = target.empty() ? std::nullopt : std::optional{target};
+                auto ok = index_tools::check(options);
+                if (!ok) {
+                    return forward_error(ok);
+                }
+                if (!*ok) {
+                    failed.push_back(std::format("`{}` {}{}", name, options.version,
+                                                 options.target ? " for " + *options.target : ""));
+                }
+            }
+        }
+        if (!failed.empty()) {
+            std::string list;
+            for (const auto& item : failed) {
+                list += (list.empty() ? "" : ", ") + item;
+            }
+            return fail_kind(ErrorKind::Build, "the check failed for {}", list);
+        }
+        return 0;
+    });
+}
+
+/// `cx index bump <NAME>...`
+Result<int> index_bump(const Matches& m) {
+    const auto& names = m.trailing();
+    if (names.empty() || (m.value("version") && names.size() != 1)) {
+        return fail_kind(ErrorKind::Usage, "{}",
+                         names.empty() ? "name the packages to look for newer releases of: `cx index bump <NAME>...`"
+                                       : "`--version` needs exactly one package");
+    }
+    return index_dir(m).and_then([&](const path& index) -> Result<int> {
+        std::size_t failed = 0;
+        std::optional<ErrorKind> kind;
+        for (const auto& name : names) {
+            if (!is_valid_package_name(name)) {
+                return fail("invalid package name `{}`: {}", name, package_name_rule(name));
+            }
+            auto done = index_tools::bump({.index = index,
+                                           .name = name,
+                                           .version = m.value("version"),
+                                           .check = !m.flag("no-check"),
+                                           .dry_run = m.flag("dry-run")});
+            if (done) {
+                continue;
+            }
+            if (names.size() == 1) {
+                return forward_error(done);
+            }
+            kind = done.error().kind();
+            term::warn(std::format("`{}`: {}", name, done.error().message()));
+            ++failed;
+        }
+        if (failed > 0) {
+            return fail_kind(*kind, "{} of {} packages could not be updated", failed, names.size());
+        }
+        return 0;
+    });
+}
+
 Result<int> cmd_index(const Matches& m) {
     const auto action = *m.subcommand();
+    if (action == "import") {
+        return index_import(m);
+    }
+    if (action == "check") {
+        return index_check(m);
+    }
+    if (action == "bump") {
+        return index_bump(m);
+    }
+    if (action == "site") {
+        auto base = m.value("url").value_or("");
+        while (base.ends_with('/')) {
+            base.pop_back();
+        }
+        const path out{*m.positional(1)};
+        return index_files(*m.positional(0))
+            .and_then([&](const std::vector<path>&) {
+                return index_tools::site({.index = *m.positional(0),
+                                          .out = out,
+                                          .base_url = base,
+                                          .title = m.value("title").value_or("cx packages"),
+                                          .readmes = m.flag("readme")});
+            })
+            .transform([&](std::size_t count) {
+                term::status("Wrote", "the pages of {} packages to `{}`", count, out.string());
+                return 0;
+            });
+    }
     if (action == "keygen") {
         const auto out = m.value("out");
         if (!out) {
@@ -7419,6 +7634,45 @@ const std::vector<Entry>& commands() {
             "Write search.toml (what `cx search` reads) from the index's package files",
             {completing({"DIR", "The index directory (default: .)", false}, Complete::Dir)},
             {completing({"key", 0, "FILE", "Also sign search.toml with this secret key"}, Complete::File)},
+            std::nullopt},
+           trailing_names({"import",
+                           "Draft entries from vcpkg ports or Conan recipes",
+                           {{"KIND", "What to read: `vcpkg` or `conan`", true, {"vcpkg", "conan"}},
+                            completing({"FROM", "vcpkg's `ports` or conan-center-index's `recipes` directory", true},
+                                       Complete::Dir)},
+                           {kIndexDir,
+                            {"version", 0, "VERSION", "The recipe's version (Conan; default: the newest)"},
+                            {"dry-run", 0, "", "Print the entries instead of adding them"}},
+                           "The ports or recipes"},
+                          Complete::None),
+           trailing_names(
+               {"check",
+                "Build versions as a user would, with nothing from the cache",
+                {},
+                {kIndexDir,
+                 completing({"profile", 0, "NAME", "Build this profile (repeatable; default: debug and release)", true},
+                            Complete::Profile),
+                 {"target", 0, "TRIPLE", "Cross-compile for this target instead of the host (repeatable)", true},
+                 {"header", 0, "HEADER", "The header the test program includes (`\"\"`: none)"},
+                 {"record", 0, "", "Write the results into the index's checks.toml"}},
+                "The packages, as `NAME` (its newest version) or `NAME@VERSION`"},
+               Complete::None),
+           trailing_names({"bump",
+                           "Add upstream's newest releases of packages",
+                           {},
+                           {kIndexDir,
+                            {"version", 0, "VERSION", "Upstream's version to add (default: the newest)"},
+                            {"no-check", 0, "", "Don't build the new version"},
+                            {"dry-run", 0, "", "Print the new entries instead of adding them"}},
+                           "The packages"},
+                          Complete::None),
+           {"site",
+            "Write the index's website: a page per package, index.json and a feed of new versions",
+            {completing({"DIR", "The index directory", true}, Complete::Dir),
+             completing({"OUT", "Where to write the site", true}, Complete::Dir)},
+            {{"url", 0, "URL", "The site's address, for the links in the feed"},
+             {"title", 0, "TEXT", "The site's title (default: `cx packages`)"},
+             {"readme", 0, "", "Download each package's newest version to show its README"}},
             std::nullopt},
            {"pubkey",
             "Print the public key of a secret key",

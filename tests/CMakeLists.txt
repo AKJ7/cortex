@@ -31,6 +31,7 @@ add_executable(cx_unit_tests
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
+    unit/test_index_tools.cpp
     unit/test_install.cpp
     unit/test_layout.cpp
     unit/test_limits.cpp
@@ -67,6 +68,7 @@ add_executable(cx_unit_tests
     unit/test_scopes.cpp
     unit/test_script.cpp
     unit/test_server.cpp
+    unit/test_registry_service.cpp
     unit/test_std_module.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp

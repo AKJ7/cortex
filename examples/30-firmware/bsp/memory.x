@@ -21,7 +21,7 @@ SECTIONS
     } > FLASH
     .ARM.exidx : { *(.ARM.exidx*) } > FLASH
     _sidata = LOADADDR(.data);
-    .data : { _sdata = .; *(.data .data.*) . = ALIGN(4); _edata = .; } > RAM AT > FLASH
+    .data : { _sdata = .; *(.data .data.*) *(.got .got.*) . = ALIGN(4); _edata = .; } > RAM AT > FLASH
     .bss (NOLOAD) : { _sbss = .; *(.bss .bss.*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
     _estack = ORIGIN(RAM) + LENGTH(RAM);
 }

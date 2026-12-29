@@ -83,6 +83,17 @@ over the sources (a `cx.toml`, which makes it `build = "cx"`, or a fixed
 `CMakeLists.txt`) go under `overlays/<name>/<version>/` and are listed with
 their checksums in `[version.overlay]`.
 
+Don't write such entries by hand; four commands maintain a seed index:
+
+- `cx index import vcpkg <vcpkg>/ports <port>... --index ./my-index` (or `conan
+  <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
+  notes and fix the entry.
+- `cx index check <pkg>... --index ./my-index` builds versions as a user would.
+- `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked.
+- `cx index site ./my-index ./public` writes a website for it.
+
+`cx help index import` (and the others) has their options.
+
 ## API registries
 
 `config.toml` of the index gains `api = "https://registry.example.com/api"`.
@@ -102,7 +113,9 @@ back to the credential providers, with a note saying why.
 
 To run a private API registry, use `cx-registry` (installed next to cx):
 `cx-registry init DIR`, `cx-registry token add DIR --name ci --scope publish`
-(prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`, behind
+(prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`
+(`--quota MIB` and `--max-uploads-per-hour N` limit each user; `/` is a website
+with a page per package, its sources and download counts), behind
 an HTTPS reverse proxy. It checks every upload against its cx.toml, and
 answers `cx search` (`GET <api>/v1/search`).
 

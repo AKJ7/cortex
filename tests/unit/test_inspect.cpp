@@ -211,6 +211,7 @@ TEST_CASE("inspect: debuggers") {
     CHECK_EQ(inspect::debugger_command(inspect::Debugger::VisualStudio, "devenv", "prog.exe", {}),
              (Args{"devenv", "/debugexe", "prog.exe"}));
     CHECK(inspect::runner_supports_debugging({"/usr/bin/qemu-aarch64", "-L", "/sysroot"}));
+    CHECK(!inspect::runner_supports_debugging({"qemu-system-arm", "-M", "virt", "-kernel"})); // no `-g <port>`
     CHECK(!inspect::runner_supports_debugging({"wine"}));
     CHECK(!inspect::runner_supports_debugging({}));
 }

@@ -1204,7 +1204,8 @@ Manage a static registry index: signing keys, signatures and search.toml
 
 **Usage:** `cx index [OPTIONS] <COMMAND>`
 
-See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.md#search).
+See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#search) and
+[Maintaining an index of upstream libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 
 **Commands:**
 
@@ -1213,6 +1214,10 @@ See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.m
 | `cx index keygen` | Write a new secret signing key, and print its public key |
 | `cx index sign` | Sign every index file in a directory, or one file |
 | `cx index search` | Write search.toml (what `cx search` reads) from the index's package files |
+| `cx index import` | Draft entries from vcpkg ports or Conan recipes |
+| `cx index check` | Build versions as a user would, with nothing from the cache |
+| `cx index bump` | Add upstream's newest releases of packages |
+| `cx index site` | Write the index's website: a page per package, index.json and a feed of new versions |
 | `cx index pubkey` | Print the public key of a secret key |
 
 ### cx index keygen
@@ -1262,6 +1267,109 @@ Write search.toml (what `cx search` reads) from the index's package files
 | Option | Description |
 | --- | --- |
 | `--key <FILE>` | Also sign search.toml with this secret key |
+
+### cx index import
+
+Draft entries from vcpkg ports or Conan recipes
+
+**Usage:** `cx index import [OPTIONS] <KIND> <FROM> [-- <ARGS>...]`
+
+Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
+from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
+against the recorded hash, applies the port's patches (the changed files become the entry's
+overlay) and appends the entry to the index. What it can't translate faithfully is printed and
+written above the entry as `# TODO:` comments. Versions the index has already are skipped.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<KIND>` | What to read: `vcpkg` or `conan` |
+| `<FROM>` | vcpkg's `ports` or conan-center-index's `recipes` directory |
+| `[ARGS]...` | The ports or recipes |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--version <VERSION>` | The recipe's version (Conan; default: the newest) |
+| `--dry-run` | Print the entries instead of adding them |
+
+### cx index check
+
+Build versions as a user would, with nothing from the cache
+
+**Usage:** `cx index check [OPTIONS] [-- <ARGS>...]`
+
+Builds each version as a dependency of a small generated program that includes one of its headers,
+in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
+It fails with exit code 6 when a version doesn't build.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[ARGS]...` | The packages, as `NAME` (its newest version) or `NAME@VERSION` |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--profile <NAME>` | Build this profile (repeatable; default: debug and release) |
+| `--target <TRIPLE>` | Cross-compile for this target instead of the host (repeatable) |
+| `--header <HEADER>` | The header the test program includes (`""`: none) |
+| `--record` | Write the results into the index's checks.toml |
+
+### cx index bump
+
+Add upstream's newest releases of packages
+
+**Usage:** `cx index bump [OPTIONS] [-- <ARGS>...]`
+
+Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
+by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
+checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[ARGS]...` | The packages |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--version <VERSION>` | Upstream's version to add (default: the newest) |
+| `--no-check` | Don't build the new version |
+| `--dry-run` | Print the new entries instead of adding them |
+
+### cx index site
+
+Write the index's website: a page per package, index.json and a feed of new versions
+
+**Usage:** `cx index site [OPTIONS] <DIR> <OUT>`
+
+Writes plain files that any web server can host. The package pages show the versions, their license,
+platforms (from `platforms` and `checks.toml`), dependencies and dependents.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<DIR>` | The index directory |
+| `<OUT>` | Where to write the site |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--url <URL>` | The site's address, for the links in the feed |
+| `--title <TEXT>` | The site's title (default: `cx packages`) |
+| `--readme` | Download each package's newest version to show its README |
 
 ### cx index pubkey
 
@@ -2234,8 +2342,13 @@ Serve the registry and its publish API
 **Usage:** `cx-registry serve [OPTIONS] <ROOT>`
 
 Serves the index directory (no dot files) with ETags and implements the publish API. Every upload
-is checked before anything is written. It handles one request at a time and has no TLS: put it
-behind a reverse proxy.
+is checked before anything is written. `/` is a website: a page per package with its versions,
+README, dependents and downloads, and the published sources. It has no TLS: put it behind a reverse
+proxy.
+
+`--quota` and `--max-uploads-per-hour` count for each user, and for each repository that publishes
+with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
+administrator's and have no limits.
 
 **Arguments:**
 
@@ -2251,6 +2364,9 @@ behind a reverse proxy.
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 | `--signing-key <FILE>` | Sign index files with this key (from `cx index keygen`) |
 | `--max-upload <MIB>` | The largest accepted upload, in MiB (default: 64) |
+| `--quota <MIB>` | What a user's packages may take together, in MiB (default: no limit) |
+| `--max-uploads-per-hour <N>` | How often a user may upload within an hour (default: no limit) |
+| `--threads <N>` | How many requests are handled at the same time (default: 8) |
 
 ### cx-registry token
 

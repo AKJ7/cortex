@@ -119,6 +119,8 @@ struct ResolveOptions {
      * platform and feature at once (`cx fetch`, `cx vendor`, the policy): no build contains all of it.
      */
     bool check_links = true;
+    /** Refuse hosted-only registry packages in a freestanding build (set by builds; showing the graph is fine). */
+    bool check_freestanding = false;
     /** Versions about to be published, laid over their registry's index (`cx publish --workspace`). */
     std::shared_ptr<const registry::Staging> staging = nullptr;
 };

@@ -1,0 +1,363 @@
+/**
+ * @file test_index_tools.cpp
+ *
+ * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
+ *
+ * @brief Tests for maintaining an index: the YAML reader, vcpkg ports, Conan recipes, bumping, checks and the site.
+ */
+#include "test.hpp"
+
+#include "cx/commands/index_tools.hpp"
+#include "cx/formats/sha256.hpp"
+#include "cx/formats/signing.hpp"
+#include "cx/formats/yaml.hpp"
+#include "cx/registry/checks.hpp"
+#include "cx/registry/index.hpp"
+#include "cx/registry/index_import.hpp"
+#include "cx/registry/site.hpp"
+#include "cx/support/fs.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <format>
+#include <map>
+#include <optional>
+#include <random>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace cx;
+
+namespace {
+
+struct TempDir {
+    std::filesystem::path path;
+    TempDir() {
+        std::random_device rd;
+        std::error_code ec;
+        path = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec) /
+               std::format("cx-test-{:x}", rd());
+        (void)fs::create_directories(path);
+    }
+    ~TempDir() { (void)fs::remove_all(path); }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+
+    void write(const std::string& file, std::string_view text) const { (void)fs::write_file(path / file, text); }
+};
+
+bool noted(const registry::Recipe& recipe, std::string_view text) {
+    return std::ranges::any_of(recipe.notes, [&](const std::string& n) { return n.contains(text); });
+}
+
+std::string yaml_text(std::string_view text) {
+    const auto value = yaml::parse(text);
+    return value ? value->dump() : "error: " + value.error().message();
+}
+
+} // namespace
+
+TEST_CASE("yaml: the forms recipes use") {
+    CHECK_EQ(yaml_text("a: 1.10\nb: \"x # y\" # comment\nc:\n"), std::string{R"({"a":"1.10","b":"x # y","c":null})"});
+    CHECK_EQ(yaml_text("---\nk:\n- a\n- b: 1\n  c: 2\n-\n  - d\nlast: it's\n"),
+             std::string{R"({"k":["a",{"b":"1","c":"2"},["d"]],"last":"it's"})"});
+    CHECK_EQ(yaml_text("url: https://x.org/a.tar.gz\n'q''s': [a, \"b, c\", {d: e}]\n"),
+             std::string{R"({"url":"https://x.org/a.tar.gz","q's":["a","b, c",{"d":"e"}]})"});
+    CHECK_EQ(yaml_text("a: one\n  two\nb: \"one\n  two\"\nc: |\n  x\n   y\n\nd: >-\n  x\n  y\n"),
+             std::string{R"({"a":"one two","b":"one two","c":"x\n y\n","d":"x y"})"});
+    CHECK_EQ(yaml_text(""), std::string{"null"});
+}
+
+TEST_CASE("yaml: what it doesn't support is an error with its line") {
+    for (const auto& [text, message] :
+         std::map<std::string, std::string>{{"a: 1\nb: *x\n", "line 2: anchors"},
+                                            {"a: 1\n   b: 2\n", "line 2: a value can't have keys"},
+                                            {"a: \"x\n", "line 1: a quoted value isn't closed"},
+                                            {"a: [1, 2\n", "line 1: a `[...]`"},
+                                            {"a: 1\n---\nb: 2\n", "line 2: "},
+                                            {"a:\n  b: 1\n c: 2\n", "line 3: unexpected indentation"}}) {
+        CHECK(yaml_text(text).contains(message));
+    }
+    CHECK(yaml_text(std::string(400, '[')).contains("levels deep"));
+    std::string nested;
+    for (int i = 0; i < 400; ++i) {
+        nested += "- ";
+    }
+    CHECK(yaml_text(nested + "x").contains("levels deep"));
+}
+
+TEST_CASE("signing: SHA-512 in hex") {
+    CHECK(signing::sha512_hex("abc").starts_with("ddaf35a193617abacc417349ae204131"));
+    CHECK_EQ(signing::sha512_hex("").size(), 128U);
+}
+
+TEST_CASE("index import: a vcpkg port with patches, options and dependencies") {
+    const TempDir dir;
+    dir.write("ports/fmt/vcpkg.json", R"({"name": "fmt", "version": "11.0.2", "port-version": 1,
+        "description": ["Formatting", "more"], "license": "MIT",
+        "supports": "!uwp",
+        "dependencies": [{"name": "vcpkg-cmake", "host": true}, "zlib", "opengl",
+                         {"name": "winlib", "platform": "windows"}, {"name": "odd", "platform": "uwp"}],
+        "features": {"extra": {"description": "x"}}})");
+    dir.write("ports/fmt/portfile.cmake", R"(
+set(TAG "v${VERSION}")
+vcpkg_from_github(
+    OUT_SOURCE_PATH SOURCE_PATH
+    REPO fmtlib/fmt
+    REF "${TAG}"
+    SHA512 ABCDEF
+    HEAD_REF master
+    PATCHES
+        fix.patch
+        ${MAYBE}
+)
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/extra.cmake" DESTINATION "${SOURCE_PATH}/cmake")
+vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS FEATURES extra FMT_EXTRA)
+if(VCPKG_TARGET_IS_WINDOWS)
+    vcpkg_replace_string("${SOURCE_PATH}/CMakeLists.txt" "a" "b")
+endif()
+vcpkg_cmake_configure(
+    SOURCE_PATH "${SOURCE_PATH}"
+    OPTIONS
+        -DFMT_TEST=OFF
+        -DFMT_DOC:BOOL=OFF
+        -DFMT_PATH=${CURRENT_INSTALLED_DIR}
+        ${FEATURE_OPTIONS}
+)
+vcpkg_cmake_install()
+vcpkg_fixup_pkgconfig()
+file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include")
+)");
+    dir.write("ports/fmt/fix.patch", "x");
+    dir.write("ports/fmt/extra.cmake", "x");
+    dir.write("ports/fmt/usage", "The package fmt provides CMake targets:\n\n    find_package(fmt CONFIG REQUIRED)\n"
+                                 "    target_link_libraries(main PRIVATE fmt::fmt)\n\n    # Or\n"
+                                 "    target_link_libraries(main PRIVATE fmt::fmt-header-only)\n");
+    dir.write("ports/zlib/vcpkg.json", R"({"name": "zlib", "version": "1.3.1"})");
+    dir.write("ports/opengl/vcpkg.json", R"({"name": "opengl", "version-date": "2022-12-04"})");
+    dir.write("ports/opengl/portfile.cmake", "set(VCPKG_POLICY_EMPTY_PACKAGE enabled)\n");
+
+    // The checkout and its ports/ directory both work.
+    const auto recipe = registry::from_vcpkg_port(dir.path, "fmt");
+    REQUIRE_OK(recipe);
+    CHECK_EQ(recipe->urls, std::vector<std::string>{"https://github.com/fmtlib/fmt/archive/v11.0.2.tar.gz"});
+    CHECK_EQ(recipe->sha512, std::string{"abcdef"});
+    CHECK_EQ(recipe->entry.version.to_string(), std::string{"11.0.2"});
+    CHECK_EQ(recipe->entry.description, std::optional<std::string>{"Formatting"});
+    CHECK_EQ(recipe->entry.license, std::optional<std::string>{"MIT"});
+    CHECK_EQ(recipe->entry.targets, std::vector<std::string>{"fmt::fmt"});
+    CHECK_EQ(recipe->entry.options, (std::map<std::string, std::string>{{"FMT_DOC", "OFF"}, {"FMT_TEST", "OFF"}}));
+    CHECK_EQ(recipe->patches.size(), 1U);
+    REQUIRE(recipe->files.size() == 1);
+    CHECK_EQ(recipe->files[0].second, std::string{"cmake/extra.cmake"});
+    REQUIRE(recipe->entry.dependencies.size() == 2);
+    CHECK_EQ(recipe->entry.dependencies[0].requirement, std::string{"^1.3.1"});
+    CHECK_EQ(recipe->entry.dependencies[1].name, std::string{"winlib"});
+    CHECK_EQ(recipe->entry.dependencies[1].platform, std::optional<std::string>{"cfg(windows)"});
+    for (std::string_view text :
+         {"`${MAYBE}`", "`vcpkg_replace_string` only runs under a condition", "FMT_PATH",
+          "`opengl` is a library of the system", "`odd` is only for `uwp`", "`extra`", "`!uwp`"}) {
+        CHECK(noted(*recipe, text));
+    }
+    CHECK(!noted(*recipe, "FEATURE_OPTIONS"));
+
+    const auto system = registry::from_vcpkg_port(dir.path / "ports", "opengl");
+    REQUIRE_OK(system);
+    CHECK(system->system);
+    CHECK_ERR(registry::from_vcpkg_port(dir.path, "missing"));
+}
+
+TEST_CASE("index import: vcpkg archives by URL, dates as versions, and formats cx can't unpack") {
+    const TempDir dir;
+    dir.write("a/vcpkg.json", R"({"name": "a", "version-date": "2024-01-05", "license": null})");
+    dir.write("a/portfile.cmake", R"(
+string(REPLACE "-" "_" NAME "${VERSION}")
+vcpkg_download_distfile(ARCHIVE
+    URLS "https://a.org/a-${NAME}.tar.gz" "https://b.org/a-${NAME}.tar.gz"
+    FILENAME "a.tar.gz" SHA512 12)
+vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
+vcpkg_configure_make(SOURCE_PATH "${SOURCE_PATH}")
+)");
+    const auto recipe = registry::from_vcpkg_port(dir.path, "a");
+    REQUIRE_OK(recipe);
+    CHECK_EQ(recipe->entry.version.to_string(), std::string{"2024.1.5"});
+    CHECK_EQ(recipe->entry.upstream_version, std::string{"2024-01-05"});
+    CHECK_EQ(recipe->urls,
+             (std::vector<std::string>{"https://a.org/a-2024_01_05.tar.gz", "https://b.org/a-2024_01_05.tar.gz"}));
+    CHECK(noted(*recipe, "doesn't build with CMake"));
+
+    dir.write("b/vcpkg.json", R"({"name": "b", "version": "1.0"})");
+    dir.write("b/portfile.cmake", R"(vcpkg_download_distfile(A URLS https://b.org/b-1.0.tar.xz FILENAME b SHA512 12)
+vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${A}"))");
+    const auto xz = registry::from_vcpkg_port(dir.path, "b");
+    REQUIRE(!xz.has_value());
+    CHECK(xz.error().message().contains("cx only unpacks `.tar.gz` and `.zip`"));
+}
+
+TEST_CASE("index import: a Conan recipe") {
+    const TempDir dir;
+    dir.write("recipes/png/config.yml", "versions:\n  \"1.6.9\":\n    folder: all\n  \"1.6.40\":\n    folder: all\n"
+                                        "  \"cci.2020\":\n    folder: all\n");
+    dir.write("recipes/png/all/conandata.yml", R"(sources:
+  "1.6.40":
+    url: ["https://a.org/png-1.6.40.tar.xz", "https://a.org/png-1.6.40.tar.gz"]
+    sha256: "AA"
+  "1.6.9":
+    - url: "https://a.org/png-1.6.9.tar.gz"
+      sha256: "bb"
+patches:
+  "1.6.40":
+    - patch_file: "patches/one.patch"
+      patch_description: "one: a fix"
+    - patch_file: "patches/gone.patch"
+)");
+    dir.write("recipes/png/all/patches/one.patch", "x");
+    dir.write("recipes/png/all/conanfile.py", R"(from conan import ConanFile
+
+class PngConan(ConanFile):
+    name = "png"
+    description = ("A PNG "
+                   "library")
+    license = "libpng-2.0"
+
+    def requirements(self):
+        self.requires("zlib/[>=1.2.11 <2]")
+        self.requires("fmt/10.2.1", transitive_headers=True)
+        if self.options.extra:
+            self.requires("extra/1.0.0")
+
+    def generate(self):
+        tc = CMakeToolchain(self)
+        tc.variables["PNG_TESTS"] = False
+        tc.variables["PNG_SHARED"] = self.options.shared
+        tc.cache_variables["PNG_LEVEL"] = "2"
+
+    def package_info(self):
+        self.cpp_info.set_property("cmake_target_name", "PNG::PNG")
+)");
+    const auto recipe = registry::from_conan_recipe(dir.path, "png");
+    REQUIRE_OK(recipe);
+    CHECK_EQ(recipe->entry.version.to_string(), std::string{"1.6.40"});
+    CHECK_EQ(recipe->urls, std::vector<std::string>{"https://a.org/png-1.6.40.tar.gz"});
+    CHECK_EQ(recipe->sha256, std::string{"aa"});
+    CHECK_EQ(recipe->entry.description, std::optional<std::string>{"A PNG library"});
+    CHECK_EQ(recipe->entry.license, std::optional<std::string>{"libpng-2.0"});
+    CHECK_EQ(recipe->entry.targets, std::vector<std::string>{"PNG::PNG"});
+    CHECK_EQ(recipe->entry.options, (std::map<std::string, std::string>{{"PNG_LEVEL", "2"}, {"PNG_TESTS", "OFF"}}));
+    CHECK_EQ(recipe->patches.size(), 1U);
+    REQUIRE(recipe->entry.dependencies.size() == 2);
+    CHECK_EQ(recipe->entry.dependencies[0].requirement, std::string{">=1.2.11, <2"});
+    CHECK_EQ(recipe->entry.dependencies[1].requirement, std::string{"^10.2.1"});
+    CHECK(noted(*recipe, "`extra/1.0.0` is only required under a condition"));
+    CHECK(noted(*recipe, "`PNG_SHARED`"));
+    const auto old = registry::from_conan_recipe(dir.path / "recipes", "png", "1.6.9");
+    REQUIRE_OK(old);
+    CHECK_EQ(old->sha256, std::string{"bb"});
+    CHECK_ERR(registry::from_conan_recipe(dir.path, "png", "2.0"));
+    CHECK(!registry::conan_requirement("[>=1 <2 || >3]"));
+}
+
+TEST_CASE("index bump: tags and URLs") {
+    using index_tools::replace_version;
+    using index_tools::upstream_pattern;
+    const auto archive = upstream_pattern("https://github.com/fmtlib/fmt/archive/refs/tags/v11.0.2.tar.gz", "11.0.2");
+    CHECK_EQ(archive.repository, std::optional<std::string>{"https://github.com/fmtlib/fmt"});
+    CHECK_EQ(archive.tag_prefix, std::string{"v"});
+    const auto release = upstream_pattern("https://github.com/a/b/releases/download/b-1.2-final/b-1.2.zip", "1.2");
+    CHECK_EQ(release.tag_prefix, std::string{"b-"});
+    CHECK_EQ(release.tag_suffix, std::string{"-final"});
+    CHECK_EQ(upstream_pattern("https://gitlab.com/g/s/p/-/archive/3.1/p-3.1.tar.gz", "3.1").repository,
+             std::optional<std::string>{"https://gitlab.com/g/s/p"});
+    CHECK(!upstream_pattern("https://github.com/a/b/archive/0123abc.tar.gz", "1.2").repository);
+    CHECK(!upstream_pattern("https://a.org/b-1.2.tar.gz", "1.2").repository);
+
+    const auto tags = "1\trefs/tags/v11.0.2\n2\trefs/tags/v11.1.4\n3\trefs/tags/v12.0.0-rc1\n4\trefs/tags/12.0.0\n"
+                      "5\trefs/tags/v9.9.9\n6\trefs/tags/v11.10.0\n7\trefs/tags/vnext\n";
+    const auto v = [](std::string_view text) { return *Version::parse(text); };
+    CHECK_EQ(index_tools::newest_tag(tags, archive, v("11.0.2")), std::optional<std::string>{"11.10.0"});
+    CHECK(!index_tools::newest_tag(tags, archive, v("11.10.0")));
+
+    CHECK_EQ(replace_version("https://a.org/v1.2.0/boost_1_2_0-11.2.0.tar.gz", "1.2.0", "1.10.0"),
+             std::optional<std::string>{"https://a.org/v1.10.0/boost_1_10_0-11.2.0.tar.gz"});
+    CHECK(!replace_version("https://a.org/latest.tar.gz", "1.2.0", "1.3.0"));
+}
+
+TEST_CASE("index check: the header to include") {
+    using index_tools::main_header;
+    const auto header = [](const std::vector<std::string>& files, std::string_view name) {
+        return main_header(files, name).value_or("");
+    };
+    CHECK_EQ(header({"zconf.h", "zlib.h"}, "zlib"), std::string{"zlib.h"});
+    CHECK_EQ(header({"spdlog/async.h", "spdlog/spdlog.h"}, "spdlog"), std::string{"spdlog/spdlog.h"});
+    CHECK_EQ(header({"png.h", "pngconf.h"}, "libpng"), std::string{"png.h"});
+    CHECK_EQ(header({"nlohmann/json.hpp", "one.hpp"}, "nlohmann-json"), std::string{"one.hpp"});
+    CHECK_EQ(header({"a/x.h", "a/y.h"}, "fmt"), std::string{});
+}
+
+TEST_CASE("index: platforms of an entry") {
+    registry::IndexVersion entry;
+    entry.version = *Version::parse("1.0.0");
+    entry.checksum = "sha256:00";
+    CHECK(registry::builds_on(entry, cfg::from_triple("x86_64-pc-windows-msvc")));
+    entry.platforms = {"cfg(target_os = \"linux\")", "aarch64-apple-darwin"};
+    CHECK(!registry::builds_on(entry, cfg::from_triple("x86_64-pc-windows-msvc")));
+    CHECK(registry::builds_on(entry, cfg::from_triple("x86_64-unknown-linux-gnu")));
+    const auto text = registry::serialize_index_version(entry);
+    const auto again = registry::parse_index_file(text, "a", "a");
+    REQUIRE_OK(again);
+    CHECK_EQ(again->front().platforms, entry.platforms);
+    CHECK_ERR(registry::parse_index_file("[[version]]\nversion = \"1.0.0\"\nplatforms = [\"cfg(\"]\n", "a", "a"));
+}
+
+TEST_CASE("index: checks.toml keeps the last result per platform") {
+    const TempDir dir;
+    CHECK(registry::load_checks(dir.path)->empty());
+    registry::Check check{.name = "b", .version = "1.0.0", .platform = "linux-x86_64", .ok = false, .checked = 86400};
+    CHECK_OK(registry::record_check(dir.path, check));
+    check.ok = true;
+    CHECK_OK(registry::record_check(dir.path, check));
+    CHECK_OK(registry::record_check(dir.path, {.name = "a", .version = "2.0.0", .platform = "x", .ok = true}));
+    const auto checks = registry::load_checks(dir.path);
+    REQUIRE_OK(checks);
+    REQUIRE(checks->size() == 2);
+    CHECK_EQ((*checks)[1], check);
+    CHECK_ERR(registry::parse_checks("[[check]]\nname = \"a\"\n", "checks.toml"));
+}
+
+TEST_CASE("index site: pages, JSON and feed, with everything escaped") {
+    const auto versions = registry::parse_index_file(R"([[version]]
+version = "1.0.0"
+description = "<script>alert('x')</script>"
+license = "MIT"
+published = "2026-01-02T00:00:00Z"
+[[version]]
+version = "1.1.0"
+yanked = true
+)",
+                                                     "acme/evil", "x");
+    const auto user = registry::parse_index_file("[[version]]\nversion = \"2.0.0\"\n[version.dependencies]\n"
+                                                 "\"acme/evil\" = \"^1\"\ngone = \"^2\"\n",
+                                                 "user", "x");
+    REQUIRE_OK(versions);
+    REQUIRE_OK(user);
+    registry::Site site{.packages = {{.name = "acme/evil", .versions = *versions, .readme = "a <b> & c"},
+                                     {.name = "user", .versions = *user}},
+                        .checks = {{"acme/evil", "1.0.0", "linux-x86_64", true, 86400}},
+                        .base_url = "https://x.org"};
+    const auto files = registry::render_site(site);
+    CHECK(files == registry::render_site(site));
+    const auto page = files.at("packages/acme/evil/index.html");
+    CHECK(!page.contains("<script>alert"));
+    CHECK(page.contains("&lt;script&gt;alert(&#39;x&#39;)"));
+    CHECK(page.contains("cx add acme/evil"));
+    CHECK(page.contains("a &lt;b&gt; &amp; c"));
+    CHECK(page.contains("linux-x86_64"));
+    CHECK(page.contains("1.1.0 (yanked)"));
+    CHECK(page.contains("href=\"../../../packages/user/index.html\""));
+    CHECK(files.at("packages/user/index.html").contains("<li>gone <code>^2</code></li>"));
+    // The newest version that isn't yanked, as cx search lists it.
+    CHECK(files.at("index.json").contains("\"version\": \"1.0.0\""));
+    CHECK(files.at("feed.xml").contains("https://x.org/packages/acme/evil/index.html"));
+    CHECK(!files.at("feed.xml").contains("2.0.0")); // undated
+}

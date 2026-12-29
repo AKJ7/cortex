@@ -712,15 +712,12 @@ Result<std::vector<Dependency>> parse_dependencies(const toml::Table* table, con
     return deps;
 }
 
-/// `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
-///: added to the package's lists with `platform` set, so the solver sees
-/// them on every platform and cx.lock doesn't depend on the platform.
-Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifest, const WorkspaceLookup& workspace) {
+/// `[target.<platform>.build]`: firmware settings, also of a virtual workspace.
+Result<void> parse_target_builds(const TableView& top, Manifest& manifest) {
     const auto* targets = top.table("target");
     if (targets == nullptr) {
         return {};
     }
-    using Section = std::pair<std::string_view, std::vector<Dependency>*>;
     for (const auto& [key, value] : *targets) {
         if (!value.is_table()) {
             return toml::fail_at(value, "expected a table", "`target.{}` must be a table", key);
@@ -757,6 +754,26 @@ Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifes
                 return forward_error(parsed);
             }
             manifest.target_builds.push_back(std::move(*parsed));
+        }
+    }
+    return {};
+}
+
+/// `[target.<platform>.dependencies]` and `[target.<platform>.dev-dependencies]`
+///: added to the package's lists with `platform` set, so the solver sees
+/// them on every platform and cx.lock doesn't depend on the platform.
+Result<void> parse_platform_dependencies(const TableView& top, Manifest& manifest, const WorkspaceLookup& workspace) {
+    const auto* targets = top.table("target");
+    if (targets == nullptr) {
+        return {};
+    }
+    using Section = std::pair<std::string_view, std::vector<Dependency>*>;
+    for (const auto& [key, value] : *targets) {
+        if (!value.is_table()) {
+            return toml::fail_at(value, "expected a table", "`target.{}` must be a table", key);
+        }
+        if (auto checked = cfg::check_key(key); !checked) {
+            return checked;
         }
         for (const auto& [section, list] : std::array{Section{"dependencies", &manifest.dependencies},
                                                       Section{"dev-dependencies", &manifest.dev_dependencies}}) {
@@ -2552,6 +2569,7 @@ Result<void> parse_virtual(const TableView& top, Manifest& manifest) {
     return parse_profiles(top.table("profile"), manifest)
         .and_then([&] { return parse_patches(top.table("patch"), manifest); })
         .and_then([&] { return parse_toolchain_sections(top, manifest); })
+        .and_then([&] { return parse_target_builds(top, manifest); })
         .and_then([&] { return parse_resolver(top.table("resolver"), manifest); })
         .and_then([&] { return parse_test(top.table("test"), manifest); })
         .and_then([&] { return parse_policy(top.table("policy"), manifest); });
@@ -2640,6 +2658,7 @@ Result<Manifest> parse_document(const toml::Table& doc, Manifest manifest) {
                     manifest.build_dependencies = std::move(build_deps);
                     return parse_platform_dependencies(top, manifest, workspace);
                 })
+                .and_then([&] { return parse_target_builds(top, manifest); })
                 .and_then([&] { return check_dependency_settings(manifest); })
                 .and_then([&] {
                     return parse_build(top.table("build"), manifest.build)

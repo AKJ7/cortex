@@ -93,6 +93,30 @@ std::string to_toml(const Draft& draft, std::string_view fallback_name, const st
 /// it uses a term cx has no equivalent for (`uwp`, `static`, ...).
 std::optional<std::string> vcpkg_platform(std::string_view expression);
 
+/**
+ * @brief Turns a foreign package name into one cx accepts: letters, digits, `-` and `_`, starting with a letter.
+ *
+ * @param text The name
+ * @return The name for cx, or nullopt when it has no letter to start with
+ */
+std::optional<std::string> package_name(std::string_view text);
+
+/**
+ * @brief Reads an upstream version as semver: `v1.2` is `1.2.0`; a fourth number is dropped.
+ *
+ * @param text The upstream version
+ * @return The semver text, or nullopt when it isn't a version cx can use
+ */
+std::optional<std::string> semver_of(std::string_view text);
+
+/**
+ * @brief The CMake targets of a well-known library.
+ *
+ * @param port Its vcpkg port name
+ * @return The targets to link, empty for a library cx doesn't know
+ */
+std::vector<std::string> known_targets(std::string_view port);
+
 /// CMake's command syntax: one command and its arguments, before variable expansion.
 struct CMakeArgument {
     std::string text;

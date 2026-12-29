@@ -31,6 +31,29 @@ All notable changes to cx are listed here. The format follows
   backend. See
   [Modules in the developer tools](docs/src/modules.md#modules-in-the-developer-tools).
 
+- **Maintaining an index of upstream libraries.** `cx index import` drafts entries
+  from vcpkg ports and Conan recipes, `cx index check` builds them as a user
+  would, `cx index bump` adds upstream's newest releases, and `cx index site`
+  writes a website with a page per package. Entries can say where they build
+  (`platforms`), and `cx add` warns on other machines. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **Test cases on firmware.** `cx test --target thumbv7m-none-eabi` lists and runs
+  each test case on QEMU's emulated board, and `cx run --target ... -- ARGS`
+  passes arguments to it, both through semihosting. The `embedded-cortex-m`
+  template and `examples/30-firmware` come with a small test framework that needs
+  no C++ library. A workspace's `cx.toml` can hold `[target.<...>.build]` for its
+  members, and registry entries say whether a package is `freestanding`, so a
+  hosted-only one is refused before it is downloaded. See
+  [Tests on the board](docs/src/embedded.md#tests-on-the-board).
+
+- **`cx-registry` for more users.** Requests are handled at the same time
+  (`--threads`), so clients can publish together. `--quota` and
+  `--max-uploads-per-hour` limit what each user stores and uploads. The server is
+  also a website: the pages of `cx index site`, the published sources, and
+  download counts. See
+  [Web pages and download counts](docs/src/publishing.md#web-pages-and-download-counts).
+
 - **Performance budgets.** `tests/perf.sh` times starting cx, builds with nothing
   or one file to do, and resolving. CI fails when a change makes one of them
   slower. The numbers, also compared with CMake, Ninja and Cargo, are in
@@ -55,6 +78,14 @@ All notable changes to cx are listed here. The format follows
 - `cx check`, `cx expand` and `cx asm` failed on sources that may import modules
   when the CMake backend hadn't built them, and `cx expand` and `cx asm` always
   did with GCC. `cx check` with Clang no longer warns about an unused `-c`.
+- Firmware libraries are no longer built with `-fPIC`, and the `embedded-cortex-m`
+  template's `memory.x` puts `.got` into RAM: a library's global variables could
+  be read through an uninitialized table. In a project made from the template,
+  change `*(.data .data.*)` to `*(.data .data.*) *(.got .got.*)`.
+- The artifact cache never reuses a hosted build of a library in a freestanding
+  one.
+- `cx debug` no longer starts QEMU's emulated boards with an option they don't
+  have; it says that it can't debug through them.
 - `cx why --source` on a C source of a C++ package no longer lists the package's
   C++ standard.
 - `cx doc` with `CLANG_ASSISTED_PARSING = YES` in a package's `Doxyfile` works for

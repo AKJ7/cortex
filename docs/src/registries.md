@@ -163,6 +163,8 @@ interface-standard = 17         # what its public headers need, if older: resolu
 cx-version = "1.2"              # the oldest cx that can build it (cx packages)
 published = "2026-11-30T12:00:00Z"   # when it was published (RFC 3339, UTC), for exclude-newer and cooldown
 links = "z"                     # the native library it provides, from `[lib] links`
+platforms = ["cfg(unix)"]       # where it is known to build; `cx add` warns elsewhere, resolution ignores it
+freestanding = false            # whether it works without a hosted C/C++ library (`package.freestanding`; cx packages)
 languages = ["cuda"]            # GPU languages of its sources ("cuda", "hip"): it needs that toolkit
 
 [version.dependencies]
@@ -230,6 +232,69 @@ are checked against their checksums before they're unpacked (cached copies
 too), `cx.lock` records the archive's checksum, a locked and cached build
 makes no request, and `cx vendor` copies the unpacked sources with their
 overlays.
+
+### Maintaining an index of upstream libraries
+
+An index of upstream libraries is a directory (usually a git repository) of
+such entries. `cx index` writes and tests them, so nobody has to copy URLs and
+hashes by hand. Run it in the index directory, or name the directory with
+`--index <DIR>`:
+
+```console
+$ cx index import vcpkg ~/src/vcpkg fmt spdlog      # draft entries from vcpkg ports
+$ cx index import conan ~/src/conan-center-index zlib --version 1.3.1
+$ cx index check fmt spdlog@1.15.0                  # build them the way users will
+$ cx index bump fmt                                 # add upstream's newest release
+$ cx index sign --key index.key                     # then sign the changed files
+```
+
+**`cx index import`** reads a vcpkg port (`vcpkg.json` and `portfile.cmake`) or
+a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
+
+- The archive is downloaded, checked against the hash the recipe records, and
+  its SHA-256 written into the entry. A recipe whose archive is only a
+  `.tar.xz` or `.tar.bz2` can't be imported.
+- Patches are applied to the sources, exactly or not at all, and the changed
+  files become the entry's overlay. So do files that a port copies into the
+  sources.
+- Dependencies get the version of the port in the same checkout (`^1.3.1`), or
+  the recipe's own requirement. Ports that only stand for a library of the
+  system (`opengl`) aren't listed.
+- What depends on a condition, on a feature or on something computed is left
+  out and becomes a note: printed, and written above the entry as a `# TODO:`
+  comment. Features are never mapped automatically, because a vcpkg feature
+  isn't a cx feature. Treat every import as a draft.
+
+**`cx index check`** makes a small program that depends on exactly this version
+and includes one of its headers, and builds it in the `debug` and `release`
+profiles (`--profile` for others, `--target` to cross-compile). The archive is
+downloaded again, and no cache is used. cx includes the header named after the
+package; `--header` names another one. `--record` writes the result into the
+index's `checks.toml`, which the website shows:
+
+```toml
+[[check]]
+name = "fmt"
+version = "11.1.4"
+platform = "linux-x86_64"
+ok = true
+checked = "2026-12-29T10:00:00Z"
+```
+
+**`cx index bump`** looks for a newer release: in the repository's tags when the
+archive comes from GitHub or GitLab, else by asking for the next patch, minor
+and major versions at the archive's URL. Pre-releases don't count. The new
+entry is the newest one with another URL, checksum and `strip-prefix`; overlay
+files are copied. It is checked before it stays: if it doesn't build, the index
+is left as it was (`--no-check` keeps it). `--version` names a release itself.
+
+**`cx index site <DIR> <OUT>`** writes a website of plain files: a page per
+package with its versions, license, platforms, dependencies, dependents and
+its `cx add` line, plus `index.json` for other tools and an Atom feed
+(`feed.xml`) of versions with a `published` time. `--url` is the site's address
+for the feed's links, and `--readme` downloads every package's newest version to
+show its README. [`cx-registry`](publishing.md#running-a-registry-cx-registry)
+serves the same pages for its own packages.
 
 ### Search
 

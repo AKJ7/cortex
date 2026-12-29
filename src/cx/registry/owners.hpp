@@ -21,6 +21,7 @@
 
 #include "cx/support/error.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -158,7 +159,20 @@ struct Event {
     std::string user;
     /** The token's name, or "cx-registry" for the administrator's commands. */
     std::string token;
+    /** Publishing: the bytes stored, archive and prebuilt binaries. Not in entries from before cx 1.7. */
+    std::optional<std::uint64_t> size = std::nullopt;
+    /** When it happened, in Unix seconds, for events read back; log() uses the current time. */
+    std::int64_t time = 0;
 };
+
+/**
+ * @brief Reads `log.toml`.
+ *
+ * @param text The file's text
+ * @param origin Names it in errors
+ * @return The events, oldest first, or an error for a malformed file
+ */
+Result<std::vector<Event>> parse_log(std::string_view text, std::string_view origin);
 
 /**
  * @brief Appends an event to `<ROOT>/.cx-registry/log.toml`, with the current UTC time.

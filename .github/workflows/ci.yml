@@ -25,12 +25,15 @@ jobs:
       matrix:
         include:
           # zsh and fish: the e2e test checks their completion scripts when they're installed; with
-          # MinGW-w64 it builds for `--target x86_64-w64-mingw32`.
+          # MinGW-w64 it builds for `--target x86_64-w64-mingw32`, and with the Arm compiler and QEMU it
+          # runs firmware and its test cases on an emulated board.
           - name: linux-gcc
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
-            apt: zsh fish g++-mingw-w64-x86-64
+            apt: >-
+              zsh fish g++-mingw-w64-x86-64
+              gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib qemu-system-arm
             werror: "ON"
           # Clang 19 or newer: with Clang 18 (the runner's default), libstdc++'s
           # <expected> sees __cpp_concepts < 202002L and declares no std::expected.

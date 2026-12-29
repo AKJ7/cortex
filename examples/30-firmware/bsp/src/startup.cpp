@@ -2,6 +2,8 @@
 // runs static constructors and calls main(). Built for the host (`cx run` without
 // `--target`), the program starts as usual and this file is empty.
 #if defined(__ARM_ARCH) && !__STDC_HOSTED__
+#include <bsp/semihosting.hpp>
+
 #include <cstdint>
 
 extern "C" {
@@ -18,15 +20,6 @@ void Reset_Handler();
 }
 
 namespace {
-
-/// Ends the program through semihosting (QEMU, debuggers): SYS_EXIT with
-/// ADP_Stopped_ApplicationExit, or ADP_Stopped_RunTimeErrorUnknown for a failure.
-[[noreturn]] void exit_program(int code) {
-    const std::uint32_t reason = code == 0 ? 0x20026U : 0x20023U;
-    asm volatile("mov r0, #0x18\n\tmov r1, %0\n\tbkpt 0xab" : : "r"(reason) : "r0", "r1", "memory");
-    while (true) {
-    }
-}
 
 void default_handler() {
     while (true) {
@@ -45,7 +38,7 @@ extern "C" void Reset_Handler() {
     for (auto *constructor = __init_array_start; constructor < __init_array_end; ++constructor) {
         (*constructor)();
     }
-    exit_program(main());
+    semihosting::exit(main());
 }
 
 using Handler = void (*)();

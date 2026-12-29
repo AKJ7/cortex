@@ -21,6 +21,7 @@
 
 #include "cx/project/manifest.hpp"
 #include "cx/registry/index.hpp"
+#include "cx/registry/storage.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -142,6 +143,29 @@ check_member_dependencies(const Manifest& package, std::span<const Manifest> mem
 /// binaries to their paths), then appends the entry to the package's index file.
 Result<void> publish_static(const Index& index, const std::string& name, const PackageArchive& archive,
                             const IndexVersion& entry);
+
+/**
+ * @brief The same, into any storage of the index's files (`cx-registry`).
+ *
+ * @param index The index, for its `dl` template
+ * @param storage The index's files
+ * @param name The package
+ * @param archive The archive and prebuilt binaries
+ * @param entry The version's index entry
+ * @return Nothing, or an error if the version's archive exists or a file can't be written
+ */
+Result<void> publish_static(const Index& index, Storage& storage, const std::string& name,
+                            const PackageArchive& archive, const IndexVersion& entry);
+
+/**
+ * @brief Where an index keeps a version's archive.
+ *
+ * @param index The index
+ * @param name The package
+ * @param version The version (its own `url` wins over the `dl` template)
+ * @return The archive's key in the index's storage, or an error if it is on another server
+ */
+Result<std::string> archive_key(const Index& index, const std::string& name, const IndexVersion& version);
 
 /**
  * @brief The body of an upload to `PUT <api>/v1/packages/<name>/<version>`.

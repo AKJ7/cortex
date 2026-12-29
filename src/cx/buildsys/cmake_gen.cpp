@@ -195,6 +195,19 @@ function(cx_list_test_cases)
     _cx_bracket(b "${e}")
     string(APPEND emulator " ${b}")
   endforeach()
+  # QEMU booting the program on an emulated board: arguments are the kernel's command line, and
+  # what the program writes through semihosting arrives on stderr, among QEMU's own messages.
+  set(board FALSE)
+  set(append "")
+  if(arg_EMULATOR)
+    list(GET arg_EMULATOR 0 first)
+    list(GET arg_EMULATOR -1 last)
+    get_filename_component(first "${first}" NAME)
+    if(first MATCHES "^qemu-system-" AND last STREQUAL "-kernel")
+      set(board TRUE)
+      set(append " -append")
+    endif()
+  endif()
   _cx_bracket(exe "${arg_EXE}")
   _cx_bracket(workdir "${arg_WORKDIR}")
   set(props "WORKING_DIRECTORY ${workdir}")
@@ -213,6 +226,10 @@ function(cx_list_test_cases)
   else()
     set(list_args --cx-list)
   endif()
+  if(board)
+    string(REPLACE ";" " " list_args "${list_args}")
+    set(list_args -append "${list_args}")
+  endif()
   execute_process(COMMAND ${arg_EMULATOR} "${arg_EXE}" ${list_args}
                   WORKING_DIRECTORY "${arg_WORKDIR}" OUTPUT_VARIABLE output ERROR_VARIABLE errors
                   RESULT_VARIABLE status TIMEOUT 60)
@@ -227,6 +244,10 @@ function(cx_list_test_cases)
     string(APPEND content "add_test(${program}${emulator} ${exe})\nset_tests_properties(${program} PROPERTIES ${props})\n")
     file(WRITE "${arg_OUT}" "${content}")
     return()
+  endif()
+  if(board)
+    string(APPEND output "\n${errors}")
+    string(REGEX REPLACE "(^|\n)qemu-system-[^\n]*" "\\1" output "${output}")
   endif()
   # Lines become list items: hide the characters CMake lists treat specially.
   string(ASCII 1 semicolon)
@@ -276,7 +297,7 @@ function(cx_list_test_cases)
     if(NOT case STREQUAL "")
       _cx_bracket(name "${arg_PREFIX}${case}")
       _cx_bracket(argument "${run}")
-      string(APPEND content "add_test(${name}${emulator} ${exe} ${argument})\nset_tests_properties(${name} PROPERTIES ${props})\n")
+      string(APPEND content "add_test(${name}${emulator} ${exe}${append} ${argument})\nset_tests_properties(${name} PROPERTIES ${props})\n")
       set(found TRUE)
     endif()
   endforeach()
@@ -609,7 +630,11 @@ endif()
 
 # --- firmware: freestanding code for every package (`[target.<...>.build] freestanding`); the
 # programs' start-up code comes from the package or its board support package, not the C runtime.
+# Position-independent code would need a global offset table, which most linker scripts for boards
+# don't copy to RAM.
+set(_cx_pic ON)
 if(CX_FREESTANDING)
+  set(_cx_pic OFF)
   if(MSVC)
     message(FATAL_ERROR "cx: `freestanding = true` needs GCC or Clang.")
   endif()
@@ -792,7 +817,7 @@ if(CX_ARTIFACT_CACHE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CX_INSTALL_LIB)
     "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${_cx_build_type}}" "${CX_SANITIZE}" "${CX_LTO}" "${CX_COVERAGE}" "${CX_FUZZ}"
     "${CMAKE_SYSROOT}" "${_cx_toolchain_file_hash}" "${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
     "${_CX_CXX_STANDARD_LIBRARY}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_C_COMPILER_TARGET}"
-    "${CMAKE_CXX_LIBRARY_ARCHITECTURE}")
+    "${CMAKE_CXX_LIBRARY_ARCHITECTURE}" "${CX_FREESTANDING}")
   list(JOIN _cx_toolchain_parts "|" _cx_toolchain_identity)
 endif()
 # The artifact directories of this build, for cx's remote artifact store.
@@ -1775,7 +1800,7 @@ private:
             line("  {}", q(src));
         }
         line(")");
-        line("set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ON)", lib, q(id));
+        line("set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ${{_cx_pic}})", lib, q(id));
         emit_modules(lib, m, layout);
         if (is_member) {
             // The import library of a DLL and a static library would both be <id>.lib.
@@ -1932,7 +1957,8 @@ private:
             line("    {}", q(src));
         }
         line("  )");
-        line("  set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ON)", lib, q(id));
+        line("  set_target_properties({} PROPERTIES OUTPUT_NAME {} POSITION_INDEPENDENT_CODE ${{_cx_pic}})", lib,
+             q(id));
         emit_gpu_compile(lib, m, gpu);
         if (layout.has_src_dir) {
             line("  target_include_directories({} PRIVATE {})", lib, q(m.root / "src"));
@@ -2305,8 +2331,10 @@ private:
                 // The static library's PCH serves its programs too, so they get the library's
                 // -fPIC (not -fPIE, which Clang rejects). A shared library's flags differ.
                 if (layout.compiles_library() && m.library_kind == LibraryKind::Static) {
-                    line("target_compile_options({} PRIVATE ${{CMAKE_{}_COMPILE_OPTIONS_PIC}})", target,
+                    line("if(_cx_pic)");
+                    line("  target_compile_options({} PRIVATE ${{CMAKE_{}_COMPILE_OPTIONS_PIC}})", target,
                          m.language == Language::C ? "C" : "CXX");
+                    line("endif()");
                     line("target_precompile_headers({} REUSE_FROM {})", target, library_target(name));
                 } else {
                     emit_precompiled_headers(target, m);

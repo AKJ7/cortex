@@ -60,63 +60,6 @@ void add_unique(std::vector<std::string>& list, std::string item) {
     }
 }
 
-/// A name cx accepts for a package or dependency: letters, digits, `-` and `_`, starting
-/// with a letter. Nothing when there's no letter to start with.
-std::optional<std::string> package_name(std::string_view text) {
-    std::string out;
-    for (char c : text) {
-        const auto u = static_cast<unsigned char>(c);
-        if (std::isalnum(u) != 0 || c == '-' || c == '_') {
-            out += c;
-        } else if (!out.empty() && out.back() != '-') {
-            out += '-';
-        }
-    }
-    while (!out.empty() && std::isalpha(static_cast<unsigned char>(out.front())) == 0) {
-        out.erase(0, 1);
-    }
-    while (!out.empty() && out.back() == '-') {
-        out.pop_back();
-    }
-    if (out.empty() || !is_valid_package_name(out)) {
-        return std::nullopt;
-    }
-    return out;
-}
-
-/// "1.2" -> "1.2.0"; nothing when the text isn't a version cx can use.
-std::optional<std::string> semver_of(std::string_view text) {
-    if (text.starts_with('v')) {
-        text.remove_prefix(1);
-    }
-    if (const auto hash = text.find('#'); hash != std::string_view::npos) {
-        text = text.substr(0, hash); // vcpkg's port version
-    }
-    std::string candidate{text};
-    if (Version::parse(candidate)) {
-        return candidate;
-    }
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (start <= candidate.size()) {
-        const auto dot = candidate.find('.', start);
-        parts.push_back(candidate.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
-        if (dot == std::string::npos) {
-            break;
-        }
-        start = dot + 1;
-    }
-    if (parts.empty() || parts.size() > 4) {
-        return std::nullopt;
-    }
-    parts.resize(3, "0");
-    candidate = std::format("{}.{}.{}", parts[0], parts[1], parts[2]);
-    if (Version::parse(candidate)) {
-        return candidate;
-    }
-    return std::nullopt;
-}
-
 bool is_header(const path& p) {
     const auto ext = lower(p.extension().string());
     return ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".h++" || ext == ".inl" ||
@@ -2068,6 +2011,65 @@ std::string dependency_line(const DependencyDraft& dep) {
 } // namespace
 
 Result<std::vector<CMakeCommand>> tokenize_cmake(std::string_view text) { return Tokenizer{text}.commands(); }
+
+std::optional<std::string> package_name(std::string_view text) {
+    std::string out;
+    for (char c : text) {
+        const auto u = static_cast<unsigned char>(c);
+        if (std::isalnum(u) != 0 || c == '-' || c == '_') {
+            out += c;
+        } else if (!out.empty() && out.back() != '-') {
+            out += '-';
+        }
+    }
+    while (!out.empty() && std::isalpha(static_cast<unsigned char>(out.front())) == 0) {
+        out.erase(0, 1);
+    }
+    while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+    }
+    if (out.empty() || !is_valid_package_name(out)) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<std::string> semver_of(std::string_view text) {
+    if (text.starts_with('v')) {
+        text.remove_prefix(1);
+    }
+    if (const auto hash = text.find('#'); hash != std::string_view::npos) {
+        text = text.substr(0, hash); // vcpkg's port version
+    }
+    std::string candidate{text};
+    if (Version::parse(candidate)) {
+        return candidate;
+    }
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= candidate.size()) {
+        const auto dot = candidate.find('.', start);
+        parts.push_back(candidate.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    if (parts.empty() || parts.size() > 4) {
+        return std::nullopt;
+    }
+    parts.resize(3, "0");
+    candidate = std::format("{}.{}.{}", parts[0], parts[1], parts[2]);
+    if (Version::parse(candidate)) {
+        return candidate;
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> known_targets(std::string_view port) {
+    const auto* known = known_port(port);
+    return known == nullptr ? std::vector<std::string>{} : split_spaces(known->targets);
+}
 
 std::optional<std::string> vcpkg_platform(std::string_view expression) {
     auto inner = PlatformParser{expression}.parse();

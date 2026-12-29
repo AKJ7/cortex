@@ -164,6 +164,9 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     }
     out += std::format("{}{}{}\n", label("build:"), shown.cx_package ? "cx package" : "plain CMake project",
                        shown.build_script ? " that runs its own code while building (build-script)" : "");
+    if (shown.freestanding.value_or(false)) {
+        out += std::format("{}works without a hosted C or C++ library\n", label("bare metal:"));
+    }
     if (!shown.targets.empty()) {
         out += std::format("{}{}\n", label("targets:"), list(shown.targets));
     }
@@ -233,6 +236,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("interface_standard", shown.public_standard() ? json::Value{*shown.public_standard()} : json::Value{});
     out.set("build", shown.cx_package ? "cx" : "cmake");
     out.set("build_script", shown.build_script);
+    out.set("freestanding", shown.freestanding ? json::Value{*shown.freestanding} : json::Value{});
     out.set("targets", json::strings(shown.targets));
     out.set("languages", json::strings(shown.languages));
     out.set("source", source_url);

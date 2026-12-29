@@ -392,7 +392,29 @@ binaries and libraries; it fails if any differ (shown with `diffoscope` when it'
 build options say what to build. See [Reproducible builds](../profiles.md#reproducible-builds).
 )md"},
 {"index", R"md(
-See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.md#search).
+See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#search) and
+[Maintaining an index of upstream libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
+)md"},
+{"index import", R"md(
+Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
+from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
+against the recorded hash, applies the port's patches (the changed files become the entry's
+overlay) and appends the entry to the index. What it can't translate faithfully is printed and
+written above the entry as `# TODO:` comments. Versions the index has already are skipped.
+)md"},
+{"index check", R"md(
+Builds each version as a dependency of a small generated program that includes one of its headers,
+in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
+It fails with exit code 6 when a version doesn't build.
+)md"},
+{"index bump", R"md(
+Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
+by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
+checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+)md"},
+{"index site", R"md(
+Writes plain files that any web server can host. The package pages show the versions, their license,
+platforms (from `platforms` and `checks.toml`), dependencies and dependents.
 )md"},
 
 // --- installing and distributing -----------------------------------------------------
@@ -622,8 +644,13 @@ With `--signing-key`, `config.toml` is signed.
 )md"},
 {"cx-registry serve", R"md(
 Serves the index directory (no dot files) with ETags and implements the publish API. Every upload
-is checked before anything is written. It handles one request at a time and has no TLS: put it
-behind a reverse proxy.
+is checked before anything is written. `/` is a website: a page per package with its versions,
+README, dependents and downloads, and the published sources. It has no TLS: put it behind a reverse
+proxy.
+
+`--quota` and `--max-uploads-per-hour` count for each user, and for each repository that publishes
+with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
+administrator's and have no limits.
 )md"},
 {"cx-registry token", R"md(
 `add` prints the new token once; the tokens file stores only its SHA-256.

@@ -7,6 +7,7 @@
  */
 #include "cx/registry/provider.hpp"
 
+#include "cx/buildsys/firmware.hpp"
 #include "cx/buildsys/foreign.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
@@ -1242,6 +1243,38 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
     for (const auto& dep : root_.dependencies) {
         if (dep.optional && edges[root_.name].contains(dep.name)) {
             root_regular.push_back(dep.name);
+        }
+    }
+
+    // A freestanding build: what the index knows to be hosted-only is refused before it is downloaded.
+    // (Entries that don't say, and other sources, are checked once their cx.toml is here.)
+    if (options_.check_freestanding && !options_.all_platforms && firmware::is_freestanding(root_, platform)) {
+        std::set<std::string> linked{root_.name}; // not build-dependencies: those run on the host
+        std::deque<std::string> queue{root_.name};
+        while (!queue.empty()) {
+            const auto parent = std::move(queue.front());
+            queue.pop_front();
+            for (const auto& name : edges[parent]) {
+                auto it = selected.find(name);
+                if (it == selected.end() || !linked.insert(name).second) {
+                    continue;
+                }
+                queue.push_back(name);
+                const auto& package = packages_[it->second.first];
+                if (package.external_override || package.declaration->kind != Dependency::Kind::Registry) {
+                    continue;
+                }
+                auto entry = index_entry(it->second.first, it->second.second);
+                if (!entry) {
+                    return forward_error(entry);
+                }
+                if ((*entry)->freestanding == false) {
+                    return fail("this build is freestanding (`freestanding = true` in `[target.<...>.build]`), but "
+                                "`{} {}`, which `{}` depends on, needs a hosted C or C++ library, its registry entry "
+                                "says; use another version or package, or make the dependency platform-specific",
+                                name, it->second.second, parent);
+                }
+            }
         }
     }
 

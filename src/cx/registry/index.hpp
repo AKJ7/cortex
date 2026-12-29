@@ -12,6 +12,7 @@
 
 #include "cx/fetch/http.hpp"
 #include "cx/formats/signing.hpp"
+#include "cx/project/cfg.hpp"
 #include "cx/resolve/semver.hpp"
 #include "cx/support/error.hpp"
 
@@ -22,6 +23,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -67,6 +69,16 @@ struct IndexVersion {
     std::optional<int> interface_standard = std::nullopt;
     /** `languages`: GPU languages the package's sources use ("cuda", "hip"), so users learn they need a toolkit. */
     std::vector<std::string> languages = {};
+    /**
+     * `platforms`: where the version is known to build, as `cfg(...)` conditions or target triples; empty
+     * when nothing is recorded. For people: resolution ignores it.
+     */
+    std::vector<std::string> platforms = {};
+    /**
+     * `freestanding`: whether the package works without a hosted C or C++ library, from its cx.toml.
+     * Unset in entries older clients wrote and in plain CMake packages: unknown.
+     */
+    std::optional<bool> freestanding = std::nullopt;
     /**
      * `published`: when the version was published (Unix seconds; RFC 3339 in the file). Unset in older
      * entries and seed indexes.
@@ -218,6 +230,8 @@ public:
     [[nodiscard]] Result<http::Request> api_request(std::string url) const;
     /// The error for an HTTP status that is not success, 304 or 404.
     [[nodiscard]] Error status_error(long status, const std::string& url) const;
+    /** The registry's directory in cx's cache (`<cache>/registry/<hash of the URL>`). */
+    [[nodiscard]] const std::filesystem::path& cache_directory() const { return cache_; }
     [[nodiscard]] std::string source_id() const { return "registry+" + url_; }
 
     /**
@@ -315,6 +329,27 @@ private:
     std::map<std::string, std::vector<IndexVersion>, std::less<>> packages_;
     std::set<std::string> fresh_; // index files confirmed with the server during this run
 };
+
+/**
+ * @brief Whether a version's `platforms` include a platform (they all do when it lists none).
+ *
+ * @param version The index entry
+ * @param platform The platform
+ * @return False only when the entry lists platforms and this isn't one of them
+ */
+bool builds_on(const IndexVersion& version, const cfg::Platform& platform);
+
+/**
+ * @brief Unpacks a package archive: `.tar.gz`, or `.zip` as upstream projects publish them.
+ *
+ * Its top directory, or the entry's `strip-prefix`, becomes `dir`. The configured archive limits apply.
+ *
+ * @param bytes The archive
+ * @param dir The package's directory, which must not exist
+ * @param version The index entry, for `strip-prefix`
+ * @return Nothing, or an error for a damaged archive or one without a single top directory
+ */
+Result<void> unpack_archive(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version);
 
 /// The local path of a file:// URL ("file:///C:/x" is "C:/x" on Windows); nullopt for
 /// anything else.

@@ -8,6 +8,7 @@
 #   cx target add thumbv7m-none-eabi          # needs arm-none-eabi-gcc (and qemu-system-arm to run)
 #   cx build --target thumbv7m-none-eabi      # Size blinky: text ..., and blinky.bin, blinky.hex
 #   cx run --target thumbv7m-none-eabi        # under QEMU's lm3s6965evb board, exits with main()'s result
+#   cx test --target thumbv7m-none-eabi       # each TEST_CASE of tests/ on that board (without --target: here)
 #
 # `cx new <name> --template embedded-cortex-m` starts a project like this one.
 [package]
@@ -18,6 +19,11 @@ standard = 23
 
 [dependencies]
 lm3s6965-bsp = { path = "bsp" }
+
+# The board support package's <bsp/test.hpp> speaks cx's test protocol, on the host and, through
+# semihosting, on the board.
+[test]
+framework = "cx"
 
 [target.'cfg(target_os = "none")'.build]
 freestanding = true

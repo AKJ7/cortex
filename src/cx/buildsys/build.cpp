@@ -1593,7 +1593,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
     // `[target.<...>.build]`: freestanding code, a linker script, images.
     firmware::Settings firmware_settings;
     return (workspace ? Result<void>{} : check_buildable(manifest))
-        .and_then([&] { return resolve(manifest, options.resolve); })
+        .and_then([&] {
+            auto resolving = options.resolve;
+            resolving.check_freestanding = true;
+            return resolve(manifest, resolving);
+        })
         .transform([&](Resolution resolution) {
             timed("resolve and fetch", phase_start);
             if (messages::json_mode()) {
@@ -1866,11 +1870,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     return {};
                 })
                 .and_then([&]() -> Result<void> {
-                    if (!collector) {
-                        return {};
-                    }
-                    return report_timings(*collector, *options.timings, resolution, packages, manifest, profile, jobs,
-                                          build_dir);
+                if (!collector) {
+                    return {};
+                }
+                return report_timings(*collector, *options.timings, resolution, packages, manifest, profile, jobs,
+                                      build_dir);
                 })
                 .and_then([&]() -> Result<void> {
                     // The hashes of what a reproducible build made, for attestations.

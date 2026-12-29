@@ -48,7 +48,8 @@ members, a case is `<member>/<program>/<case>`.
 - **The `cx` protocol** is for home-grown harnesses: `<program> --cx-list`
   prints one case name per line, and `<program> <name>` runs exactly that
   case, failing with a non-zero exit code. A few lines in a harness's `main()`
-  are enough; cx's own unit tests do it.
+  are enough; cx's own unit tests do it. On an emulated board both arrive
+  through semihosting: see [Tests on the board](embedded.md#tests-on-the-board).
 - **When cases are listed:** when ctest runs, not when the program is built
   (like CMake's `DISCOVERY_MODE PRE_TEST`), so a build never runs test code.
   The list is kept in the build tree and made again when the program changes.

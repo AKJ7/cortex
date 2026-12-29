@@ -60,6 +60,28 @@ Result<std::filesystem::path> resolve_linker_script(std::string_view text, const
 Result<Settings> settings_for(const Manifest& root, const cfg::Platform& platform, const Resolution& resolution);
 
 /**
+ * @brief Whether a runner boots the program on QEMU's emulated board (`qemu-system-<arch> ... -kernel`).
+ *
+ * Such a program has no arguments of its own: QEMU hands it a command line (`-append`), which it
+ * reads through semihosting.
+ *
+ * @param runner The runner's words
+ * @return False for every other runner, QEMU's user mode included
+ */
+bool boots_kernel(const std::vector<std::string>& runner);
+
+/**
+ * @brief The command that runs a built program, through its runner if it has one.
+ *
+ * @param runner The runner's words (empty: the program runs directly)
+ * @param program The program
+ * @param args Its arguments; joined into one `-append` when the runner boots a kernel
+ * @return The argv
+ */
+std::vector<std::string> run_command(const std::vector<std::string>& runner, const std::string& program,
+                                     const std::vector<std::string>& args);
+
+/**
  * @brief The `-D` arguments that pass the settings to the generated CMake.
  *
  * @param settings The firmware settings
@@ -68,7 +90,18 @@ Result<Settings> settings_for(const Manifest& root, const cfg::Platform& platfor
 std::vector<std::string> cmake_args(const Settings& settings);
 
 /**
+ * @brief Whether a build for `platform` is freestanding, before anything is resolved.
+ *
+ * @param root The root manifest
+ * @param platform The platform being built for
+ * @return True when a section that applies says `freestanding = true`
+ */
+bool is_freestanding(const Manifest& root, const cfg::Platform& platform);
+
+/**
  * @brief Checks that every cx dependency may be built freestanding (`package.freestanding = true`).
+ *
+ * Workspace members don't have to say it: the workspace's own setting is about them.
  *
  * @param resolution The resolved graph
  * @return Nothing, or an error naming the first hosted-only dependency

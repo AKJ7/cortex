@@ -27,13 +27,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
+#include <functional>
 #include <print>
 #include <random>
 #include <ranges>
 #include <system_error>
+#include <thread>
 
 namespace cx::registry::server {
 namespace {
@@ -66,6 +72,7 @@ std::string_view reason(int status) {
     case 100: return "Continue";
     case 200: return "OK";
     case 201: return "Created";
+    case 301: return "Moved Permanently";
     case 304: return "Not Modified";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
@@ -74,6 +81,9 @@ std::string_view reason(int status) {
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
     case 413: return "Content Too Large";
+    case 429: return "Too Many Requests";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
     default: return "Internal Server Error";
     }
 }
@@ -101,6 +111,11 @@ std::uint32_t get_le32(std::string_view data, std::size_t at) {
         value |= static_cast<std::uint32_t>(static_cast<unsigned char>(data[at + i])) << (8U * i);
     }
     return value;
+}
+
+/// Held while files in `.cx-registry/` or the index change, also by `cx-registry owner` and the others.
+Result<FileLock> lock_data_dir(const path& root) {
+    return FileLock::acquire(root / ".cx-registry" / "lock", "the registry's files");
 }
 
 /// A directory for unpacking an upload, removed when it goes out of scope.
@@ -278,7 +293,7 @@ std::optional<std::string> query_param(std::string_view query, std::string_view 
     return std::nullopt;
 }
 
-Result<Registry> Registry::open(Options options) {
+Result<Registry> Registry::open(Options options, std::unique_ptr<Storage> storage) {
     if (!fs::is_regular_file(options.root / "config.toml")) {
         return fail("`{}` has no config.toml; create the registry with `cx-registry init {}`",
                     options.root.string(), options.root.string());
@@ -286,11 +301,39 @@ Result<Registry> Registry::open(Options options) {
     if (options.tokens_file.empty()) {
         options.tokens_file = options.root / ".cx-registry" / "tokens.toml";
     }
-    return Index::open(options.root.string()).and_then([&](Index index) {
-        // The search list, built once; publish and yank keep it current.
-        return collect_search_entries(options.root).transform([&](std::vector<SearchEntry> search) {
-            return Registry{std::move(options), std::move(index), std::move(search)};
-        });
+    if (!storage) {
+        storage = std::make_unique<LocalStorage>(options.root);
+    }
+    return Index::open(options.root.string()).and_then([&](Index index) -> Result<Registry> {
+        const auto data = options.root / ".cx-registry";
+        // Read once; publish and yank keep the search list, the quotas and the pages current.
+        auto packages = collect_packages(*storage);
+        const auto log_file = data / "log.toml";
+        auto events = fs::exists(log_file) ? fs::read_file(log_file).and_then([&](const std::string& text) {
+            return owners::parse_log(text, log_file.string());
+        })
+                                           : Result<std::vector<owners::Event>>{std::vector<owners::Event>{}};
+        if (!packages || !events) {
+            return std::unexpected(!packages ? packages.error() : events.error());
+        }
+        auto web = Web::open(data, *packages, index);
+        if (!web) {
+            return forward_error(web);
+        }
+        std::vector<SearchEntry> search;
+        for (const auto& package : *packages) {
+            if (auto entry = search_entry(package.name, package.versions)) {
+                search.push_back(std::move(*entry));
+            }
+        }
+        // Entries from before the log recorded sizes: the archive's.
+        const auto size_of = [&](const owners::Event& event) -> std::uint64_t {
+            const auto version = Version::parse(event.detail);
+            return version ? storage->size(index.archive_url(event.package, *version)).value_or(0) : 0;
+        };
+        auto quota = std::make_unique<Quota>(options.limits, *events, size_of);
+        return Registry{std::move(options), std::move(index), std::move(storage),
+                        std::move(quota),   std::move(*web),  std::move(search)};
     });
 }
 
@@ -307,6 +350,14 @@ std::pair<std::string, std::vector<std::string>> split_api_path(std::span<const 
 }
 
 HttpResponse Registry::handle(const HttpRequest& request) {
+    auto response = route(request);
+    web_->flush_downloads();
+    // Browsers must not take an uploaded file for a page.
+    response.headers.emplace_back("X-Content-Type-Options", "nosniff");
+    return response;
+}
+
+HttpResponse Registry::route(const HttpRequest& request) {
     const auto parts = split_path(request.target);
     // /api/v1/packages/<name>/<rest...>, where the name may be `<scope>/<name>`.
     std::string name;
@@ -359,26 +410,24 @@ HttpResponse Registry::handle(const HttpRequest& request) {
 
 HttpResponse Registry::get_file(const HttpRequest& request) {
     const auto parts = split_path(request.target);
-    if (parts.empty()) {
-        return text(200, std::format("cx-registry {}", kVersion));
-    }
-    path file = options_.root;
+    std::string key;
     for (const auto& part : parts) {
         // Nothing outside the index, and no dot files (the tokens file lives in .cx-registry/).
         if (part.starts_with('.') || part.find('\\') != std::string::npos || part.find('%') != std::string::npos) {
-            return text(404, "not found");
+            return web_page(request); // which has no such files of the index, but shows a package's sources
         }
-        file /= part;
+        key += (key.empty() ? "" : "/") + part;
     }
-    if (!fs::is_regular_file(file)) {
-        return text(404, "not found");
+    auto stored = key.empty() ? Result<std::optional<std::string>>{std::nullopt} : storage_->read(key);
+    if (!stored) {
+        return text(500, stored.error().message());
     }
-    auto content = fs::read_file(file);
-    if (!content) {
-        return text(500, content.error().message());
+    if (!*stored) {
+        return web_page(request);
     }
+    auto& content = *stored;
     const auto etag = std::format("\"{}\"", fs::hex(fs::fnv1a(*content)));
-    const bool archive = file.extension() == ".gz";
+    const bool archive = key.ends_with(".gz");
     HttpResponse response{.status = 200,
                           .headers = {{"ETag", etag},
                                       {"Content-Type", archive ? "application/gzip" : "text/plain; charset=utf-8"}},
@@ -386,8 +435,31 @@ HttpResponse Registry::get_file(const HttpRequest& request) {
     if (request.header("if-none-match") == etag) {
         response.status = 304;
         response.body.clear();
+    } else if (request.method == "GET") {
+        web_->count_download(key);
     }
     return response;
+}
+
+HttpResponse Registry::web_page(const HttpRequest& request) {
+    auto page = web_->page(request.target, *storage_, index_);
+    if (!page) {
+        term::warn(page.error().message());
+        return text(500, page.error().message());
+    }
+    if (!*page) {
+        return text(404, "not found");
+    }
+    if ((*page)->location) {
+        return {.status = 301, .headers = {{"Location", *(*page)->location}}, .body = {}};
+    }
+    // Everything on a page is escaped; the policy is a second fence around what publishers wrote.
+    return {.status = 200,
+            .headers = {{"Content-Type", (*page)->content_type},
+                        {"Content-Security-Policy",
+                         "default-src 'none'; style-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; "
+                         "form-action 'none'; frame-ancestors 'none'"}},
+            .body = std::move((*page)->body)};
 }
 
 namespace {
@@ -426,13 +498,14 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
     auto token = std::ranges::find(*tokens, hash, &Token::sha256);
     if (token == tokens->end()) {
         // A token from trusted publishing, while it lasts.
+        const std::scoped_lock guard{locks_->tokens};
         const auto now = time::system_now();
         std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
         const auto issued = std::ranges::find(issued_, hash, &Issued::sha256);
         if (issued == issued_.end()) {
             return unauthorized("the token was not accepted");
         }
-        tokens->push_back({.name = "trusted publishing: " + issued->identity,
+        tokens->push_back({.name = std::string{kTrustedTokenPrefix} + issued->identity,
                            .sha256 = hash,
                            .scopes = {"publish"},
                            .packages = issued->packages});
@@ -484,8 +557,11 @@ std::string random_token() {
 
 Result<std::vector<jwt::Key>> Registry::issuer_keys(const std::string& issuer, const trusted::Settings& settings,
                                                     bool refresh) {
-    if (const auto cached = jwks_.find(issuer); cached != jwks_.end() && !refresh) {
-        return cached->second;
+    if (!refresh) {
+        const std::scoped_lock guard{locks_->tokens};
+        if (const auto cached = jwks_.find(issuer); cached != jwks_.end()) {
+            return cached->second;
+        }
     }
     // The configured location, else the issuer's OpenID configuration says where its keys are.
     Result<std::string> where = [&]() -> Result<std::string> {
@@ -509,6 +585,7 @@ Result<std::vector<jwt::Key>> Registry::issuer_keys(const std::string& issuer, c
     return where.and_then(read_location)
         .and_then([](const std::string& text) { return jwt::parse_jwks(text); })
         .transform([&](std::vector<jwt::Key> keys) {
+            const std::scoped_lock guard{locks_->tokens};
             jwks_.insert_or_assign(issuer, keys);
             return keys;
         })
@@ -562,11 +639,14 @@ HttpResponse Registry::trusted_token(const HttpRequest& request) {
     }
     const auto secret = random_token();
     const auto who = trusted::identity(*token);
-    std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
-    issued_.push_back({.sha256 = sha256_hex(secret),
-                       .packages = *packages,
-                       .expires = now + trusted::kTokenLifetime,
-                       .identity = who});
+    {
+        const std::scoped_lock guard{locks_->tokens};
+        std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
+        issued_.push_back({.sha256 = sha256_hex(secret),
+                           .packages = *packages,
+                           .expires = now + trusted::kTokenLifetime,
+                           .identity = who});
+    }
     std::string names;
     for (const auto& package : *packages) {
         names += (names.empty() ? "" : ", ") + package;
@@ -652,19 +732,44 @@ std::optional<HttpResponse> Registry::check_owner(const Token& token, const std:
     return std::nullopt;
 }
 
-void Registry::log(std::string action, const std::string& package, std::string detail, const Token& token) {
+void Registry::log(std::string action, const std::string& package, std::string detail, const Token& token,
+                   std::optional<std::uint64_t> size) {
     const owners::Event event{.action = std::move(action),
                               .package = package,
                               .detail = std::move(detail),
                               .user = token.user.value_or(""),
-                              .token = token.name};
+                              .token = token.name,
+                              .size = size};
     if (auto logged = owners::log(data_dir() / "log.toml", event); !logged) {
         term::warn(std::format("could not write the audit log: {}", logged.error().message()));
     }
 }
 
+Result<Registry::WriteLock> Registry::lock_writes() {
+    // Threads wait for each other here, silently; the file lock is for other processes.
+    std::unique_lock thread{locks_->writes};
+    return lock_data_dir(options_.root).transform([&](FileLock process) {
+        return WriteLock{.thread = std::move(thread), .process = std::move(process)};
+    });
+}
+
+Result<std::vector<IndexVersion>> Registry::versions_of(const std::string& name) const {
+    const auto key = index_path(name);
+    return storage_->read(key).and_then(
+        [&](const std::optional<std::string>& text) { return parse_index_file(text.value_or(""), name, key); });
+}
+
 HttpResponse Registry::owners(const HttpRequest& request, const std::string& name) {
-    const bool exists = fs::exists(options_.root / index_path(name));
+    const bool changes = request.method == "PUT" || request.method == "DELETE";
+    std::optional<WriteLock> lock;
+    if (changes) {
+        auto locked = lock_writes();
+        if (!locked) {
+            return text(500, locked.error().message());
+        }
+        lock.emplace(std::move(*locked));
+    }
+    const bool exists = storage_->size(index_path(name)).has_value();
     auto table = load_owners(data_dir() / "owners.toml");
     if (!table) {
         term::warn(table.error().message());
@@ -683,7 +788,7 @@ HttpResponse Registry::owners(const HttpRequest& request, const std::string& nam
                 .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
                 .body = owners::format_owner_list(owners::all_owners(*table, *scopes, name))};
     }
-    if (request.method != "PUT" && request.method != "DELETE") {
+    if (!changes) {
         return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, DELETE"}}, .body = {}};
     }
     auto token = authorize(request, "owners", name);
@@ -757,18 +862,18 @@ HttpResponse Registry::search(const HttpRequest& request) const {
         }
         limit = std::min<std::size_t>(parsed, 1000);
     }
+    const std::shared_lock guard{locks_->search};
     return {.status = 200,
             .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
             .body = serialize_search_file(rank(search_, query, limit))};
 }
 
 Result<void> Registry::refresh_search(const std::string& name) {
-    const auto file = options_.root / index_path(name);
-    return update_search_file(options_.root, name)
-        .and_then([&] { return sign(options_.root / kSearchFile); })
-        .and_then([&] { return fs::read_file(file); })
-        .and_then([&](const std::string& text) { return parse_index_file(text, name, file.string()); })
+    return update_search_file(*storage_, name)
+        .and_then([&] { return sign(std::string{kSearchFile}); })
+        .and_then([&] { return versions_of(name); })
         .transform([&](const std::vector<IndexVersion>& versions) {
+            const std::scoped_lock guard{locks_->search};
             std::erase_if(search_, [&](const SearchEntry& e) { return e.name == name; });
             if (auto entry = search_entry(name, versions)) {
                 search_.push_back(std::move(*entry));
@@ -776,12 +881,12 @@ Result<void> Registry::refresh_search(const std::string& name) {
         });
 }
 
-Result<void> Registry::sign(const path& file) {
+Result<void> Registry::sign(const std::string& key) {
     if (!options_.signing_key) {
         return {};
     }
-    return fs::read_file(file).and_then([&](const std::string& content) {
-        return fs::write_file(file.string() + ".sig", signing::sign(content, *options_.signing_key));
+    return storage_->read(key).and_then([&](const std::optional<std::string>& content) {
+        return storage_->write(key + ".sig", signing::sign(content.value_or(""), *options_.signing_key));
     });
 }
 
@@ -790,9 +895,18 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     if (!token) {
         return token.error();
     }
-    const bool new_package = !fs::exists(options_.root / index_path(name));
-    if (auto denied = check_owner(*token, name, !new_package)) {
+    const auto index_file = index_path(name);
+    if (auto denied = check_owner(*token, name, storage_->size(index_file).has_value())) {
         return *denied;
+    }
+    const auto publisher = Quota::publisher(token->user.value_or(""), token->name);
+    if (publisher) {
+        if (const auto wait = quota_->try_upload(*publisher, time::system_now())) {
+            auto refused = text(429, std::format("`{}` may send {} uploads per hour; try again in {} min", *publisher,
+                                                 options_.limits.uploads_per_hour, (*wait + 59) / 60));
+            refused.headers.emplace_back("Retry-After", std::to_string(*wait));
+            return refused;
+        }
     }
     // The body: u32 LE length, the index entry, u32 LE length, the archive, then for each prebuilt
     // binary its path and its bytes, each also after a u32 LE length.
@@ -833,11 +947,9 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
                                      checksum));
     }
 
-    const auto index_file = options_.root / index_path(name);
-    if (fs::exists(index_file)) {
-        auto existing = fs::read_file(index_file).and_then([&](const std::string& t) {
-            return parse_index_file(t, name, index_file.string());
-        });
+    // Why the version can't be added to what is stored now.
+    const auto conflict = [&]() -> std::optional<HttpResponse> {
+        const auto existing = versions_of(name);
         if (!existing) {
             return text(500, existing.error().message());
         }
@@ -846,11 +958,16 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
                                          "version)",
                                          name, version));
         }
+        return std::nullopt;
+    };
+    if (auto refused = conflict()) {
+        return *refused;
     }
 
     // Unpack the archive and check that its cx.toml says what the entry says.
     const auto prefix = std::format("{}-{}", package_file_name(name), version);
-    const TempDir tmp{options_.root / ".cx-registry" / "tmp" / std::format("{}-{}", prefix, fs::hex(fs::fnv1a(checksum)))};
+    static std::atomic<unsigned> uploads{0}; // the same archive may be uploaded twice at the same time
+    const TempDir tmp{data_dir() / "tmp" / std::format("{}-{}", prefix, ++uploads)};
     if (auto cleared =
             fs::remove_all(tmp.get()).and_then([&](std::uintmax_t) { return fs::create_directories(tmp.get()); });
         !cleared) {
@@ -900,6 +1017,10 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
         return text(400, "the upload has binaries the index entry doesn't list");
     }
     expected->binaries = entry.binaries;
+    // Clients from before this key don't send it; the archive's cx.toml says it.
+    if (!entry.freestanding) {
+        entry.freestanding = expected->freestanding;
+    }
     if (serialize_index_version(*expected) != serialize_index_version(entry)) {
         return text(400, "the index entry doesn't match the package's cx.toml (its dependencies, features or "
                          "build scripts differ); publish with `cx publish`");
@@ -910,13 +1031,43 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     for (const auto& [path, bytes] : binaries) {
         package.binaries.push_back({.path = path, .bytes = std::string{bytes}});
     }
-    auto published =
-        publish_static(index_, name, package, *expected).and_then([&] { return sign(index_file); }).and_then([&] {
-            return refresh_search(name);
-        });
+    std::uint64_t size = archive.size();
+    for (const auto& [path, bytes] : binaries) {
+        size += bytes.size();
+    }
+
+    // From here on one at a time. Another upload may have come first: look again.
+    const auto lock = lock_writes();
+    if (!lock) {
+        return text(500, lock.error().message());
+    }
+    if (auto denied = check_owner(*token, name, storage_->size(index_file).has_value())) {
+        return *denied;
+    }
+    if (auto refused = conflict()) {
+        return *refused;
+    }
+    if (publisher) {
+        if (const auto fits = quota_->check_storage(*publisher, size); !fits) {
+            return text(403, fits.error().message());
+        }
+    }
+    auto published = publish_static(index_, *storage_, name, package, *expected)
+                         .and_then([&] { return sign(index_file); })
+                         .and_then([&] { return refresh_search(name); });
     if (!published) {
         return text(500, published.error().message());
     }
+    if (publisher) {
+        quota_->add_storage(*publisher, size);
+    }
+    const auto all = versions_of(name);
+    const auto newest = all ? search_entry(name, *all) : std::nullopt;
+    if (newest && newest->version == version.to_string()) {
+        web_->set_readme(name, find_readme(tmp.get() / prefix));
+    }
+    web_->add_version(name, *expected, index_);
+    web_->changed();
     // The first publish by a user makes them the package's only owner; a scoped one has its scope's.
     if (token->user && package_scope(name).empty()) {
         auto table = load_owners(data_dir() / "owners.toml");
@@ -930,7 +1081,7 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
             term::warn(std::format("could not record the owner of `{}`: {}", name, table.error().message()));
         }
     }
-    log("publish", name, version.to_string(), *token);
+    log("publish", name, version.to_string(), *token, size);
     std::println(stderr, "published {} {}", name, version);
     return text(201, std::format("published {} {}", name, version));
 }
@@ -941,24 +1092,32 @@ HttpResponse Registry::yank(const HttpRequest& request, const std::string& name,
     if (!token) {
         return token.error();
     }
-    const auto file = options_.root / index_path(name);
-    if (!fs::exists(file)) {
+    const auto lock = lock_writes();
+    if (!lock) {
+        return text(500, lock.error().message());
+    }
+    const auto file = index_path(name);
+    const auto stored = storage_->read(file);
+    if (!stored) {
+        return text(500, stored.error().message());
+    }
+    if (!*stored) {
         return text(404, std::format("`{}` is not in this registry", name));
     }
     if (auto denied = check_owner(*token, name, true)) {
         return *denied;
     }
-    auto updated = fs::read_file(file)
-                       .and_then([&](const std::string& t) { return set_yanked(t, version, yanked); });
+    auto updated = set_yanked(**stored, version, yanked);
     if (!updated) {
         return text(404, updated.error().message());
     }
-    auto written = fs::write_file(file, *updated).and_then([&] { return sign(file); }).and_then([&] {
+    auto written = storage_->write(file, *updated).and_then([&] { return sign(file); }).and_then([&] {
         return refresh_search(name);
     });
     if (!written) {
         return text(500, written.error().message());
     }
+    web_->changed();
     log(yanked ? "yank" : "unyank", name, version.to_string(), *token);
     std::println(stderr, "{} {} {}", yanked ? "yanked" : "un-yanked", name, version);
     return text(200, std::format("{} {} {}", yanked ? "yanked" : "un-yanked", name, version));
@@ -970,6 +1129,8 @@ namespace {
 
 /// Reads one request, answers it and closes the connection.
 void handle_connection(Registry& registry, const net::Socket& socket) {
+    // A client that sends its headers a byte at a time mustn't keep a thread busy.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{kTimeoutSeconds};
     std::string data;
     std::array<char, 16384> buffer{};
     std::size_t head_end = std::string::npos;
@@ -983,6 +1144,9 @@ void handle_connection(Registry& registry, const net::Socket& socket) {
         }
         data.append(buffer.data(), *n);
         head_end = data.find("\r\n\r\n");
+        if (head_end == std::string::npos && std::chrono::steady_clock::now() > deadline) {
+            return;
+        }
         if (head_end == std::string::npos && data.size() > kMaxHead) {
             reply(text(413, "the request headers are too large"));
             return;
@@ -1080,7 +1244,10 @@ std::vector<args::Command> commands() {
          {{"listen", 0, "HOST:PORT", "Where to listen (default: 127.0.0.1:8080; port 0 picks a free one)"},
           kTokens,
           kKey,
-          {"max-upload", 0, "MIB", "The largest accepted upload, in MiB (default: 64)"}},
+          {"max-upload", 0, "MIB", "The largest accepted upload, in MiB (default: 64)"},
+          {"quota", 0, "MIB", "What a user's packages may take together, in MiB (default: no limit)"},
+          {"max-uploads-per-hour", 0, "N", "How often a user may upload within an hour (default: no limit)"},
+          {"threads", 0, "N", "How many requests are handled at the same time (default: 8)"}},
          std::nullopt},
         {"token",
          "Manage publish tokens: `token add|list|remove`",
@@ -1208,8 +1375,30 @@ Result<int> cmd_serve(const args::Matches& m) {
         }
         options.max_upload = value << 20U;
     }
+    const auto number = [&](std::string_view option, std::uint64_t max) -> Result<std::optional<std::uint64_t>> {
+        const auto given = m.value(option);
+        if (!given) {
+            return std::optional<std::uint64_t>{};
+        }
+        std::uint64_t value = 0;
+        auto [ptr, ec] = std::from_chars(given->data(), given->data() + given->size(), value);
+        if (ec != std::errc{} || ptr != given->data() + given->size() || value == 0 || value > max) {
+            return fail("`--{}` must be a number from 1 to {}", option, max);
+        }
+        return std::optional{value};
+    };
+    auto quota = number("quota", std::uint64_t{1} << 30U);
+    auto uploads = number("max-uploads-per-hour", 1'000'000);
+    auto threads = number("threads", 256);
+    for (const auto& given : {std::ref(quota), std::ref(uploads), std::ref(threads)}) {
+        if (!given.get()) {
+            return forward_error(given.get());
+        }
+    }
+    options.limits = {.storage = quota->value_or(0) << 20U, .uploads_per_hour = uploads->value_or(0)};
     return Registry::open(std::move(options)).and_then([&](Registry registry) {
-        return serve(registry, listen_at->first, listen_at->second).transform([] { return 0; });
+        return serve(registry, listen_at->first, listen_at->second, static_cast<unsigned>(threads->value_or(8)))
+            .transform([] { return 0; });
     });
 }
 
@@ -1653,17 +1842,44 @@ Result<int> cmd_owner(const args::Matches& m) {
 
 } // namespace
 
-Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port) {
+Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port, unsigned threads) {
     return net::listen(host, port).and_then([&](const net::Listener& listener) -> Result<void> {
         const bool v6 = host.find(':') != std::string::npos;
         term::status("Listening", "on http://{}{}{}:{}", v6 ? "[" : "", host, v6 ? "]" : "", listener.port);
+        // Connections wait here for a free thread. Never more than a few: the others wait in the
+        // system's own queue, where they cost nothing.
+        std::mutex lock;
+        std::condition_variable changed;
+        std::deque<net::Socket> waiting;
+        const std::size_t most = std::size_t{threads} * 2;
+        // std::thread, not std::jthread: Apple's libc++ only has jthread behind -fexperimental-library.
+        std::vector<std::thread> workers;
+        for (unsigned i = 0; i < threads; ++i) {
+            workers.emplace_back([&] {
+                for (;;) {
+                    std::unique_lock guard{lock};
+                    changed.wait(guard, [&] { return !waiting.empty(); });
+                    const auto connection = std::move(waiting.front());
+                    waiting.pop_front();
+                    guard.unlock();
+                    changed.notify_all();
+                    handle_connection(registry, connection);
+                }
+            });
+        }
+        // The loop only ends with the process, and so do the threads.
         for (;;) {
             auto connection = net::accept(listener, kTimeoutSeconds);
             if (!connection) {
                 term::warn(connection.error().message());
+                std::this_thread::sleep_for(std::chrono::milliseconds{100}); // e.g. out of file descriptors
                 continue;
             }
-            handle_connection(registry, *connection);
+            std::unique_lock guard{lock};
+            changed.wait(guard, [&] { return waiting.size() < most; });
+            waiting.push_back(std::move(*connection));
+            guard.unlock();
+            changed.notify_all();
         }
     });
 }
@@ -1702,6 +1918,16 @@ Result<int> run(std::span<const std::string> args) {
         }
         if (command->name == "serve") {
             return cmd_serve(m);
+        }
+        // The others may change the same files as a running server.
+        const auto action = m.positional(0).value_or("");
+        std::optional<FileLock> lock;
+        if (action != "list" && m.positional(1) && fs::exists(path{*m.positional(1)} / "config.toml")) {
+            auto locked = lock_data_dir(*m.positional(1));
+            if (!locked) {
+                return forward_error(locked);
+            }
+            lock.emplace(std::move(*locked));
         }
         if (command->name == "user") {
             return cmd_user(m);

@@ -12,6 +12,7 @@ $ cx target add thumbv7m-none-eabi           # finds arm-none-eabi-gcc and qemu-
 $ cx build --target thumbv7m-none-eabi --release
         Size blinky: text 412 B, data 0 B, bss 4 B (flash 412 B, RAM 4 B)
 $ cx run --target thumbv7m-none-eabi         # under QEMU's lm3s6965evb board
+$ cx test --target thumbv7m-none-eabi        # each test case, on that board
 ```
 
 `examples/30-firmware` is such a program, with its board support package as a
@@ -37,14 +38,22 @@ runner = ["probe-rs", "run", "--chip", "LM3S6965"]   # flash a real board instea
   matches the key, like `[target.<...>.dependencies]`. Triples ending in
   `-none-eabi`, `-none-eabihf` or `-none-elf` have `target_os = "none"`.
   Only the root package's sections count. Two sections that both apply may
-  not set the same key differently.
+  not set the same key differently. In a workspace, also one without a root
+  package, they go into the workspace's `cx.toml` and apply to every member's
+  programs; `linker-script` is then relative to the workspace root, and
+  `{pkg:<name>}` may name a member.
 - **`freestanding = true`** compiles every package with `-ffreestanding`
   (C++ also with `-fno-exceptions -fno-rtti`) and links the root's programs
   with `-nostartfiles`, so the start-up code (the vector table and the reset
-  handler) comes from the package or its board support package.
+  handler) comes from the package or its board support package. Libraries
+  aren't built position-independent (`-fPIC`): that needs a global offset
+  table, which most linker scripts for boards don't copy to RAM.
 - **Dependencies must say they work freestanding:** a freestanding build
   refuses a cx dependency whose `[package]` doesn't have
-  `freestanding = true`, naming it.
+  `freestanding = true`, naming it. Published versions carry the answer in
+  their registry entry, so a hosted-only one is refused before it is
+  downloaded (`cx info <name>` shows it); `cx.lock` doesn't depend on it.
+  Members of the workspace being built don't have to say it.
 - **`linker-script`** is passed as `-T<file>` to the root's programs, which
   relink when it changes. A path is relative to the package root;
   `{pkg:<name>}/<path>` is a file of the dependency `<name>`, so a board
@@ -93,12 +102,38 @@ runner:
 QEMU's lm3s6965evb board: `memory.x` (its flash and RAM), `src/startup.cpp`
 (the vector table, and a reset handler that copies `.data`, clears `.bss`,
 runs static constructors, calls `main()` and reports its result through
-semihosting) and `src/main.cpp`. Built for the host, without `--target`, the
-program runs like any other. Change `memory.x` for your chip.
+semihosting), `include/<name>/semihosting.hpp` (print, read the command line,
+exit) and `src/main.cpp`, with `tests/startup.cpp` as a first test. Built for
+the host, without `--target`, the program and its tests run like any others.
+Change `memory.x` for your chip.
+
+## Tests on the board
+
+The template's `tests/test.hpp` (and `<bsp/test.hpp>` in
+`examples/30-firmware`) is a small test framework that needs no C++ library:
+`TEST_CASE("...")`, `CHECK(...)` and a `main()`. It speaks cx's
+[test protocol](testing.md#test-cases), so with `[test] framework = "cx"` each case is a
+test of its own, on the host and on the board:
+
+```console
+$ cx test --target thumbv7m-none-eabi
+1/2 Test #1: startup/the start-up code prepares memory .......   Passed    0.02 sec
+2/2 Test #2: startup/static constructors run before main() ...   Passed    0.02 sec
+```
+
+An emulated board has no arguments: with a `qemu-system-<arch> ... -kernel`
+runner, cx passes them (also those of `cx run --target <triple> -- ...`) as
+QEMU's `-append "<arguments>"`, and the program asks for its command line
+through semihosting (`SYS_GET_CMDLINE`), which returns one line: the program's
+path, a space, and the arguments joined with spaces. What it prints with
+`SYS_WRITE0` arrives on QEMU's standard error, where cx reads the list of
+cases, and `SYS_EXIT` ends the run. A framework of your own only has to do
+the same. Runners for real boards get the arguments after the program, like
+any other runner.
 
 ## Limitations
 
-- Tests run under the runner and report through their exit code; the `cx`
-  test framework has no semihosting mode yet, so test cases are not listed.
+- `cx debug` doesn't debug through QEMU's emulated boards; start QEMU with
+  `-s -S` yourself and attach `gdb`.
 - Both build backends build bare-metal code; the Ninja backend applies the
   presets' `cmake-defines` itself, so it needs no CMake for them.

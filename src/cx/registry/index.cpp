@@ -182,6 +182,9 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     if (const auto* script = entry.find("build-script"); script != nullptr && script->is_bool()) {
         out.build_script = script->as_bool();
     }
+    if (const auto* freestanding = entry.find("freestanding"); freestanding != nullptr && freestanding->is_bool()) {
+        out.freestanding = freestanding->as_bool();
+    }
     out.language = text("language");
     out.description = text("description");
     out.license = text("license");
@@ -202,7 +205,13 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     }
     out.targets = string_list(entry.find("targets"));
     out.languages = string_list(entry.find("languages"));
+    out.platforms = string_list(entry.find("platforms"));
     const auto where = std::format("`{}` {}", name, out.version);
+    for (const auto& key : out.platforms) {
+        if (auto checked = cfg::check_key(key); !checked) {
+            return fail("{}: `platforms`: {}", where, checked.error().message());
+        }
+    }
     if (auto seed = parse_seed_fields(entry, where, out); !seed) {
         return forward_error(seed);
     }
@@ -305,9 +314,19 @@ Result<std::filesystem::path> only_directory(const std::filesystem::path& dir) {
     return entries.front();
 }
 
-/// Unpacks a package archive (.tar.gz, or .zip as upstream projects publish them) so its
-/// top directory, or `strip-prefix`, becomes `dir`.
-Result<void> unpack(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version) {
+Result<void> verify_overlay(const std::string& name, const IndexVersion& version, const std::string& file,
+                            const std::string& expected, std::string_view bytes) {
+    const auto actual = "sha256:" + sha256_hex(bytes);
+    if (actual != expected) {
+        return fail("checksum mismatch for the overlay file `{}` of `{}` {}: the index says {}, the file is {}", file,
+                    name, version.version, expected, actual);
+    }
+    return {};
+}
+
+} // namespace
+
+Result<void> unpack_archive(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version) {
     const auto limits = config::current().archive_limits();
     const bool zip_archive = bytes.starts_with(std::string_view{"PK\x03\x04", 4});
     if (!zip_archive && !version.strip_prefix) {
@@ -344,18 +363,6 @@ Result<void> unpack(std::string_view bytes, const std::filesystem::path& dir, co
     (void)fs::remove_all(tmp);
     return done;
 }
-
-Result<void> verify_overlay(const std::string& name, const IndexVersion& version, const std::string& file,
-                            const std::string& expected, std::string_view bytes) {
-    const auto actual = "sha256:" + sha256_hex(bytes);
-    if (actual != expected) {
-        return fail("checksum mismatch for the overlay file `{}` of `{}` {}: the index says {}, the file is {}", file,
-                    name, version.version, expected, actual);
-    }
-    return {};
-}
-
-} // namespace
 
 Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const std::string& name,
                                                    std::string_view source) {
@@ -408,8 +415,14 @@ std::string serialize_index_version(const IndexVersion& v) {
             out += std::format("interface-standard = {}\n", *v.interface_standard);
         }
     }
+    if (v.freestanding) {
+        out += std::format("freestanding = {}\n", *v.freestanding);
+    }
     if (!v.languages.empty()) {
         out += std::format("languages = {}\n", list(v.languages));
+    }
+    if (!v.platforms.empty()) {
+        out += std::format("platforms = {}\n", list(v.platforms));
     }
     if (v.cx_version) {
         out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
@@ -481,6 +494,11 @@ std::string serialize_index_version(const IndexVersion& v) {
                            toml::quote(b.platform), toml::quote(b.url), toml::quote(b.checksum), list(b.bins));
     }
     return out;
+}
+
+bool builds_on(const IndexVersion& version, const cfg::Platform& platform) {
+    return version.platforms.empty() ||
+           std::ranges::any_of(version.platforms, [&](const std::string& key) { return cfg::applies(key, platform); });
 }
 
 std::optional<std::filesystem::path> file_url_path(std::string_view url) {
@@ -1084,7 +1102,7 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
             return verify_checksum(name, *version, bytes)
                 .and_then([&] { return fs::remove_all(dir); })
                 .and_then([&](std::uintmax_t) {
-                    return unpack(bytes, dir, *version)
+                    return unpack_archive(bytes, dir, *version)
                         .transform_error(context(std::format("could not extract `{}`", archive.string())));
                 })
                 .and_then([&] { return apply_overlay(name, *version, dir); })

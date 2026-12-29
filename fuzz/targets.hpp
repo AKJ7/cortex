@@ -19,6 +19,7 @@
 #include "cx/formats/spdx.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/xz.hpp"
+#include "cx/formats/yaml.hpp"
 #include "cx/formats/zip.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/registry/server.hpp"
@@ -105,6 +106,8 @@ private:
 inline void toml(std::string_view data) { (void)toml::parse(data); }
 
 inline void json(std::string_view data) { (void)json::parse(data); }
+
+inline void yaml(std::string_view data) { (void)yaml::parse(data); }
 
 inline void tar(std::string_view data) {
     const Sandbox box;
@@ -201,6 +204,7 @@ struct Target {
 inline constexpr std::array kTargets{
     Target{"toml", toml},
     Target{"json", json},
+    Target{"yaml", yaml},
     Target{"tar", tar},
     Target{"gunzip", gunzip},
     Target{"xz", xz},
