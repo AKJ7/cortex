@@ -95,7 +95,8 @@ Don't write such entries by hand; these commands maintain a seed index:
 - `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
   instead of names takes what the branch changes.
 - `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked; `--all` for every package.
-- `cx index site ./my-index ./public` writes a website for it.
+- `cx index site ./my-index ./public` writes a website for it; `--outside <DIR>` adds the libraries of Conan,
+  vcpkg and xmake checkouts to its search.
 
 `cx help index import` (and the others) has their options.
 

@@ -49,6 +49,7 @@ std::string fixed_part(IndexVersion entry) {
     entry.description.reset();
     entry.license.reset();
     entry.header.reset();
+    entry.homepage.reset();
     return registry::serialize_index_version(entry);
 }
 

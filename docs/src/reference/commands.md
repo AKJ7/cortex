@@ -1437,7 +1437,13 @@ Write the index's website: a page per package, index.json and a feed of new vers
 
 Writes plain files that any web server can host. The package pages show the versions, their license,
 platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
-checkout of an advisory database knows about them.
+checkout of an advisory database knows about them. `--repository` links each package to its entry.
+
+`--outside <DIR>` lets the search also find the libraries of Conan, vcpkg and xmake, below the index's own
+and marked as not checked, with the `cx add` line for each. It reads the checkouts `<DIR>/conan`
+(conan-center-index), `<DIR>/vcpkg` and `<DIR>/xmake` (xmake-repo) as text and runs nothing in them.
+See [Maintaining an index of upstream
+libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 
 **Arguments:**
 
@@ -1454,6 +1460,9 @@ checkout of an advisory database knows about them.
 | `--title <TEXT>` | The site's title (default: `cx packages`) |
 | `--readme` | Download each package's newest version to show its README |
 | `--advisories <DIR>` | Show the advisories of this directory on the packages' pages |
+| `--repository <URL>` | The index's repository on GitHub, to link to its entries and issues |
+| `--intro` | Say on the start page what cx is and how to install it |
+| `--outside <DIR>` | Let the search find the packages of the `conan/`, `vcpkg/` and `xmake/` checkouts in this directory |
 
 ### cx index pubkey
 

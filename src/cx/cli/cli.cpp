@@ -74,6 +74,7 @@
 #include "cx/registry/binary.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/index_import.hpp"
+#include "cx/registry/outside.hpp"
 #include "cx/registry/publish.hpp"
 #include "cx/registry/search.hpp"
 #include "cx/registry/server.hpp"
@@ -4053,7 +4054,15 @@ Result<int> cmd_index(const Matches& m) {
         while (base.ends_with('/')) {
             base.pop_back();
         }
+        auto repository = m.value("repository").value_or("");
+        while (repository.ends_with('/')) {
+            repository.pop_back();
+        }
+        if (!repository.empty() && !registry::is_web_link(repository)) {
+            return fail("`--repository` takes an address such as `https://github.com/<owner>/<name>`");
+        }
         const path out{*m.positional(1)};
+        const auto directory = [](const std::string& dir) { return path{dir}; };
         return index_files(*m.positional(0))
             .and_then([&](const std::vector<path>&) {
                 return index_tools::site({.index = *m.positional(0),
@@ -4061,9 +4070,10 @@ Result<int> cmd_index(const Matches& m) {
                                           .base_url = base,
                                           .title = m.value("title").value_or("cx packages"),
                                           .readmes = m.flag("readme"),
-                                          .advisories = m.value("advisories").transform([](const std::string& dir) {
-                                              return path{dir};
-                                          })});
+                                          .advisories = m.value("advisories").transform(directory),
+                                          .intro = m.flag("intro"),
+                                          .repository = repository,
+                                          .outside = m.value("outside").transform(directory)});
             })
             .transform([&](std::size_t count) {
                 term::status("Wrote", "the pages of {} packages to `{}`", count, out.string());
@@ -7864,9 +7874,8 @@ const std::vector<Entry>& commands() {
            {"archives",
             "Download upstream's archives, and report those that changed or are gone",
             {},
-            {kIndexDir,
-             completing({"out", 0, "DIR", "Keep them as DIR/archives/<sha256>, for an `archive-mirror`"},
-                        Complete::Dir)},
+            {kIndexDir, completing({"out", 0, "DIR", "Keep them as DIR/archives/<sha256>, for an `archive-mirror`"},
+                                   Complete::Dir)},
             std::nullopt},
            trailing_names({"bump",
                            "Add upstream's newest releases of packages",
@@ -7886,6 +7895,12 @@ const std::vector<Entry>& commands() {
              {"title", 0, "TEXT", "The site's title (default: `cx packages`)"},
              {"readme", 0, "", "Download each package's newest version to show its README"},
              completing({"advisories", 0, "DIR", "Show the advisories of this directory on the packages' pages"},
+                        Complete::Dir),
+             {"repository", 0, "URL", "The index's repository on GitHub, to link to its entries and issues"},
+             {"intro", 0, "", "Say on the start page what cx is and how to install it"},
+             completing({"outside", 0, "DIR",
+                         "Let the search find the packages of the `conan/`, `vcpkg/` and "
+                         "`xmake/` checkouts in this directory"},
                         Complete::Dir)},
             std::nullopt},
            {"pubkey",

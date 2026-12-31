@@ -188,6 +188,7 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.language = text("language");
     out.description = text("description");
     out.license = text("license");
+    out.homepage = text("homepage");
     out.links = text("links");
     out.header = text("header");
     out.cx_version = text("cx-version");
@@ -401,6 +402,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.license) {
         out += std::format("license = {}\n", toml::quote(*v.license));
+    }
+    if (v.homepage) {
+        out += std::format("homepage = {}\n", toml::quote(*v.homepage));
     }
     if (v.links) {
         out += std::format("links = {}\n", toml::quote(*v.links));

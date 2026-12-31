@@ -567,6 +567,16 @@ std::optional<std::string> port_version(const json::Value& manifest) {
     return std::nullopt;
 }
 
+/// The first line of a vcpkg.json's description.
+std::optional<std::string> port_description(const json::Value& manifest) {
+    const auto* description = manifest.find("description");
+    const auto* list = description == nullptr ? nullptr : description->as_array();
+    if (list == nullptr || list->empty()) {
+        return member(manifest, "description");
+    }
+    return list->front().as_string() == nullptr ? std::string{} : *list->front().as_string();
+}
+
 /// A port that installs nothing: it stands for a library of the system.
 bool is_system_port(const path& dir) {
     Recipe ignored;
@@ -738,10 +748,12 @@ public:
 private:
     void note(std::string_view what) { recipe_.notes.push_back(std::format("conanfile.py:{}: {}", number_, what)); }
 
+    static constexpr std::array<std::string_view, 4> kAttributes{"description", "homepage", "license", "package_type"};
+
     void attribute(std::string_view text) {
         const auto equals = text.find('=');
         const auto key = trim(text.substr(0, equals));
-        if (equals == std::string_view::npos || (key != "description" && key != "license" && key != "package_type")) {
+        if (equals == std::string_view::npos || !std::ranges::contains(kAttributes, key)) {
             return;
         }
         const auto strings = python_strings(text.substr(equals + 1));
@@ -754,6 +766,8 @@ private:
                 joined += part;
             }
             recipe_.entry.description = joined;
+        } else if (key == "homepage") {
+            recipe_.entry.homepage = strings->front();
         } else if (key == "license") {
             if (strings->size() == 1) {
                 set_license(recipe_, strings->front());
@@ -773,7 +787,8 @@ private:
             requirement(text, conditional);
         } else if (method_ == "generate" && (text.contains(".variables[") || text.contains(".cache_variables["))) {
             option(text, conditional);
-        } else if (method_ == "package_info" && text.contains("\"cmake_target_name\"")) {
+        } else if (method_ == "package_info" && text.contains("set_property(") &&
+                   text.contains("\"cmake_target_name\"")) {
             const auto strings = python_strings(text.substr(text.find("set_property(")));
             if (!strings || strings->size() < 2 || conditional) {
                 note("a CMake target's name depends on a condition; check `targets`");
@@ -954,13 +969,8 @@ Result<Recipe> from_vcpkg_port(const path& ports_dir, const std::string& port) {
     if (auto ready = set_version(recipe, *version).and_then([&] { return keep_readable(recipe); }); !ready) {
         return std::unexpected(std::move(ready).error().with_context(std::format("port `{}`", port)));
     }
-    if (const auto* description = manifest->find("description")) {
-        if (const auto* list = description->as_array(); list != nullptr && !list->empty()) {
-            recipe.entry.description = list->front().as_string() == nullptr ? "" : *list->front().as_string();
-        } else {
-            recipe.entry.description = member(*manifest, "description");
-        }
-    }
+    recipe.entry.description = port_description(*manifest);
+    recipe.entry.homepage = member(*manifest, "homepage");
     if (const auto license = member(*manifest, "license")) {
         set_license(recipe, *license);
     } else {
@@ -1069,6 +1079,165 @@ Result<Recipe> from_conan_recipe(const path& recipes_dir, const std::string& nam
         recipe.notes.emplace_back("no CMake target is known; set `targets` if cx's guess doesn't link");
     }
     return recipe;
+}
+
+namespace {
+
+/// Whether version text `a` is older than `b`. Releases come after pre-releases and after texts that are no version.
+bool older(const std::string& a, const std::string& b) {
+    const auto rank = [](const std::string& text) {
+        const auto semver = importer::semver_of(text);
+        const auto version = semver ? Version::parse(*semver) : Result<Version>{fail("no version")};
+        // Upstream's own suffixes (OpenSSL's "1.1.1-w") aren't pre-releases.
+        const bool early = std::ranges::any_of(std::array<std::string_view, 5>{"alpha", "beta", "rc", "pre", "dev"},
+                                               [&](std::string_view word) { return text.contains(word); });
+        return std::pair{!version ? 0 : early ? 1 : 2, version.value_or(Version{})};
+    };
+    const auto left = rank(a);
+    const auto right = rank(b);
+    return left.first != right.first ? left.first < right.first : left.second < right.second;
+}
+
+/// `https://github.com/<REPO>` of the first `vcpkg_from_github` in a portfile.
+std::optional<std::string> port_repository(std::string_view portfile) {
+    constexpr std::string_view kCall = "vcpkg_from_github(";
+    const auto at = portfile.find(kCall);
+    if (at == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto call = portfile.substr(at + kCall.size(), portfile.find(')', at) - at - kCall.size());
+    const auto words = split(replace_all(replace_all(std::string{call}, "\r", " "), "\n", " "), ' ');
+    const auto repo = std::ranges::find(words, "REPO");
+    if (repo == words.end() || std::next(repo) == words.end() || std::next(repo)->contains('$')) {
+        return std::nullopt;
+    }
+    return "https://github.com/" + *std::next(repo);
+}
+
+/// The first address in a conandata.yml, which its `sources` start with.
+std::optional<std::string> first_source(std::string_view conandata) {
+    const auto sources = conandata.find("sources:");
+    const auto at = sources == std::string_view::npos ? sources : conandata.find("https://", sources);
+    if (at == std::string_view::npos) {
+        return std::nullopt;
+    }
+    return std::string{conandata.substr(at, conandata.find_first_of("\"' \r\n", at) - at)};
+}
+
+/// The string a Lua call starts with: `"text"`, `'text'` or `[[text]]`.
+std::optional<std::string> lua_string(std::string_view text) {
+    text = trim(text);
+    if (text.starts_with("[[")) {
+        const auto end = text.find("]]");
+        return end == std::string_view::npos ? std::nullopt : std::optional{std::string{text.substr(2, end - 2)}};
+    }
+    if (text.empty() || (text.front() != '"' && text.front() != '\'')) {
+        return std::nullopt;
+    }
+    std::string out;
+    for (std::size_t i = 1; i < text.size(); ++i) {
+        if (text[i] == text.front()) {
+            return out;
+        }
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            ++i;
+        }
+        out += text[i];
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+Result<RecipeSummary> summarize_vcpkg_port(const path& port) {
+    return fs::read_file(port / "vcpkg.json")
+        .and_then([](const std::string& text) { return json::parse(text); })
+        .transform([&](const json::Value& manifest) {
+            RecipeSummary out{.name = port.filename().string(),
+                              .version = port_version(manifest).value_or(""),
+                              .description = port_description(manifest).value_or("")};
+            if (auto homepage = member(manifest, "homepage")) {
+                out.urls.push_back(std::move(*homepage));
+            }
+            if (auto repository = port_repository(fs::read_file(port / "portfile.cmake").value_or(""))) {
+                out.urls.push_back(std::move(*repository));
+            }
+            out.library = !out.name.starts_with("vcpkg-"); // vcpkg's own CMake helpers
+            return out;
+        });
+}
+
+Result<RecipeSummary> summarize_conan_recipe(const path& recipe) {
+    return conan_versions(recipe / "config.yml")
+        .and_then([&](const std::map<std::string, std::string>& versions) -> Result<RecipeSummary> {
+            if (versions.empty()) {
+                return fail("`{}` has no version", recipe.string());
+            }
+            const auto newest = std::ranges::max_element(versions, older, [](const auto& item) { return item.first; });
+            return fs::read_file(recipe / newest->second / "conanfile.py").transform([&](const std::string& code) {
+                Recipe read;
+                Conanfile{read}.read(code);
+                RecipeSummary out{.name = recipe.filename().string(),
+                                  .version = newest->first,
+                                  .description = read.entry.description.value_or("")};
+                if (read.entry.homepage) {
+                    out.urls.push_back(std::move(*read.entry.homepage));
+                }
+                if (auto source = first_source(fs::read_file(recipe / newest->second / "conandata.yml").value_or(""))) {
+                    out.urls.push_back(std::move(*source));
+                }
+                out.library = !code.contains("package_type = \"application\"");
+                return out;
+            });
+        });
+}
+
+Result<RecipeSummary> summarize_xmake_package(const path& package) {
+    return fs::read_file(package / "xmake.lua").transform([&](const std::string& code) {
+        RecipeSummary out{.name = package.filename().string()};
+        const auto offer = [&](std::string version) {
+            // "git:1.2" is version 1.2 from the source with the alias `git`.
+            version.erase(0, version.find(':') + 1);
+            if (out.version.empty() || older(out.version, version)) {
+                out.version = std::move(version);
+            }
+        };
+        for (const auto part : code | std::views::split('\n')) {
+            const std::string_view whole{part.begin(), part.end()};
+            const auto line = trim(whole);
+            if (line.starts_with("on_install(")) {
+                break; // what follows may hold the text of an xmake.lua for the library
+            }
+            const auto open = line.find('(');
+            if (open == std::string_view::npos) {
+                continue;
+            }
+            const auto call = line.substr(0, open);
+            auto value = lua_string(line.substr(open + 1));
+            if (!value) {
+                continue;
+            }
+            if (call == "set_description") {
+                out.description = std::move(*value);
+            } else if (call == "set_homepage") {
+                out.urls.insert(out.urls.begin(), std::move(*value));
+            } else if (call == "add_urls" || call == "set_urls") {
+                out.urls.push_back(std::move(*value));
+            } else if (call == "set_kind" && whole.starts_with("    set_kind")) {
+                out.library = *value == "library";
+            } else if (call == "add_versions") {
+                offer(std::move(*value));
+            } else if (call == "add_versionfiles" && path{*value}.filename() == *value) {
+                const auto list = fs::read_file(package / *value).value_or("");
+                for (const auto& entry : split(list, '\n')) {
+                    if (const auto word = entry.substr(0, entry.find(' ')); !word.empty()) {
+                        offer(word);
+                    }
+                }
+            }
+        }
+        return out;
+    });
 }
 
 } // namespace cx::registry

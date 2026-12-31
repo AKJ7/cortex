@@ -147,9 +147,11 @@ jobs:
             if [ -d "overlays/${name/\//.}" ]; then git add -- "overlays/${name/\//.}"; fi
             version="$(git diff --cached -- "$file" | sed -n 's/^+version = "\(.*\)"/\1/p' | tail -n 1)"
             git commit --quiet -m "$name $version"
-            # The same update may be waiting for its review since yesterday.
+            # The same update may be waiting for its review since yesterday; only its `published` differs then.
             if git rev-parse --quiet --verify "origin/$branch" >/dev/null &&
-              git diff --quiet "origin/$branch" -- "$file"; then continue; fi
+              [ "$(git show "origin/$branch:$file" | grep -v '^published = ')" = "$(grep -v '^published = ' "$file")" ]; then
+              continue
+            fi
             git push --quiet --force origin "$branch"
             gh pr create --head "$branch" --title "$name $version" \
               --body "Upstream released $version. Check that the entry's options and overlay still fit." ||

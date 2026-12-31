@@ -39,6 +39,12 @@ std::string_view content_type(std::string_view key) {
     if (key.ends_with(".json")) {
         return "application/json";
     }
+    if (key.ends_with(".svg")) {
+        return "image/svg+xml";
+    }
+    if (key.ends_with(".js")) {
+        return "text/javascript; charset=utf-8";
+    }
     return key.ends_with(".xml") ? "application/atom+xml; charset=utf-8" : "text/html; charset=utf-8";
 }
 
@@ -234,7 +240,8 @@ Result<std::optional<Web::Page>> Web::page(std::string_view target, const Storag
         return source(std::span{parts}.subspan(1), directory, storage, index);
     }
     const auto key = join(parts);
-    const bool file = key == "index.html" || key == "style.css" || key == "index.json" || key == "feed.xml";
+    const bool file = key == "index.html" || key == "style.css" || key == "site.js" || key == "logo.svg" ||
+                      key == "index.json" || key == "feed.xml";
     if (!parts.empty() && parts[0] != "packages" && !file) {
         return std::optional<Page>{};
     }

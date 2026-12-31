@@ -145,6 +145,7 @@ add_library(cx_core STATIC
     src/cx/registry/checks.cpp
     src/cx/registry/index.cpp
     src/cx/registry/index_import.cpp
+    src/cx/registry/outside.cpp
     src/cx/registry/owners.cpp
     src/cx/registry/provider.cpp
     src/cx/registry/publish.cpp

@@ -1174,7 +1174,30 @@ Result<std::size_t> site(const SiteOptions& options) {
     registry::Site site{.packages = std::move(*packages),
                         .checks = std::move(*checks),
                         .base_url = options.base_url,
-                        .title = options.title};
+                        .title = options.title,
+                        .intro = options.intro,
+                        .repository = options.repository};
+    if (options.outside) {
+        std::map<std::string, std::vector<std::string>> known;
+        for (const auto& package : site.packages) {
+            known[package.name] = registry::addresses_of(package);
+        }
+        auto outside = registry::load_outside(*options.outside, known);
+        if (!outside) {
+            return forward_error(outside);
+        }
+        for (const auto& note : outside->notes) {
+            term::warn(note);
+        }
+        if (outside->skipped > 0) {
+            term::warn(std::format("{} recipes of other package managers couldn't be read", outside->skipped));
+        }
+        if (outside->packages.empty() && outside->also.empty()) {
+            term::warn(std::format("no `conan/recipes`, `vcpkg/ports` or `xmake/packages` with packages in `{}`",
+                                   options.outside->string()));
+        }
+        site.outside = std::move(*outside);
+    }
     if (options.advisories) {
         auto advisories = audit::load_database(*options.advisories);
         if (!advisories) {

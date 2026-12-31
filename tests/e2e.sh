@@ -2414,6 +2414,18 @@ expect_contains "$(cat "$WORK/site/packages/wave/index.html")" "wave says &lt;he
 expect_contains "$(cat "$WORK/site/index.html")" "packages/ripple/index.html"
 expect_contains "$(cat "$WORK/site/feed.xml")" "https://packages.example/packages/wave/index.html"
 "$PYTHON" -I -c 'import json, sys, xml.dom.minidom as x; json.load(open(sys.argv[1])); x.parse(sys.argv[2])' "$WORK/site/index.json" "$WORK/site/feed.xml"
+[[ -s "$WORK/site/site.js" && ! -e "$WORK/site/outside.json" ]] || fail "cx index site wrote the wrong files"
+# Other package managers' libraries: listed for the search, with a command that cx add accepts.
+mkdir -p "$WORK/outside/xmake/packages/q/quill-x"
+printf 'package("quill-x")\n    set_homepage("https://quill.example")\n    add_versions("v2.1", "00")\n' \
+    > "$WORK/outside/xmake/packages/q/quill-x/xmake.lua"
+"$CX" -q index site . "$WORK/site2" --outside "$WORK/outside" --intro --repository https://github.com/o/index/
+expect_contains "$(cat "$WORK/site2/index.html")" "install.sh"
+expect_contains "$(cat "$WORK/site2/packages/wave/index.html")" "https://github.com/o/index/blob/HEAD/"
+add="$("$PYTHON" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["packages"][0]["from"][0]["add"])' "$WORK/site2/outside.json")"
+expect_eq "$add" 'cx add quill-x --xmake "quill-x v2.1"'
+if out="$("$CX" index site . "$WORK/site3" --repository 'javascript:x' 2>&1)"; then fail "a repository that is no link was accepted"; fi
+expect_contains "$out" "--repository"
 # archives: what upstream still has, and the copies an index can name for the rest.
 "$CX" -q index archives --out "$WORK/mirror" || fail "the archives aren't as the index says"
 cmp "$INDEX/upstream/wave-1.0.0.tar.gz" "$WORK/mirror/archives/$sha256" || fail "the archive was not kept"
@@ -2527,6 +2539,8 @@ print(textwrap.dedent(open(".github/workflows/bump.yml").read().split("run: |\n"
     rm "$WORK/gh.log"
     git checkout -q -f -B main origin/main
     "$CX" -q index bump --all --no-check
+    edit 's/^published = .*/published = "2001-01-01T00:00:00Z"/' ti/de/tide
+    grep -q '^published = "2001' ti/de/tide || fail "the new entry doesn't say when it was published"
     PATH="$WORK/gh-bin:$PATH" MAIN=origin/main bash -e "$WORK/bump.sh" >/dev/null 2>&1
     [[ ! -e "$WORK/gh.log" ]] || fail "the same update was proposed again: $(cat "$WORK/gh.log")"
 fi
@@ -3700,7 +3714,7 @@ start_registry "$SVCINDEX" --signing-key "$WORK/api.key" --quota 100
     fetch() { "$PYTHON" -c 'import sys, urllib.request as r; print(r.urlopen(sys.argv[1]).read().decode())' "$CX_REGISTRY$1"; }
     expect_contains "$(fetch /)" "svc4"
     page="$(fetch /packages/svc1)"
-    expect_contains "$page" "1 downloads"
+    expect_contains "$page" $'<h3>Downloads</h3>\n<p>1</p>'
     expect_contains "$page" "# Read me 1"
     expect_contains "$(fetch /source/svc1/1.0.0/include/svc1/svc1.hpp)" "inline int svc1() { return 1; }"
     expect_contains "$(cat "$SVCINDEX/.cx-registry/downloads.toml")" '"1.0.0" = 1'

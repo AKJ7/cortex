@@ -72,4 +72,40 @@ Result<Recipe> from_conan_recipe(const std::filesystem::path& recipes_dir, const
  */
 std::optional<std::string> conan_requirement(std::string_view text);
 
+/** @brief What people look a package of another package manager up by. */
+struct RecipeSummary {
+    std::string name;
+    /** Its newest version as the recipe writes it; empty when none is recorded. */
+    std::string version = {};
+    std::string description = {};
+    /** Its website, then where its sources come from (as far as the recipe says). */
+    std::vector<std::string> urls = {};
+    /** False for programs, toolchains and the package manager's own helpers. */
+    bool library = true;
+};
+
+/**
+ * @brief Reads the summary of a vcpkg port.
+ *
+ * @param port The port's directory, with its vcpkg.json
+ * @return The summary, or an error when the file can't be read
+ */
+Result<RecipeSummary> summarize_vcpkg_port(const std::filesystem::path& port);
+
+/**
+ * @brief Reads the summary of a ConanCenter recipe.
+ *
+ * @param recipe The recipe's directory, with its config.yml
+ * @return The summary, or an error when the files can't be read
+ */
+Result<RecipeSummary> summarize_conan_recipe(const std::filesystem::path& recipe);
+
+/**
+ * @brief Reads the summary of an xmake-repo package.
+ *
+ * @param package The package's directory, with its xmake.lua
+ * @return The summary, or an error when the file can't be read
+ */
+Result<RecipeSummary> summarize_xmake_package(const std::filesystem::path& package);
+
 } // namespace cx::registry

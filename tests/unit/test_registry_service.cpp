@@ -382,7 +382,7 @@ TEST_CASE("registry service: download counts") {
     CHECK(written->contains("[pkg]\n\"1.0.0\" = 1\n"));
     auto again = server::Registry::open({.root = root, .tokens_file = {}});
     REQUIRE_OK(again);
-    CHECK(again->handle(get("/packages/pkg/")).body.contains("1 downloads"));
+    CHECK(again->handle(get("/packages/pkg/")).body.contains("<h3>Downloads</h3>\n<p>1</p>"));
 }
 
 TEST_CASE("registry service: pages and the source viewer") {

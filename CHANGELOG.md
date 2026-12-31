@@ -42,7 +42,9 @@ All notable changes to cx are listed here. The format follows
 - **Maintaining an index of upstream libraries.** `cx index import` drafts entries
   from vcpkg ports and Conan recipes, `cx index check` builds them as a user
   would, `cx index bump` adds upstream's newest releases, and `cx index site`
-  writes a website with a page per package. Entries can say where they build
+  writes a website: a search, a page per package with its links, features and advisories,
+  and with `--outside` also what Conan, vcpkg and xmake have, marked as not checked and with
+  the `cx add` line for it. Entries can say where they build
   (`platforms`), and `cx add` warns on other machines. `cx index lint` finds what is
   missing or wrong in entries, and refuses changes to published versions; `cx index
   archives` finds upstream archives that changed or are gone, and an index can name an

@@ -213,6 +213,7 @@ build = "cmake"
 checksum = "sha256:…"           # of the upstream archive
 url = "https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"
 strip-prefix = "fmt-11.1.4"
+homepage = "https://fmt.dev"    # shown on the index's website
 header = "fmt/format.h"         # what `cx index check` includes; only needed when the name doesn't tell
 targets = ["fmt::fmt"]
 options = { FMT_TEST = "OFF", FMT_DOC = "OFF" }
@@ -315,7 +316,7 @@ a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
 dependencies the index doesn't have, two spellings of one name (`my-lib` and `my_lib`), overlay files that
 don't match their checksum, and `# TODO:` lines. With `--changed-since <REF>` it looks at what the branch
 adds or changes, and refuses changes to versions that were published already. Only `yanked`, `platforms`,
-`description`, `license` and `header` can change.
+`description`, `license`, `homepage` and `header` can change.
 
 **`cx index check`** makes a small program that depends on exactly this version
 and includes one of its headers, and builds it in the `debug` and `release`
@@ -358,8 +359,36 @@ its `cx add` line, plus `index.json` for other tools and an Atom feed
 (`feed.xml`) of versions with a `published` time. `--url` is the site's address
 for the feed's links, and `--readme` downloads every package's newest version to
 show its README, and `--advisories <DIR>` shows what an advisory database (as `cx audit --db` reads it)
-says about each. [`cx-registry`](publishing.md#running-a-registry-cx-registry)
+says about each. The start page has a wall with a cube for each package (the latest 150 of a larger index);
+the search lights up the ones it finds. `--intro` puts what cx is and how to install it there, for an index that
+strangers find, and `--repository <URL>` links to the index's repository on GitHub: each package's entry,
+and a request for one that is missing. [`cx-registry`](publishing.md#running-a-registry-cx-registry)
 serves the same pages for its own packages.
+
+With **`--outside <DIR>`**, the site's search also finds what
+[Conan](dependencies.md#conan), [vcpkg](dependencies.md#vcpkg) and [xmake](dependencies.md#xmake) have, in a
+section of its own that says nobody checked it, with the line that adds each to a project:
+
+```console
+$ git clone --depth 1 https://github.com/conan-io/conan-center-index outside/conan
+$ git clone --depth 1 https://github.com/microsoft/vcpkg outside/vcpkg
+$ git clone --depth 1 https://github.com/xmake-io/xmake-repo outside/xmake
+$ cx index site . public --outside outside
+```
+
+Any of the three can be missing. Their recipes are read as text; nothing in them runs. The list is a file of
+the website (`outside.json`), not of the index: cx never reads it, so `cx add openssl` can't pick a package
+from there by itself. A package of the index that they also have is shown on its page instead, when the
+name and the website or repository are the same. `outside/same.toml` names the others:
+
+```toml
+[eigen3]
+conan = "eigen"
+xmake = "eigen"
+
+[args]
+vcpkg = false                   # the package named `args` there is another library
+```
 
 [`examples/41-library-index`](https://github.com/AKJ7/cortex/tree/master/examples/41-library-index)
 goes through these commands with a small library, on your machine only.

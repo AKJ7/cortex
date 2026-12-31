@@ -8,12 +8,14 @@
 #include "test.hpp"
 
 #include "cx/commands/index_tools.hpp"
+#include "cx/formats/json.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/formats/yaml.hpp"
 #include "cx/registry/checks.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/index_import.hpp"
+#include "cx/registry/outside.hpp"
 #include "cx/registry/site.hpp"
 #include "cx/support/fs.hpp"
 
@@ -23,6 +25,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -344,6 +347,162 @@ TEST_CASE("index site: advisories of the listed versions") {
     REQUIRE_OK(page);
     CHECK(page->contains("CX-2026-0001: &lt;bad&gt; <span class=\"dim\">(affects 1.0.0)"));
     CHECK(!page->contains("javascript:"));
+}
+
+TEST_CASE("index site: packages of Conan, vcpkg and xmake") {
+    const TempDir dir;
+    const auto& root = dir.path;
+    const auto port = [&](const std::string& name, const std::string& json, const std::string& portfile) {
+        REQUIRE_OK(fs::write_file(root / "vcpkg" / "ports" / name / "vcpkg.json", json));
+        REQUIRE_OK(fs::write_file(root / "vcpkg" / "ports" / name / "portfile.cmake", portfile));
+    };
+    const auto recipe = [&](const std::string& name, const std::string& version, const std::string& code) {
+        REQUIRE_OK(fs::write_file(
+            root / "conan" / "recipes" / name / "config.yml",
+            std::format("versions:\n  \"0.9\":\n    folder: all\n  \"{}\":\n    folder: all\n", version)));
+        REQUIRE_OK(
+            fs::write_file(root / "conan" / "recipes" / name / "all" / "conanfile.py", "class R(ConanFile):\n" + code));
+    };
+    const auto lua = [&](const std::string& name, const std::string& code) {
+        REQUIRE_OK(fs::write_file(root / "xmake" / "packages" / name.substr(0, 1) / name / "xmake.lua", code));
+    };
+    // The index's own `alpha`: found by its repository, by same.toml, and not by its name alone.
+    port("alpha", R"({"name": "alpha", "version": "2.0", "homepage": "https://alpha.org"})",
+         "vcpkg_from_github(\r\n    OUT_SOURCE_PATH SRC\r\n    REPO Team/Alpha\r\n    REF v2\r\n)\r\n");
+    recipe("libalpha", "2.1", "    homepage = \"https://alpha.example\"\n");
+    lua("alpha", "package(\"alpha\")\n    set_homepage(\"https://other.org\")\n    add_versions(\"v1.0\", \"00\")\n");
+    // One library in all three, whatever they call the version.
+    port("7zip",
+         R"({"name": "7zip", "version-string": "24", "description": ["Zips", "more"], "homepage": "http://7.org/"})",
+         "");
+    recipe("7zip", "1.1.1-w",
+           "    description = (\"Packs\"\n                   \" files\")\n    homepage = \"https://www.7.org\"\n"
+           "    def package_info(self):\n        x = \"cmake_target_name\"\n");
+    lua("7zip", "package(\"7zip\")\n    set_homepage(\"https://7.org\")\n    add_versions(\"git:2.0-rc1\", \"0\")\n"
+                "    add_versions(\"1.0\", \"0\")\n    on_install(function ()\n        io.writefile(\"xmake.lua\", [[\n"
+                "    set_kind(\"binary\")\n");
+    // No library, and names and links nobody should paste or follow.
+    lua("tool", "package(\"tool\")\n    set_kind(\"binary\")\n    add_versions(\"1.0\", \"0\")\n");
+    lua("x;rm", "package(\"x\")\n");
+    lua("evil", "package(\"evil\")\n    set_homepage(\"javascript:alert(1)\")\n    set_description(\"<b>\")\n"
+                "    add_versions(\"1.0;rm -rf\", \"0\")\n");
+    REQUIRE_OK(fs::write_file(root / "same.toml", "[alpha]\nconan = \"libalpha\"\n[gone]\nxmake = \"x\"\n"));
+
+    const auto outside = registry::load_outside(root, {{"alpha", {"https://github.com/team/alpha"}}});
+    REQUIRE_OK(outside);
+    REQUIRE(outside->also.contains("alpha"));
+    const auto& also = outside->also.at("alpha");
+    REQUIRE(also.size() == 2);
+    CHECK_EQ(also[0].name + " " + also[0].version, std::string{"libalpha 2.1"});
+    CHECK_EQ(also[1].manager, std::string{"vcpkg"});
+    CHECK_EQ(outside->skipped, std::size_t{1});
+    CHECK_EQ(outside->notes, std::vector<std::string>{"same.toml: the index has no package `gone`"});
+    REQUIRE(outside->packages.size() == 3);
+    const auto& zip = outside->packages[0];
+    REQUIRE(zip.from.size() == 3);
+    CHECK_EQ(zip.description, std::string{"Packs files"});
+    CHECK_EQ(zip.from[0].add, std::string{"cx add lib7zip --conan 7zip/1.1.1-w"});
+    CHECK_EQ(zip.from[1].add, std::string{"lib7zip = { vcpkg = \"7zip\" }"});
+    CHECK_EQ(zip.from[2].add, std::string{"cx add lib7zip --xmake \"7zip 1.0\""});
+    CHECK_EQ(outside->packages[1].name, std::string{"alpha"}); // another library
+    const auto& evil = outside->packages[2];
+    CHECK_EQ(evil.homepage, std::string{});
+    CHECK_EQ(evil.from[0].add, std::string{"cx add evil --xmake evil"});
+
+    REQUIRE_OK(fs::write_file(root / "same.toml", "[alpha]\nconan = 1\n"));
+    CHECK_ERR(registry::load_outside(root, {}));
+
+    const auto alpha = registry::parse_index_file("[[version]]\nversion = \"1.0.0\"\n", "alpha", "x");
+    REQUIRE_OK(alpha);
+    const auto files = registry::render_site({.packages = {{.name = "alpha", .versions = *alpha}},
+                                              .repository = "https://github.com/o/i",
+                                              .outside = *outside});
+    CHECK(files.at("packages/alpha/index.html").contains("https://conan.io/center/recipes/libalpha"));
+    CHECK(files.at("index.html").contains("data-repository=\"https://github.com/o/i\""));
+    CHECK_OK(json::parse(files.at("outside.json")));
+}
+
+TEST_CASE("index site: repositories of archives") {
+    using registry::repository_of;
+    CHECK_EQ(repository_of("https://github.com/fmtlib/fmt/archive/12.tar.gz"),
+             std::optional<std::string>{"https://github.com/fmtlib/fmt"});
+    CHECK_EQ(repository_of("https://gitlab.com/g/sub/p/-/archive/v1/p.tar.gz"),
+             std::optional<std::string>{"https://gitlab.com/g/sub/p"});
+    CHECK_EQ(repository_of("https://github.com/a/b.git"), std::optional<std::string>{"https://github.com/a/b"});
+    CHECK(!repository_of("https://github.com/a"));
+    CHECK(!repository_of("https://zlib.net/a/b/c.tar.gz"));
+    CHECK(!repository_of("javascript://github.com/a/b"));
+}
+
+TEST_CASE("index site: the start page's news and introduction") {
+    const auto package = [](const std::string& name, const std::string& text) {
+        return registry::SitePackage{.name = name, .versions = *registry::parse_index_file(text, name, name)};
+    };
+    const std::string first = "[[version]]\nversion = \"1.0.0\"\npublished = \"2026-01-01T00:00:00Z\"\n";
+    const auto start = [](std::vector<registry::SitePackage> packages, bool intro) {
+        return registry::render_site({.packages = std::move(packages), .intro = intro}).at("index.html");
+    };
+    // All at once: nothing is news.
+    const auto plain = start({package("a", first), package("b", first)}, false);
+    CHECK(!plain.contains("New packages"));
+    CHECK(!plain.contains("install.sh"));
+    CHECK(!plain.contains("id=\"outside\""));
+    const auto page =
+        start({package("a", first + "[[version]]\nversion = \"1.1.0\"\npublished = \"2026-03-01T00:00:00Z\"\n"),
+               package("b", "[[version]]\nversion = \"1.0.0\"\npublished = \"2026-02-01T00:00:00Z\"\n")},
+              true);
+    CHECK(page.contains("install.sh"));
+    const auto added = page.find("New packages");
+    const auto updated = page.find("Recently updated");
+    REQUIRE(added != std::string::npos);
+    REQUIRE(updated != std::string::npos);
+    CHECK(page.find("packages/b/index.html", added) < page.find("packages/a/index.html", added));
+    CHECK(!page.substr(updated, page.find("All packages") - updated).contains("packages/b/index.html"));
+}
+
+TEST_CASE("index site: the wall has a cube for each package") {
+    const auto cubes = [](std::size_t count) {
+        registry::Site site;
+        for (std::size_t i = 0; i < count; ++i) {
+            // The last ones are the newest.
+            const auto text =
+                std::format("[[version]]\nversion = \"1.0.0\"\npublished = \"{}-01-01T00:00:00Z\"\n", 1980 + (i / 10));
+            const auto name = std::format("p{:03}", i);
+            site.packages.push_back({.name = name, .versions = *registry::parse_index_file(text, name, name)});
+        }
+        const auto page = registry::render_site(site).at("index.html");
+        std::set<std::string> places;
+        std::size_t found = 0;
+        for (auto at = page.find("data-name="); at != std::string::npos; at = page.find("data-name=", at + 1)) {
+            ++found;
+            const auto place = page.find(" x=\"", at);
+            places.insert(page.substr(place, page.find("/>", place) - place));
+        }
+        CHECK_EQ(places.size(), found); // no two in one place
+        return std::pair{found, page.contains("data-name=\"p000\"")};
+    };
+    CHECK(cubes(0) == std::pair{std::size_t{0}, false});
+    CHECK(cubes(1) == std::pair{std::size_t{1}, true});
+    CHECK(cubes(115) == std::pair{std::size_t{115}, true});
+    CHECK(cubes(200) == std::pair{std::size_t{150}, false}); // the latest
+}
+
+TEST_CASE("index site: a package's facts") {
+    const auto versions = registry::parse_index_file(
+        "[[version]]\nversion = \"1.0.0\"\nhomepage = \"https://a.org/\"\nurl = "
+        "\"https://github.com/o/a/archive/1.zip\"\n"
+        "checksum = \"sha256:00\"\n[version.features]\ndefault = [\"tls\"]\ntls = [\"dep:ssl\"]\n",
+        "a", "a");
+    REQUIRE_OK(versions);
+    CHECK_EQ(versions->front().homepage, std::optional<std::string>{"https://a.org/"});
+    CHECK(registry::serialize_index_version(versions->front()).contains("homepage = \"https://a.org/\"\n"));
+    const auto page = registry::render_site({.packages = {{.name = "a", .versions = *versions}},
+                                             .repository = "https://github.com/o/index"})
+                          .at("packages/a/index.html");
+    CHECK(page.contains("<a href=\"https://a.org/\">a.org</a>"));
+    CHECK(page.contains("<a href=\"https://github.com/o/a\">"));
+    CHECK(page.contains("https://github.com/o/index/blob/HEAD/" + registry::index_path("a")));
+    CHECK(page.contains("<code>tls</code>: <code>dep:ssl</code>"));
 }
 
 TEST_CASE("index: the header of an entry") {

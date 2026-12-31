@@ -450,7 +450,13 @@ checksum and overlay, and checked like `cx index check`; when that fails, the in
 {"index site", R"md(
 Writes plain files that any web server can host. The package pages show the versions, their license,
 platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
-checkout of an advisory database knows about them.
+checkout of an advisory database knows about them. `--repository` links each package to its entry.
+
+`--outside <DIR>` lets the search also find the libraries of Conan, vcpkg and xmake, below the index's own
+and marked as not checked, with the `cx add` line for each. It reads the checkouts `<DIR>/conan`
+(conan-center-index), `<DIR>/vcpkg` and `<DIR>/xmake` (xmake-repo) as text and runs nothing in them.
+See [Maintaining an index of upstream
+libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 )md"},
 
 // --- installing and distributing -----------------------------------------------------

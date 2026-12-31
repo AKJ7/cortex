@@ -93,6 +93,8 @@ struct IndexVersion {
     ///. Unset in older entries.
     std::optional<std::string> description = std::nullopt;
     std::optional<std::string> license = std::nullopt;
+    /** `homepage`: the project's website, for the index's own website. */
+    std::optional<std::string> homepage = std::nullopt;
     /** `links`: the native library it provides (`[lib] links`), also for plain CMake packages. */
     std::optional<std::string> links = std::nullopt;
     // Seed indexes of upstream libraries; usable by any registry.

@@ -5,14 +5,16 @@
  *
  * @brief The website of an index: a page per package, `index.json` and an Atom feed.
  *
- * Plain files made from the index alone, which `cx index site` writes and `cx-registry` serves. The pages
- * work without JavaScript; the search box needs it. Everything from the index is escaped: packages of a
- * registry are written by anyone who may publish.
+ * Plain files made from the index, which `cx index site` writes and `cx-registry` serves. The pages work
+ * without JavaScript; the search box and the copy buttons need it. They look like cx's banner
+ * (docs/assets/banner.svg), whose wall of cubes has one for each package here. Everything from the index is escaped:
+ * packages of a registry are written by anyone who may publish.
  */
 #pragma once
 
 #include "cx/registry/checks.hpp"
 #include "cx/registry/index.hpp"
+#include "cx/registry/outside.hpp"
 #include "cx/registry/storage.hpp"
 #include "cx/support/error.hpp"
 
@@ -59,6 +61,12 @@ struct Site {
     bool source_links = false;
     /** The start page links to `account` (`cx-registry` with accounts). */
     bool account_link = false;
+    /** The start page says what cx is and how to install it: for an index that strangers find. */
+    bool intro = false;
+    /** The index's repository on GitHub, for links to its entries and for requests; empty without one. */
+    std::string repository = {};
+    /** Packages of Conan, vcpkg and xmake, which the search lists below the index's own. */
+    std::optional<Outside> outside = std::nullopt;
 };
 
 /**
@@ -94,11 +102,20 @@ std::optional<std::string> find_readme(const std::filesystem::path& dir);
 std::string escape_html(std::string_view text);
 
 /**
+ * @brief The addresses that tell a package apart from others with its name: its website and repository.
+ *
+ * @param package The package
+ * @return What its newest version records
+ */
+std::vector<std::string> addresses_of(const SitePackage& package);
+
+/**
  * @brief Renders the site.
  *
  * @param site The packages and settings
- * @return The files: `index.html`, `style.css`, `index.json`, `feed.xml` and `packages/<name>/index.html`,
- *         by path; the same input gives the same bytes
+ * @return The files: `index.html`, `style.css`, `site.js`, `logo.svg`, `index.json`, `feed.xml`,
+ *         `packages/<name>/index.html` and, with packages from outside, `outside.json`, by path; the same input gives
+ * the same bytes
  */
 std::map<std::string, std::string> render_site(const Site& site);
 
@@ -108,8 +125,10 @@ std::map<std::string, std::string> render_site(const Site& site);
  * @param title The page's title (escaped here)
  * @param root The relative path back to the site's root (`../../`), or empty
  * @param body The page's HTML
+ * @param top HTML above it that takes the window's whole width
  * @return The document
  */
-std::string site_page(const std::string& title, const std::string& root, const std::string& body);
+std::string site_page(const std::string& title, const std::string& root, const std::string& body,
+                      const std::string& top = {});
 
 } // namespace cx::registry

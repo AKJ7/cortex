@@ -298,6 +298,12 @@ struct SiteOptions {
     bool readmes = false;
     /** A directory of advisories, as `cx audit --db` reads it, to show on the packages' pages. */
     std::optional<std::filesystem::path> advisories = std::nullopt;
+    /** The start page introduces cx. */
+    bool intro = false;
+    /** The index's repository on GitHub, without a final slash; or empty. */
+    std::string repository = {};
+    /** Checkouts of conan-center-index, vcpkg and xmake-repo, as `registry::load_outside` reads them. */
+    std::optional<std::filesystem::path> outside = std::nullopt;
 };
 
 /**
