@@ -295,6 +295,65 @@ TEST_CASE("index check: the header to include") {
     CHECK_EQ(header({"a/x.h", "a/y.h"}, "fmt"), std::string{});
 }
 
+TEST_CASE("index lint: fields, dependencies, names and overlays") {
+    TempDir dir;
+    const auto good = std::string{"[[version]]\nversion = \"1.0.0\"\ndescription = \"A\"\nlicense = \"MIT\"\n"
+                                  "build = \"cmake\"\nchecksum = \"sha256:"} +
+                      std::string(64, '0') + "\"\npublished = \"2026-01-01T00:00:00Z\"\ntargets = [\"a::a\"]\n";
+    REQUIRE_OK(fs::write_file(dir.path / registry::index_path("alpha"), good));
+    auto problems = index_tools::lint(dir.path, std::nullopt);
+    REQUIRE_OK(problems);
+    CHECK(problems->empty());
+    const auto rules = [&](const std::string& name, const std::string& text) {
+        CHECK(fs::write_file(dir.path / registry::index_path(name), text).has_value());
+        std::string out;
+        if (const auto found = index_tools::lint(dir.path, std::nullopt)) {
+            for (const auto& problem : *found) {
+                out += (out.empty() ? "" : " ") + problem.rule;
+            }
+        }
+        CHECK(fs::remove_file(dir.path / registry::index_path(name)).has_value());
+        return out;
+    };
+    CHECK_EQ(rules("beta", "[[version]]\nversion = \"1.0.0\"\nbuild = \"cmake\"\n"),
+             std::string{"no-description no-license no-targets no-published bad-checksum"});
+    CHECK_EQ(rules("beta", "# TODO: look at this\n" + good), std::string{"todo"});
+    CHECK_EQ(rules("al-pha", good), std::string{"similar-name"});
+    CHECK_EQ(rules("beta", good + "url = \"https://github.com/a/b/archive/refs/heads/main.tar.gz\"\n"),
+             std::string{"moving-archive"});
+    CHECK_EQ(rules("beta", good + "[version.dependencies]\nalpha = \"^1\"\ngamma = \"^1\"\n"),
+             std::string{"unknown-dependency"});
+    CHECK_EQ(rules("beta", good + "[version.overlay]\n\"CMakeLists.txt\" = \"sha256:00\"\n"),
+             std::string{"missing-overlay"});
+    CHECK_EQ(rules("beta", "[[version]]\nversion = \"1.0.0\"\nyanked = true\n"), std::string{});
+}
+
+TEST_CASE("index site: advisories of the listed versions") {
+    TempDir dir;
+    REQUIRE_OK(fs::write_file(dir.path / "index" / registry::index_path("alpha"),
+                              "[[version]]\nversion = \"1.0.0\"\n[[version]]\nversion = \"1.2.0\"\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "db" / "alpha" / "CX-2026-0001.toml",
+                              "[advisory]\nid = \"CX-2026-0001\"\npackage = \"alpha\"\ntitle = \"<bad>\"\n"
+                              "url = \"javascript:alert(1)\"\n[versions]\naffected = [\"<1.2.0\"]\n"));
+    REQUIRE_OK(index_tools::site({.index = dir.path / "index",
+                                  .out = dir.path / "out",
+                                  .base_url = "",
+                                  .title = "t",
+                                  .advisories = dir.path / "db"}));
+    const auto page = fs::read_file(dir.path / "out" / "packages" / "alpha" / "index.html");
+    REQUIRE_OK(page);
+    CHECK(page->contains("CX-2026-0001: &lt;bad&gt; <span class=\"dim\">(affects 1.0.0)"));
+    CHECK(!page->contains("javascript:"));
+}
+
+TEST_CASE("index: the header of an entry") {
+    const auto entry = registry::parse_index_file(
+        "[[version]]\nversion = \"1.0.0\"\nheader = \"toml++/toml.hpp\"\n", "a", "a");
+    REQUIRE_OK(entry);
+    CHECK_EQ(entry->front().header, std::optional<std::string>{"toml++/toml.hpp"});
+    CHECK(registry::serialize_index_version(entry->front()).contains("header = \"toml++/toml.hpp\"\n"));
+}
+
 TEST_CASE("index: platforms of an entry") {
     registry::IndexVersion entry;
     entry.version = *Version::parse("1.0.0");

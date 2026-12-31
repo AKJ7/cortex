@@ -3,11 +3,13 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx index import`, `check`, `bump` and `site`; index_init.cpp has `init`.
+ * @brief `cx index import`, `check`, `bump`, `archives` and `site`; index_init.cpp has `init`, index_lint.cpp
+ * `lint`.
  */
 #include "cx/commands/index_tools.hpp"
 
 #include "cx/buildsys/provision.hpp"
+#include "cx/commands/audit.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/diff.hpp"
@@ -20,6 +22,7 @@
 #include "cx/registry/search.hpp"
 #include "cx/registry/site.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/lock.hpp"
 #include "cx/support/process.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/time.hpp"
@@ -264,15 +267,38 @@ Result<std::string> check_url(const CheckOptions& options) {
     });
 }
 
+/** The features a build of the check asks for, as the rest of its dependency's table. */
+struct FeatureSet {
+    std::string_view label;
+    std::string keys;
+};
+
+/// The feature sets to build: the default ones, and with `feature_sets` also none and all of them.
+std::vector<FeatureSet> feature_sets(const CheckOptions& options, const IndexVersion& entry) {
+    std::vector<FeatureSet> out{{.label = "its default features", .keys = ""}};
+    std::string all;
+    for (const auto& [feature, _] : entry.features) {
+        if (feature != "default") {
+            all += (all.empty() ? "" : ", ") + toml::quote(feature);
+        }
+    }
+    if (options.feature_sets && !all.empty()) {
+        out.push_back({.label = "no features", .keys = ", default-features = false"});
+        out.push_back({.label = "all features", .keys = std::format(", features = [{}]", all)});
+    }
+    return out;
+}
+
 /// The program that uses the package.
 Result<void> write_consumer(const path& dir, const CheckOptions& options, const IndexVersion& entry,
-                            const std::optional<std::string>& header) {
+                            const std::optional<std::string>& header, const FeatureSet& features) {
     const bool c = entry.language == "c";
     const int standard = std::max(c ? 11 : 17, entry.public_standard().value_or(0));
     const auto manifest =
         std::format("[package]\nname = \"cx-index-check\"\nversion = \"0.0.0\"\nlanguage = \"{}\"\nstandard = {}\n\n"
-                    "[dependencies]\n{} = {{ version = \"={}\", registry = \"index-check\" }}\n",
-                    c ? "c" : "c++", standard, toml::format_key(options.name), options.version);
+                    "[dependencies]\n{} = {{ version = \"={}\", registry = \"index-check\"{} }}\n",
+                    c ? "c" : "c++", standard, toml::format_key(options.name), options.version,
+                    features.keys);
     const auto source =
         (header ? std::format("#include <{}>\n\n", *header) : std::string{}) + "int main(void) { return 0; }\n";
     return fs::write_file(dir / "cx.toml", manifest).and_then([&] {
@@ -392,6 +418,7 @@ Result<Imported> import(const path& index, const registry::Recipe& recipe, bool 
     auto notes = recipe.notes;
     entry.url = archive->first;
     entry.checksum = "sha256:" + sha256_hex(archive->second);
+    entry.published = time::now();
     auto temp = TempDir::create();
     if (!temp) {
         return forward_error(temp);
@@ -484,6 +511,11 @@ Result<bool> check(const CheckOptions& options) {
     if (!index) {
         return forward_error(index);
     }
+    // Checks of the same index share this cache, so another cx that runs one has to finish first.
+    auto lock = FileLock::acquire(index->cache_directory().string() + ".check.lock", "the cache of `cx index check`");
+    if (!lock) {
+        return forward_error(lock);
+    }
     if (auto emptied = fs::remove_all(index->cache_directory()); !emptied) {
         return forward_error(emptied);
     }
@@ -498,7 +530,7 @@ Result<bool> check(const CheckOptions& options) {
                     options.registry.value_or(options.index.string()));
     }
     term::status("Checking", "{} v{} on {}", options.name, options.version, platform);
-    std::optional<std::string> header = options.header;
+    std::optional<std::string> header = options.header ? options.header : entry->header;
     auto sources = index->fetch(options.name, *entry);
     if (!sources && options.registry && sources.error().kind() == ErrorKind::Network) {
         return forward_error(sources); // says nothing about the package
@@ -511,7 +543,7 @@ Result<bool> check(const CheckOptions& options) {
         if (!header) {
             term::note(
                 std::format("cx can't tell which header of `{}` to include, so the check only links it; name one "
-                            "with `--header`",
+                            "with `header` in its entry, or with `--header`",
                             options.name));
         }
     }
@@ -519,10 +551,7 @@ Result<bool> check(const CheckOptions& options) {
         header.reset();
     }
     const auto dir = temp->dir() / "check";
-    auto written = write_consumer(dir, options, *entry, header).and_then([&] {
-        return fs::write_file(dir / ".cx" / "config.toml", consumer_config(*url, options.keys));
-    });
-    if (!written) {
+    if (auto written = fs::write_file(dir / ".cx" / "config.toml", consumer_config(*url, options.keys)); !written) {
         return forward_error(written);
     }
     std::vector<std::pair<std::string, std::string>> env{{"CX_REGISTRY_INDEX_CHECK", *url},
@@ -536,19 +565,31 @@ Result<bool> check(const CheckOptions& options) {
     if (!ok) {
         term::warn(sources.error().message());
     }
-    for (const auto& profile : options.profiles) {
+    const auto sets = feature_sets(options, *entry);
+    for (const auto& set : sets) {
         if (!ok) {
             break;
         }
-        std::vector<std::string> argv{self->string(), "build", "--profile", profile};
-        if (options.target) {
-            argv.insert(argv.end(), {"--target", *options.target});
+        if (auto written = write_consumer(dir, options, *entry, header, set); !written) {
+            return forward_error(written);
         }
-        auto built = process::run(argv, {.cwd = dir, .stdout_to_stderr = true, .env = env});
-        if (!built) {
-            return forward_error(built);
+        if (sets.size() > 1) {
+            term::status("Checking", "{} v{} with {}", options.name, options.version, set.label);
         }
-        ok = built->ok();
+        for (const auto& profile : options.profiles) {
+            if (!ok) {
+                break;
+            }
+            std::vector<std::string> argv{self->string(), "build", "--profile", profile};
+            if (options.target) {
+                argv.insert(argv.end(), {"--target", *options.target});
+            }
+            auto built = process::run(argv, {.cwd = dir, .stdout_to_stderr = true, .env = env});
+            if (!built) {
+                return forward_error(built);
+            }
+            ok = built->ok();
+        }
     }
     (void)fs::remove_all(index->cache_directory());
     if (options.record && !options.registry) {
@@ -567,8 +608,7 @@ Result<bool> check(const CheckOptions& options) {
     return ok;
 }
 
-Result<std::vector<Subject>> changed_versions(const path& index, const std::string& since,
-                                              const cfg::Platform& platform) {
+Result<std::map<std::string, std::vector<IndexVersion>>> versions_at(const path& index, const std::string& since) {
     const auto git = [&](std::vector<std::string> args) {
         args.insert(args.begin(), {"git", "-C", index.string()});
         return process::run(args, {.capture_stdout = true, .silence_stderr = true});
@@ -584,31 +624,52 @@ Result<std::vector<Subject>> changed_versions(const path& index, const std::stri
     }
     auto commit = base->stdout_text;
     commit.erase(commit.find_last_not_of("\r\n") + 1);
+    auto files = git({"ls-tree", "-r", "-z", "--name-only", commit});
+    if (!files) {
+        return forward_error(files);
+    }
+    constexpr std::string_view kScopes = "scopes/";
+    std::map<std::string, std::vector<IndexVersion>> out;
+    for (const auto part : files->stdout_text | std::views::split('\0')) {
+        const std::string file{part.begin(), part.end()};
+        const auto name = file.starts_with(kScopes) ? file.substr(kScopes.size()) : file.substr(file.rfind('/') + 1);
+        if (!is_valid_package_name(name) || registry::index_path(name) != file) {
+            continue;
+        }
+        auto text = git({"show", std::format("{}:./{}", commit, file)});
+        if (!text) {
+            return forward_error(text);
+        }
+        auto versions =
+            registry::parse_index_file(text->stdout_text, name, std::format("{}:{}", since, file));
+        if (!versions) {
+            return forward_error(versions);
+        }
+        out.emplace(name, std::move(*versions));
+    }
+    return out;
+}
+
+Result<std::vector<Subject>> changed_versions(const path& index, const std::string& since,
+                                              const cfg::Platform& platform) {
+    auto before = versions_at(index, since);
+    if (!before) {
+        return forward_error(before);
+    }
     auto packages = registry::collect_packages(index);
     if (!packages) {
         return forward_error(packages);
     }
     std::vector<Subject> out;
     for (const auto& package : *packages) {
-        const auto file = registry::index_path(package.name);
-        // Fails for a package that is new.
-        const auto old_text = git({"show", std::format("{}:./{}", commit, file)});
-        if (!old_text) {
-            return std::unexpected(old_text.error());
-        }
-        auto old = old_text->ok() ? registry::parse_index_file(old_text->stdout_text, package.name,
-                                                               std::format("{}:{}", since, file))
-                                  : Result<std::vector<IndexVersion>>{std::vector<IndexVersion>{}};
-        if (!old) {
-            return forward_error(old);
-        }
+        const auto& old = (*before)[package.name];
         for (const auto& version : package.versions) {
-            const auto before = std::ranges::find(*old, version.version, &IndexVersion::version);
-            if (before != old->end()) {
-                if (registry::serialize_index_version(*before) == registry::serialize_index_version(version)) {
+            const auto was = std::ranges::find(old, version.version, &IndexVersion::version);
+            if (was != old.end()) {
+                if (registry::serialize_index_version(*was) == registry::serialize_index_version(version)) {
                     continue;
                 }
-                if (before->checksum != version.checksum) {
+                if (was->checksum != version.checksum) {
                     term::warn(std::format("the archive of `{}` {} changed, but projects have its checksum in their "
                                            "`cx.lock`; yank it and add a new version instead",
                                            package.name, version.version));
@@ -626,6 +687,45 @@ Result<std::vector<Subject>> changed_versions(const path& index, const std::stri
         }
     }
     return out;
+}
+
+Result<std::vector<Subject>> newest_versions(const path& index, const cfg::Platform& platform) {
+    return registry::collect_packages(index).transform([&](const std::vector<registry::SitePackage>& packages) {
+        std::vector<Subject> out;
+        for (const auto& package : packages) {
+            const auto newest = registry::search_entry(package.name, package.versions);
+            for (const auto& version : package.versions) {
+                if (newest && version.version.to_string() == newest->version && !version.yanked &&
+                    registry::builds_on(version, platform)) {
+                    out.push_back({.name = package.name, .version = version.version});
+                }
+            }
+        }
+        return out;
+    });
+}
+
+Result<std::vector<Subject>> dependents_of(const path& index, const std::vector<Subject>& subjects,
+                                           const cfg::Platform& platform) {
+    std::set<std::string> names;
+    for (const auto& subject : subjects) {
+        names.insert(subject.name);
+    }
+    return newest_versions(index, platform).and_then([&](std::vector<Subject> all) -> Result<std::vector<Subject>> {
+        std::vector<Subject> out;
+        for (auto& candidate : all) {
+            auto versions = versions_of(index, candidate.name);
+            if (!versions) {
+                return forward_error(versions);
+            }
+            const auto entry = std::ranges::find(*versions, candidate.version, &IndexVersion::version);
+            if (!names.contains(candidate.name) && entry != versions->end() &&
+                std::ranges::any_of(entry->dependencies, [&](const auto& dep) { return names.contains(dep.name); })) {
+                out.push_back(std::move(candidate));
+            }
+        }
+        return out;
+    });
 }
 
 Result<std::vector<Subject>> parse_pending(std::string_view text, std::string_view origin) {
@@ -998,6 +1098,73 @@ Result<std::optional<Version>> bump(const BumpOptions& options) {
     return *version;
 }
 
+Result<ArchiveReport> archives(const path& index, const std::optional<path>& out) {
+    if (http::offline()) {
+        return fail_kind(ErrorKind::Network, "looking at upstream's archives needs the network; run without `--offline`");
+    }
+    auto packages = registry::collect_packages(index);
+    if (!packages) {
+        return forward_error(packages);
+    }
+    struct Item {
+        std::string label;
+        std::string url;
+        std::string sha256;
+    };
+    ArchiveReport report;
+    std::vector<Item> items;
+    std::set<std::string> seen;
+    constexpr std::string_view kSha256 = "sha256:";
+    for (const auto& package : *packages) {
+        for (const auto& version : package.versions) {
+            if (version.yanked || !version.url || !http::is_http_url(*version.url) ||
+                !version.checksum.starts_with(kSha256) || !seen.insert(version.checksum).second) {
+                continue;
+            }
+            auto sha256 = version.checksum.substr(kSha256.size());
+            if (out && fs::exists(*out / "archives" / sha256)) {
+                ++report.good;
+                continue;
+            }
+            items.push_back({.label = std::format("`{}` {}", package.name, version.version),
+                             .url = *version.url,
+                             .sha256 = std::move(sha256)});
+        }
+    }
+    // A few at a time: archives can be large.
+    constexpr std::size_t kBatch = 8;
+    for (std::size_t begin = 0; begin < items.size(); begin += kBatch) {
+        const auto count = std::min(kBatch, items.size() - begin);
+        std::vector<http::Request> requests;
+        for (std::size_t i = 0; i < count; ++i) {
+            term::status("Downloading", "{}", items[begin + i].url);
+            requests.push_back({.url = items[begin + i].url});
+        }
+        auto responses = http::get_all(requests);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& item = items[begin + i];
+            const auto& response = responses[i];
+            if (!response) {
+                report.problems.push_back(std::format("{}: {}", item.label, response.error().message()));
+            } else if (!response->ok()) {
+                report.problems.push_back(
+                    std::format("{}: `{}` answered HTTP {}", item.label, item.url, response->status));
+            } else if (const auto actual = sha256_hex(response->body); actual != item.sha256) {
+                report.problems.push_back(std::format("{}: `{}` changed: the index says {}, the archive is {}",
+                                                      item.label, item.url, item.sha256, actual));
+            } else {
+                if (out) {
+                    if (auto written = fs::write_file(*out / "archives" / item.sha256, response->body); !written) {
+                        return forward_error(written);
+                    }
+                }
+                ++report.good;
+            }
+        }
+    }
+    return report;
+}
+
 Result<std::size_t> site(const SiteOptions& options) {
     auto packages = registry::collect_packages(options.index);
     auto checks = registry::load_checks(options.index);
@@ -1008,6 +1175,27 @@ Result<std::size_t> site(const SiteOptions& options) {
                         .checks = std::move(*checks),
                         .base_url = options.base_url,
                         .title = options.title};
+    if (options.advisories) {
+        auto advisories = audit::load_database(*options.advisories);
+        if (!advisories) {
+            return forward_error(advisories);
+        }
+        for (const auto& advisory : *advisories) {
+            const auto package = std::ranges::find(site.packages, advisory.package, &registry::SitePackage::name);
+            if (advisory.withdrawn || package == site.packages.end()) {
+                continue;
+            }
+            registry::SiteAdvisory shown{
+                .package = advisory.package, .id = advisory.id, .title = advisory.title, .url = advisory.url};
+            for (const auto& version : package->versions) {
+                if (audit::affects(advisory, version.version)) {
+                    shown.versions.push_back(version.version.to_string());
+                }
+            }
+            site.advisories.push_back(std::move(shown));
+        }
+        std::ranges::sort(site.advisories, {}, &registry::SiteAdvisory::id);
+    }
     if (options.readmes) {
         auto index =
             fs::absolute(options.index).and_then([](const path& dir) { return registry::Index::open(dir.string()); });

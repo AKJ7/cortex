@@ -128,18 +128,17 @@ semver-check-exclude = ["include/mylib/win32.hpp"]
 It applies to both versions, and always comes from the current `cx.toml`. A
 pattern that matches no header is a warning.
 
-## Checking a release without a registry
+## Checking a release first
 
-`cx publish --dry-run` runs every check and uploads nothing. Without a
-configured registry it still checks the metadata and the dependencies'
-sources, packages, and builds the archive, then says what it left out:
+`cx publish --dry-run` runs every check and uploads nothing: the metadata, the
+dependencies' sources, the archive (which it builds), whether the version is new
+in the registry, and the API. Without a configured registry it compares with
+[the public index](registries.md#the-public-index). If that can't be reached,
+the version, the dependencies' registry and the API aren't checked, with a warning.
 
-```
-warning: no registry is configured: the version, the dependencies' registry and the API were not checked
-```
-
-With `--registry` or `--index`, and for a real `cx publish`, the registry is
-needed.
+The public index takes packages by pull request, not from `cx publish`. Fork
+[cx-index](https://github.com/AKJ7/cx-index), run `cx publish --index
+<CHECKOUT>` in your package, and propose the change.
 
 ## Publishing a workspace
 
@@ -178,6 +177,9 @@ core = "^1.2"      # inside the workspace this is still the member `core`
   member that the registry doesn't have yet, cx says to publish that one too.
 
 `--binaries` takes one package at a time.
+
+[`examples/42-team-registry`](https://github.com/AKJ7/cortex/tree/master/examples/42-team-registry)
+publishes a workspace to a registry on your machine.
 
 ## What a registry requires
 

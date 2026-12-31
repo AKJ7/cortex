@@ -54,7 +54,8 @@ CPP
 run() { # <expected> <command...>
     local expected="$1" got
     shift
-    got="$(timeout 60 "$@" 2>&1 < /dev/null | tr -d '\r')" || true
+    # QEMU's Cortex-M boards say this when they start; their programs' output is on stderr, too.
+    got="$(timeout 60 "$@" 2>&1 < /dev/null | tr -d '\r' | grep -vx 'Timer with period zero, disabling')" || true
     if [[ "$got" != "$expected" ]]; then
         echo "FAILED: $* printed: $got" >&2
         exit 1
@@ -81,7 +82,7 @@ SECTIONS {
   .init_array : { __init_array_start = .; KEEP(*(.init_array*)) __init_array_end = .; } > FLASH
   .data : { *(.data*) } > RAM
   .bss : { __bss_start__ = .; *(.bss*) *(COMMON) __bss_end__ = .; } > RAM
-  end = .; stack_top = ORIGIN(RAM) + LENGTH(RAM);
+  __end__ = .; end = .; stack_top = ORIGIN(RAM) + LENGTH(RAM);
 }
 LD
         "${bin}gcc" "${flags[@]}" -c "$tmp/start.c" -o "$tmp/start.o"
@@ -143,7 +144,7 @@ hosted() {
         [[ -z "$mode" ]] || options=("$mode")
         "${bin}gcc" "${options[@]}" "$tmp/c.c" -o "$tmp/c"
         "${bin}g++" "${options[@]}" "$tmp/cpp.cpp" -o "$tmp/cpp"
-        "${bin}g++" "${options[@]}" -std=c++23 -O2 -flto "$tmp/threads.cpp" -o "$tmp/threads"
+        "${bin}g++" "${options[@]}" -std=c++23 -O2 -flto -pthread "$tmp/threads.cpp" -o "$tmp/threads"
         run "hello from C" "${emulator[@]}" "$tmp/c"
         run "hello from C++" "${emulator[@]}" "$tmp/cpp"
         run "2 threads" "${emulator[@]}" "$tmp/threads"
@@ -153,6 +154,14 @@ hosted() {
     if [[ -z "$target" ]]; then
         "${bin}g++" -fsanitize=address,undefined "$tmp/cpp.cpp" -o "$tmp/asan"
         run "hello from C++" env ASAN_OPTIONS=detect_leaks=0 "$tmp/asan"
+        echo 'int main(int argc, char**) { int* p = new int[4]; p[3 + argc] = 1; int r = p[3 + argc]; delete[] p; return r; }' \
+            > "$tmp/overflow.cpp"
+        "${bin}g++" -fsanitize=address "$tmp/overflow.cpp" -o "$tmp/overflow"
+        if "$tmp/overflow" 2> "$tmp/overflow.txt" || ! grep -q heap-buffer-overflow "$tmp/overflow.txt"; then
+            echo "error: AddressSanitizer missed an overflow" >&2
+            cat "$tmp/overflow.txt" >&2
+            exit 1
+        fi
     fi
 }
 

@@ -1217,6 +1217,8 @@ See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#s
 | `cx index init` | Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it |
 | `cx index import` | Draft entries from vcpkg ports or Conan recipes |
 | `cx index check` | Build versions as a user would, with nothing from the cache |
+| `cx index lint` | Check entries without building them: fields, overlays, dependencies, and that published versions stay |
+| `cx index archives` | Download upstream's archives, and report those that changed or are gone |
 | `cx index bump` | Add upstream's newest releases of packages |
 | `cx index site` | Write the index's website: a page per package, index.json and a feed of new versions |
 | `cx index pubkey` | Print the public key of a secret key |
@@ -1324,7 +1326,13 @@ in the debug and release profiles. The archive is downloaded again and nothing c
 It fails with exit code 6 when a version doesn't build.
 
 `--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
-CI on pull requests. `--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+CI on pull requests; with `--dependents`, it builds the newest versions of the packages that depend on
+those instead. `--all` takes the newest version of every package. `--shard 2/4` builds the second
+quarter of them, so that several machines can share the work. The program includes the header that the
+entry names (`header`), else the one named after the package. `--feature-sets` also builds a package
+without its default features and with all its features.
+
+`--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
 it asks the registry which versions have no result for this platform, builds them, and sends the
 results. **It runs the build scripts of packages other people published, so run it in a machine or
 container that holds nothing else.**
@@ -1345,9 +1353,54 @@ container that holds nothing else.**
 | `--header <HEADER>` | The header the test program includes (`""`: none) |
 | `--record` | Write the results into the index's checks.toml |
 | `--changed-since <REF>` | Check what was added or changed since this branch or commit |
+| `--dependents` | With `--changed-since`: check what depends on the changed packages instead |
+| `--all` | Check the newest version of every package |
+| `--shard <K/N>` | Only check the K-th of N parts, to spread the work over machines |
+| `--feature-sets` | Also build with no features and with all of them |
 | `--pending` | Check what a `cx-registry` has no result for, and send it the results |
 | `--registry <NAME>` | The registry of `--pending` (default: the default one) |
 | `--every <TIME>` | With `--pending`: look for new versions this often (`5m`), forever |
+
+### cx index lint
+
+Check entries without building them: fields, overlays, dependencies, and that published versions stay
+
+**Usage:** `cx index lint [OPTIONS]`
+
+Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
+`license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
+index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
+`# TODO:` lines that `cx index import` left.
+
+With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
+that were there already: they can be yanked, but not changed or removed, because projects have them in
+their `cx.lock`.
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--changed-since <REF>` | Only what was added or changed since this branch or commit |
+
+### cx index archives
+
+Download upstream's archives, and report those that changed or are gone
+
+**Usage:** `cx index archives [OPTIONS]`
+
+Compares every version that isn't yanked and has a `url` with its checksum. With `--out <DIR>`, the
+archives are kept as `DIR/archives/<sha256>`, and those that are there already aren't downloaded again.
+Uploaded somewhere and named as `archive-mirror` in the index's `config.toml`, cx reads them when
+upstream's archive is gone. See
+[Archives that change or disappear](../registries.md#archives-that-change-or-disappear).
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--out <DIR>` | Keep them as DIR/archives/&lt;sha256&gt;, for an `archive-mirror` |
 
 ### cx index bump
 
@@ -1383,7 +1436,8 @@ Write the index's website: a page per package, index.json and a feed of new vers
 **Usage:** `cx index site [OPTIONS] <DIR> <OUT>`
 
 Writes plain files that any web server can host. The package pages show the versions, their license,
-platforms (from `platforms` and `checks.toml`), dependencies and dependents.
+platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
+checkout of an advisory database knows about them.
 
 **Arguments:**
 
@@ -1399,6 +1453,7 @@ platforms (from `platforms` and `checks.toml`), dependencies and dependents.
 | `--url <URL>` | The site's address, for the links in the feed |
 | `--title <TEXT>` | The site's title (default: `cx packages`) |
 | `--readme` | Download each package's newest version to show its README |
+| `--advisories <DIR>` | Show the advisories of this directory on the packages' pages |
 
 ### cx index pubkey
 
@@ -1793,8 +1848,9 @@ Versions already in the registry are skipped, and nothing is uploaded before eve
 packaged and checked. Members must depend on each other by version. See
 [Publishing a workspace](../publishing.md#publishing-a-workspace).
 
-`--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
-that need it (the version, the dependencies' registry, the API) with a warning.
+`--dry-run` runs every check without uploading. When no registry is configured, it compares with the
+public index, or skips the checks that need one (the version, the dependencies' registry, the API)
+with a warning if that can't be reached.
 
 **Options:**
 

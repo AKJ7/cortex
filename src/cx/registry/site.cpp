@@ -118,6 +118,25 @@ std::string package_page(const SitePackage& package, const Site& site, const std
     }
     body += std::format("<p class=\"dim\">{}</p>\n", facts);
 
+    std::string advisories;
+    std::map<std::string, std::string> ids_of; // version -> its advisories
+    for (const auto& a : site.advisories) {
+        if (a.package != package.name) {
+            continue;
+        }
+        const bool link = a.url && (a.url->starts_with("https://") || a.url->starts_with("http://"));
+        std::string affected;
+        for (const auto& v : a.versions) {
+            affected += (affected.empty() ? "" : ", ") + v;
+            ids_of[v] += "<br>" + escape_html(a.id);
+        }
+        advisories += std::format("<li>{}: {} <span class=\"dim\">({})</span></li>\n",
+                                  link ? std::format("<a href=\"{}\">{}</a>", escape_html(*a.url), escape_html(a.id))
+                                       : escape_html(a.id),
+                                  escape_html(a.title),
+                                  affected.empty() ? "no listed version" : "affects " + escape_html(affected));
+    }
+
     body += "<h2>Versions</h2>\n<div class=\"table\"><table>\n<thead><tr><th>Version</th><th>Published</th>"
             "<th>Platforms</th></tr></thead>\n<tbody>\n";
     for (const auto& v : package.versions | std::views::reverse) {
@@ -127,11 +146,16 @@ std::string package_page(const SitePackage& package, const Site& site, const std
                                ? std::format("<a href=\"{}source/{}/{}/\">{}</a>", root, escape_html(package.name),
                                              escape_html(text), escape_html(text))
                                : escape_html(text);
-        body += std::format("<tr><td>{}{}</td><td>{}</td><td>{}</td></tr>\n", label, v.yanked ? " (yanked)" : "",
+        const auto ids = ids_of.find(text);
+        body += std::format("<tr><td>{}{}{}</td><td>{}</td><td>{}</td></tr>\n", label, v.yanked ? " (yanked)" : "",
+                            ids == ids_of.end() ? "" : ids->second,
                             v.published ? date(*v.published) : "<span class=\"dim\">unknown</span>",
                             platforms_cell(v, it == checks.end() ? std::vector<const Check*>{} : it->second));
     }
     body += "</tbody></table></div>\n";
+    if (!advisories.empty()) {
+        body += "<h2>Advisories</h2>\n<ul>\n" + advisories + "</ul>\n";
+    }
 
     if (!shown.dependencies.empty()) {
         body += "<h2>Dependencies</h2>\n<ul>\n";

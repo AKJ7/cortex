@@ -59,6 +59,9 @@ the terminal has no Unicode. With `NO_GRAPHICS=1` in the environment, it is
 written as sentences, for screen readers. It goes to stderr. When no lines can be
 shown, the help is at the end of the `error:` line instead, after a semicolon.
 
+[`examples/40-readable-errors`](https://github.com/AKJ7/cortex/tree/master/examples/40-readable-errors)
+has a few broken `cx.toml` files to try it with.
+
 ## `--message-format json`
 
 `build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info`,

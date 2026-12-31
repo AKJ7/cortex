@@ -72,6 +72,9 @@ export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null
 
+# Without a configured registry, cx would ask the public index.
+export CX_TEST_DEFAULT_REGISTRY=none
+
 STEP=""
 step() { STEP="$*"; printf '\n=== %s\n' "$*"; }
 fail() {
@@ -2176,6 +2179,27 @@ stop_server() {
     SERVER_PID=""
 }
 
+# start_registry ROOT [ARGS...]: runs `cx-registry serve` on a free port, in $REGISTRY_PORT.
+start_registry() {
+    local root="$1"
+    shift
+    PATH="$WORK/no-tar:$PATH" "$CX_REGISTRY_BIN" serve "$root" --listen 127.0.0.1:0 "$@" > "$WORK/registry.log" 2>&1 &
+    REGISTRY_PID=$!
+    # Up to 30s, as in start_server.
+    for _ in $(seq 300); do
+        REGISTRY_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/registry.log" | head -1)"
+        [[ -n "$REGISTRY_PORT" ]] && return 0
+        kill -0 "$REGISTRY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
+}
+stop_registry() {
+    kill "$REGISTRY_PID"
+    wait "$REGISTRY_PID" 2>/dev/null || true
+    REGISTRY_PID=""
+}
+
 start_server
 export CX_REGISTRY="http://127.0.0.1:$PORT"
 
@@ -2324,6 +2348,7 @@ cd "$index"
 expect_contains "$("$CX" index import vcpkg "$WORK/ports" wave --dry-run 2>/dev/null)" 'options = { WAVE_READY = "ON" }'
 [[ ! -e wa ]] || fail "--dry-run wrote an entry"
 "$CX" -q index import vcpkg "$WORK/ports" wave
+expect_contains "$(cat wa/ve/wave)" "published = "
 expect_contains "$(cat wa/ve/wave)" "checksum = \"sha256:$sha256\""
 expect_contains "$(cat wa/ve/wave)" '"wave.cpp" = "sha256:'
 expect_contains "$(cat search.toml)" 'name = "wave"'
@@ -2389,6 +2414,30 @@ expect_contains "$(cat "$WORK/site/packages/wave/index.html")" "wave says &lt;he
 expect_contains "$(cat "$WORK/site/index.html")" "packages/ripple/index.html"
 expect_contains "$(cat "$WORK/site/feed.xml")" "https://packages.example/packages/wave/index.html"
 "$PYTHON" -I -c 'import json, sys, xml.dom.minidom as x; json.load(open(sys.argv[1])); x.parse(sys.argv[2])' "$WORK/site/index.json" "$WORK/site/feed.xml"
+# archives: what upstream still has, and the copies an index can name for the rest.
+"$CX" -q index archives --out "$WORK/mirror" || fail "the archives aren't as the index says"
+cmp "$INDEX/upstream/wave-1.0.0.tar.gz" "$WORK/mirror/archives/$sha256" || fail "the archive was not kept"
+mv "$INDEX/upstream/wave-1.0.0.tar.gz" "$WORK/wave-1.0.0.gone"
+out="$("$CX" index archives 2>&1)" && fail "a missing archive was not reported"
+expect_contains "$out" "\`ripple\` 1.0.0: " # the same archive as wave's, so it is listed once
+expect_contains "$out" "answered HTTP 404"
+cp config.toml "$WORK/config.before"
+rm -rf "$WORK/mirror-home"
+cd "$WORK/waveapp"
+sed 's/^wave = .*/wave = "=1.0.0"/' cx.toml > cx.toml.new && mv cx.toml.new cx.toml
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" && fail "a build without its archive passed"
+expect_contains "$out" "could not download \`wave\` 1.0.0"
+printf 'archive-mirror = "%s"\n' "$FILE_URL$WORK/mirror" >> "$index/config.toml"
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" || fail "the index's copy was not used: $out"
+expect_contains "$out" "came from the index's mirror"
+# A copy that was changed is as good as none.
+echo changed >> "$WORK/mirror/archives/$sha256"
+rm -rf "$WORK/mirror-home"
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" && fail "a changed copy was accepted"
+expect_contains "$out" "could not download \`wave\` 1.0.0"
+mv "$WORK/wave-1.0.0.gone" "$INDEX/upstream/wave-1.0.0.tar.gz"
+cp "$WORK/config.before" "$index/config.toml"
+cd "$index"
 # platforms: cx add warns when this machine isn't listed.
 edit 's/^(build = .*)/$1\nplatforms = ["cfg(target_os = \\"none\\")"]/' ri/pp/ripple
 cd "$WORK/waveapp"
@@ -2423,6 +2472,41 @@ git add ti && git commit -qm "tide 1.0.0" && git push -q origin main && git fetc
 expect_contains "$("$CX" index check --changed-since origin/main 2>&1)" "no version to check has changed"
 if out="$("$CX" index check --changed-since nowhere 2>&1)"; then fail "an unknown branch was accepted"; fi
 expect_contains "$out" "git doesn't know \`nowhere\`"
+# lint: a published version can be yanked, but not changed or removed.
+if out="$("$CX" index lint 2>&1)"; then fail "an entry without a license passed"; fi
+expect_contains "$out" "no-license: \`tide\` 1.0.0"
+"$CX" -q index lint --changed-since origin/main || fail "an unchanged index has problems"
+cp ti/de/tide "$WORK/tide.before"
+echo 'yanked = true' >> ti/de/tide
+"$CX" -q index lint --changed-since origin/main || fail "a version can't be yanked"
+sed 's/^strip-prefix = .*/strip-prefix = "other"/' "$WORK/tide.before" > ti/de/tide
+if out="$("$CX" index lint --changed-since origin/main 2>&1)"; then fail "a published version was changed"; fi
+expect_contains "$out" "changed-version: \`tide\` 1.0.0"
+rm ti/de/tide
+if out="$("$CX" index lint --changed-since origin/main 2>&1)"; then fail "a published version was removed"; fi
+expect_contains "$out" "removed-version: \`tide\` 1.0.0"
+cp "$WORK/tide.before" ti/de/tide
+# --dependents, --all, --shard, the entry's header and feature sets.
+mkdir -p "$WORK/stage/surf-1.0.0/include/deep" su/rf
+printf '#pragma once\n#include <tide/tide.h>\n#ifdef CX_FEATURE_SURF_BIG\ninline int big() { return 2; }\n#endif\n' > "$WORK/stage/surf-1.0.0/include/deep/water.h"
+printf '[package]\nname = "surf"\nversion = "1.0.0"\n[features]\nbig = []\n[dependencies]\ntide = { version = "^1", public = true }\n' > "$WORK/stage/surf-1.0.0/cx.toml"
+tar -czf "$INDEX/upstream/surf-1.0.0.tar.gz" -C "$WORK/stage" surf-1.0.0
+printf '[[version]]\nversion = "1.0.0"\nurl = "http://127.0.0.1:%s/upstream/surf-1.0.0.tar.gz"\nheader = "deep/water.h"\nchecksum = "sha256:%s"\n[version.dependencies]\ntide = { version = "^1", public = true }\n[version.features]\nbig = []\n' \
+    "$PORT" "$(sha256 "$INDEX/upstream/surf-1.0.0.tar.gz")" > su/rf/surf
+out="$("$CX" index check --all --shard 1/2 --profile debug --feature-sets 2>&1)" || fail "checking a shard failed: $out"
+expect_contains "$out" "Checking surf v1.0.0 with all features"
+expect_contains "$out" "Passed surf v1.0.0"
+[[ "$out" != *"Passed tide"* ]] || fail "a shard built the other one's package"
+expect_contains "$("$CX" index check --all --shard 3/3 2>&1)" "shard 3/3 has no version to check"
+code=0; "$CX" index check --all --shard 3/2 >/dev/null 2>&1 || code=$?
+expect_eq "$code" 2
+sed 's/^strip-prefix = .*/platforms = []\n&/; s/^checksum/description = "Tides"\n&/' "$WORK/tide.before" > ti/de/tide
+out="$("$CX" index check --changed-since origin/main --dependents --profile debug 2>&1)" || fail "checking the dependents failed: $out"
+expect_contains "$out" "nothing depends on what has changed"
+git add su && git commit -qm surf && git push -q origin main && git fetch -q origin
+out="$("$CX" index check --changed-since origin/main --dependents --profile debug 2>&1)" || fail "checking the dependents failed: $out"
+expect_contains "$out" "Passed surf v1.0.0"
+cp "$WORK/tide.before" ti/de/tide
 # bump.yml's script, with a \`gh\` that only writes down what it was asked.
 upstream 1.0.1 '#error broken'
 "$CX" -q index bump --all --no-check
@@ -2899,6 +2983,57 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     out="$(run_in 39-c-and-cpp "$CX" why --source codec/src/rle.c)"
     expect_contains "$out" "-std=gnu11"
     [[ "$out" != *"-fno-rtti"* && "$out" != *"-std=c++"* ]] || fail "39-c-and-cpp: C++ settings on a C source: $out"
+    # Each mistake is reported with its line, and with the fix where there is one.
+    expect_eq "$(run_in 40-readable-errors "$CX" -q run)" "HELLO!"
+    for mistake in 'version|+ version = "1.0.0"' 'quotes|possible fix: put it in quotes' 'brackets|+ [[bin]]' \
+        'sources|help: remove the others' 'feature|possible fix: did you mean `color`?'; do
+        dir="40-readable-errors/mistakes/${mistake%%|*}"
+        status=0
+        out="$(cd "$dir" && "$CX" tree 2>&1)" || status=$?
+        expect_eq "$status" "3"
+        expect_contains "$out" "${mistake#*|}"
+    done
+    # An index made from a vcpkg port, then upstream's next release. The server stands for upstream.
+    (
+        cd 41-library-index
+        start_server "$PWD/upstream"
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/slug/portfile.cmake
+        "$CX" -q index init target/index
+        "$CX" -q index import vcpkg ports slug --index target/index
+        out="$("$CX" index check slug --index target/index 2>&1)" || fail "41-library-index: the check failed: $out"
+        expect_contains "$out" "Passed slug v1.0.0"
+        expect_eq "$("$CX" -q run -- "Hello, World!" 2>/dev/null)" "hello-world- (slug 1.0.0)"
+        out="$("$CX" index bump slug --index target/index 2>&1)" || fail "41-library-index: the bump failed: $out"
+        expect_contains "$out" "Added slug v1.1.0"
+        "$CX" -q update
+        expect_eq "$("$CX" -q run -- "Hello, World!" 2>/dev/null)" "hello-world (slug 1.1.0)"
+        "$CX" -q index site target/index target/site
+        [[ -f target/site/packages/slug/index.html ]] || fail "41-library-index: the site has no page for slug"
+        stop_server
+    ) || fail "41-library-index failed"
+    # A workspace published to a cx-registry, whose packages belong to who published them first.
+    (
+        cd 42-team-registry
+        "$CX_REGISTRY_BIN" init target/registry 2>/dev/null
+        CX_TOKEN_TEAM="$("$CX_REGISTRY_BIN" user add target/registry alice 2>/dev/null | tr -d '\r')"
+        bob="$("$CX_REGISTRY_BIN" user add target/registry bob 2>/dev/null | tr -d '\r')"
+        start_registry target/registry --quota 100 --max-uploads-per-hour 60
+        export CX_TOKEN_TEAM CX_REGISTRY_TEAM="http://127.0.0.1:$REGISTRY_PORT"
+        "$CX" -q test >/dev/null 2>&1 || fail "42-team-registry: cx test failed"
+        expect_eq "$("$CX" -q run -p howlong -- 1h30m 2>/dev/null)" "1h30m = 5400 s"
+        out="$("$CX" publish --workspace --registry team 2>&1)" || fail "42-team-registry: cx publish failed: $out"
+        expect_contains "$out" "Published howlong v0.1.0"
+        [[ "$out" != *"warning:"* ]] || fail "42-team-registry: publishing warns: $out"
+        expect_contains "$("$CX" publish --workspace --registry team 2>&1)" "nothing to publish"
+        expect_eq "$("$CX" -q x howlong --registry team -- 2h 2>/dev/null)" "2h = 7200 s"
+        if out="$(CX_TOKEN_TEAM="$bob" "$CX" yank durations@0.1.0 --registry team 2>&1)"; then
+            fail "42-team-registry: bob yanked alice's package"
+        fi
+        expect_contains "$out" "not an owner"
+        "$CX" -q owner add durations bob --registry team
+        expect_contains "$("$CX" owner list durations --registry team)" "bob"
+        stop_registry
+    ) || fail "42-team-registry failed"
     [[ -z "$EXAMPLES_FAILED" ]]
 )
 cd "$WORK"
@@ -3464,26 +3599,6 @@ step "publish: path dependencies and missing metadata are refused"
 cd "$WORK"
 
 step "cx-registry: publish through its API, with tokens, a credential provider and a signed index"
-# start_registry ROOT [ARGS...]: runs `cx-registry serve` on a free port, in $REGISTRY_PORT.
-start_registry() {
-    local root="$1"
-    shift
-    PATH="$WORK/no-tar:$PATH" "$CX_REGISTRY_BIN" serve "$root" --listen 127.0.0.1:0 "$@" > "$WORK/registry.log" 2>&1 &
-    REGISTRY_PID=$!
-    # Up to 30s, as in start_server.
-    for _ in $(seq 300); do
-        REGISTRY_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/registry.log" | head -1)"
-        [[ -n "$REGISTRY_PORT" ]] && return 0
-        kill -0 "$REGISTRY_PID" 2>/dev/null || break
-        sleep 0.1
-    done
-    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
-}
-stop_registry() {
-    kill "$REGISTRY_PID"
-    wait "$REGISTRY_PID" 2>/dev/null || true
-    REGISTRY_PID=""
-}
 APIINDEX="$WORK/apiindex"
 "$CX" -q index keygen --out "$WORK/api.key" | tr -d '\r' > "$WORK/api.pub"
 "$CX_REGISTRY_BIN" init "$APIINDEX" --signing-key "$WORK/api.key" 2>/dev/null
@@ -5281,6 +5396,14 @@ step "cx publish --dry-run without a registry"
     [[ -f target/package/dryrun-1.0.0.tar.gz ]] || fail "the dry run packaged nothing"
     if out="$("$CX" publish 2>&1)"; then fail "cx publish without a registry succeeded"; fi
     expect_contains "$out" "no package registry is configured"
+    # The public index is only the default: a dry run goes on when it can't be used, publishing doesn't.
+    export CX_TEST_DEFAULT_REGISTRY="${FILE_URL}$WORK/no-such-index"
+    out="$("$CX" publish --dry-run 2>&1)" || fail "a dry run without the public index failed: $out"
+    expect_contains "$out" "the public index can't be used"
+    expect_contains "$out" "the version, the dependencies' registry and the API were not checked"
+    if out="$("$CX" publish 2>&1)"; then fail "cx publish without the public index succeeded"; fi
+    expect_contains "$out" "no-such-index"
+    export CX_TEST_DEFAULT_REGISTRY=none
     if out="$("$CX" publish --dry-run --registry nowhere 2>&1)"; then fail "a dry run for an unknown registry succeeded"; fi
     expect_contains "$out" "nowhere"
     # What needs no registry is still checked.

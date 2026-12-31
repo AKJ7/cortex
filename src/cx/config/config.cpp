@@ -703,10 +703,13 @@ const Entry* Config::find(std::string_view key) const {
 namespace {
 
 /// The public index's URL and keys. Debug builds read them from `CX_TEST_DEFAULT_REGISTRY`
-/// (`<URL> <KEYS>`) when it is set, for the end-to-end test.
+/// (`<URL> <KEYS>`, or `none`) when it is set, for the end-to-end test.
 std::pair<std::string, std::string> default_registry() {
 #ifndef NDEBUG
     if (const auto test = env("CX_TEST_DEFAULT_REGISTRY")) {
+        if (*test == "none") {
+            return {};
+        }
         const auto space = test->find(' ');
         return {test->substr(0, space), space == std::string::npos ? std::string{} : test->substr(space + 1)};
     }
@@ -737,6 +740,11 @@ Result<std::string> Config::registry_url(const std::optional<std::string>& name)
     return fail("no package registry is configured: run `cx config set registries.default <URL>` (or add "
                 "`[registries] default = \"<URL>\"` to `.cx/config.toml`), or set CX_REGISTRY to an index URL "
                 "(https://..., or file:///path/to/index)");
+}
+
+bool Config::uses_public_index() const {
+    return !env(registry_variable(std::nullopt)) && find("registries.default") == nullptr &&
+           !default_registry().first.empty();
 }
 
 std::optional<Mirror> Config::mirror(const std::optional<std::string>& name) const {

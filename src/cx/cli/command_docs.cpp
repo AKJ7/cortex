@@ -413,10 +413,33 @@ in the debug and release profiles. The archive is downloaded again and nothing c
 It fails with exit code 6 when a version doesn't build.
 
 `--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
-CI on pull requests. `--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+CI on pull requests; with `--dependents`, it builds the newest versions of the packages that depend on
+those instead. `--all` takes the newest version of every package. `--shard 2/4` builds the second
+quarter of them, so that several machines can share the work. The program includes the header that the
+entry names (`header`), else the one named after the package. `--feature-sets` also builds a package
+without its default features and with all its features.
+
+`--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
 it asks the registry which versions have no result for this platform, builds them, and sends the
 results. **It runs the build scripts of packages other people published, so run it in a machine or
 container that holds nothing else.**
+)md"},
+{"index lint", R"md(
+Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
+`license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
+index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
+`# TODO:` lines that `cx index import` left.
+
+With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
+that were there already: they can be yanked, but not changed or removed, because projects have them in
+their `cx.lock`.
+)md"},
+{"index archives", R"md(
+Compares every version that isn't yanked and has a `url` with its checksum. With `--out <DIR>`, the
+archives are kept as `DIR/archives/<sha256>`, and those that are there already aren't downloaded again.
+Uploaded somewhere and named as `archive-mirror` in the index's `config.toml`, cx reads them when
+upstream's archive is gone. See
+[Archives that change or disappear](../registries.md#archives-that-change-or-disappear).
 )md"},
 {"index bump", R"md(
 Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
@@ -426,7 +449,8 @@ checksum and overlay, and checked like `cx index check`; when that fails, the in
 )md"},
 {"index site", R"md(
 Writes plain files that any web server can host. The package pages show the versions, their license,
-platforms (from `platforms` and `checks.toml`), dependencies and dependents.
+platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
+checkout of an advisory database knows about them.
 )md"},
 
 // --- installing and distributing -----------------------------------------------------
@@ -496,8 +520,9 @@ Versions already in the registry are skipped, and nothing is uploaded before eve
 packaged and checked. Members must depend on each other by version. See
 [Publishing a workspace](../publishing.md#publishing-a-workspace).
 
-`--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
-that need it (the version, the dependencies' registry, the API) with a warning.
+`--dry-run` runs every check without uploading. When no registry is configured, it compares with the
+public index, or skips the checks that need one (the version, the dependencies' registry, the API)
+with a warning if that can't be reached.
 )md"},
 {"semver-check", R"md(
 Compares the public API (the headers in `include/` and what C++20 modules export) with the newest

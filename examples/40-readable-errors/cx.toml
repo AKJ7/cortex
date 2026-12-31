@@ -1,0 +1,22 @@
+# Errors that show the line they are about. This cx.toml is correct; each directory in
+# mistakes/ has one with a mistake in it. cx only reports it, and never changes the file.
+#
+#   cx run                                      # HELLO! (Hello! with --no-default-features)
+#   cd mistakes/version && cx tree              # `fix:` shows the line before (-) and after (+)
+#   cd mistakes/quotes && cx tree               # a version without quotes: cx guesses, so `possible fix:`
+#   cd mistakes/brackets && cx tree             # [bin] for [[bin]]
+#   cd mistakes/sources && cx tree              # two places marked in one line
+#   cd mistakes/feature && cx tree              # a mistyped name: the closest one there is
+#   NO_GRAPHICS=1 cx tree                       # in any of them: sentences, for screen readers
+#   cx tree; echo $?                            # 3, the exit code of every mistake in a cx.toml
+#
+# Change the line as `fix:` shows, and `cx tree` works. Without one (sources), the choice is yours.
+[package]
+name = "readable_errors"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[features]
+default = ["shout"]
+shout = []

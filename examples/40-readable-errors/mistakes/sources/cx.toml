@@ -1,0 +1,6 @@
+[package]
+name = "app"
+version = "1.0.0"
+
+[dependencies]
+text = { path = "../text", git = "https://example.com/text.git" }

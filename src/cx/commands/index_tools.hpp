@@ -3,7 +3,8 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief Maintaining an index of upstream libraries: `cx index init`, `import`, `check`, `bump` and `site`.
+ * @brief Maintaining an index of upstream libraries: `cx index init`, `import`, `lint`, `check`, `bump`,
+ * `archives` and `site`.
  *
  * They work on a local index directory (a checkout of the index's repository). Entries point at
  * upstream's archives, so these commands are what downloads them, hashes them and tries them out.
@@ -63,6 +64,8 @@ struct CheckOptions {
     std::optional<std::string> target = std::nullopt;
     /** The header the test program includes; nullopt lets cx choose one, `""` includes none. */
     std::optional<std::string> header = std::nullopt;
+    /** Also build without the default features, and with all of them, when the version has features. */
+    bool feature_sets = false;
     /** Write the result into the index's `checks.toml`. */
     bool record = false;
     /** Variables with secrets, which the build doesn't get. */
@@ -85,6 +88,71 @@ struct Subject {
     std::string name;
     Version version;
 };
+
+/**
+ * @brief The entries of an index where the current branch left another one.
+ *
+ * @param index The index directory, inside a git repository
+ * @param since The branch or commit
+ * @return Every package's versions by name, or an error when git doesn't know `since`
+ */
+Result<std::map<std::string, std::vector<registry::IndexVersion>>> versions_at(const std::filesystem::path& index,
+                                                                               const std::string& since);
+
+/**
+ * @brief The newest version of every package that builds on a platform, for `cx index check --all`.
+ *
+ * @param index The index directory
+ * @param platform Where they would be built
+ * @return The versions by name, or an error when the index can't be read
+ */
+Result<std::vector<Subject>> newest_versions(const std::filesystem::path& index, const cfg::Platform& platform);
+
+/**
+ * @brief The newest versions of the packages that depend on others directly.
+ *
+ * @param index The index directory
+ * @param subjects The packages they depend on, which aren't in the result themselves
+ * @param platform Where they would be built
+ * @return The versions by name, or an error when the index can't be read
+ */
+Result<std::vector<Subject>> dependents_of(const std::filesystem::path& index, const std::vector<Subject>& subjects,
+                                           const cfg::Platform& platform);
+
+/** @brief Something lint() found. */
+struct Problem {
+    /** The rule's name: `no-license`. */
+    std::string rule;
+    /** What is wrong and how to solve it. */
+    std::string message;
+};
+
+/**
+ * @brief Checks the entries of an index without building anything, for `cx index lint`.
+ *
+ * @param index The index directory
+ * @param since Only look at what changed since this branch or commit, and at whether published versions
+ *              stayed as they were; nullopt looks at every version that isn't yanked
+ * @return What is wrong, by package, or an error when the index can't be read
+ */
+Result<std::vector<Problem>> lint(const std::filesystem::path& index, const std::optional<std::string>& since);
+
+/** @brief What archives() found. */
+struct ArchiveReport {
+    /** How many archives are as the index says. */
+    std::size_t good = 0;
+    /** A sentence for each that changed or can't be downloaded. */
+    std::vector<std::string> problems;
+};
+
+/**
+ * @brief Downloads upstream's archives and compares them with their checksums, for `cx index archives`.
+ *
+ * @param index The index directory
+ * @param out Keep the good ones as `<out>/archives/<sha256>`, and skip those that are there already
+ * @return The result, or an error when the index can't be read or a file can't be written
+ */
+Result<ArchiveReport> archives(const std::filesystem::path& index, const std::optional<std::filesystem::path>& out);
 
 /**
  * @brief The versions a branch of the index's repository adds or changes, for `cx index check --changed-since`.
@@ -228,6 +296,8 @@ struct SiteOptions {
     std::string title;
     /** Download the newest version of every package for its README. */
     bool readmes = false;
+    /** A directory of advisories, as `cx audit --db` reads it, to show on the packages' pages. */
+    std::optional<std::filesystem::path> advisories = std::nullopt;
 };
 
 /**

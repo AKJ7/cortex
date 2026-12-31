@@ -11,10 +11,13 @@ out="${2:-$here/../target/toolchains}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 "$here/fetch.sh" "$out/sources"
-docker build -q -t cx-toolchains "$here" > /dev/null
-in_container() {
+docker build -q --target build -t cx-toolchains "$here" > /dev/null
+docker build -q --target test -t cx-toolchains-test "$here" > /dev/null
+in_container() { # <image> <command...>
+    local image="$1"
+    shift
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e JOBS="${JOBS:-$(nproc)}" \
-        -v "$here:/toolchains:ro" -v "$out:/out" -w /out cx-toolchains "$@"
+        -v "$here:/toolchains:ro" -v "$out:/out" -w /out "$image" "$@"
 }
-in_container /toolchains/build.sh "$recipe"
-in_container /toolchains/test.sh "$recipe"
+in_container cx-toolchains /toolchains/build.sh "$recipe"
+in_container cx-toolchains-test /toolchains/test.sh "$recipe"

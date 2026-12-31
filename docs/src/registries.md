@@ -34,6 +34,18 @@ A private registry needs a token: store it with `cx login --registry
 internal`, or set `CX_TOKEN_INTERNAL`. See
 [Credentials](configuration.md#credentials).
 
+## The public index
+
+Without a configured default registry, cx uses the public index,
+`https://akj7.github.io/cx-index`. It lists upstream libraries under names
+without a scope, is signed, and needs no setup: its key is built into cx.
+
+- **To add a package** or a version, open a pull request at
+  [cx-index](https://github.com/AKJ7/cx-index).
+- **To use another registry** instead, set `registries.default` or `CX_REGISTRY`.
+  cx then never asks the public index. A name comes from one registry only (see
+  [Dependency confusion](security.md#dependency-confusion)).
+
 ## Caching and offline use
 
 - **Caching:** index files and archives are cached in `~/.cache/cx`, or
@@ -201,6 +213,7 @@ build = "cmake"
 checksum = "sha256:…"           # of the upstream archive
 url = "https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"
 strip-prefix = "fmt-11.1.4"
+header = "fmt/format.h"         # what `cx index check` includes; only needed when the name doesn't tell
 targets = ["fmt::fmt"]
 options = { FMT_TEST = "OFF", FMT_DOC = "OFF" }
 ```
@@ -233,6 +246,24 @@ too), `cx.lock` records the archive's checksum, a locked and cached build
 makes no request, and `cx vendor` copies the unpacked sources with their
 overlays.
 
+### Archives that change or disappear
+
+An index holds checksums, not sources. When a project deletes a release, or its host packs the archive
+again with other bytes, packages that worked stop building on every new machine. An index can keep copies:
+
+```toml
+# config.toml of the index
+archive-mirror = "https://files.example.com/cx"
+```
+
+cx reads `<archive-mirror>/archives/<sha256>` when an archive's own `url` can't be downloaded or doesn't
+match its checksum, and says so in a warning. The copy has to match the checksum too, so the mirror needs
+no trust. A mirror that a user configures ([Mirrors](#mirrors)) comes first, and then this one isn't used.
+
+`cx index archives` downloads every version's archive and reports those that changed or are gone. With
+`--out <DIR>` it keeps them in this layout, ready to upload. Copying an archive is redistribution, so
+check that the packages' licenses allow it.
+
 ### Maintaining an index of upstream libraries
 
 An index of upstream libraries is a directory (usually a git repository) of
@@ -244,6 +275,7 @@ hashes by hand. Run it in the index directory, or name the directory with
 $ cx index init                                     # start the repository, with its CI
 $ cx index import vcpkg ~/src/vcpkg fmt spdlog      # draft entries from vcpkg ports
 $ cx index import conan ~/src/conan-center-index zlib --version 1.3.1
+$ cx index lint                                     # find what is missing or wrong in the entries
 $ cx index check fmt spdlog@1.15.0                  # build them the way users will
 $ cx index bump fmt                                 # add upstream's newest release
 $ cx index sign --key index.key                     # then sign the changed files
@@ -278,11 +310,18 @@ a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
   comment. Features are never mapped automatically, because a vcpkg feature
   isn't a cx feature. Treat every import as a draft.
 
+**`cx index lint`** reads the entries without building anything. It wants a `description`, an SPDX
+`license`, `targets` (for plain CMake packages) and `published` in each, and reports archives of branches,
+dependencies the index doesn't have, two spellings of one name (`my-lib` and `my_lib`), overlay files that
+don't match their checksum, and `# TODO:` lines. With `--changed-since <REF>` it looks at what the branch
+adds or changes, and refuses changes to versions that were published already. Only `yanked`, `platforms`,
+`description`, `license` and `header` can change.
+
 **`cx index check`** makes a small program that depends on exactly this version
 and includes one of its headers, and builds it in the `debug` and `release`
 profiles (`--profile` for others, `--target` to cross-compile). The archive is
 downloaded again, and no cache is used. cx includes the header named after the
-package; `--header` names another one. `--record` writes the result into the
+package; `header` in the entry, or `--header`, names another one. `--record` writes the result into the
 index's `checks.toml`, which the website shows:
 
 ```toml
@@ -294,12 +333,17 @@ ok = true
 checked = "2026-12-29T10:00:00Z"
 ```
 
+`--feature-sets` also builds a package that has features without its default ones, and with all of them.
+`--all` checks the newest version of every package, and `--shard 2/4` only the second quarter, so that
+several machines can share the work.
+
 `--changed-since <REF>` checks what the current branch adds or changes compared
 with another branch or commit, instead of the packages you name. Yanked
 versions and those whose `platforms` leave this machine out aren't built. It
 warns about a published version whose archive changed: projects have its
 checksum in their `cx.lock`. A CI checkout needs the whole history
-(`fetch-depth: 0`).
+(`fetch-depth: 0`). With `--dependents`, it builds the newest versions of the packages that depend on the
+changed ones instead.
 
 **`cx index bump`** looks for a newer release: in the repository's tags when the
 archive comes from GitHub or GitLab, else by asking for the next patch, minor
@@ -313,8 +357,12 @@ package with its versions, license, platforms, dependencies, dependents and
 its `cx add` line, plus `index.json` for other tools and an Atom feed
 (`feed.xml`) of versions with a `published` time. `--url` is the site's address
 for the feed's links, and `--readme` downloads every package's newest version to
-show its README. [`cx-registry`](publishing.md#running-a-registry-cx-registry)
+show its README, and `--advisories <DIR>` shows what an advisory database (as `cx audit --db` reads it)
+says about each. [`cx-registry`](publishing.md#running-a-registry-cx-registry)
 serves the same pages for its own packages.
+
+[`examples/41-library-index`](https://github.com/AKJ7/cortex/tree/master/examples/41-library-index)
+goes through these commands with a small library, on your machine only.
 
 ### Search
 

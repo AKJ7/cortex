@@ -96,6 +96,12 @@ struct Config {
     /// The index URL of a registry (nullopt: the default one). `$CX_REGISTRY` /
     /// `$CX_REGISTRY_<NAME>` win over `registries.<name>` in the files.
     [[nodiscard]] Result<std::string> registry_url(const std::optional<std::string>& name) const;
+    /**
+     * @brief Whether the default registry is the public index built into cx, because nobody configured another.
+     *
+     * @return True when `registry_url(std::nullopt)` is the built-in URL
+     */
+    [[nodiscard]] bool uses_public_index() const;
     /// The token for a registry: `$CX_TOKEN` / `$CX_TOKEN_<NAME>`, then the registry's
     /// credential providers (default: credentials.toml). Providers run at most once per run.
     [[nodiscard]] Result<std::optional<std::string>> token(const std::optional<std::string>& name) const;

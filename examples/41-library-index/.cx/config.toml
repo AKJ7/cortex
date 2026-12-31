@@ -1,0 +1,6 @@
+# The registry `demo` lives at an address that doesn't exist; its index comes from its mirror,
+# the directory that `cx index init` makes. The archives come from upstream, not from the mirror.
+[registries.demo]
+index = "https://registry.example.com/demo"
+mirror = "target/index"
+mirror-archives = false

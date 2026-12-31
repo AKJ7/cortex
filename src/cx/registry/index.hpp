@@ -98,6 +98,8 @@ struct IndexVersion {
     // Seed indexes of upstream libraries; usable by any registry.
     /// `url`: where the archive is (absolute, or relative to the index), instead of `dl`.
     std::optional<std::string> url = std::nullopt;
+    /** `header`: what `cx index check`'s program includes, when the package's name doesn't tell. */
+    std::optional<std::string> header = std::nullopt;
     /// `strip-prefix`: the archive's top directory, which becomes the package root ("" for
     /// none). Unset: the archive's single top directory, as in archives cx makes.
     std::optional<std::string> strip_prefix = std::nullopt;
@@ -213,6 +215,16 @@ public:
      */
     [[nodiscard]] std::string archive_location(const std::string& name, const IndexVersion& version) const;
     /**
+     * @brief Where the index keeps a copy of an upstream archive: `<archive-mirror>/archives/<sha256>`.
+     *
+     * It is read when the archive's own URL fails or serves something else.
+     *
+     * @param version The index entry
+     * @return The location, or nullopt when the index names no `archive-mirror`, the archive isn't upstream's,
+     *         or a mirror the user configured serves the archives
+     */
+    [[nodiscard]] std::optional<std::string> archive_copy(const IndexVersion& version) const;
+    /**
      * @brief Where a prebuilt binary archive is read from: an http(s) URL, a file:// URL or a path.
      *
      * A relative `url` is resolved against the index (or its mirror, which serves the registry's files).
@@ -297,6 +309,8 @@ private:
     /// load_text() without signature checks (for the `.sig` files themselves).
     Result<std::optional<std::string>> load_unverified(const std::string& relative, bool allow_cached);
     Result<void> load_config(bool allow_cached);
+    /** The archive from archive_copy() when `problem` made its own URL unusable; else `problem`. */
+    Result<std::string> read_copy(const std::string& name, const IndexVersion& version, Error problem);
     Result<const std::vector<IndexVersion>*> parse_and_store(const std::string& name,
                                                              const std::optional<std::string>& text);
 
@@ -326,6 +340,7 @@ private:
     std::filesystem::path cache_; // <cache>/registry/<hash of url>
     std::string download_;        // the `dl` template from config.toml
     std::optional<std::string> api_; // the `api` URL from config.toml
+    std::optional<std::string> archive_mirror_; // `archive-mirror` from config.toml
     std::map<std::string, std::vector<IndexVersion>, std::less<>> packages_;
     std::set<std::string> fresh_; // index files confirmed with the server during this run
 };

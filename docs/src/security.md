@@ -150,8 +150,8 @@ affected = [">=1.0.0, <1.2.0"]   # requirements, as in cx.toml; any of them matc
 patched = [">=1.2.0"]            # optional, shown in the report
 ```
 
-There is no public advisory database for cx packages yet; the format is
-ready for one.
+The public database is [cx-advisories](https://github.com/AKJ7/cx-advisories). It isn't
+used unless you name it: `cx audit --db https://github.com/AKJ7/cx-advisories`.
 
 ## Dependency policy
 

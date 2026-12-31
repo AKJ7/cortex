@@ -1,0 +1,8 @@
+[package]
+name = "durations"
+version = "0.1.0"
+description = "Reads durations such as 1h30m"
+license = "Apache-2.0"
+cx-version = "1.2"
+language = "c++"
+standard = 23

@@ -37,10 +37,21 @@ struct SitePackage {
     std::optional<std::uint64_t> downloads = std::nullopt;
 };
 
+/** @brief A known vulnerability, as the page of its package shows it. */
+struct SiteAdvisory {
+    std::string package;
+    std::string id;
+    std::string title;
+    std::optional<std::string> url = std::nullopt;
+    /** The versions in the index that have it. */
+    std::vector<std::string> versions = {};
+};
+
 /** @brief What a site is made from. */
 struct Site {
     std::vector<SitePackage> packages;
     std::vector<Check> checks = {};
+    std::vector<SiteAdvisory> advisories = {};
     /** The site's own address without a final slash, for the feed's links; empty leaves them relative. */
     std::string base_url = {};
     std::string title = "cx packages";

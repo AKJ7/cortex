@@ -7,7 +7,15 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
 ### Added
+
+- **A public index.** Without a configured registry, cx uses
+  [cx-index](https://github.com/AKJ7/cx-index) at `https://akj7.github.io/cx-index`,
+  and checks its signature. Anyone can propose a package with a pull request.
+  `CX_REGISTRY` and `registries.default` still win. See
+  [The public index](docs/src/registries.md#the-public-index).
 
 - **Errors show the line they are about.** A mistake in `cx.toml`, `config.toml`,
   `cx.lock`, a template, a script's manifest, a patch or a file read by `cx init
@@ -35,7 +43,10 @@ All notable changes to cx are listed here. The format follows
   from vcpkg ports and Conan recipes, `cx index check` builds them as a user
   would, `cx index bump` adds upstream's newest releases, and `cx index site`
   writes a website with a page per package. Entries can say where they build
-  (`platforms`), and `cx add` warns on other machines. See
+  (`platforms`), and `cx add` warns on other machines. `cx index lint` finds what is
+  missing or wrong in entries, and refuses changes to published versions; `cx index
+  archives` finds upstream archives that changed or are gone, and an index can name an
+  `archive-mirror` with copies of them. See
   [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
 
 - **Test cases on firmware.** `cx test --target thumbv7m-none-eabi` lists and runs
@@ -1269,7 +1280,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/AKJ7/cortex/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0

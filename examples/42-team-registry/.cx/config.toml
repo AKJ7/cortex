@@ -1,0 +1,4 @@
+# `cx-registry serve` listens here by default. Its token is in $CX_TOKEN_TEAM, or stored by
+# `cx login --registry team`; never in this file.
+[registries.team]
+index = "http://127.0.0.1:8080"

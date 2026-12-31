@@ -94,6 +94,7 @@ add_library(cx_core STATIC
     src/cx/commands/dist.cpp
     src/cx/commands/hygiene.cpp
     src/cx/commands/index_init.cpp
+    src/cx/commands/index_lint.cpp
     src/cx/commands/index_tools.cpp
     src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp

@@ -7,10 +7,10 @@ GCC publishes no binaries, so this directory builds the ones cx manages (`compil
 | --- | --- |
 | `sources.txt` | The source archives: SHA-256 and URL |
 | `fetch.sh` | Downloads and checks them |
-| `Dockerfile` | The container: Debian 11 at a fixed date, so that the compilers run with glibc 2.31 and newer |
+| `Dockerfile` | The containers: Debian 11 at a fixed date, so that the compilers run with glibc 2.31 and newer, and the same with a newer QEMU for the tests |
 | `build.sh` | Builds one recipe (`gcc`, `gcc:<TARGET>`) and packs it |
 | `test.sh` | Unpacks an archive elsewhere, compiles C and C++ with it, and runs the programs (under QEMU) |
-| `run.sh` | Both of them in the container |
+| `run.sh` | Both of them, each in its container |
 | `release.py` | Describes and signs the archives, and writes them into cx's source |
 
 ```sh

@@ -39,7 +39,7 @@ server (API registry).
 $ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, fuzz/, LICENSE*, README*)
 $ cx semver-check            # API changes since the last published version, and whether the bump allows them
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
-$ cx publish --dry-run       # all checks, no upload (without a registry: those that need none)
+$ cx publish --dry-run       # all checks, no upload (without a registry: against the public index)
 $ cx publish                 # to the default registry (or --registry NAME)
 $ cx publish --workspace     # every member, in dependency order (or -p A -p B)
 ```
@@ -90,6 +90,8 @@ Don't write such entries by hand; these commands maintain a seed index:
 - `cx index import vcpkg <vcpkg>/ports <port>... --index ./my-index` (or `conan
   <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
   notes and fix the entry.
+- `cx index lint --index ./my-index` finds what is missing or wrong in entries without building them.
+- `cx index archives --index ./my-index` finds upstream archives that changed or are gone.
 - `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
   instead of names takes what the branch changes.
 - `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked; `--all` for every package.

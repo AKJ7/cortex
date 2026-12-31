@@ -3764,9 +3764,11 @@ Result<int> index_import(const Matches& m) {
 /// `cx index check --pending`: what a cx-registry has no results for.
 Result<int> index_check_pending(const Matches& m) {
     if (!m.trailing().empty() || m.value("index") || m.value("header") || m.flag("record") ||
-        m.value("changed-since")) {
-        return fail_kind(ErrorKind::Usage, "`--pending` takes its packages from the registry, so it doesn't go with "
-                                           "names, `--index`, `--changed-since`, `--header` or `--record`");
+        m.value("changed-since") || m.flag("all") || m.flag("dependents") || m.value("shard") ||
+        m.flag("feature-sets")) {
+        return fail_kind(ErrorKind::Usage,
+                         "`--pending` takes its packages from the registry, so it only goes with `--registry`, "
+                         "`--every`, `--profile` and `--target`");
     }
     const auto targets = m.values("target");
     if (targets.size() > 1) {
@@ -3790,6 +3792,39 @@ Result<int> index_check_pending(const Matches& m) {
     });
 }
 
+/// `--shard K/N`: K and N, with 1 <= K <= N.
+Result<std::pair<std::size_t, std::size_t>> parse_shard(std::string_view text) {
+    const auto number = [](std::string_view digits) {
+        std::size_t out = 0;
+        const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), out);
+        return ec == std::errc{} && end == digits.data() + digits.size() ? out : 0;
+    };
+    const auto slash = text.find('/');
+    const auto shard = number(text.substr(0, slash));
+    const auto shards = slash == std::string_view::npos ? 0 : number(text.substr(slash + 1));
+    if (shard == 0 || shard > shards) {
+        return fail_kind(ErrorKind::Usage, "`--shard {}` isn't a part of a whole, such as `2/4`", text);
+    }
+    return std::pair{shard, shards};
+}
+
+/// The versions `--changed-since`, `--dependents` or `--all` stands for.
+Result<std::vector<index_tools::Subject>> index_subjects(const Matches& m) {
+    const auto targets = m.values("target");
+    if (targets.size() > 1) {
+        return fail_kind(ErrorKind::Usage, "`--changed-since` and `--all` check one target at a time");
+    }
+    const auto platform = targets.empty() ? cfg::host() : cfg::from_triple(targets.front());
+    return index_dir(m).and_then([&](const path& index) -> Result<std::vector<index_tools::Subject>> {
+        if (m.flag("all")) {
+            return index_tools::newest_versions(index, platform);
+        }
+        auto changed = index_tools::changed_versions(index, *m.value("changed-since"), platform);
+        return changed && m.flag("dependents") ? index_tools::dependents_of(index, *changed, platform)
+                                               : std::move(changed);
+    });
+}
+
 /// `cx index check <NAME[@VERSION]>...`: the version, else the newest.
 Result<int> index_check(const Matches& m) {
     if (m.flag("pending")) {
@@ -3800,30 +3835,47 @@ Result<int> index_check(const Matches& m) {
     }
     auto specs = m.trailing();
     const auto since = m.value("changed-since");
-    if (specs.empty() != since.has_value()) {
+    const bool all = m.flag("all");
+    if ((specs.empty() ? 0 : 1) + (since ? 1 : 0) + (all ? 1 : 0) != 1) {
         return fail_kind(ErrorKind::Usage, "{}",
-                         since ? "`--changed-since` finds the packages itself, so it doesn't go with names"
-                               : "name the packages to check: `cx index check <NAME[@VERSION]>...`, or use "
-                                 "`--changed-since <REF>`");
+                         specs.empty() && !since && !all
+                             ? "name the packages to check: `cx index check <NAME[@VERSION]>...`, or use "
+                               "`--changed-since <REF>` or `--all`"
+                             : "names, `--changed-since` and `--all` each say which packages to check; use one of them");
     }
-    if (since) {
-        const auto targets = m.values("target");
-        if (targets.size() > 1) {
-            return fail_kind(ErrorKind::Usage, "`--changed-since` checks one target at a time");
+    if (m.flag("dependents") && !since) {
+        return fail_kind(ErrorKind::Usage, "`--dependents` needs `--changed-since`");
+    }
+    auto shard = m.value("shard") ? parse_shard(*m.value("shard")) : std::pair<std::size_t, std::size_t>{1, 1};
+    if (!shard) {
+        return forward_error(shard);
+    }
+    if (since || all) {
+        auto subjects = index_subjects(m);
+        if (!subjects) {
+            return forward_error(subjects);
         }
-        auto changed = index_dir(m).and_then([&](const path& index) {
-            return index_tools::changed_versions(index, *since,
-                                                 targets.empty() ? cfg::host() : cfg::from_triple(targets.front()));
-        });
-        if (!changed) {
-            return forward_error(changed);
-        }
-        if (changed->empty()) {
-            term::status("Finished", "no version to check has changed since `{}`", *since);
+        if (subjects->empty()) {
+            term::status("Finished", "{}",
+                         all ? std::string{"the index has no version to check"}
+                         : m.flag("dependents")
+                             ? std::format("nothing depends on what has changed since `{}`", *since)
+                             : std::format("no version to check has changed since `{}`", *since));
             return 0;
         }
-        for (const auto& subject : *changed) {
+        for (const auto& subject : *subjects) {
             specs.push_back(std::format("{}@{}", subject.name, subject.version));
+        }
+    }
+    if (shard->second > 1) {
+        std::vector<std::string> mine;
+        for (std::size_t i = shard->first - 1; i < specs.size(); i += shard->second) {
+            mine.push_back(specs[i]);
+        }
+        specs = std::move(mine);
+        if (specs.empty()) {
+            term::status("Finished", "shard {}/{} has no version to check", shard->first, shard->second);
+            return 0;
         }
     }
     return index_dir(m).and_then([&](const path& index) -> Result<int> {
@@ -3832,7 +3884,8 @@ Result<int> index_check(const Matches& m) {
             const auto at = spec.find('@');
             const auto name = spec.substr(0, at);
             index_tools::CheckOptions options{
-                .index = index, .name = name, .version = {}, .header = m.value("header"), .record = m.flag("record")};
+                .index = index, .name = name, .version = {}, .header = m.value("header"),
+                .feature_sets = m.flag("feature-sets"), .record = m.flag("record")};
             if (!is_valid_package_name(name)) {
                 return fail("invalid package name `{}`: {}", name, package_name_rule(name));
             }
@@ -3883,6 +3936,40 @@ Result<int> index_check(const Matches& m) {
         }
         return 0;
     });
+}
+
+/// `cx index lint`
+Result<int> index_lint(const Matches& m) {
+    return index_dir(m)
+        .and_then([&](const path& index) { return index_tools::lint(index, m.value("changed-since")); })
+        .and_then([](const std::vector<index_tools::Problem>& problems) -> Result<int> {
+            for (const auto& problem : problems) {
+                term::warn(std::format("{}: {}", problem.rule, problem.message));
+            }
+            if (!problems.empty()) {
+                return fail("the index has {} problem{}", problems.size(), problems.size() == 1 ? "" : "s");
+            }
+            term::status("Finished", "the entries follow the rules");
+            return 0;
+        });
+}
+
+/// `cx index archives`
+Result<int> index_archives(const Matches& m) {
+    const auto out = m.value("out").transform([](const std::string& dir) { return path{dir}; });
+    return index_dir(m)
+        .and_then([&](const path& index) { return index_tools::archives(index, out); })
+        .and_then([](const index_tools::ArchiveReport& report) -> Result<int> {
+            for (const auto& problem : report.problems) {
+                term::warn(problem);
+            }
+            if (!report.problems.empty()) {
+                return fail("{} of {} archives changed or can't be downloaded", report.problems.size(),
+                            report.problems.size() + report.good);
+            }
+            term::status("Finished", "{} archive{} as the index says", report.good, report.good == 1 ? " is" : "s are");
+            return 0;
+        });
 }
 
 /// `cx index bump <NAME>...`
@@ -3952,6 +4039,12 @@ Result<int> cmd_index(const Matches& m) {
     if (action == "check") {
         return index_check(m);
     }
+    if (action == "lint") {
+        return index_lint(m);
+    }
+    if (action == "archives") {
+        return index_archives(m);
+    }
     if (action == "bump") {
         return index_bump(m);
     }
@@ -3967,7 +4060,10 @@ Result<int> cmd_index(const Matches& m) {
                                           .out = out,
                                           .base_url = base,
                                           .title = m.value("title").value_or("cx packages"),
-                                          .readmes = m.flag("readme")});
+                                          .readmes = m.flag("readme"),
+                                          .advisories = m.value("advisories").transform([](const std::string& dir) {
+                                              return path{dir};
+                                          })});
             })
             .transform([&](std::size_t count) {
                 term::status("Wrote", "the pages of {} packages to `{}`", count, out.string());
@@ -6290,7 +6386,7 @@ Result<void> upload_package(const Matches& m, const registry::Index& index, Read
         published = registry::publish_api(index, manifest.name, ready.archive, ready.entry, trusted);
     } else {
         published = fail("the registry at `{}` is static (its config.toml has no `api`); publish into a local "
-                         "checkout of it with `cx publish --index <DIR>`",
+                         "checkout of it with `cx publish --index <DIR>`, and commit the change there",
                          index.url());
     }
     return published.transform([&] { term::status("Published", "{} v{}", manifest.name, manifest.version); });
@@ -6343,11 +6439,24 @@ Result<int> cmd_publish(const Matches& m) {
         const auto target_dir = project.root_manifest().target_dir();
         const bool verify = !m.flag("no-verify");
         const bool dry_run = m.flag("dry-run");
-        // `--dry-run` without any registry still checks everything that doesn't need one.
-        const bool without_registry =
-            dry_run && !registry && !m.value("index") && !registry::registry_url(std::nullopt);
-
+        // `--dry-run` without any registry still checks everything that doesn't need one. Nobody chose the
+        // public index, so a dry run doesn't fail when it can't be reached either.
+        const bool default_registry = !registry && !m.value("index");
+        const bool public_index = default_registry && config::current().uses_public_index();
+        std::string registry_problem = "no registry is configured";
         std::optional<registry::Index> index;
+        if (!dry_run || !default_registry || registry::registry_url(std::nullopt)) {
+            auto opened = target_index(m);
+            if (opened) {
+                index = std::move(*opened);
+            } else if (dry_run && public_index) {
+                registry_problem = std::format("the public index can't be used ({})", opened.error().message());
+            } else {
+                return forward_error(opened);
+            }
+        }
+        const bool without_registry = !index;
+
         std::string target_url; // where dependencies must come from
         std::string staging_url;
         std::vector<Manifest> packages;
@@ -6362,11 +6471,6 @@ Result<int> cmd_publish(const Matches& m) {
             }
             staging_url = std::move(*url);
         } else {
-            auto opened = target_index(m);
-            if (!opened) {
-                return forward_error(opened);
-            }
-            index = std::move(*opened);
             // Dependencies must come from the registry the package goes to. With `--index`,
             // that is the configured registry the directory is a checkout of.
             const auto configured = registry::registry_url(registry);
@@ -6475,8 +6579,8 @@ Result<int> cmd_publish(const Matches& m) {
             ready.push_back({.manifest = manifest, .archive = std::move(*archive), .entry = std::move(*entry)});
         }
         if (without_registry) {
-            term::warn("no registry is configured: the version, the dependencies' registry and the API were "
-                       "not checked");
+            term::warn(std::format("{}: the version, the dependencies' registry and the API were not checked",
+                                   registry_problem));
         }
         if (dry_run) {
             term::warn("aborting the upload because of --dry-run");
@@ -7743,11 +7847,27 @@ const std::vector<Entry>& commands() {
                  {"header", 0, "HEADER", "The header the test program includes (`\"\"`: none)"},
                  {"record", 0, "", "Write the results into the index's checks.toml"},
                  {"changed-since", 0, "REF", "Check what was added or changed since this branch or commit"},
+                 {"dependents", 0, "", "With `--changed-since`: check what depends on the changed packages instead"},
+                 {"all", 0, "", "Check the newest version of every package"},
+                 {"shard", 0, "K/N", "Only check the K-th of N parts, to spread the work over machines"},
+                 {"feature-sets", 0, "", "Also build with no features and with all of them"},
                  {"pending", 0, "", "Check what a `cx-registry` has no result for, and send it the results"},
                  {"registry", 0, "NAME", "The registry of `--pending` (default: the default one)"},
                  {"every", 0, "TIME", "With `--pending`: look for new versions this often (`5m`), forever"}},
                 "The packages, as `NAME` (its newest version) or `NAME@VERSION`"},
                Complete::None),
+           {"lint",
+            "Check entries without building them: fields, overlays, dependencies, and that published versions stay",
+            {},
+            {kIndexDir, {"changed-since", 0, "REF", "Only what was added or changed since this branch or commit"}},
+            std::nullopt},
+           {"archives",
+            "Download upstream's archives, and report those that changed or are gone",
+            {},
+            {kIndexDir,
+             completing({"out", 0, "DIR", "Keep them as DIR/archives/<sha256>, for an `archive-mirror`"},
+                        Complete::Dir)},
+            std::nullopt},
            trailing_names({"bump",
                            "Add upstream's newest releases of packages",
                            {},
@@ -7764,7 +7884,9 @@ const std::vector<Entry>& commands() {
              completing({"OUT", "Where to write the site", true}, Complete::Dir)},
             {{"url", 0, "URL", "The site's address, for the links in the feed"},
              {"title", 0, "TEXT", "The site's title (default: `cx packages`)"},
-             {"readme", 0, "", "Download each package's newest version to show its README"}},
+             {"readme", 0, "", "Download each package's newest version to show its README"},
+             completing({"advisories", 0, "DIR", "Show the advisories of this directory on the packages' pages"},
+                        Complete::Dir)},
             std::nullopt},
            {"pubkey",
             "Print the public key of a secret key",

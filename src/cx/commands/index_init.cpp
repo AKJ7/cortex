@@ -49,6 +49,7 @@ and the CMake options and targets a project needs. `overlays/` has files that ar
 
 ```sh
 cx index import vcpkg <vcpkg>/ports <NAME>       # or: cx index import conan <recipes> <NAME>
+cx index lint                                    # what is missing or wrong in the entries
 cx index check <NAME>                            # builds it as a user would
 ```
 
@@ -101,7 +102,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: AKJ7/cortex/setup-cx@v1
-      - run: cx index check --changed-since origin/${{ github.event.repository.default_branch }}
+      - run: cx index lint --changed-since origin/${{ github.event.repository.default_branch }}
+      - run: cx index check --changed-since origin/${{ github.event.repository.default_branch }} --feature-sets
 )file";
 
 constexpr std::string_view kBump = R"file(name: bump
@@ -189,16 +191,17 @@ jobs:
           URL: ${{ steps.pages.outputs.base_url }}
         run: |
           mkdir public
-          git archive HEAD | tar -x -C public
-          rm -rf public/.github public/.gitignore public/README.md
+          # Only what cx reads: anything else in the repository would be signed and published with it.
+          git ls-files -z -- config.toml ':(glob)overlays/**' ':(glob)[0-9]/**' ':(glob)??/**' ':(glob)scopes/**' |
+            xargs -0 cp --parents -t public
           cx index search public
-          if [ -n "$CX_INDEX_KEY" ]; then
-            (umask 077 && printf '%s\n' "$CX_INDEX_KEY" > "$RUNNER_TEMP/index.key")
-            cx index sign public --key "$RUNNER_TEMP/index.key"
-            rm "$RUNNER_TEMP/index.key"
-          else
-            echo "::warning::the secret CX_INDEX_KEY is not set, so the index is not signed"
+          if [ -z "$CX_INDEX_KEY" ]; then
+            echo "::error::the secret CX_INDEX_KEY is not set; users who have the public key would refuse the index"
+            exit 1
           fi
+          (umask 077 && printf '%s\n' "$CX_INDEX_KEY" > "$RUNNER_TEMP/index.key")
+          cx index sign public --key "$RUNNER_TEMP/index.key"
+          rm "$RUNNER_TEMP/index.key"
           cx index site public public --url "$URL"
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -69,7 +69,8 @@ unpack mpc gcc/mpc
 common=(--prefix="$prefix" --disable-nls --disable-werror --without-zstd)
 sysroot=""
 gcc_options=("--enable-languages=c,c++" --enable-checking=release --disable-bootstrap
-    --enable-shared=lto-plugin --with-pkgversion="cx toolchain" --without-isl)
+    --enable-shared=lto-plugin --with-pkgversion="cx toolchain" --without-isl
+    --disable-libcc1) # only for GDB, which isn't built
 binutils_options=(--enable-deterministic-archives --enable-plugins --disable-gdb --disable-gprofng --disable-gold)
 
 case "$target" in
@@ -238,15 +239,31 @@ case "$target" in
 esac
 
 step "gcc $gcc_version: the libraries"
-make_gcc all
+library_flags=()
+if [[ -d newlib ]]; then
+    # GCC looks for newlib's headers below the prefix, where nothing is installed yet.
+    flags="$target_flags -isystem $root/$target/include"
+    library_flags=(CFLAGS_FOR_TARGET="$flags" CXXFLAGS_FOR_TARGET="$flags")
+fi
+make_gcc all "${library_flags[@]}"
 make_gcc install DESTDIR="$stage"
+
+if [[ -z "$target" ]]; then
+    # GCC expects shared sanitizers, which bring their own dependencies. `-lasan` finds this script
+    # first, and it names them; `-static-libasan` still takes the archive.
+    for library in "$root"/lib64/lib{asan,hwasan,lsan,tsan,ubsan}.a; do
+        [[ ! -f "$library" ]] ||
+            echo "INPUT($(basename "$library") -lstdc++ -lrt -ldl -lpthread -lm)" > "${library%.a}.so"
+    done
+fi
 
 case "$target" in
     arm-none-eabi | riscv64-unknown-elf)
         # nano.specs also names libstdc++_nano: built without exceptions, for size.
         step "libstdc++ for newlib-nano"
         rm -rf "${build:?}/obj-gcc"
-        export CXXFLAGS_FOR_TARGET="$target_flags -fno-exceptions"
+        flags="$target_flags -isystem $build/nano$prefix/$target/include"
+        export CFLAGS_FOR_TARGET="$flags" CXXFLAGS_FOR_TARGET="$flags -fno-exceptions"
         configure_gcc
         make_gcc all-gcc
         make_gcc all-target-libgcc
@@ -269,7 +286,10 @@ find "$root" -type f \( -name '*.a' -o -name '*.o' -o -name '*.so*' \) -not -nam
     while read -r file; do
         # Some `.so` files are linker scripts.
         if [[ "$(file -b "$file")" =~ ^(ELF|current ar archive) ]]; then
-            "${target:+$target-}strip" --strip-debug --enable-deterministic-archives "$file"
+            # Below lib/, only GCC's own directory is for the target; the rest are the programs' plugins.
+            strip="${target:+$target-}strip"
+            [[ "$file" != "$root"/lib/* || "$file" == "$root"/lib/gcc/* ]] || strip=/usr/bin/strip
+            "$strip" --strip-debug --enable-deterministic-archives "$file"
         fi
     done
 find "$root/bin" "$root/libexec" ${target:+"$root/$target/bin"} -type f -perm -u+x | while read -r file; do

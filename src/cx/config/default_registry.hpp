@@ -5,9 +5,9 @@
  *
  * @brief The registry cx uses when nobody configured one: the public index, and the keys that sign it.
  *
- * Both are empty until the public index is launched; until then a missing registry is an error that says
- * how to configure one. Never set the URL without the keys: `Config::keys` hands them out only for this
- * URL, and a project without any configuration relies on them.
+ * The index's repository is https://github.com/AKJ7/cx-index. The URL is in the `cx.lock` of every project
+ * that uses it, so changing it needs a redirect from the old one. Never set the URL without the keys:
+ * `Config::keys` hands them out only for this URL, and a project without any configuration relies on them.
  */
 #pragma once
 
@@ -16,9 +16,9 @@
 namespace cx::config {
 
 /** The public index's URL (`https://...`). */
-inline constexpr std::string_view kDefaultRegistryUrl = "";
+inline constexpr std::string_view kDefaultRegistryUrl = "https://akj7.github.io/cx-index";
 
 /** The public keys its files are signed with: comma-separated `ed25519:<base64>`. */
-inline constexpr std::string_view kDefaultRegistryKeys = "";
+inline constexpr std::string_view kDefaultRegistryKeys = "ed25519:nnZOxWRfPEttk0VVV8eV+Fb4K/Pa4vzSanLDwFB7NSc=";
 
 } // namespace cx::config

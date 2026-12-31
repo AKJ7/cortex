@@ -2,9 +2,10 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–39 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–42 build
 offline: their dependencies are path dependencies inside their own directory,
-come from the system, or (19, 33, 36, 38) from a registry mirror kept in the example. 12,
+come from the system, or (19, 33, 36, 38) from a registry mirror
+kept in the example; 41 and 42 start a server on your machine. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
 
 ```sh
@@ -53,6 +54,9 @@ cx run
 | [37-windows-programs](37-windows-programs) | One program for Linux, macOS and Windows with a source file per platform, its `.exe` built with MinGW-w64 (`--target x86_64-w64-mingw32`, no `cc`/`cxx` needed) and run through Wine (`runner`), and how to choose MSVC or clang-cl on Windows |
 | [38-fetch-offline](38-fetch-offline) | `cx fetch`, then `cx run --offline`: a dependency only Windows builds is fetched too, `--target` leaves it out, and a `Dockerfile` keeps the downloads in a layer of their own |
 | [39-c-and-cpp](39-c-and-cpp) | A C++17 program and a C++23 library with old C code in it: `c-standard`, `interface-standard`, `c-flags` and `cxx-flags` in the package and in a profile, and `cx why --flag`/`--source` to see which source gets what |
+| [40-readable-errors](40-readable-errors) | What cx says about mistakes in `cx.toml`: the line, `help:` and `fix:`, for a version, missing quotes, `[bin]`, two sources and a mistyped feature (`mistakes/`), and `NO_GRAPHICS=1` |
+| [41-library-index](41-library-index) | An index of upstream libraries: `cx index init`, `import` (from a vcpkg port), `check`, `bump` to upstream's next release and `site`, and a program that uses the library |
+| [42-team-registry](42-team-registry) | `cx-registry` with a user's token, a quota and package owners, a workspace published to it with `cx publish --workspace` (a member with `publish = false` stays out), and `cx x` running the published program |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
@@ -63,6 +67,6 @@ cx run
   `std` module; 29 with the Ninja backend where Ninja is installed; 30 for the
   host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is; 34
   with both backends; 37's `.exe` only where MinGW-w64 is, and never through
-  Wine; 38 without its `Dockerfile`), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
+  Wine; 38 without its `Dockerfile`; 41 and 42 on free ports), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

@@ -189,6 +189,7 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.description = text("description");
     out.license = text("license");
     out.links = text("links");
+    out.header = text("header");
     out.cx_version = text("cx-version");
     if (const auto published = text("published")) {
         auto seconds = time::parse_rfc3339(*published);
@@ -438,6 +439,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.url) {
         out += std::format("url = {}\n", toml::quote(*v.url));
+    }
+    if (v.header) {
+        out += std::format("header = {}\n", toml::quote(*v.header));
     }
     if (v.strip_prefix) {
         out += std::format("strip-prefix = {}\n", toml::quote(*v.strip_prefix));
@@ -725,6 +729,37 @@ std::string Index::archive_location(const std::string& name, const IndexVersion&
     return absolute ? url : join(upstream_base_, upstream_root_, url);
 }
 
+std::optional<std::string> Index::archive_copy(const IndexVersion& version) const {
+    constexpr std::string_view kSha256 = "sha256:";
+    const bool upstream = version.url && version.url->contains("://");
+    if (!archive_mirror_ || !upstream || (mirror_ && mirror_archives_) || !version.checksum.starts_with(kSha256)) {
+        return std::nullopt;
+    }
+    return std::format("{}/archives/{}", *archive_mirror_, std::string_view{version.checksum}.substr(kSha256.size()));
+}
+
+Result<std::string> Index::read_copy(const std::string& name, const IndexVersion& version, Error problem) {
+    const auto copy = archive_copy(version);
+    if (!copy) {
+        return std::unexpected(std::move(problem));
+    }
+    auto bytes = http::is_http_url(*copy)
+                     ? request(*copy).and_then([](const http::Request& r) { return http::get(r); })
+                           .and_then([&](http::Response response) -> Result<std::string> {
+                               if (!response.ok()) {
+                                   return std::unexpected(status_error(response.status, *copy));
+                               }
+                               return std::move(response.body);
+                           })
+                     : fs::read_file(file_url_path(*copy).value_or(std::filesystem::path{*copy}));
+    if (!bytes || !verify_checksum(name, version, *bytes)) {
+        return std::unexpected(std::move(problem)); // what is wrong upstream is what matters
+    }
+    term::warn(std::format("the archive of `{}` {} came from the index's mirror: {}", name, version.version,
+                           problem.message()));
+    return bytes;
+}
+
 std::string Index::binary_location(const IndexBinary& binary) const {
     if (binary.url.find("://") != std::string::npos) {
         return binary.url;
@@ -961,6 +996,15 @@ Result<void> Index::load_config(bool allow_cached) {
                     api_->pop_back();
                 }
             }
+            if (const auto* copies = toml::find(config, "archive-mirror"); copies != nullptr) {
+                if (!copies->is_string() || !copies->as_string().contains("://")) {
+                    return fail("`{}/config.toml`: `archive-mirror` must be a URL", url_);
+                }
+                archive_mirror_ = copies->as_string();
+                while (archive_mirror_->ends_with('/')) {
+                    archive_mirror_->pop_back();
+                }
+            }
             return {};
         });
     });
@@ -983,12 +1027,14 @@ Result<std::string> Index::download_uncached(const std::string& name, const Inde
         return forward_error(prepared);
     }
     const auto& req = *prepared;
-    return http::get(req).and_then([&](const http::Response& response) -> Result<std::string> {
-        if (!response.ok()) {
-            return std::unexpected(status_error(response.status, req.url));
-        }
-        return response.body;
-    });
+    return http::get(req)
+        .and_then([&](const http::Response& response) -> Result<std::string> {
+            if (!response.ok()) {
+                return std::unexpected(status_error(response.status, req.url));
+            }
+            return response.body;
+        })
+        .or_else([&](Error problem) { return read_copy(name, version, std::move(problem)); });
 }
 
 Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<ArchiveRequest>& requests) {
@@ -1054,17 +1100,22 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         for (std::size_t k = 0; k < to_download.size(); ++k) {
             const auto& [name, version] = requests[to_download[k]];
             auto& response = responses[k];
-            if (!response) {
-                return forward_error(response);
-            }
-            if (!response->ok()) {
-                return std::unexpected(status_error(response->status, downloads[k].url)
-                                           .with_context(std::format("could not download `{}` {}", name,
-                                                                     version->version)));
-            }
-            auto stored = verify_checksum(name, *version, response->body).and_then([&] {
-                return fs::write_file(cached_archive(name, version->version), response->body);
-            });
+            auto stored =
+                std::move(response)
+                    .and_then([&](http::Response answer) -> Result<std::string> {
+                        if (!answer.ok()) {
+                            return std::unexpected(status_error(answer.status, downloads[k].url)
+                                                       .with_context(std::format("could not download `{}` {}", name,
+                                                                                 version->version)));
+                        }
+                        return verify_checksum(name, *version, answer.body).transform([&] {
+                            return std::move(answer.body);
+                        });
+                    })
+                    .or_else([&](Error problem) { return read_copy(name, *version, std::move(problem)); })
+                    .and_then([&](const std::string& bytes) {
+                        return fs::write_file(cached_archive(name, version->version), bytes);
+                    });
             if (!stored) {
                 return forward_error(stored);
             }
