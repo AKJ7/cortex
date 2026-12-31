@@ -10,6 +10,7 @@
 
 #include "cx/buildsys/provision.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/discover.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/diff.hpp"
@@ -88,8 +89,8 @@ std::string lower(std::string_view text) {
     return out;
 }
 
-/// The versions in a package's file, none when the index doesn't have it.
-Result<std::vector<IndexVersion>> versions_of(const path& index, const std::string& name) {
+/// Every revision of every version in a package's file, none when the index doesn't have it.
+Result<std::vector<IndexVersion>> revisions_of(const path& index, const std::string& name) {
     const auto file = index / registry::index_path(name);
     if (!fs::exists(file)) {
         return std::vector<IndexVersion>{};
@@ -98,15 +99,20 @@ Result<std::vector<IndexVersion>> versions_of(const path& index, const std::stri
         [&](const std::string& text) { return registry::parse_index_file(text, name, file.string()); });
 }
 
-path overlay_dir(const path& index, const std::string& name, const Version& version) {
-    return index / "overlays" / package_file_name(name) / version.to_string();
+/// The same with one entry per version: the revision cx uses.
+Result<std::vector<IndexVersion>> versions_of(const path& index, const std::string& name) {
+    return revisions_of(index, name).transform(registry::current_revisions);
+}
+
+path overlay_dir(const path& index, const std::string& name, const IndexVersion& entry) {
+    return index / "overlays" / package_file_name(name) / registry::revision_label(entry);
 }
 
 /// Appends an entry (with `notes` above it) to a package's file and writes its overlay files.
 Result<void> add_entry(const path& index, const std::string& name, const IndexVersion& entry,
                        const std::map<std::string, std::string>& overlay, const std::vector<std::string>& notes) {
     for (const auto& [file, text] : overlay) {
-        if (auto written = fs::write_file(overlay_dir(index, name, entry.version) / file, text); !written) {
+        if (auto written = fs::write_file(overlay_dir(index, name, entry) / file, text); !written) {
             return written;
         }
     }
@@ -378,7 +384,7 @@ Result<std::map<std::string, std::string>> next_overlay(const path& index, const
                                                         const IndexVersion& entry, const Version& version) {
     std::map<std::string, std::string> out;
     for (const auto& [file, _] : entry.overlay) {
-        auto text = fs::read_file(overlay_dir(index, name, entry.version) / file);
+        auto text = fs::read_file(overlay_dir(index, name, entry) / file);
         if (!text) {
             return forward_error(text);
         }
@@ -664,14 +670,16 @@ Result<std::vector<Subject>> changed_versions(const path& index, const std::stri
     for (const auto& package : *packages) {
         const auto& old = (*before)[package.name];
         for (const auto& version : package.versions) {
-            const auto was = std::ranges::find(old, version.version, &IndexVersion::version);
+            const auto was = std::ranges::find_if(old, [&](const IndexVersion& v) {
+                return v.version == version.version && v.revision == version.revision;
+            });
             if (was != old.end()) {
                 if (registry::serialize_index_version(*was) == registry::serialize_index_version(version)) {
                     continue;
                 }
                 if (was->checksum != version.checksum) {
                     term::warn(std::format("the archive of `{}` {} changed, but projects have its checksum in their "
-                                           "`cx.lock`; yank it and add a new version instead",
+                                           "`cx.lock`; keep it, and add a revision with `cx index revise`",
                                            package.name, version.version));
                 }
             }
@@ -762,7 +770,7 @@ Result<std::size_t> check_pending(const WorkerOptions& options) {
     if (!url) {
         return forward_error(url);
     }
-    auto index = registry::Index::open(*url, options.registry, config::token_source(options.registry));
+    auto index = discover::open_index(*url, options.registry);
     if (!index) {
         return forward_error(index);
     }
@@ -1048,6 +1056,7 @@ Result<std::optional<Version>> bump(const BumpOptions& options) {
     }
     auto entry = latest;
     entry.version = *version;
+    entry.revision = 1;
     entry.upstream_version = to;
     entry.url = *url;
     entry.checksum = "sha256:" + sha256_hex(*archive);
@@ -1086,7 +1095,7 @@ Result<std::optional<Version>> bump(const BumpOptions& options) {
     });
     if (!added) {
         (void)fs::write_file(file, *before);
-        (void)fs::remove_all(overlay_dir(options.index, name, *version));
+        (void)fs::remove_all(overlay_dir(options.index, name, entry));
         (void)registry::update_search_file(options.index, name);
         return forward_error(added);
     }
@@ -1096,6 +1105,43 @@ Result<std::optional<Version>> bump(const BumpOptions& options) {
     }
     term::status("Added", "{} v{} (was v{})", name, *version, latest.version);
     return *version;
+}
+
+Result<int> revise(const path& index, const std::string& name, const std::optional<std::string>& version) {
+    auto all = revisions_of(index, name);
+    if (!all) {
+        return forward_error(all);
+    }
+    const auto current = registry::current_revisions(*all);
+    const auto chosen =
+        version
+            ? std::ranges::find_if(current, [&](const IndexVersion& v) { return v.version.to_string() == *version; })
+            : (current.empty() ? current.end() : std::prev(current.end()));
+    if (chosen == current.end()) {
+        return fail("`{}`{} is not in the index `{}`", name, version ? " " + *version : "", index.string());
+    }
+    auto entry = *chosen;
+    auto overlay = next_overlay(index, name, entry, entry.version);
+    if (!overlay) {
+        return forward_error(overlay);
+    }
+    for (const auto& v : *all) {
+        if (v.version == entry.version) {
+            entry.revision = std::max(entry.revision, v.revision + 1);
+        }
+    }
+    entry.published = time::now();
+    entry.yanked = false;
+    return add_entry(index, name, entry, *overlay, {}).transform([&] {
+        term::status("Added", "{} v{} revision {}, a copy of revision {}", name, entry.version, entry.revision,
+                     chosen->revision);
+        term::note(
+            std::format("make the repair in the new entry in `{}`{}, then run `cx index check {}@{}`",
+                        (index / registry::index_path(name)).string(),
+                        overlay->empty() ? "" : std::format(" and `{}`", overlay_dir(index, name, entry).string()),
+                        name, entry.version));
+        return entry.revision;
+    });
 }
 
 Result<ArchiveReport> archives(const path& index, const std::optional<path>& out) {
@@ -1116,7 +1162,7 @@ Result<ArchiveReport> archives(const path& index, const std::optional<path>& out
     std::set<std::string> seen;
     constexpr std::string_view kSha256 = "sha256:";
     for (const auto& package : *packages) {
-        for (const auto& version : package.versions) {
+        for (const auto& version : package.revisions) {
             if (version.yanked || !version.url || !http::is_http_url(*version.url) ||
                 !version.checksum.starts_with(kSha256) || !seen.insert(version.checksum).second) {
                 continue;

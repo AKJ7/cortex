@@ -54,8 +54,14 @@ cx index check <NAME>                            # builds it as a user would
 ```
 
 Read the entry, take care of its `# TODO:` lines, and open a pull request. It is built on Linux, macOS and
-Windows. A version that is published is never changed, only yanked (`yanked = true`): projects have its
-checksum in their `cx.lock`.
+Windows.
+
+## Repairing an entry
+
+An entry that is published is never changed, because projects have it in their `cx.lock`. `cx index revise
+<NAME>@<VERSION>` copies it as the next `revision` of the same version, and the repair (an option, a target, a
+patch in the overlay) goes there. New projects and `cx update` take the new revision. A version nobody should
+use any more gets `yanked = true`.
 
 ## Updates
 
@@ -64,7 +70,10 @@ each. `.github/CODEOWNERS` says who reviews which package.
 
 ## Publishing
 
-A push to `main` signs the index and publishes it, with its website, on GitHub Pages:
+A push to `main` signs the index and publishes it, with its website, on GitHub Pages. So does a schedule, every
+day: cx refuses an index that wasn't signed for 14 days, because somebody could be serving an old copy that
+hides a fix. GitHub turns schedules off in a repository without commits for 60 days; turn it on again in the
+Actions tab. What is in a project's `cx.lock` builds all the same.
 
 1. In the repository's settings, set Pages to deploy from GitHub Actions, and allow Actions to create pull
    requests.
@@ -166,6 +175,8 @@ constexpr std::string_view kPublish = R"file(name: publish
 on:
   push:
     branches: [main, master]
+  schedule: # the signed list of files is only valid for 14 days
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -202,7 +213,7 @@ jobs:
             exit 1
           fi
           (umask 077 && printf '%s\n' "$CX_INDEX_KEY" > "$RUNNER_TEMP/index.key")
-          cx index sign public --key "$RUNNER_TEMP/index.key"
+          cx index sign public --key "$RUNNER_TEMP/index.key" --valid-for 14d
           rm "$RUNNER_TEMP/index.key"
           cx index site public public --url "$URL"
       - uses: actions/upload-pages-artifact@v5

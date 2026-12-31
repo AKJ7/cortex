@@ -91,6 +91,8 @@ Don't write such entries by hand; these commands maintain a seed index:
   <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
   notes and fix the entry.
 - `cx index lint --index ./my-index` finds what is missing or wrong in entries without building them.
+- `cx index revise <pkg>@<version> --index ./my-index` copies a published entry as its next `revision`; make a
+  repair (options, targets, overlay) there, never in the published entry. `cx.lock` keeps the old one until `cx update`.
 - `cx index archives --index ./my-index` finds upstream archives that changed or are gone.
 - `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
   instead of names takes what the branch changes.
@@ -160,7 +162,7 @@ Yank instead of deleting: deleting an archive breaks everyone who locked it.
 
 ```console
 $ cx index keygen --out index.key              # prints the public key; keep index.key secret (mode 0600)
-$ cx index sign --key index.key ./my-index     # writes <file>.sig for every index file
+$ cx index sign --key index.key ./my-index     # writes <file>.sig for every index file, and files.toml
 $ cx publish --index ./my-index --sign-key index.key
 $ cx yank mylib@1.0.0 --index ./my-index --sign-key index.key
 ```
@@ -172,6 +174,10 @@ Consumers who trust it:
 index = "https://example.com/my-index"
 keys = ["ed25519:..."]          # the output of keygen / `cx index pubkey --key index.key`
 ```
+
+`files.toml` is the signed list of all files, so an old copy of one is refused. If a schedule signs the index,
+add `--valid-for 14d`: cx then refuses it once it wasn't signed for that long (what `cx.lock` has still builds).
+Consumers can insist on the list with `signed-list = true`.
 
 With keys configured, any unsigned or tampered index file is an error. To
 rotate, add the next key to the index's `config.toml` (`keys = [...]`), sign

@@ -50,6 +50,7 @@ add_executable(cx_unit_tests
     unit/test_pkg_config.cpp
     unit/test_policy.cpp
     unit/test_prebuilt.cpp
+    unit/test_revisions.cpp
     unit/test_process.cpp
     unit/test_msvc.cpp
     unit/test_ninja_gen.cpp

@@ -1218,6 +1218,7 @@ See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#s
 | `cx index import` | Draft entries from vcpkg ports or Conan recipes |
 | `cx index check` | Build versions as a user would, with nothing from the cache |
 | `cx index lint` | Check entries without building them: fields, overlays, dependencies, and that published versions stay |
+| `cx index revise` | Copy a published entry as its next revision, to repair it there |
 | `cx index archives` | Download upstream's archives, and report those that changed or are gone |
 | `cx index bump` | Add upstream's newest releases of packages |
 | `cx index site` | Write the index's website: a page per package, index.json and a feed of new versions |
@@ -1241,6 +1242,14 @@ Sign every index file in a directory, or one file
 
 **Usage:** `cx index sign [OPTIONS] [PATH]`
 
+Writes `<file>.sig` next to every index file, and `files.toml`: the signed list of them all with their
+checksums and the time. cx refuses a file that isn't the listed one, so nobody can serve an old copy of it.
+With `--valid-for 14d`, cx also refuses the whole index when it wasn't signed again for that long: use it where
+a schedule signs the index, as in the workflows of `cx index init`. Signing again keeps the time that was given
+before; `--valid-for 0` removes it. See [Signed indexes](../security.md#signed-indexes).
+
+A single file, such as a release's `cx-release.toml`, only gets its signature.
+
 **Arguments:**
 
 | Argument | Description |
@@ -1252,6 +1261,7 @@ Sign every index file in a directory, or one file
 | Option | Description |
 | --- | --- |
 | `--key <FILE>` | The secret key to sign with |
+| `--valid-for <TIME>` | cx refuses the index after this long unless it is signed again (`14d`; default: as before, or never) |
 
 ### cx index search
 
@@ -1370,11 +1380,11 @@ Check entries without building them: fields, overlays, dependencies, and that pu
 Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
 `license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
 index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
-`# TODO:` lines that `cx index import` left.
+`# TODO:` lines that `cx index import` left; and a revision of a version that is there twice.
 
 With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
 that were there already: they can be yanked, but not changed or removed, because projects have them in
-their `cx.lock`.
+their `cx.lock`. `cx index revise` makes the entry that a repair goes into.
 
 **Options:**
 
@@ -1382,6 +1392,29 @@ their `cx.lock`.
 | --- | --- |
 | `--index <DIR>` | The index directory (default: .) |
 | `--changed-since <REF>` | Only what was added or changed since this branch or commit |
+
+### cx index revise
+
+Copy a published entry as its next revision, to repair it there
+
+**Usage:** `cx index revise [OPTIONS] <PACKAGE>`
+
+Appends a copy of the version's entry with the next `revision`, a new `published` time and a copy of its
+overlay, and leaves the published entry alone. Make the repair in the copy. New resolutions and `cx update`
+take it; projects that have the version in their `cx.lock` keep what they have until then. See
+[Repairing a published entry](../registries.md#repairing-a-published-entry).
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<PACKAGE>` | The package, as `NAME` (its newest version) or `NAME@VERSION` |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
 
 ### cx index archives
 

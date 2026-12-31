@@ -238,8 +238,13 @@ TEST_CASE("presets: bare-metal targets with GNU cross compilers and QEMU") {
     };
     const auto own = presets::settings("thumbv7m-none-eabi", {}, managed);
     REQUIRE_OK(own);
-    CHECK_EQ(own->cc, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-gcc"});
-    CHECK_EQ(own->cxx, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-g++"});
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    CHECK_EQ(own->cc, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-gcc" + exe});
+    CHECK_EQ(own->cxx, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-g++" + exe});
     CHECK_ERR(presets::settings("riscv32imac-unknown-none-elf", {}, managed));
     auto both = arm;
     both.managed = managed.managed;

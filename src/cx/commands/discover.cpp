@@ -153,6 +153,10 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
         out += *shown.description + "\n";
     }
     out += "\n";
+    if (shown.revision != 1) {
+        out += std::format("{}{} (its registry entry was repaired; `cx.lock` keeps the one it has)\n",
+                           label("revision:"), shown.revision);
+    }
     if (shown.license) {
         out += std::format("{}{}\n", label("license:"), *shown.license);
     }
@@ -227,6 +231,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("format_version", 1);
     out.set("name", name);
     out.set("version", shown.version.to_string());
+    out.set("revision", static_cast<std::int64_t>(shown.revision));
     out.set("yanked", shown.yanked);
     out.set("description", optional(shown.description));
     out.set("license", optional(shown.license));
@@ -263,6 +268,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     for (const auto& v : versions) {
         json::Value item{json::Object{}};
         item.set("version", v.version.to_string());
+        item.set("revision", static_cast<std::int64_t>(v.revision));
         item.set("yanked", v.yanked);
         all.push_back(std::move(item));
     }

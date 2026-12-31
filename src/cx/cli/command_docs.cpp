@@ -400,6 +400,21 @@ Writes `config.toml`, a README and three GitHub workflows: one builds the versio
 changes, one proposes upstream's new releases every night, and one signs the index and publishes it with
 its website on GitHub Pages. It never overwrites a file.
 )md"},
+{"index sign", R"md(
+Writes `<file>.sig` next to every index file, and `files.toml`: the signed list of them all with their
+checksums and the time. cx refuses a file that isn't the listed one, so nobody can serve an old copy of it.
+With `--valid-for 14d`, cx also refuses the whole index when it wasn't signed again for that long: use it where
+a schedule signs the index, as in the workflows of `cx index init`. Signing again keeps the time that was given
+before; `--valid-for 0` removes it. See [Signed indexes](../security.md#signed-indexes).
+
+A single file, such as a release's `cx-release.toml`, only gets its signature.
+)md"},
+{"index revise", R"md(
+Appends a copy of the version's entry with the next `revision`, a new `published` time and a copy of its
+overlay, and leaves the published entry alone. Make the repair in the copy. New resolutions and `cx update`
+take it; projects that have the version in their `cx.lock` keep what they have until then. See
+[Repairing a published entry](../registries.md#repairing-a-published-entry).
+)md"},
 {"index import", R"md(
 Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
 from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
@@ -428,11 +443,11 @@ container that holds nothing else.**
 Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
 `license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
 index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
-`# TODO:` lines that `cx index import` left.
+`# TODO:` lines that `cx index import` left; and a revision of a version that is there twice.
 
 With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
 that were there already: they can be yanked, but not changed or removed, because projects have them in
-their `cx.lock`.
+their `cx.lock`. `cx index revise` makes the entry that a repair goes into.
 )md"},
 {"index archives", R"md(
 Compares every version that isn't yanked and has a `url` with its checksum. With `--out <DIR>`, the

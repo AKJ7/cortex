@@ -316,7 +316,8 @@ scope, that the checksum matches the archive, that the archive contains
 `<name>-<version>/cx.toml` with the same name and version as the URL, and
 that the index entry is exactly what that `cx.toml` produces (so a client
 can't publish dependencies its package doesn't have). Versions are never
-replaced. With `--signing-key`, every index file it changes is signed again.
+replaced. With `--signing-key`, every index file it changes is signed again, and
+so is `files.toml`, the [list of them](security.md#old-copies), which it also renews every day.
 It answers `GET /api/v1/search` from a list it builds at start-up and keeps
 current on every publish and yank, and writes the same list to `search.toml`
 for static mirrors.

@@ -819,7 +819,7 @@ Result<Built> ensure_for(const path& cxx, int standard, const std::vector<std::s
     });
 }
 
-bool cmake_uses_cache(const Compiler& compiler, bool cross, const std::vector<path>& paths) {
+bool cmake_uses_cache(const Compiler& compiler, bool cross, [[maybe_unused]] const std::vector<path>& paths) {
     if (cross) {
         return false;
     }

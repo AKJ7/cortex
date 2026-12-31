@@ -19,6 +19,7 @@
 #include "cx/project/cfg.hpp"
 #include "cx/project/manifest.hpp"
 #include "cx/registry/checks.hpp"
+#include "cx/registry/file_list.hpp"
 #include "cx/registry/owners.hpp"
 #include "cx/registry/publish.hpp"
 #include "cx/registry/s3_storage.hpp"
@@ -55,6 +56,9 @@ constexpr std::size_t kMaxHead = 64U << 10U;
 /// How much larger than the upload limit an uploaded archive may be once decompressed.
 constexpr std::size_t kMaxUnpackedRatio = 16;
 constexpr int kTimeoutSeconds = 30;
+/// How long the signed list of files is valid, in seconds, and how often it is signed again.
+constexpr std::int64_t kListValidity = std::int64_t{14} * 24 * 60 * 60;
+constexpr std::chrono::hours kListRenewal{24};
 /// How many versions `GET /api/v1/checks/pending` lists; a worker asks again when it is through.
 constexpr std::size_t kMaxPending = 100;
 
@@ -794,8 +798,9 @@ Result<Registry::WriteLock> Registry::lock_writes() {
 
 Result<std::vector<IndexVersion>> Registry::versions_of(const std::string& name) const {
     const auto key = index_path(name);
-    return storage_->read(key).and_then(
-        [&](const std::optional<std::string>& text) { return parse_index_file(text.value_or(""), name, key); });
+    return storage_->read(key).and_then([&](const std::optional<std::string>& text) {
+        return parse_index_file(text.value_or(""), name, key).transform(current_revisions);
+    });
 }
 
 HttpResponse Registry::owners(const HttpRequest& request, const std::string& name) {
@@ -929,8 +934,59 @@ Result<void> Registry::sign(const std::string& key) {
         return {};
     }
     return storage_->read(key).and_then([&](const std::optional<std::string>& content) {
-        return storage_->write(key + ".sig", signing::sign(content.value_or(""), *options_.signing_key));
+        return storage_->write(key + ".sig", signing::sign(content.value_or(""), *options_.signing_key)).and_then([&] {
+            return update_file_list(*storage_, {key}, *options_.signing_key, time::system_now());
+        });
     });
+}
+
+Result<void> Registry::renew_file_list(std::int64_t now) {
+    if (!options_.signing_key) {
+        return {};
+    }
+    auto lock = lock_writes();
+    if (!lock) {
+        return forward_error(lock);
+    }
+    const auto& key = *options_.signing_key;
+    // Only what this server signed: listing a file someone else put there would vouch for it.
+    const auto is_ours = [&](const std::string& name) -> Result<bool> {
+        const auto text = storage_->read(name);
+        const auto signature = storage_->read(name + ".sig");
+        if (!text || !signature) {
+            return std::unexpected(!text ? text.error() : signature.error());
+        }
+        return *text && *signature &&
+               signing::verify(**text, **signature, {signing::public_key(key)}, name).has_value();
+    };
+    if (const auto list = load_file_list(*storage_, key); list && *list) {
+        // Every change since has updated it, but for config.toml, which is edited by hand.
+        return is_ours("config.toml").and_then([&](bool ours) {
+            return replace_file_list(*storage_, **list,
+                                     ours ? std::vector<std::string>{"config.toml"} : std::vector<std::string>{}, key,
+                                     now, kListValidity);
+        });
+    }
+    auto stored = storage_->list();
+    if (!stored) {
+        return forward_error(stored);
+    }
+    std::vector<std::string> ours;
+    for (const auto& file : *stored) {
+        constexpr std::string_view kSignature = ".sig";
+        if (!file.ends_with(kSignature)) {
+            continue;
+        }
+        auto name = file.substr(0, file.size() - kSignature.size());
+        auto mine = name == kFileList ? Result<bool>{false} : is_ours(name);
+        if (!mine) {
+            return forward_error(mine);
+        }
+        if (*mine) {
+            ours.push_back(std::move(name));
+        }
+    }
+    return write_file_list(*storage_, ours, key, now, kListValidity);
 }
 
 HttpResponse Registry::publish(const HttpRequest& request, const std::string& name, const Version& version) {
@@ -1624,7 +1680,10 @@ Result<int> cmd_serve(const args::Matches& m) {
         return forward_error(set);
     }
     options.limits = {.storage = quota->value_or(0) << 20U, .uploads_per_hour = uploads->value_or(0)};
-    return Registry::open(std::move(options), std::move(*storage)).and_then([&](Registry registry) {
+    return Registry::open(std::move(options), std::move(*storage)).and_then([&](Registry registry) -> Result<int> {
+        if (auto renewed = registry.renew_file_list(time::system_now()); !renewed) {
+            return forward_error(renewed);
+        }
         return serve(registry, listen_at->first, listen_at->second, static_cast<unsigned>(threads->value_or(8)))
             .transform([] { return 0; });
     });
@@ -2118,6 +2177,15 @@ Result<void> serve(Registry& registry, const std::string& host, std::uint16_t po
                 }
             });
         }
+        // The clients refuse a list of files that has expired, so it is signed again long before that.
+        workers.emplace_back([&registry] {
+            for (;;) {
+                std::this_thread::sleep_for(kListRenewal);
+                if (auto renewed = registry.renew_file_list(time::system_now()); !renewed) {
+                    term::warn(std::format("could not sign `{}` again: {}", kFileList, renewed.error().message()));
+                }
+            }
+        });
         // The loop only ends with the process, and so do the threads.
         for (;;) {
             auto connection = net::accept(listener, kTimeoutSeconds);

@@ -93,6 +93,7 @@ keys = ["ed25519:…"]
 | `source.vendor` | directory | `CX_VENDOR` | none ([Vendoring](vendoring.md)) |
 | `audit.database` | git URL or directory | `CX_AUDIT_DB` | none ([Security](security.md)) |
 | `registries.<name>.keys` | list of `"ed25519:<base64>"` | | none ([Security](security.md)) |
+| `registries.<name>.signed-list` | boolean | | `false`; `true` for the public index ([Old copies](security.md#old-copies)) |
 | `registries.<name>.credential-provider` | string or list (a provider) | | none ([Credential providers](#credential-providers)) |
 | `registries.<name>.mirror` | URL or path | `CX_REGISTRY_MIRROR`, `CX_REGISTRY_MIRROR_<NAME>` | none ([Mirrors](registries.md#mirrors)) |
 | `registries.<name>.mirror-archives` | boolean | | `true` |

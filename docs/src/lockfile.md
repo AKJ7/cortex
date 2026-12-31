@@ -30,6 +30,10 @@ dependencies = []
 patches = ["sha256:…"]    # the [patch.zlib] files, in the order they apply
 ```
 
+A registry package whose entry was
+[repaired](registries.md#repairing-a-published-entry) also has a `revision`, and the file then starts with
+`version = 3`, so that a cx before 1.7 doesn't build the unrepaired entry by mistake.
+
 System and vcpkg packages are never in `cx.lock`, and neither are
 [Conan and xmake](dependencies.md#conan) packages: their versions are pinned
 in `cx-conan.lock` (Conan's own lockfile) and `cx-xmake.lock` next to it.
@@ -52,6 +56,9 @@ the packages that depend on it don't list it in their `dependencies`.
     Updating fmt v11.0.2 -> v11.1.4
     Removing oldlib v0.2.0
   ```
+
+- **Repairs wait for `cx update`:** when a registry repairs the entry of a version you have locked, nothing
+  changes until you update. Then cx prints `fmt v11.1.4 -> v11.1.4 (revision 2)`.
 
 - **No network for locked builds:** when everything is locked and cached, a
   build doesn't touch the network at all.

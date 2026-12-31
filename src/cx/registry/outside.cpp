@@ -153,7 +153,9 @@ std::vector<path> recipes_of(const path& dir, std::string_view manager) {
     }
     std::vector<path> out;
     for (const auto& letter : subdirectories(dir / "xmake" / "packages")) {
-        out.append_range(subdirectories(letter));
+        // Not append_range(): libstdc++ 14 doesn't have it.
+        const auto packages = subdirectories(letter);
+        out.insert(out.end(), packages.begin(), packages.end());
     }
     return out;
 }

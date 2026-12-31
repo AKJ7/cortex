@@ -158,6 +158,17 @@ public:
 
     [[nodiscard]] std::size_t max_upload() const { return options_.max_upload; }
 
+    /**
+     * @brief Signs the list of the registry's files (`files.toml`) again, so that it doesn't expire.
+     *
+     * Without a signing key it does nothing. A registry without a list gets one, of the files whose signatures
+     * are the key's.
+     *
+     * @param now When it is signed (Unix seconds)
+     * @return Nothing, or an error if the files can't be read or written
+     */
+    Result<void> renew_file_list(std::int64_t now);
+
 private:
     explicit Registry(Options options, Index index, std::unique_ptr<Storage> storage, std::unique_ptr<Quota> quota,
                       std::unique_ptr<Web> web, std::vector<SearchEntry> search)

@@ -51,6 +51,19 @@ All notable changes to cx are listed here. The format follows
   `archive-mirror` with copies of them. See
   [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
 
+- **Repairs to published entries.** An index entry can have a `revision`: when an
+  option, a target or an overlay turns out to be wrong, `cx index revise` copies the
+  entry, and the repair goes into the copy. `cx.lock` records the revision and keeps it
+  until `cx update`. See
+  [Repairing a published entry](docs/src/registries.md#repairing-a-published-entry).
+
+- **Old copies of a signed index are refused.** `cx index sign` and `cx-registry` write
+  `files.toml`, a signed list of every file, and cx checks each file against it, so a
+  server can't hide a yanked version behind last month's files. `--valid-for 14d` makes
+  the list expire, and `signed-list = true` refuses a registry without one, as cx does
+  for the public index. `cx install`, `cx vendor` and `cx publish` now check a registry's
+  signatures too. See [Old copies](docs/src/security.md#old-copies).
+
 - **Test cases on firmware.** `cx test --target thumbv7m-none-eabi` lists and runs
   each test case on QEMU's emulated board, and `cx run --target ... -- ARGS`
   passes arguments to it, both through semihosting. The `embedded-cortex-m`
@@ -124,7 +137,9 @@ All notable changes to cx are listed here. The format follows
 - `cx why --source` on a C source of a C++ package no longer lists the package's
   C++ standard.
 - `cx doc` with `CLANG_ASSISTED_PARSING = YES` in a package's `Doxyfile` works for
-  packages with C++20 modules: the setting is off for them.
+  packages with C++20 modules: the setting is off for them.  
+- On phones and tablets, the website of an index shows its whole wall of cubes instead of the upper half
+  ([Registries](docs/src/registries.md)).
 
 ## [1.6.0] - 2026-12-29
 

@@ -72,6 +72,7 @@
 #include "cx/project/script.hpp"
 #include "cx/project/workspace.hpp"
 #include "cx/registry/binary.hpp"
+#include "cx/registry/file_list.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/index_import.hpp"
 #include "cx/registry/outside.hpp"
@@ -3681,7 +3682,7 @@ Result<void> sign_file(const path& file, const signing::SecretKey& key) {
     });
 }
 
-/// The index files of a static index: config.toml and the package files.
+/// The index files of a static index: config.toml and the package files, but not the list of them (files.toml).
 Result<std::vector<path>> index_files(const path& dir) {
     if (!fs::is_regular_file(dir / "config.toml")) {
         return fail("`{}` is not a cx registry index (it has no config.toml)", dir.string());
@@ -3697,7 +3698,7 @@ Result<std::vector<path>> index_files(const path& dir) {
         }
         const auto ext = it->path().extension().string();
         if (it->is_regular_file(ec) && !name.starts_with('.') && ext != ".sig" && ext != ".gz" && ext != ".tgz" &&
-            ext != ".meta") {
+            ext != ".meta" && it->path() != dir / registry::kFileList) {
             out.push_back(it->path());
         }
     }
@@ -3706,6 +3707,51 @@ Result<std::vector<path>> index_files(const path& dir) {
     }
     std::ranges::sort(out);
     return out;
+}
+
+/**
+ * @brief Signs every file of a static index, and the list of them.
+ *
+ * @param dir The index directory
+ * @param key The secret key
+ * @param validity How long the list is valid, in seconds (0: forever); none: as long as the list it replaces
+ * @return How many files were signed
+ */
+Result<std::size_t> sign_index(const path& dir, const signing::SecretKey& key, std::optional<std::int64_t> validity) {
+    return index_files(dir).and_then([&](const std::vector<path>& files) -> Result<std::size_t> {
+        std::vector<std::string> names;
+        for (const auto& file : files) {
+            if (auto signed_ = sign_file(file, key); !signed_) {
+                return forward_error(signed_);
+            }
+            names.push_back(file.lexically_relative(dir).generic_string());
+        }
+        registry::LocalStorage storage{dir};
+        if (!validity) {
+            // A list of another key says nothing about this one.
+            const auto old = registry::load_file_list(storage, key);
+            if (old && *old && (*old)->expires) {
+                validity = *(*old)->expires - (*old)->created;
+            }
+        }
+        if (validity && *validity <= 0) {
+            validity.reset();
+        }
+        return registry::write_file_list(storage, names, key, time::system_now(), validity).transform([&] {
+            return files.size();
+        });
+    });
+}
+
+/// Signs files of a static index that changed, and brings its list up to date.
+Result<void> sign_changed(const path& dir, const std::vector<std::string>& files, const signing::SecretKey& key) {
+    for (const auto& file : files) {
+        if (auto signed_ = sign_file(dir / file, key); !signed_) {
+            return signed_;
+        }
+    }
+    registry::LocalStorage storage{dir};
+    return registry::update_file_list(storage, files, key, time::system_now());
 }
 
 /// `--index <DIR>`, else the current directory; it must be an index.
@@ -3899,7 +3945,8 @@ Result<int> index_check(const Matches& m) {
                         return Error{std::format("`{}` is not in the index `{}`", name, index.string())};
                     })
                     .and_then([&](const std::string& text) {
-                        return registry::parse_index_file(text, name, (index / registry::index_path(name)).string());
+                        return registry::parse_index_file(text, name, (index / registry::index_path(name)).string())
+                            .transform(registry::current_revisions);
                     })
                     .and_then([&](const std::vector<registry::IndexVersion>& versions) {
                         return discover::pick_version(name, versions,
@@ -4043,6 +4090,16 @@ Result<int> cmd_index(const Matches& m) {
     if (action == "lint") {
         return index_lint(m);
     }
+    if (action == "revise") {
+        const auto spec = *m.positional(0);
+        const auto at = spec.find('@');
+        return index_dir(m)
+            .and_then([&](const path& index) {
+                return index_tools::revise(index, spec.substr(0, at),
+                                           at == std::string::npos ? std::nullopt : std::optional{spec.substr(at + 1)});
+            })
+            .transform([](int) { return 0; });
+    }
     if (action == "archives") {
         return index_archives(m);
     }
@@ -4101,6 +4158,14 @@ Result<int> cmd_index(const Matches& m) {
             return fail("usage: `cx index sign --key <FILE> [DIR | FILE]`");
         }
         const path dir{m.positional(0).value_or(".")};
+        std::optional<std::int64_t> validity;
+        if (const auto given = m.value("valid-for")) {
+            auto parsed = time::parse_duration(*given);
+            if (!parsed) {
+                return std::unexpected(std::move(parsed).error().with_context("`--valid-for`"));
+            }
+            validity = *parsed;
+        }
         // A single file (such as a release's cx-release.toml) gets its own `.sig`.
         if (fs::is_regular_file(dir)) {
             return read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
@@ -4111,13 +4176,8 @@ Result<int> cmd_index(const Matches& m) {
             });
         }
         return read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
-            return index_files(dir).and_then([&](const std::vector<path>& files) -> Result<int> {
-                for (const auto& file : files) {
-                    if (auto signed_ = sign_file(file, key); !signed_) {
-                        return forward_error(signed_);
-                    }
-                }
-                term::status("Signed", "{} index files in `{}`", files.size(), dir.string());
+            return sign_index(dir, key, validity).transform([&](std::size_t count) {
+                term::status("Signed", "{} index files in `{}`", count, dir.string());
                 return 0;
             });
         });
@@ -4130,8 +4190,9 @@ Result<int> cmd_index(const Matches& m) {
             .and_then([&](std::size_t count) -> Result<int> {
                 const auto file = dir / registry::kSearchFile;
                 if (const auto key_file = m.value("key")) {
-                    auto signed_ = read_secret_key(*key_file).and_then(
-                        [&](const signing::SecretKey& key) { return sign_file(file, key); });
+                    auto signed_ = read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
+                        return sign_changed(dir, {std::string{registry::kSearchFile}}, key);
+                    });
                     if (!signed_) {
                         return forward_error(signed_);
                     }
@@ -4946,41 +5007,36 @@ Result<int> cmd_verify(const Matches& m) {
                     auto it = indexes.find(url);
                     if (it == indexes.end()) {
                         const auto name = registry_name_for(url);
-                        std::vector<signing::PublicKey> keys;
-                        for (const auto& text : config::current().keys(name)) {
-                            if (auto key = signing::parse_public_key(text)) {
-                                keys.push_back(*key);
-                            }
-                        }
-                        auto index = registry::Index::open(url, name, config::token_source(name), std::move(keys));
+                        auto index = discover::open_index(url, name);
                         if (!index) {
                             return forward_error(index);
                         }
                         it = indexes.emplace(url, std::move(*index)).first;
                     }
                     auto& index = it->second;
-                    ok = index.refresh(pkg.name).and_then(
-                        [&](const std::vector<registry::IndexVersion>* versions) -> Result<void> {
-                            auto entry = std::ranges::find_if(*versions, [&](const registry::IndexVersion& v) {
-                                return v.version.to_string() == pkg.version;
+                    ok =
+                        index.refresh(pkg.name)
+                            .and_then([&](const auto*) { return index.find(pkg.name, pkg.version, pkg.revision); })
+                            .and_then([&](const registry::IndexVersion* entry) -> Result<void> {
+                                if (entry == nullptr) {
+                                    return fail("{} {}{} is no longer in the registry at `{}`", pkg.name, pkg.version,
+                                                pkg.revision == 1 ? "" : std::format(" (revision {})", pkg.revision),
+                                                url);
+                                }
+                                if (pkg.checksum && entry->checksum != *pkg.checksum) {
+                                    return fail("{} {}: the registry now says {}, but cx.lock has {}", pkg.name,
+                                                pkg.version, entry->checksum, *pkg.checksum);
+                                }
+                                return index.download_uncached(pkg.name, *entry)
+                                    .and_then([&](const std::string& bytes) -> Result<void> {
+                                        const auto actual = "sha256:" + sha256_hex(bytes);
+                                        if (actual != entry->checksum) {
+                                            return fail("{} {}: the archive is {}, but the registry and cx.lock say {}",
+                                                        pkg.name, pkg.version, actual, entry->checksum);
+                                        }
+                                        return {};
+                                    });
                             });
-                            if (entry == versions->end()) {
-                                return fail("{} {} is no longer in the registry at `{}`", pkg.name, pkg.version, url);
-                            }
-                            if (pkg.checksum && entry->checksum != *pkg.checksum) {
-                                return fail("{} {}: the registry now says {}, but cx.lock has {}", pkg.name,
-                                            pkg.version, entry->checksum, *pkg.checksum);
-                            }
-                            return index.download_uncached(pkg.name, *entry).and_then(
-                                [&](const std::string& bytes) -> Result<void> {
-                                    const auto actual = "sha256:" + sha256_hex(bytes);
-                                    if (actual != entry->checksum) {
-                                        return fail("{} {}: the archive is {}, but the registry and cx.lock say {}",
-                                                    pkg.name, pkg.version, actual, entry->checksum);
-                                    }
-                                    return {};
-                                });
-                        });
                 } else if (pkg.source.starts_with("git+") && pkg.commit) {
                     ok = git::verify_commit(pkg.name, parse_git_source(pkg.source), *pkg.commit);
                 } else {
@@ -5041,9 +5097,7 @@ Result<RegistryChoice> registry_choice(std::string_view spec, const std::optiona
         return forward_error(range);
     }
     return registry::registry_url(registry)
-        .and_then([&](const std::string& url) {
-            return registry::Index::open(url, registry, config::token_source(registry));
-        })
+        .and_then([&](const std::string& url) { return discover::open_index(url, registry); })
         .and_then([&](registry::Index index) -> Result<RegistryChoice> {
             auto versions = cached ? index.versions(name, true) : index.refresh(name);
             if (!versions) {
@@ -6275,8 +6329,8 @@ Result<int> cmd_package(const Matches& m) {
         // Against the default registry's versions, if there is one.
         std::optional<registry::Index> index;
         if (!m.flag("no-semver-check")) {
-            auto opened = url ? registry::Index::open(*url, std::nullopt, config::token_source(std::nullopt))
-                              : Result<registry::Index>{std::unexpected(url.error())};
+            auto opened =
+                url ? discover::open_index(*url, std::nullopt) : Result<registry::Index>{std::unexpected(url.error())};
             if (opened) {
                 index = std::move(*opened);
             } else {
@@ -6324,11 +6378,12 @@ Result<void> resign(const Matches& m, const registry::Index& index, const std::s
         return {};
     }
     return read_secret_key(*key_file).and_then([&](const signing::SecretKey& key) {
-        return sign_file(index.local_root() / registry::index_path(name), key).and_then([&]() -> Result<void> {
-            // publish and yank also changed the search list.
-            const auto search = index.local_root() / registry::kSearchFile;
-            return fs::exists(search) ? sign_file(search, key) : Result<void>{};
-        });
+        std::vector<std::string> files{registry::index_path(name)};
+        // publish and yank also changed the search list.
+        if (const std::string search{registry::kSearchFile}; fs::exists(index.local_root() / search)) {
+            files.push_back(search);
+        }
+        return sign_changed(index.local_root(), files, key);
     });
 }
 
@@ -6339,9 +6394,8 @@ Result<registry::Index> target_index(const Matches& m) {
     if (const auto dir = m.value("index")) {
         return registry::Index::open(*dir, registry);
     }
-    return registry::registry_url(registry).and_then([&](const std::string& url) {
-        return registry::Index::open(url, registry, config::token_source(registry));
-    });
+    return registry::registry_url(registry).and_then(
+        [&](const std::string& url) { return discover::open_index(url, registry); });
 }
 
 /// Says which `package.cx-version` the index entry gets when the manifest sets none.
@@ -6652,9 +6706,7 @@ Result<int> cmd_owner(const Matches& m) {
     const auto owner = m.positional(1).value_or("");
     const auto registry = m.value("registry");
     return registry::registry_url(registry)
-        .and_then([&](const std::string& url) {
-            return registry::Index::open(url, registry, config::token_source(registry));
-        })
+        .and_then([&](const std::string& url) { return discover::open_index(url, registry); })
         .and_then([&](const registry::Index& index) -> Result<int> {
             if (action == "list") {
                 return registry::list_owners(index, name).transform([](const std::vector<std::string>& owners) {
@@ -7359,7 +7411,7 @@ std::vector<Entry> documented(std::vector<Entry> entries) {
 
 const std::vector<Entry>& commands() {
     // Arguments and options that several subcommands share.
-    const Positional kFuzzTarget = completing({"NAME", "The fuzz target", false}, Complete::Fuzz);
+    const Positional kFuzzName = completing({"NAME", "The fuzz target", false}, Complete::Fuzz);
     const std::string kLibFuzzerArgs = "Arguments passed to libFuzzer";
     const Option kCacheKind = choices(
         {"kind", 0, "KIND",
@@ -7555,16 +7607,16 @@ const std::vector<Entry>& commands() {
           {{"list", "List the fuzz targets", {}, {}, std::nullopt},
            {"run",
             "Build a fuzz target and run it until Ctrl-C, a crash or `--time`",
-            {kFuzzTarget},
+            {kFuzzName},
             {{"time", 0, "SECS", "Stop after SECS seconds (default: until Ctrl-C or a crash)"},
              {"all", 0, "", "Run every fuzz target, one after the other (needs --time)"}},
             kLibFuzzerArgs},
            {"reproduce",
             "Build a fuzz target and run it once on an input, such as a crash",
-            {kFuzzTarget, completing({"INPUT", "The input to run once", false}, Complete::File)},
+            {kFuzzName, completing({"INPUT", "The input to run once", false}, Complete::File)},
             {},
             kLibFuzzerArgs},
-           {"minimize", "Minimize a fuzz target's corpus in target/fuzz/corpus/", {kFuzzTarget}, {}, kLibFuzzerArgs}}},
+           {"minimize", "Minimize a fuzz target's corpus in target/fuzz/corpus/", {kFuzzName}, {}, kLibFuzzerArgs}}},
          cmd_fuzz},
         {{"bench",
           "Build the benchmarks in benches/ (release profile) and run them",
@@ -7824,7 +7876,9 @@ const std::vector<Entry>& commands() {
             {completing(
                 {"PATH", "The index directory (default: .), or one file such as a release's cx-release.toml", false},
                 Complete::File)},
-            {completing({"key", 0, "FILE", "The secret key to sign with"}, Complete::File)},
+            {completing({"key", 0, "FILE", "The secret key to sign with"}, Complete::File),
+             {"valid-for", 0, "TIME",
+              "cx refuses the index after this long unless it is signed again (`14d`; default: as before, or never)"}},
             std::nullopt},
            {"search",
             "Write search.toml (what `cx search` reads) from the index's package files",
@@ -7870,6 +7924,11 @@ const std::vector<Entry>& commands() {
             "Check entries without building them: fields, overlays, dependencies, and that published versions stay",
             {},
             {kIndexDir, {"changed-since", 0, "REF", "Only what was added or changed since this branch or commit"}},
+            std::nullopt},
+           {"revise",
+            "Copy a published entry as its next revision, to repair it there",
+            {{"PACKAGE", "The package, as `NAME` (its newest version) or `NAME@VERSION`", true}},
+            {kIndexDir},
             std::nullopt},
            {"archives",
             "Download upstream's archives, and report those that changed or are gone",

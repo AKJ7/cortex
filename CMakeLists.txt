@@ -143,6 +143,7 @@ add_library(cx_core STATIC
     src/cx/registry/binary.cpp
     src/cx/registry/accounts.cpp
     src/cx/registry/checks.cpp
+    src/cx/registry/file_list.cpp
     src/cx/registry/index.cpp
     src/cx/registry/index_import.cpp
     src/cx/registry/outside.cpp

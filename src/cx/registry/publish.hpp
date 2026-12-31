@@ -192,7 +192,7 @@ std::string upload_body(std::string_view entry_text, const PackageArchive& archi
 Result<void> publish_api(const Index& index, const std::string& name, const PackageArchive& archive,
                          const IndexVersion& entry, const std::optional<std::string>& token = std::nullopt);
 
-/// Rewrites the `yanked` line of one version in an index file (adding it if needed).
+/// Rewrites the `yanked` line of one version in an index file, in all its revisions (adding it if needed).
 Result<std::string> set_yanked(std::string_view index_text, const Version& version, bool yanked);
 
 /// Yanks or un-yanks a version: in place for a local index, through the API otherwise.

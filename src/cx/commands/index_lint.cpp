@@ -53,6 +53,18 @@ std::string fixed_part(IndexVersion entry) {
     return registry::serialize_index_version(entry);
 }
 
+/// An entry in messages: "`fmt` 11.1.4", or "`fmt` 11.1.4 (revision 2)".
+std::string label_of(const std::string& name, const IndexVersion& v) {
+    return v.revision == 1 ? std::format("`{}` {}", name, v.version)
+                           : std::format("`{}` {} (revision {})", name, v.version, v.revision);
+}
+
+/// The same version and revision in another list.
+std::vector<IndexVersion>::const_iterator find_same(const std::vector<IndexVersion>& list, const IndexVersion& v) {
+    return std::ranges::find_if(
+        list, [&](const IndexVersion& o) { return o.version == v.version && o.revision == v.revision; });
+}
+
 class Linter {
 public:
     Linter(const path& index, std::set<std::string> names) : index_(index), names_(std::move(names)) {}
@@ -63,7 +75,7 @@ public:
 
     /// The fields and files of one version.
     void version(const std::string& name, const IndexVersion& v) {
-        const auto label = std::format("`{}` {}", name, v.version);
+        const auto label = label_of(name, v);
         if (!v.description || v.description->empty()) {
             add("no-description", std::format("{} has no `description`; add upstream's summary in a sentence", label));
         }
@@ -96,7 +108,7 @@ public:
                     std::format("{} depends on `{}`, which the index doesn't have; add it first", label, dep.name));
             }
         }
-        const auto dir = index_ / "overlays" / package_file_name(name) / v.version.to_string();
+        const auto dir = index_ / "overlays" / package_file_name(name) / registry::revision_label(v);
         for (const auto& [file, checksum] : v.overlay) {
             const auto text = fs::read_file(dir / file);
             if (!text) {
@@ -127,17 +139,17 @@ public:
     void history(const std::string& name, const std::vector<IndexVersion>& before,
                  const std::vector<IndexVersion>& now) {
         for (const auto& old : before) {
-            const auto v = std::ranges::find(now, old.version, &IndexVersion::version);
+            const auto v = find_same(now, old);
             if (v == now.end()) {
                 add("removed-version",
-                    std::format("`{}` {} is gone, but projects may have it in their `cx.lock`; keep it, with "
+                    std::format("{} is gone, but projects may have it in their `cx.lock`; keep it, with "
                                 "`yanked = true`",
-                                name, old.version));
+                                label_of(name, old)));
             } else if (fixed_part(old) != fixed_part(*v)) {
                 add("changed-version",
-                    std::format("`{}` {} is published already and can't change; yank it, and add the fix with the next "
-                                "version",
-                                name, old.version));
+                    std::format("{} is published already and can't change; put it back, and make the repair in a new "
+                                "revision of it (`cx index revise {}@{}`)",
+                                label_of(name, old), name, old.version));
             }
         }
     }
@@ -177,8 +189,15 @@ Result<std::vector<Problem>> lint(const path& index, const std::optional<std::st
                                                    same->second, package.name));
         }
         bool changed = !since;
-        for (const auto& version : package.versions) {
-            const auto was = std::ranges::find(old, version.version, &IndexVersion::version);
+        const IndexVersion* previous = nullptr;
+        for (const auto& version : package.revisions) {
+            const auto was = find_same(old, version);
+            if (previous != nullptr && previous->version == version.version && previous->revision == version.revision) {
+                linter.add("duplicate-version",
+                           std::format("{} is there twice; a repair needs a `revision` of its own (`cx index revise`)",
+                                       label_of(package.name, version)));
+            }
+            previous = &version;
             const bool same_entry = was != old.end() && registry::serialize_index_version(*was) ==
                                                             registry::serialize_index_version(version);
             changed = changed || !same_entry;
@@ -191,7 +210,7 @@ Result<std::vector<Problem>> lint(const path& index, const std::optional<std::st
                 return forward_error(read);
             }
         }
-        linter.history(package.name, old, package.versions);
+        linter.history(package.name, old, package.revisions);
     }
     for (const auto& [name, versions] : *before) {
         if (!versions.empty() && std::ranges::find(*packages, name, &registry::SitePackage::name) == packages->end()) {

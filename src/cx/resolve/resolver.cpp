@@ -45,7 +45,7 @@ std::string describe_locked(const LockedPackage& p) {
     if (p.commit) {
         return std::format("v{} ({})", p.version, p.commit->substr(0, 12));
     }
-    return "v" + p.version;
+    return p.revision == 1 ? "v" + p.version : std::format("v{} (revision {})", p.version, p.revision);
 }
 
 /// Prints what changed between two lockfiles, Cargo-style.
@@ -54,7 +54,8 @@ void report_changes(const Lockfile& before, const Lockfile& after) {
         const auto* old = before.find(p.name);
         if (old == nullptr) {
             term::status("Locking", "{} {}", p.name, describe_locked(p));
-        } else if (old->version != p.version || old->commit != p.commit || old->source != p.source) {
+        } else if (old->version != p.version || old->revision != p.revision || old->commit != p.commit ||
+                   old->source != p.source) {
             term::status("Updating", "{} {} -> {}", p.name, describe_locked(*old), describe_locked(p));
         }
     }

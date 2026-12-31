@@ -43,7 +43,8 @@ std::optional<std::string> element(std::string_view xml, std::string_view tag) {
         {{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}}};
     std::string out;
     for (std::size_t at = 0; at < raw.size();) {
-        const auto* const entity =
+        // Not `const auto*`: MSVC's array iterators aren't pointers.
+        const auto entity =
             std::ranges::find_if(kEntities, [&](const auto& e) { return raw.substr(at).starts_with(e.first); });
         if (entity == kEntities.end()) {
             out += raw[at++];

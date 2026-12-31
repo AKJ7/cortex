@@ -31,12 +31,14 @@ namespace cx::registry {
 /** @brief A package as its page shows it. */
 struct SitePackage {
     std::string name;
-    /** Every version, oldest first. */
+    /** Every version in its current revision, oldest first. */
     std::vector<IndexVersion> versions;
     /** The text of its README, shown as it is. */
     std::optional<std::string> readme = std::nullopt;
     /** Downloads of all its versions, if the registry counts them. */
     std::optional<std::uint64_t> downloads = std::nullopt;
+    /** Every revision of every version, oldest first. */
+    std::vector<IndexVersion> revisions = {};
 };
 
 /** @brief A known vulnerability, as the page of its package shows it. */

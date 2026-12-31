@@ -158,6 +158,9 @@ std::map<std::string, std::optional<std::string>> identities(const Resolution& r
         }
         std::string text = std::format("cx {}\n{}\n{}\n{}\n{}\n", kVersion, pkg.name, locked->version, locked->source,
                                        locked->checksum.value_or(locked->commit.value_or("")));
+        if (locked->revision != 1) {
+            text += std::format("revision {}\n", locked->revision); // the same archive, built with other options
+        }
         for (const auto& f : pkg.features) {
             text += "feature " + f + "\n";
         }

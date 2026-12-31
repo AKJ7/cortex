@@ -168,6 +168,19 @@ Result<ArchiveReport> archives(const std::filesystem::path& index, const std::op
 Result<std::vector<Subject>> changed_versions(const std::filesystem::path& index, const std::string& since,
                                               const cfg::Platform& platform);
 
+/**
+ * @brief `cx index revise`: copies a version's current entry, with its overlay, as the version's next revision.
+ *
+ * The published entry stays as it is, for the lockfiles that have it; the repair is made in the copy.
+ *
+ * @param index The index directory
+ * @param name The package
+ * @param version The version; nullopt is the newest
+ * @return The new revision, or an error when the index doesn't have the version
+ */
+Result<int> revise(const std::filesystem::path& index, const std::string& name,
+                   const std::optional<std::string>& version);
+
 /** @brief What `cx index check --pending` does. */
 struct WorkerOptions {
     /** The registry's name in the configuration; nullopt is the default one. */

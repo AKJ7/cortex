@@ -86,6 +86,8 @@ struct Config {
     std::map<std::string, Entry, std::less<>> mirror_urls;
     /** `[registries.<name>] mirror-archives` from the files, by registry name. */
     std::map<std::string, bool, std::less<>> mirror_archives;
+    /** `[registries.<name>] signed-list` from the files, by registry name. */
+    std::map<std::string, bool, std::less<>> signed_lists;
     /** `[registries.<name>] mirror-credential-provider`: the only provider asked for the mirror's token. */
     std::map<std::string, std::vector<std::string>, std::less<>> mirror_credential_providers;
     /// Tokens the providers returned during this run, by registry name.
@@ -180,6 +182,13 @@ struct Config {
     [[nodiscard]] std::optional<std::string> audit_database() const;
     /// The keys that must have signed a registry's index (empty: unsigned is fine).
     [[nodiscard]] std::vector<std::string> keys(const std::optional<std::string>& name) const;
+    /**
+     * @brief Whether a registry must have a signed list of its files (`files.toml`), even when cx sees it first.
+     *
+     * @param name The registry's name; none: the default one
+     * @return `registries.<name>.signed-list`; without it, true for the public index only
+     */
+    [[nodiscard]] bool requires_signed_list(const std::optional<std::string>& name) const;
     /// `term.color` ("auto", "always" or "never"), if set.
     [[nodiscard]] std::optional<std::string> color() const;
     /// `tools.<name>` (or `$CX_<NAME>`, e.g. `CX_CLANG_FORMAT`) for an external tool:

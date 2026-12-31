@@ -28,7 +28,8 @@ std::string normalize(std::string_view text) {
 
 std::optional<SearchEntry> search_entry(const std::string& name, const std::vector<IndexVersion>& versions) {
     const IndexVersion* best = nullptr;
-    for (const auto& v : versions) {
+    const auto current = current_revisions(versions);
+    for (const auto& v : current) {
         if (v.yanked) {
             continue;
         }

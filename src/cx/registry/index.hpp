@@ -12,7 +12,9 @@
 
 #include "cx/fetch/http.hpp"
 #include "cx/formats/signing.hpp"
+#include "cx/formats/toml.hpp"
 #include "cx/project/cfg.hpp"
+#include "cx/registry/file_list.hpp"
 #include "cx/resolve/semver.hpp"
 #include "cx/support/error.hpp"
 
@@ -22,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,6 +59,11 @@ struct IndexBinary {
 
 struct IndexVersion {
     Version version;
+    /**
+     * `revision`: 1 for what was published first, and one more for each repair of the entry since (its options,
+     * overlay, dependencies or archive). The older ones stay, for the lockfiles that have them.
+     */
+    int revision = 1;
     std::string upstream_version; // the project's own version string, for display
     std::string checksum;         // "sha256:<hex>" of the archive
     bool yanked = false;
@@ -119,14 +127,43 @@ struct IndexVersion {
     }
 };
 
-/// Parses the text of a package's index file (oldest version first). `source`
-/// names the file in errors.
+/// Parses the text of a package's index file (oldest version first, and every revision of
+/// each, oldest first). `source` names the file in errors.
 Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const std::string& name,
                                                    std::string_view source);
 
 /// Writes one version as the `[[version]]` block that publishing appends to a
 /// package's index file. parse_index_file() reads it back unchanged.
 std::string serialize_index_version(const IndexVersion& version);
+
+/**
+ * @brief The revision of a version that new resolutions use: the newest that isn't yanked, else the newest.
+ *
+ * @param revisions The entries of one version, oldest revision first; at least one
+ * @return One of them
+ */
+const IndexVersion& current_revision(std::span<const IndexVersion> revisions);
+
+/**
+ * @brief One entry per version: its current revision.
+ *
+ * @param all Every entry, as parse_index_file() returns them
+ * @return The current ones, oldest version first
+ */
+std::vector<IndexVersion> current_revisions(const std::vector<IndexVersion>& all);
+
+/**
+ * @brief What names a version's files (`overlays/<name>/<this>/`, the cache): `1.2.3`, or `1.2.3~2` for revision 2.
+ *
+ * @param version The entry
+ * @return The text; no version can contain a `~`, so it never means another one
+ */
+std::string revision_label(const IndexVersion& version);
+
+/**
+ * @brief Picks the revision of a version to use, given the package's name and all of them (oldest first).
+ */
+using RevisionChooser = std::function<const IndexVersion&(const std::string&, std::span<const IndexVersion>)>;
 
 /// The index URL of a registry (nullopt: the default one): `$CX_REGISTRY` /
 /// `$CX_REGISTRY_<NAME>`, else `registries.<name>` in the configuration files.
@@ -258,7 +295,28 @@ public:
      */
     void stage(std::vector<StagedPackage> packages) { staged_ = std::move(packages); }
 
-    /// All versions of a package, oldest first. A package that is not in the index has none.
+    /**
+     * @brief Decides which revision versions() has of each version, instead of current_revision().
+     *
+     * Call it before the first versions().
+     *
+     * @param chooser The function; it must live as long as this index
+     */
+    void choose_revisions(RevisionChooser chooser) { chooser_ = std::move(chooser); }
+
+    /**
+     * @brief One revision of a version, even if newer ones replaced it (for what cx.lock names).
+     *
+     * @param name The package
+     * @param version The version, as text
+     * @param revision Its revision
+     * @param allow_cached As for versions()
+     * @return The entry, null if the index doesn't have it, or an error if the index can't be read
+     */
+    Result<const IndexVersion*> find(const std::string& name, std::string_view version, int revision,
+                                     bool allow_cached = false);
+
+    /// All versions of a package, oldest first, each in one revision. A package that is not in the index has none.
     /// With `allow_cached`, an HTTP index answers from its disk cache without asking the
     /// server (used for locked packages, so a fully locked build needs no network).
     Result<const std::vector<IndexVersion>*> versions(const std::string& name, bool allow_cached = false);
@@ -295,10 +353,10 @@ private:
 
     [[nodiscard]] bool is_http() const { return !base_.empty(); }
     [[nodiscard]] std::filesystem::path cached_index_file(const std::string& name) const;
-    [[nodiscard]] std::filesystem::path extracted_dir(const std::string& name, const Version& version) const;
-    [[nodiscard]] std::filesystem::path cached_archive(const std::string& name, const Version& version) const;
+    [[nodiscard]] std::filesystem::path extracted_dir(const std::string& name, const IndexVersion& version) const;
+    [[nodiscard]] std::filesystem::path cached_archive(const std::string& name, const IndexVersion& version) const;
     /// Where an HTTP index's overlay files are cached (next to the archive).
-    [[nodiscard]] std::filesystem::path cached_overlay(const std::string& name, const Version& version) const;
+    [[nodiscard]] std::filesystem::path cached_overlay(const std::string& name, const IndexVersion& version) const;
     /// The overlay files of one version, from the cache or downloaded (HTTP), or the index
     /// directory (local), each checked against its checksum.
     Result<void> fetch_overlays(const std::vector<ArchiveRequest>& requests);
@@ -307,9 +365,27 @@ private:
 
     /// Loads (and caches in memory) the text of one index file: from disk for a local
     /// index; for HTTP from the server with conditional requests, or from the disk cache.
+    /// In a signed index, its signature and its place in the signed list are checked.
     Result<std::optional<std::string>> load_text(const std::string& relative, bool allow_cached);
-    /// load_text() without signature checks (for the `.sig` files themselves).
-    Result<std::optional<std::string>> load_unverified(const std::string& relative, bool allow_cached);
+    /** load_text() that only checks the file's own signature, not that it is the current one. */
+    Result<std::optional<std::string>> load_signed(const std::string& relative, bool allow_cached,
+                                                   bool past_caches = false);
+    /**
+     * load_text() without any check (for the `.sig` files themselves). `past_caches` asks for a new copy even
+     * if a cache between here and the server has one.
+     */
+    Result<std::optional<std::string>> load_unverified(const std::string& relative, bool allow_cached,
+                                                       bool past_caches = false);
+    /**
+     * @brief The signed list of the index's files, checked: signed, not expired, and no older than one seen before.
+     *
+     * @param allow_cached For a locked package: the cached list will do, even if it has expired
+     * @param past_caches Read it again, past every cache
+     * @return The list, null if the index has none (and never had), or an error
+     */
+    Result<const FileList*> file_list(bool allow_cached, bool past_caches = false);
+    /** Trusts the keys a config.toml names, once it is signed with a trusted one. */
+    Result<void> adopt_keys(const toml::Table& config);
     Result<void> load_config(bool allow_cached);
     /** The archive from archive_copy() when `problem` made its own URL unusable; else `problem`. */
     Result<std::string> read_copy(const std::string& name, const IndexVersion& version, Error problem);
@@ -343,7 +419,14 @@ private:
     std::string download_;        // the `dl` template from config.toml
     std::optional<std::string> api_; // the `api` URL from config.toml
     std::optional<std::string> archive_mirror_; // `archive-mirror` from config.toml
-    std::map<std::string, std::vector<IndexVersion>, std::less<>> packages_;
+    /** `signed-list`, or the public index: an index without a list is refused. */
+    bool list_required_ = false;
+    std::optional<FileList> list_;
+    bool list_current_ = false; // list_ was confirmed with the server during this run
+    bool no_list_ = false;      // the index has none, and never had one
+    RevisionChooser chooser_;
+    std::map<std::string, std::vector<IndexVersion>, std::less<>> packages_;  // one revision per version
+    std::map<std::string, std::vector<IndexVersion>, std::less<>> revisions_; // all of them
     std::set<std::string> fresh_; // index files confirmed with the server during this run
 };
 

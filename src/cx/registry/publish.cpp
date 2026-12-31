@@ -721,6 +721,7 @@ Result<std::string> set_yanked(std::string_view text, const Version& version, bo
         const auto eq = line.find('=');
         return eq == std::string_view::npos ? std::string_view{} : trim(line.substr(0, eq));
     };
+    bool found = false;
     const auto wanted = toml::quote(version.to_string());
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (trim(lines[i]) != "[[version]]") {
@@ -750,6 +751,9 @@ Result<std::string> set_yanked(std::string_view text, const Version& version, bo
         } else if (yanked) {
             lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(*version_line) + 1, line);
         }
+        found = true;
+    }
+    if (found) {
         std::string out;
         for (std::size_t k = 0; k < lines.size(); ++k) {
             out += lines[k];

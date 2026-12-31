@@ -248,6 +248,8 @@ function(cx_list_test_cases)
   if(board)
     string(APPEND output "\n${errors}")
     string(REGEX REPLACE "(^|\n)qemu-system-[^\n]*" "\\1" output "${output}")
+    # Its timers' messages don't start with its name.
+    string(REGEX REPLACE "(^|\n)Timer with (period|delta) zero, disabling" "\\1" output "${output}")
   endif()
   # Lines become list items: hide the characters CMake lists treat specially.
   string(ASCII 1 semicolon)

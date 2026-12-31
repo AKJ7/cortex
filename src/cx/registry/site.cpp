@@ -93,7 +93,7 @@ summary { cursor: pointer; }
 
 .wall { position: absolute !important; max-width: none !important; margin: 0 !important; padding: 0 !important;
   overflow: visible; width: min(42rem, 100vw - 36rem); aspect-ratio: 1; top: 50%;
-  right: max(-1rem, 50% - 39rem); transform: translateY(-50%); }
+  right: max(-1rem, 50% - 39rem); transform: translateY(-50%); clip-path: inset(-100vh -100vw -100vh 0); }
 .name ~ .wall { width: 30rem; top: 60%; right: max(-3rem, 50% - 41rem); }
 .wall .slots { --top: #0d50de; --left: #0a48cd; --right: #0941bc; }
 .wall a { --top: #2f7bff; --left: #0a45c6; --right: #083aa8; }
@@ -146,8 +146,9 @@ summary { cursor: pointer; }
 .outside strong { font: 600 1.05rem var(--display); }
 .outside .source { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .75rem; align-items: center; }
 @media (max-width: 62rem) {
-  .pitch { min-height: 0; padding-block: 1.5rem max(52vw, 19rem) !important; }
-  .wall { width: max(100%, 34rem); top: auto; bottom: 0; right: 50%; transform: translate(50%, 50%); overflow: hidden; }
+  .pitch { min-height: 0; padding-block: 1.5rem 2rem !important; }
+  .wall { display: block; position: relative !important; width: 100%; height: min(100vw, 40rem); aspect-ratio: auto;
+    top: auto; right: auto; transform: none; clip-path: none; overflow: hidden; }
   .name ~ .wall { display: none; }
   .package, .install > div { grid-template-columns: minmax(0, 1fr); }
   .install h2 + h3 { margin-top: .75rem; }
@@ -426,7 +427,8 @@ std::string wall(const std::vector<std::string>& names) {
             out += std::format("<use href=\"#cube\" x=\"{}\" y=\"{}\"/>", x, row * kHeight);
         }
     }
-    out += std::format("</pattern></defs>\n<path d=\"M-{0}-1400H2800V1400H-{0}z\" fill=\"url(#slots)\"/>\n", half);
+    // Wider than the drawing: the style cuts it off at the text, or on a narrow screen at the edges.
+    out += "</pattern></defs>\n<path d=\"M-2800-1400H2800V1400H-2800z\" fill=\"url(#slots)\"/>\n";
     out += "<path d=\"M0-262 227-131V131L0 262-227 131V-131z\" fill=\"#0b4fe0\"/>\n"
            "<g transform=\"scale(1.96)\">" +
            std::string{kMark} + "</g>\n";
@@ -575,8 +577,10 @@ std::string package_page(const SitePackage& package, const Site& site, const std
                                              escape_html(text), escape_html(text))
                                : escape_html(text);
         const auto ids = ids_of.find(text);
-        body += std::format("<tr><td>{}{}{}</td><td>{}</td><td>{}</td></tr>\n", label, v.yanked ? " (yanked)" : "",
-                            ids == ids_of.end() ? "" : ids->second,
+        const auto revision =
+            v.revision == 1 ? std::string{} : std::format(" <span class=\"dim\">revision {}</span>", v.revision);
+        body += std::format("<tr><td>{}{}{}{}</td><td>{}</td><td>{}</td></tr>\n", label, revision,
+                            v.yanked ? " (yanked)" : "", ids == ids_of.end() ? "" : ids->second,
                             v.published ? date(*v.published) : "<span class=\"dim\">unknown</span>",
                             platforms_cell(v, it == checks.end() ? std::vector<const Check*>{} : it->second));
     }
@@ -822,7 +826,7 @@ Result<std::vector<SitePackage>> collect_packages(const Storage& storage) {
             return forward_error(parsed);
         }
         if (!parsed->empty()) {
-            out.push_back({.name = name, .versions = std::move(*parsed)});
+            out.push_back({.name = name, .versions = current_revisions(*parsed), .revisions = std::move(*parsed)});
         }
     }
     std::ranges::sort(out, {}, &SitePackage::name);

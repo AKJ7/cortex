@@ -230,7 +230,8 @@ options = { FMT_TEST = "OFF", FMT_DOC = "OFF" }
   dependent's own `options` (which win). Booleans become `ON`/`OFF`.
 - **`[version.overlay]`** lays files over the unpacked sources, for libraries
   whose own CMake can't be used as it is. Each file has its checksum, and is
-  served from `overlays/<name>/<version>/<path>` in the index:
+  served from `overlays/<name>/<version>/<path>` in the index (`<version>~2` for
+  [revision](#repairing-a-published-entry) 2):
 
   ```toml
   [version.overlay]
@@ -246,6 +247,39 @@ are checked against their checksums before they're unpacked (cached copies
 too), `cx.lock` records the archive's checksum, a locked and cached build
 makes no request, and `cx vendor` copies the unpacked sources with their
 overlays.
+
+### Repairing a published entry
+
+An entry can turn out to be wrong while upstream's release is fine: a missing option, a wrong target, an
+overlay that doesn't build with a new compiler. Changing it in place would change what projects have locked,
+so the repair is another entry for the same version, with a `revision`:
+
+```toml
+[[version]]
+version = "11.1.4"
+checksum = "sha256:…"
+options = { FMT_TEST = "ON" }
+# …
+
+[[version]]
+version = "11.1.4"
+revision = 2                      # 1 when it is left out
+checksum = "sha256:…"
+options = { FMT_TEST = "OFF" }
+# …
+```
+
+- **New resolutions and `cx update`** take the newest revision that isn't yanked.
+- **`cx.lock` records the revision** and keeps it. A project gets the repair when it runs `cx update`, which
+  prints `fmt v11.1.4 -> v11.1.4 (revision 2)`.
+- **Anything in the entry can differ:** options, targets, dependencies, features, overlay, even the archive's
+  `url` and `checksum`. The overlay of revision 2 is in `overlays/<name>/<version>~2/`.
+- **A cooldown** counts from the revision's own `published`: until it is old enough, the one before it is used.
+- **`cx yank`** marks every revision of the version. There is no need to yank the one that was replaced.
+
+`cx index revise fmt@11.1.4` appends the copy and its overlay for you to edit. Requirements can't name a
+revision, and `cx publish` has none: the author of a package publishes a new version instead. cx before 1.7
+doesn't know revisions, and refuses a `cx.lock` that has a later one.
 
 ### Archives that change or disappear
 
@@ -279,6 +313,7 @@ $ cx index import conan ~/src/conan-center-index zlib --version 1.3.1
 $ cx index lint                                     # find what is missing or wrong in the entries
 $ cx index check fmt spdlog@1.15.0                  # build them the way users will
 $ cx index bump fmt                                 # add upstream's newest release
+$ cx index revise fmt@11.1.4                        # repair a published entry in a copy of it
 $ cx index sign --key index.key                     # then sign the changed files
 ```
 
@@ -289,7 +324,9 @@ workflows for the index's repository:
 - `bump.yml` looks for upstream's releases every night, and opens a pull request
   for each package that has one.
 - `publish.yml` signs the index after a push to `main`, with the key in the
-  secret `CX_INDEX_KEY`, and publishes it with its website on GitHub Pages.
+  secret `CX_INDEX_KEY`, and publishes it with its website on GitHub Pages. It
+  also runs every day, because its signed list is valid for 14 days (see
+  [Old copies](security.md#old-copies)).
 
 `search.toml`, the signatures and the website are made when the index is
 published, so they aren't in the repository.
@@ -316,7 +353,8 @@ a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
 dependencies the index doesn't have, two spellings of one name (`my-lib` and `my_lib`), overlay files that
 don't match their checksum, and `# TODO:` lines. With `--changed-since <REF>` it looks at what the branch
 adds or changes, and refuses changes to versions that were published already. Only `yanked`, `platforms`,
-`description`, `license`, `homepage` and `header` can change.
+`description`, `license`, `homepage` and `header` can change; anything else needs a
+[new revision](#repairing-a-published-entry).
 
 **`cx index check`** makes a small program that depends on exactly this version
 and includes one of its headers, and builds it in the `debug` and `release`

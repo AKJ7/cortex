@@ -279,9 +279,10 @@ Result<std::optional<Web::Page>> Web::source(std::span<const std::string> parts,
     if (!versions) {
         return forward_error(versions);
     }
+    const auto current = current_revisions(*versions);
     const auto entry =
-        std::ranges::find_if(*versions, [&](const IndexVersion& v) { return v.version.to_string() == version; });
-    if (entry == versions->end()) {
+        std::ranges::find_if(current, [&](const IndexVersion& v) { return v.version.to_string() == version; });
+    if (entry == current.end()) {
         return std::optional<Page>{};
     }
 

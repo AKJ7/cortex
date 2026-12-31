@@ -379,6 +379,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                         auto view = TableView::validate(value.as_table(), "registries." + name,
                                                         {{"index", Kind::String},
                                                          {"keys", Kind::StringArray},
+                                                         {"signed-list", Kind::Bool},
                                                          {"credential-provider", Kind::Any},
                                                          {"mirror", Kind::String},
                                                          {"mirror-archives", Kind::Bool},
@@ -413,6 +414,9 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                         }
                         if (view->get("keys") != nullptr) {
                             out.registry_keys.insert_or_assign(name, view->strings("keys"));
+                        }
+                        if (const auto* required = view->get("signed-list")) {
+                            out.signed_lists.insert_or_assign(name, required->as_bool());
                         }
                         if (const auto* provider = view->get("credential-provider")) {
                             const auto where = std::format("registries.{}.credential-provider", name);
@@ -993,6 +997,15 @@ std::vector<std::string> Config::keys(const std::optional<std::string>& name) co
     return out;
 }
 
+bool Config::requires_signed_list(const std::optional<std::string>& name) const {
+    if (const auto it = signed_lists.find(registry_name(name)); it != signed_lists.end()) {
+        return it->second;
+    }
+    const auto url = default_registry().first;
+    const auto used = registry_url(name);
+    return !url.empty() && used && *used == url;
+}
+
 std::optional<std::string> Config::color() const {
     const auto* entry = find("term.color");
     return entry != nullptr ? std::optional{entry->value.as_string()} : std::nullopt;
@@ -1158,8 +1171,8 @@ Result<void> check_key(std::string_view key) {
     }
     if (key.starts_with("registries.")) {
         auto name = key.substr(11);
-        for (std::string_view suffix :
-             {".mirror-archives", ".mirror", ".keys", ".credential-provider", ".mirror-credential-provider"}) {
+        for (std::string_view suffix : {".mirror-archives", ".mirror", ".keys", ".signed-list", ".credential-provider",
+                                        ".mirror-credential-provider"}) {
             if (name.ends_with(suffix)) {
                 name.remove_suffix(suffix.size());
                 break;
@@ -1303,6 +1316,10 @@ std::vector<Listed> list(const Config& config) {
     for (const auto& [name, archives] : config.mirror_archives) {
         const auto key = "registries." + name + ".mirror-archives";
         out.insert_or_assign(key, Listed{key, archives ? "true" : "false", "config files"});
+    }
+    for (const auto& [name, required] : config.signed_lists) {
+        const auto key = "registries." + name + ".signed-list";
+        out.insert_or_assign(key, Listed{key, required ? "true" : "false", "config files"});
     }
     for (const auto& [name, provider] : config.credential_providers) {
         const auto key = "registries." + name + ".credential-provider";
