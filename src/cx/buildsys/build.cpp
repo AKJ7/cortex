@@ -202,7 +202,8 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
 #ifdef _WIN32
     // With Ninja, CMake takes a `c++` or `g++` in PATH before MSVC; cx's order starts with MSVC.
     // The Visual Studio generators choose their own compiler and reject another one.
-    if (!toolchain.cc && !toolchain.cxx && !toolchain.toolchain_file && !toolchain.triple && uses_ninja(build_dir)) {
+    // Without `--target`, a toolchain file is CMAKE_TOOLCHAIN_FILE's; the compilers it sets still win.
+    if (!toolchain.cc && !toolchain.cxx && !toolchain.triple && uses_ninja(build_dir)) {
         const auto c = default_c_compiler();
         const auto cxx = default_cxx_compiler();
         if (c && cxx) {
@@ -1227,9 +1228,10 @@ Result<void> prepare_ninja(const NinjaPlan& plan, const Resolution& resolution, 
     // (cmake_external.hpp).
     settings.cmake_toolchain = plan.cmake_toolchain;
     if (plan.cmake_toolchain) {
-        // CMake's CMAKE_CROSSCOMPILING: a toolchain file or an explicit system name.
-        settings.target.cross =
-            toolchain.toolchain_file.has_value() || toolchain.cmake_defines.contains("CMAKE_SYSTEM_NAME");
+        // CMake's CMAKE_CROSSCOMPILING: a target's toolchain file or an explicit system name. A file from
+        // CMAKE_TOOLCHAIN_FILE without `--target` is for this machine.
+        settings.target.cross = (toolchain.triple && toolchain.toolchain_file) ||
+                                toolchain.cmake_defines.contains("CMAKE_SYSTEM_NAME");
     }
     if (!build_plan->external_packages.empty() || !build_plan->gpu_runtimes.empty()) {
         // The GPU runtimes are probed like dependencies; the GPU compilers come with the toolchain.

@@ -120,6 +120,9 @@ All notable changes to cx are listed here. The format follows
 
 ### Fixed
 
+- The Ninja backend ignored a `CMAKE_TOOLCHAIN_FILE` environment variable for the
+  packages cx builds, while CMake applied it to the other dependencies. On Windows
+  this mixed two C++ runtimes in one program, also in cx's own releases.
 - The artifact cache's key with the Ninja backend includes the flags from
   `CFLAGS`, `CXXFLAGS` and toolchain files, so a library compiled with other
   flags is never reused.

@@ -1313,6 +1313,23 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
         if grep -q "CX_FROM_ENV" target/debug/build/compile_commands.json target/debug/cx-ninja/compile_commands.json; then
             fail "an unset CXXFLAGS still reached the compiler"
         fi
+        # So does a toolchain file in the environment, which CMake reads itself: the package's own
+        # sources must be compiled like the dependencies CMake builds.
+        echo 'set(CMAKE_CXX_FLAGS_INIT "-DCX_FROM_TOOLCHAIN=1")' > env-toolchain.cmake
+        export CMAKE_TOOLCHAIN_FILE="$PWD/env-toolchain.cmake"
+        for backend in cmake ninja; do
+            CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1 || fail "$backend: CMAKE_TOOLCHAIN_FILE failed"
+        done
+        for tree in build cx-ninja; do
+            grep -q -- "-DCX_FROM_TOOLCHAIN=1" "target/debug/$tree/compile_commands.json" ||
+                fail "$tree: CMAKE_TOOLCHAIN_FILE was ignored"
+        done
+        same_flags target/debug/build target/debug/cx-ninja
+        unset CMAKE_TOOLCHAIN_FILE
+        CX_BUILD_BACKEND=ninja "$CX" -q build >/dev/null 2>&1 || fail "the build without CMAKE_TOOLCHAIN_FILE failed"
+        if grep -q "CX_FROM_TOOLCHAIN" target/debug/cx-ninja/compile_commands.json; then
+            fail "an unset CMAKE_TOOLCHAIN_FILE still reached the compiler"
+        fi
     )
     rm -rf ../nb-env
     # The compiler is asked what it is once, then again only when its program changes (as CMake
