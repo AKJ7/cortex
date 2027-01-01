@@ -22,6 +22,13 @@
 
 namespace cx::http {
 
+/** @brief Credentials for requests to an S3 object store, signed with AWS Signature Version 4. */
+struct S3Credentials {
+    std::string region;
+    std::string access_key;
+    std::string secret_key;
+};
+
 struct Request {
     std::string url;
     // Validators from an earlier response; the server answers 304 if nothing changed.
@@ -30,17 +37,21 @@ struct Request {
     /// Sent as `Authorization: Bearer <token>`. curl drops it on redirects to another
     /// host. It never appears in messages or verbose output.
     std::optional<std::string> token = std::nullopt;
-    /// "GET" (default), "PUT", "POST" or "DELETE"; all but GET send `body` with `content_type`.
+    /// "GET" (default), "HEAD", "PUT", "POST" or "DELETE"; the last three send `body` with `content_type`.
     std::string method = "GET";
     std::string body = {};
     std::string content_type = "application/octet-stream";
+    /** Signs the request for an S3 object store. The secret key is never sent nor shown. */
+    std::optional<S3Credentials> s3 = std::nullopt;
 };
 
 struct Response {
     long status = 0; // 200, 304, 404, ...
-    std::string body;
-    std::optional<std::string> etag;
-    std::optional<std::string> last_modified;
+    std::string body = {};
+    std::optional<std::string> etag = std::nullopt;
+    std::optional<std::string> last_modified = std::nullopt;
+    /** HEAD: the `Content-Length` the server announced. */
+    std::optional<std::uint64_t> length = std::nullopt;
 
     [[nodiscard]] bool ok() const { return status >= 200 && status < 300; }
     [[nodiscard]] bool not_modified() const { return status == 304; }

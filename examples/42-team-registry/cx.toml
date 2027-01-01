@@ -1,0 +1,26 @@
+# A registry for a team, and a workspace published to it: `durations` is a library, `howlong` a
+# program that needs it by version, and `demo` isn't for publishing. The registry server
+# comes with cx, and has to run whenever cx resolves the workspace. Here it keeps its files in
+# target/registry, for this machine only.
+#
+#   cx-registry init target/registry
+#   export CX_TOKEN_TEAM="$(cx-registry user add target/registry alice)"     # prints the token once
+#   cx-registry serve target/registry --quota 100 --max-uploads-per-hour 60 &
+#
+#   cx run -p howlong -- 1h30m                              # 1h30m = 5400 s
+#   cx publish --workspace --registry team --dry-run        # packages, checks and builds both
+#   cx publish --workspace --registry team                  # durations, then howlong
+#   cx publish --workspace --registry team                  # again: nothing to publish
+#
+#   cx search duration --registry team
+#   cx info howlong --registry team
+#   cx x howlong --registry team -- 2h                      # downloads, builds and runs it: 2h = 7200 s
+#   # http://127.0.0.1:8080 has a page per package, with its sources and downloads
+#
+# Whoever publishes a package first owns it, and nobody else can publish or yank its versions:
+#
+#   CX_TOKEN_TEAM="$(cx-registry user add target/registry bob)" cx yank durations@0.1.0 --registry team     # HTTP 403
+#   cx owner add durations bob --registry team              # alice lets bob
+#   kill %1                                                 # stops the server
+[workspace]
+members = ["durations", "howlong", "demo"]

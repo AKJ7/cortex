@@ -1,0 +1,9 @@
+[package]
+name = "demo"
+version = "0.1.0"
+language = "c++"
+standard = 23
+publish = false # `cx publish --workspace` leaves it out
+
+[dependencies]
+durations = { path = "../durations" }

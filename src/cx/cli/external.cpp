@@ -16,7 +16,6 @@
 #include <cctype>
 #include <cstddef>
 #include <format>
-#include <numeric>
 #include <system_error>
 
 namespace cx::cli::external {
@@ -40,26 +39,6 @@ std::optional<std::string> subcommand_of(const std::filesystem::path& file) {
         return std::nullopt;
     }
     return name.substr(kPrefix.size());
-}
-
-/// Edit distance in which swapping two neighboring letters ("buidl") is one edit, as
-/// are inserting, deleting and replacing one (optimal string alignment).
-std::size_t distance(std::string_view a, std::string_view b) {
-    std::vector<std::vector<std::size_t>> d(a.size() + 1, std::vector<std::size_t>(b.size() + 1));
-    for (std::size_t i = 0; i <= a.size(); ++i) {
-        d[i][0] = i;
-    }
-    std::iota(d[0].begin(), d[0].end(), std::size_t{0});
-    for (std::size_t i = 1; i <= a.size(); ++i) {
-        for (std::size_t j = 1; j <= b.size(); ++j) {
-            const std::size_t cost = a[i - 1] == b[j - 1] ? 0 : 1;
-            d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost});
-            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
-            }
-        }
-    }
-    return d[a.size()][b.size()];
 }
 
 } // namespace
@@ -127,21 +106,6 @@ Result<std::optional<std::vector<std::string>>> expand_alias(std::string_view na
                     name, origin, words.front());
     }
     return std::optional{words};
-}
-
-std::optional<std::string> suggest(std::string_view name, std::span<const std::string> candidates) {
-    // Close enough to be a typo: a third of the name, at least one edit, at most three.
-    const std::size_t limit = std::clamp<std::size_t>(name.size() / 3, 1, 3);
-    std::optional<std::string> best;
-    std::size_t best_distance = limit + 1;
-    for (const auto& candidate : candidates) {
-        const auto d = distance(name, candidate);
-        if (d < best_distance || (d == best_distance && best && candidate < *best)) {
-            best = candidate;
-            best_distance = d;
-        }
-    }
-    return best_distance <= limit ? best : std::nullopt;
 }
 
 } // namespace cx::cli::external

@@ -386,7 +386,7 @@ std::vector<std::string> without_outputs(const std::vector<std::string>& argumen
             continue;
         }
         if (a == "-MD" || a == "-MMD" || (a.starts_with("-o") && a.size() > 2) || a.starts_with("-MF") ||
-            a.starts_with("-MT")) {
+            a.starts_with("-MT") || a.starts_with("-fdeps-")) { // GCC's module dependencies, an error without -MD
             continue;
         }
         out.push_back(a);
@@ -405,9 +405,40 @@ std::vector<std::string> syntax_only(std::vector<std::string> arguments, const p
         // nvcc can't stop after parsing: the object goes where it is thrown away.
         out.insert(out.begin() + 1, {"-MD", "-MF", depfile.string(), "-o", depfile.string() + ".o"});
     } else {
+        std::erase(out, "-c"); // `-fsyntax-only` replaces it, and Clang warns that it is unused
         out.insert(out.begin() + 1, {"-fsyntax-only", "-MD", "-MF", depfile.string()});
     }
     return out;
+}
+
+std::vector<std::string> module_map_targets(const std::vector<CompileCommand>& commands, const std::set<path>& files) {
+    std::set<std::string> targets;
+    for (const auto& command : commands) {
+        if (!files.contains(command.file.lexically_normal())) {
+            continue;
+        }
+        for (const auto& argument : command.arguments) {
+            // Clang and MSVC read it as a response file, GCC as its module mapper.
+            std::string_view map = argument;
+            if (map.starts_with('@')) {
+                map.remove_prefix(1);
+            } else if (constexpr std::string_view kMapper = "-fmodule-mapper="; map.starts_with(kMapper)) {
+                map.remove_prefix(kMapper.size());
+                // cx's own mapper program: `|<cx> __gcc-mapper <map> [<name>=<bmi>]...`.
+                if (constexpr std::string_view kProgram = " __gcc-mapper "; map.starts_with('|')) {
+                    const auto at = map.find(kProgram);
+                    map = at == std::string_view::npos ? std::string_view{} : map.substr(at + kProgram.size());
+                    map = map.substr(0, map.find(' '));
+                }
+            } else {
+                continue;
+            }
+            if (const auto dir = map.find(".dir/"); map.ends_with(".modmap") && dir != std::string_view::npos) {
+                targets.insert(std::string{map.substr(0, dir)} + ".dir/CXX.dd");
+            }
+        }
+    }
+    return {targets.begin(), targets.end()};
 }
 
 std::vector<std::string> parse_depfile(std::string_view text) {

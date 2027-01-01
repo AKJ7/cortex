@@ -118,6 +118,33 @@ Result<Settings> settings_for(const Manifest& root, const cfg::Platform& platfor
     return out;
 }
 
+bool boots_kernel(const std::vector<std::string>& runner) {
+    return !runner.empty() && path{runner.front()}.filename().string().starts_with("qemu-system-") &&
+           runner.back() == "-kernel";
+}
+
+std::vector<std::string> run_command(const std::vector<std::string>& runner, const std::string& program,
+                                     const std::vector<std::string>& args) {
+    auto argv = runner;
+    argv.push_back(program);
+    if (!boots_kernel(runner)) {
+        argv.insert(argv.end(), args.begin(), args.end());
+    } else if (!args.empty()) {
+        std::string line;
+        for (const auto& arg : args) {
+            line += (line.empty() ? "" : " ") + arg;
+        }
+        argv.insert(argv.end(), {"-append", line});
+    }
+    return argv;
+}
+
+bool is_freestanding(const Manifest& root, const cfg::Platform& platform) {
+    return std::ranges::any_of(root.target_builds, [&](const TargetBuildSpec& spec) {
+        return spec.freestanding.value_or(false) && cfg::applies(spec.key, platform);
+    });
+}
+
 std::vector<std::string> cmake_args(const Settings& settings) {
     // The ELF program is always there; only the other formats need a step.
     std::vector<std::string> images;
@@ -133,7 +160,8 @@ std::vector<std::string> cmake_args(const Settings& settings) {
 
 Result<void> check_freestanding(const Resolution& resolution) {
     for (const auto& pkg : resolution.packages) {
-        if (pkg.kind != ResolvedPackage::Kind::Native || !pkg.manifest || pkg.manifest->freestanding) {
+        if (pkg.kind != ResolvedPackage::Kind::Native || !pkg.manifest || pkg.manifest->freestanding ||
+            std::ranges::contains(resolution.root.workspace_members, pkg.name)) {
             continue;
         }
         return fail("this build is freestanding (`freestanding = true` in `[target.<...>.build]`), but the dependency "

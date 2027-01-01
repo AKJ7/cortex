@@ -22,6 +22,46 @@ progress line instead of the build tool's output:
 The output passes through unchanged when stderr isn't a terminal (CI logs, a
 pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
+## Errors in files
+
+An error about a file you wrote shows the place, below the `error:` line, and
+often how to solve it:
+
+```text
+error: failed to parse `/home/ada/app/cx.toml`: `package.version`: invalid version `1.0`: expected MAJOR.MINOR.PATCH
+   ╭─[/home/ada/app/cx.toml:3:11]
+ 2 │ name = "app"
+ 3 │ version = "1.0"
+   ·           ──┬──
+   ·             ╰── not a semantic version
+   ╰────
+  help: write three numbers, such as "1.2.0"
+  fix: write all three numbers
+   3 - version = "1.0"
+   3 + version = "1.0.0"
+```
+
+- **`help:`** says what to do about it.
+- **`fix:`** shows the changed lines, before (`-`) and after (`+`). It is a
+  **`possible fix:`** when cx guesses what you meant, such as the closest name to a
+  mistyped one. cx never changes the file itself.
+
+Not every error has them: a fix is only shown when the right text is clear.
+
+This covers `cx.toml`, `config.toml`, `cx.lock`, `cx-template.toml`, the manifest
+in a single-file program, `[patch]` files, and what `cx init --from` reads. A
+second place is marked too when it matters, such as the first of two definitions.
+An error that isn't about one value may mark its section, or show no lines at all.
+Lines of `credentials.toml` are never shown, because they contain tokens.
+
+The drawing follows [`--color`](reference/commands.md) and uses plain ASCII where
+the terminal has no Unicode. With `NO_GRAPHICS=1` in the environment, it is
+written as sentences, for screen readers. It goes to stderr. When no lines can be
+shown, the help is at the end of the `error:` line instead, after a semicolon.
+
+[`examples/40-readable-errors`](https://github.com/AKJ7/cortex/tree/master/examples/40-readable-errors)
+has a few broken `cx.toml` files to try it with.
+
 ## `--message-format json`
 
 `build`, `run`, `test`, `bench`, `tree`, `generate`, `search`, `info`,
@@ -45,7 +85,7 @@ stderr, so `cx build --message-format json | jq` works.
 | `build-finished` | at the end of a build | `success` |
 | `generated` | `cx generate` | `path` of the generated `CMakeLists.txt` |
 | `search-result` | `cx search`, per match | `name`, `version`, `description` (`""` if none) |
-| `package-info` | `cx info` | `name`, `version`, `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `languages` (GPU languages: `cuda`, `hip`), `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `yanked`; oldest first) |
+| `package-info` | `cx info` | `name`, `version`, `revision` (1 unless the registry's entry was repaired), `yanked`, `description`, `license`, `language`, `standard` (`null` if unknown), `build` (`cx` or `cmake`), `build_script`, `targets`, `languages` (GPU languages: `cuda`, `hip`), `source` (the archive's URL), `registry`, `features` (feature → list), `dependencies` (`name`, `requirement`, `optional`, `features`, `default_features`, `target`, `build`), `versions` (`version`, `revision`, `yanked`; oldest first) |
 | `outdated-dependency` | `cx outdated`, per registry dependency | `member` (workspaces only), `name`, `kind`, `locked`, `compatible`, `latest` (each `null` if there is none), `held_back` (only when `exclude-newer` or `cooldown` leaves out a newer version) |
 | `test-started` | `cx test`, when ctest starts a test | `name` (`<member>/<stem>` in a workspace with several members; with a `[test] framework`, a case: `<program>/<case>`) |
 | `test-finished` | `cx test`, when one ends | `name`, `outcome` (`passed`, `failed`, `timeout`, `not-run` (ctest couldn't start it), `skipped`), `duration` (seconds) |

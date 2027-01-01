@@ -5,6 +5,7 @@
 #include "cx/fetch/http.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
+#include "cx/project/layout.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/process.hpp"
 #include "cx/support/term.hpp"
@@ -201,6 +202,21 @@ std::vector<path> doxyfile_inputs(std::string_view text) {
     return out;
 }
 
+bool doxyfile_uses_clang(std::string_view text) {
+    bool on = false;
+    for (const auto part : text | std::views::split('\n')) {
+        std::string line{part.begin(), part.end()};
+        std::erase_if(line, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '"'; });
+        constexpr std::string_view kKey = "CLANG_ASSISTED_PARSING=";
+        if (line.starts_with(kKey)) {
+            const auto value = std::string_view{line}.substr(kKey.size());
+            on = value.starts_with("YES") || value.starts_with("yes") || value.starts_with("1") ||
+                 value.starts_with("true") || value.starts_with("TRUE");
+        }
+    }
+    return on;
+}
+
 std::vector<Unit> plan(const Resolution& resolution, const std::vector<std::string>& roots,
                        const Manifest* root_manifest, const Options& options) {
     // Normal dependencies only, as `cargo doc`: dev- and build-dependencies aren't part
@@ -244,8 +260,15 @@ std::vector<Unit> plan(const Resolution& resolution, const std::vector<std::stri
         }
     }
     const auto unit_for = [&](const Manifest& m, std::vector<std::string> features) {
-        Unit unit{.manifest = &m, .features = std::move(features), .dependencies = {},
-                  .root = std::ranges::contains(roots, m.name)};
+        Unit unit{.manifest = &m,
+                  .features = std::move(features),
+                  .dependencies = {},
+                  .root = std::ranges::contains(roots, m.name),
+                  .modules = m.import_std};
+        if (auto layout = scan_layout(m)) {
+            add_optional_module_units(*layout, m, unit.features);
+            unit.modules = unit.modules || !layout->module_units.empty();
+        }
         for (const auto& dep : needs(m.name)) {
             if (wanted.contains(dep)) {
                 unit.dependencies.push_back(dep);
@@ -265,6 +288,23 @@ std::vector<Unit> plan(const Resolution& resolution, const std::vector<std::stri
     }
     return out;
 }
+
+namespace {
+
+/**
+ * Whether the package's Doxyfile asks for Clang's parser and its sources use modules. Clang reads a
+ * module's BMI only when the very same Clang wrote it, which is never the one inside Doxygen; without
+ * the BMIs it fails on every file. Doxygen's own parser knows modules.
+ */
+bool clang_parser_off(const Unit& unit) {
+    if (!unit.modules) {
+        return false;
+    }
+    const auto own = fs::read_file(unit.manifest->root / "Doxyfile");
+    return own && doxyfile_uses_clang(*own);
+}
+
+} // namespace
 
 std::string doxyfile(const Unit& unit, const path& doc_dir, const Options& options, const std::optional<path>& css) {
     const auto& m = *unit.manifest;
@@ -301,6 +341,9 @@ std::string doxyfile(const Unit& unit, const path& doc_dir, const Options& optio
             config += std::format("HTML_EXTRA_STYLESHEET = {}\nHTML_COLORSTYLE = LIGHT\n",
                                   value(css->generic_string()));
         }
+    }
+    if (clang_parser_off(unit)) {
+        config += "CLANG_ASSISTED_PARSING = NO\n";
     }
     // As built: the enabled features, and the export macro of compiled libraries.
     std::string defines = std::format(" {}_EXPORT= {}_NO_EXPORT=", upper_id(m.name), upper_id(m.name));
@@ -404,6 +447,11 @@ Result<Generated> generate(const std::vector<Unit>& units, const path& target_di
             continue; // fresh
         }
         term::status("Documenting", "{} v{} ({})", m.name, m.version, m.root.string());
+        if (clang_parser_off(unit)) {
+            term::note(std::format("`CLANG_ASSISTED_PARSING` in `{}` is off for this run: Doxygen's Clang can't read "
+                                   "C++20 modules, and its own parser can",
+                                   (m.root / "Doxyfile").string()));
+        }
         const auto file = config_dir / std::format("Doxyfile-{}", package_file_name(m.name));
         // Doxygen leaves the pages of what is gone (say, private items from an earlier
         // `--document-private-items`), so start from an empty directory.

@@ -10,6 +10,7 @@
 
 #include "cx/buildsys/firmware.hpp"
 #include "cx/project/manifest.hpp"
+#include "cx/project/workspace.hpp"
 #include "cx/support/fs.hpp"
 
 #include <cstdint>
@@ -144,6 +145,61 @@ TEST_CASE("firmware: linker scripts of dependencies, and the freestanding check"
     CHECK(hosted.error().message().contains("freestanding = true"));
     res.packages.front().manifest->freestanding = true;
     CHECK_OK(firmware::check_freestanding(res));
+}
+
+TEST_CASE("firmware: QEMU's emulated boards get arguments as the kernel's command line") {
+    using Words = std::vector<std::string>;
+    const Words board{"/usr/bin/qemu-system-arm", "-machine", "lm3s6965evb", "-kernel"};
+    CHECK(firmware::boots_kernel(board));
+    CHECK(!firmware::boots_kernel({}));
+    CHECK(!firmware::boots_kernel({"qemu-aarch64", "-L", "/sysroot"})); // the user mode passes arguments on
+    CHECK(!firmware::boots_kernel({"qemu-system-arm", "-M", "virt", "-device"}));
+    CHECK_EQ(firmware::run_command(board, "fw", {"--cx-list"}),
+             (Words{"/usr/bin/qemu-system-arm", "-machine", "lm3s6965evb", "-kernel", "fw", "-append", "--cx-list"}));
+    CHECK_EQ(firmware::run_command(board, "fw", {"a", "b c"}).back(), std::string{"a b c"});
+    CHECK_EQ(firmware::run_command(board, "fw", {}).back(), std::string{"fw"});
+    CHECK_EQ(firmware::run_command({"qemu-arm"}, "fw", {"a", "b c"}), (Words{"qemu-arm", "fw", "a", "b c"}));
+    CHECK_EQ(firmware::run_command({}, "fw", {"a"}), (Words{"fw", "a"}));
+}
+
+TEST_CASE("firmware: a workspace's settings apply to its members, which needn't say `freestanding`") {
+    TempDir dir;
+    REQUIRE_OK(fs::write_file(dir.path / "memory.x", "MEMORY {}\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "app" / "cx.toml", "[package]\nname = \"app\"\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "cx.toml", R"([workspace]
+members = ["app"]
+
+[target.'cfg(target_os = "none")'.build]
+freestanding = true
+linker-script = "memory.x"
+)"));
+    const auto ws = load_workspace(dir.path);
+    REQUIRE_OK(ws);
+    const auto root = workspace_root_manifest(*ws, {});
+    const auto board = cfg::from_triple("thumbv7m-none-eabi");
+    CHECK(firmware::is_freestanding(root, board));
+    CHECK(!firmware::is_freestanding(root, cfg::from_triple("x86_64-linux-gnu")));
+    Resolution res;
+    res.root = root;
+    const auto settings = firmware::settings_for(root, board, res);
+    REQUIRE_OK(settings);
+    CHECK_EQ(settings->linker_script, std::optional{(dir.path / "memory.x").lexically_normal()});
+
+    ResolvedPackage app;
+    app.name = "app";
+    app.manifest = ws->members.front();
+    res.packages.push_back(app);
+    CHECK_OK(firmware::check_freestanding(res));
+    ResolvedPackage other = app;
+    other.name = "other";
+    res.packages.push_back(other);
+    CHECK_ERR(firmware::check_freestanding(res));
+
+    // The same checks as in a package.
+    REQUIRE_OK(fs::write_file(dir.path / "cx.toml",
+                              "[workspace]\nmembers = [\"app\"]\n[target.thumbv7m-none-eabi.build]\nbinary-formats = "
+                              "[\"srec\"]\n"));
+    CHECK_ERR(load_workspace(dir.path));
 }
 
 TEST_CASE("firmware: ELF section sizes") {

@@ -1,0 +1,13 @@
+[package]
+name = "howlong"
+version = "0.1.0"
+description = "Says how many seconds a duration is"
+license = "Apache-2.0"
+cx-version = "1.2"
+language = "c++"
+standard = 23
+
+# A version, not a path, which would mean nothing to the registry's users. Inside this
+# workspace it is still the member.
+[dependencies]
+durations = { version = "^0.1", registry = "team" }

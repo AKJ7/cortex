@@ -9,6 +9,7 @@
 
 #include "cx/buildsys/cache.hpp"
 #include "cx/config/credential.hpp"
+#include "cx/config/default_registry.hpp"
 #include "cx/formats/signing.hpp"
 #include "cx/formats/toml_schema.hpp"
 #include "cx/support/fs.hpp"
@@ -71,10 +72,6 @@ Result<void> check_mirror(std::string_view url, std::string_view where) {
         return fail("`{}` must be an https://, http:// or file:// URL, or a directory", where);
     }
     return {};
-}
-
-std::string token_variable(const std::optional<std::string>& name) {
-    return name ? "CX_TOKEN_" + env_suffix(*name) : std::string{"CX_TOKEN"};
 }
 
 bool valid_registry_name(std::string_view name) {
@@ -326,9 +323,8 @@ Result<void> check_value(std::string_view key, const toml::Value& value) {
 Result<void> merge_layer(const Layer& layer, Config& out) {
     const auto add = [&](std::string key, toml::Value value) -> Result<void> {
         return check_value(key, value)
-            .transform([&] {
-                out.entries.insert_or_assign(std::move(key), Entry{std::move(value), layer.origin});
-            })
+            .transform_error(toml::located(value, "not a valid value"))
+            .transform([&] { out.entries.insert_or_assign(std::move(key), Entry{std::move(value), layer.origin}); })
             .transform_error(context(std::format("in {}", layer.origin)));
     };
     const auto section = [&](const TableView& top, std::string_view name,
@@ -383,6 +379,7 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                         auto view = TableView::validate(value.as_table(), "registries." + name,
                                                         {{"index", Kind::String},
                                                          {"keys", Kind::StringArray},
+                                                         {"signed-list", Kind::Bool},
                                                          {"credential-provider", Kind::Any},
                                                          {"mirror", Kind::String},
                                                          {"mirror-archives", Kind::Bool},
@@ -417,6 +414,9 @@ Result<void> merge_layer(const Layer& layer, Config& out) {
                         }
                         if (view->get("keys") != nullptr) {
                             out.registry_keys.insert_or_assign(name, view->strings("keys"));
+                        }
+                        if (const auto* required = view->get("signed-list")) {
+                            out.signed_lists.insert_or_assign(name, required->as_bool());
                         }
                         if (const auto* provider = view->get("credential-provider")) {
                             const auto where = std::format("registries.{}.credential-provider", name);
@@ -646,13 +646,29 @@ Result<void> merge_credentials(const Layer& layer, Config& out) {
         });
 }
 
-Result<std::optional<Layer>> read_layer(const path& file, std::string origin, path base) {
+/// A layer remembers its text so that errors can show the line. Credentials must not: the lines
+/// around a mistake there contain tokens.
+enum class ShowSource { Yes, No };
+
+Result<std::optional<Layer>> read_layer(const path& file, std::string origin, path base, ShowSource show) {
     if (!fs::is_regular_file(file)) {
         return std::optional<Layer>{};
     }
-    return toml::parse_file(file).transform([&](toml::Table table) {
-        return std::optional{
-            Layer{.origin = std::move(origin), .table = std::move(table), .base = std::move(base), .file = file}};
+    return fs::read_file(file).and_then([&](std::string text) {
+        const auto name = file.string();
+        auto table = toml::parse(text, name);
+        if (show == ShowSource::Yes) {
+            table = std::move(table).transform_error(in_source(name, text));
+        } else {
+            text.clear();
+        }
+        return std::move(table).transform([&](toml::Table parsed) {
+            return std::optional{Layer{.origin = std::move(origin),
+                                       .table = std::move(parsed),
+                                       .base = std::move(base),
+                                       .file = file,
+                                       .text = std::move(text)}};
+        });
     });
 }
 
@@ -679,10 +695,33 @@ Config& global() {
 
 } // namespace
 
+std::string token_variable(const std::optional<std::string>& name) {
+    return name ? "CX_TOKEN_" + env_suffix(*name) : std::string{"CX_TOKEN"};
+}
+
 const Entry* Config::find(std::string_view key) const {
     auto it = entries.find(key);
     return it == entries.end() ? nullptr : &it->second;
 }
+
+namespace {
+
+/// The public index's URL and keys. Debug builds read them from `CX_TEST_DEFAULT_REGISTRY`
+/// (`<URL> <KEYS>`, or `none`) when it is set, for the end-to-end test.
+std::pair<std::string, std::string> default_registry() {
+#ifndef NDEBUG
+    if (const auto test = env("CX_TEST_DEFAULT_REGISTRY")) {
+        if (*test == "none") {
+            return {};
+        }
+        const auto space = test->find(' ');
+        return {test->substr(0, space), space == std::string::npos ? std::string{} : test->substr(space + 1)};
+    }
+#endif
+    return {std::string{kDefaultRegistryUrl}, std::string{kDefaultRegistryKeys}};
+}
+
+} // namespace
 
 std::string registry_name(const std::optional<std::string>& name) { return name.value_or("default"); }
 
@@ -694,6 +733,9 @@ Result<std::string> Config::registry_url(const std::optional<std::string>& name)
     if (const auto* entry = find("registries." + registry_name(name))) {
         return entry->value.as_string();
     }
+    if (const auto& [url, _] = default_registry(); !url.empty() && registry_name(name) == "default") {
+        return url;
+    }
     if (name) {
         return fail("registry `{0}` is not configured: run `cx config set registries.{0} <URL>`, or set {1} to its "
                     "index URL",
@@ -702,6 +744,11 @@ Result<std::string> Config::registry_url(const std::optional<std::string>& name)
     return fail("no package registry is configured: run `cx config set registries.default <URL>` (or add "
                 "`[registries] default = \"<URL>\"` to `.cx/config.toml`), or set CX_REGISTRY to an index URL "
                 "(https://..., or file:///path/to/index)");
+}
+
+bool Config::uses_public_index() const {
+    return !env(registry_variable(std::nullopt)) && find("registries.default") == nullptr &&
+           !default_registry().first.empty();
 }
 
 std::optional<Mirror> Config::mirror(const std::optional<std::string>& name) const {
@@ -937,7 +984,26 @@ std::vector<std::string> Config::keys(const std::optional<std::string>& name) co
     if (auto it = registry_keys.find(registry_name(name)); it != registry_keys.end()) {
         return it->second;
     }
-    return {};
+    // The public index is signed, and nobody has to configure that. Only for its own URL: another
+    // registry named `default` has its own keys, or none.
+    std::vector<std::string> out;
+    const auto& [url, built_in] = default_registry();
+    if (const auto used = registry_url(name); url.empty() || !used || *used != url) {
+        return out;
+    }
+    for (const auto part : built_in | std::views::split(',')) {
+        out.emplace_back(part.begin(), part.end());
+    }
+    return out;
+}
+
+bool Config::requires_signed_list(const std::optional<std::string>& name) const {
+    if (const auto it = signed_lists.find(registry_name(name)); it != signed_lists.end()) {
+        return it->second;
+    }
+    const auto url = default_registry().first;
+    const auto used = registry_url(name);
+    return !url.empty() && used && *used == url;
 }
 
 std::optional<std::string> Config::color() const {
@@ -1022,7 +1088,11 @@ std::optional<path> find_project_file(const path& start) {
 Result<Config> merge(const std::vector<Layer>& layers, std::optional<Layer> credentials) {
     Config config;
     for (const auto& layer : layers) {
-        if (auto r = merge_layer(layer, config); !r) {
+        auto r = merge_layer(layer, config);
+        if (!r && !layer.text.empty()) {
+            r = std::move(r).transform_error(in_source(layer.file.string(), layer.text));
+        }
+        if (!r) {
             return forward_error(r);
         }
         if (!layer.file.empty()) {
@@ -1042,7 +1112,8 @@ Result<Config> load(const path& cwd) {
         .and_then([&](const path& dir) -> Result<Config> {
             std::vector<Layer> layers;
             const auto user_file = dir / "config.toml";
-            auto user = read_layer(user_file, std::format("user config `{}`", user_file.string()), dir);
+            auto user =
+                read_layer(user_file, std::format("user config `{}`", user_file.string()), dir, ShowSource::Yes);
             if (!user) {
                 return forward_error(user);
             }
@@ -1051,7 +1122,7 @@ Result<Config> load(const path& cwd) {
             }
             if (const auto project_file = find_project_file(cwd); project_file && *project_file != user_file) {
                 auto project = read_layer(*project_file, std::format("project config `{}`", project_file->string()),
-                                          project_file->parent_path().parent_path());
+                                          project_file->parent_path().parent_path(), ShowSource::Yes);
                 if (!project) {
                     return forward_error(project);
                 }
@@ -1068,7 +1139,8 @@ Result<Config> load(const path& cwd) {
                                     credentials_file.string()));
                 } else {
                     auto parsed =
-                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir);
+                        read_layer(credentials_file, std::format("credentials `{}`", credentials_file.string()), dir,
+                                   ShowSource::No);
                     if (!parsed) {
                         return forward_error(parsed);
                     }
@@ -1099,8 +1171,8 @@ Result<void> check_key(std::string_view key) {
     }
     if (key.starts_with("registries.")) {
         auto name = key.substr(11);
-        for (std::string_view suffix :
-             {".mirror-archives", ".mirror", ".keys", ".credential-provider", ".mirror-credential-provider"}) {
+        for (std::string_view suffix : {".mirror-archives", ".mirror", ".keys", ".signed-list", ".credential-provider",
+                                        ".mirror-credential-provider"}) {
             if (name.ends_with(suffix)) {
                 name.remove_suffix(suffix.size());
                 break;
@@ -1244,6 +1316,10 @@ std::vector<Listed> list(const Config& config) {
     for (const auto& [name, archives] : config.mirror_archives) {
         const auto key = "registries." + name + ".mirror-archives";
         out.insert_or_assign(key, Listed{key, archives ? "true" : "false", "config files"});
+    }
+    for (const auto& [name, required] : config.signed_lists) {
+        const auto key = "registries." + name + ".signed-list";
+        out.insert_or_assign(key, Listed{key, required ? "true" : "false", "config files"});
     }
     for (const auto& [name, provider] : config.credential_providers) {
         const auto key = "registries." + name + ".credential-provider";

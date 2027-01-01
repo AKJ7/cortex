@@ -23,9 +23,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <ranges>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 namespace cx::registry {
 namespace {
@@ -169,6 +172,13 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     }
     IndexVersion out;
     out.version = std::move(*version);
+    if (const auto* revision = entry.find("revision"); revision != nullptr) {
+        constexpr std::int64_t kMost = 1'000'000;
+        if (!revision->is_integer() || revision->as_integer() < 1 || revision->as_integer() > kMost) {
+            return fail("`{}` {}: `revision` must be a whole number from 1", name, out.version);
+        }
+        out.revision = static_cast<int>(revision->as_integer());
+    }
     out.upstream_version = text("upstream-version").value_or(*version_text);
     out.checksum = text("checksum").value_or("");
     if (const auto* yanked = entry.find("yanked"); yanked != nullptr && yanked->is_bool()) {
@@ -182,10 +192,15 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     if (const auto* script = entry.find("build-script"); script != nullptr && script->is_bool()) {
         out.build_script = script->as_bool();
     }
+    if (const auto* freestanding = entry.find("freestanding"); freestanding != nullptr && freestanding->is_bool()) {
+        out.freestanding = freestanding->as_bool();
+    }
     out.language = text("language");
     out.description = text("description");
     out.license = text("license");
+    out.homepage = text("homepage");
     out.links = text("links");
+    out.header = text("header");
     out.cx_version = text("cx-version");
     if (const auto published = text("published")) {
         auto seconds = time::parse_rfc3339(*published);
@@ -197,9 +212,18 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     if (const auto* standard = entry.find("standard"); standard != nullptr && standard->is_integer()) {
         out.standard = static_cast<int>(standard->as_integer());
     }
+    if (const auto* standard = entry.find("interface-standard"); standard != nullptr && standard->is_integer()) {
+        out.interface_standard = static_cast<int>(standard->as_integer());
+    }
     out.targets = string_list(entry.find("targets"));
     out.languages = string_list(entry.find("languages"));
+    out.platforms = string_list(entry.find("platforms"));
     const auto where = std::format("`{}` {}", name, out.version);
+    for (const auto& key : out.platforms) {
+        if (auto checked = cfg::check_key(key); !checked) {
+            return fail("{}: `platforms`: {}", where, checked.error().message());
+        }
+    }
     if (auto seed = parse_seed_fields(entry, where, out); !seed) {
         return forward_error(seed);
     }
@@ -302,9 +326,19 @@ Result<std::filesystem::path> only_directory(const std::filesystem::path& dir) {
     return entries.front();
 }
 
-/// Unpacks a package archive (.tar.gz, or .zip as upstream projects publish them) so its
-/// top directory, or `strip-prefix`, becomes `dir`.
-Result<void> unpack(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version) {
+Result<void> verify_overlay(const std::string& name, const IndexVersion& version, const std::string& file,
+                            const std::string& expected, std::string_view bytes) {
+    const auto actual = "sha256:" + sha256_hex(bytes);
+    if (actual != expected) {
+        return fail("checksum mismatch for the overlay file `{}` of `{}` {}: the index says {}, the file is {}", file,
+                    name, version.version, expected, actual);
+    }
+    return {};
+}
+
+} // namespace
+
+Result<void> unpack_archive(std::string_view bytes, const std::filesystem::path& dir, const IndexVersion& version) {
     const auto limits = config::current().archive_limits();
     const bool zip_archive = bytes.starts_with(std::string_view{"PK\x03\x04", 4});
     if (!zip_archive && !version.strip_prefix) {
@@ -342,18 +376,6 @@ Result<void> unpack(std::string_view bytes, const std::filesystem::path& dir, co
     return done;
 }
 
-Result<void> verify_overlay(const std::string& name, const IndexVersion& version, const std::string& file,
-                            const std::string& expected, std::string_view bytes) {
-    const auto actual = "sha256:" + sha256_hex(bytes);
-    if (actual != expected) {
-        return fail("checksum mismatch for the overlay file `{}` of `{}` {}: the index says {}, the file is {}", file,
-                    name, version.version, expected, actual);
-    }
-    return {};
-}
-
-} // namespace
-
 Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const std::string& name,
                                                    std::string_view source) {
     return toml::parse(text, source).and_then([&](const toml::Table& doc) -> Result<std::vector<IndexVersion>> {
@@ -367,9 +389,46 @@ Result<std::vector<IndexVersion>> parse_index_file(std::string_view text, const 
                 list.push_back(std::move(*version));
             }
         }
-        std::ranges::sort(list, {}, &IndexVersion::version);
+        std::ranges::stable_sort(list, [](const IndexVersion& a, const IndexVersion& b) {
+            return a.version == b.version ? a.revision < b.revision : a.version < b.version;
+        });
         return list;
     });
+}
+
+namespace {
+
+/// Calls `visit` with the entries of each version, which are next to each other.
+template <typename Visit>
+void each_version(const std::vector<IndexVersion>& all, const Visit& visit) {
+    for (auto first = all.begin(); first != all.end();) {
+        const auto last =
+            std::ranges::find_if(first, all.end(), [&](const IndexVersion& v) { return v.version != first->version; });
+        visit(std::span<const IndexVersion>{first, last});
+        first = last;
+    }
+}
+
+} // namespace
+
+const IndexVersion& current_revision(std::span<const IndexVersion> revisions) {
+    for (const auto& v : revisions | std::views::reverse) {
+        if (!v.yanked) {
+            return v;
+        }
+    }
+    return revisions.back();
+}
+
+std::vector<IndexVersion> current_revisions(const std::vector<IndexVersion>& all) {
+    std::vector<IndexVersion> out;
+    each_version(all, [&](std::span<const IndexVersion> revisions) { out.push_back(current_revision(revisions)); });
+    return out;
+}
+
+std::string revision_label(const IndexVersion& version) {
+    return version.revision == 1 ? version.version.to_string()
+                                 : std::format("{}~{}", version.version, version.revision);
 }
 
 std::string serialize_index_version(const IndexVersion& v) {
@@ -382,6 +441,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     };
     std::string out = "[[version]]\n";
     out += std::format("version = {}\n", toml::quote(v.version.to_string()));
+    if (v.revision != 1) {
+        out += std::format("revision = {}\n", v.revision);
+    }
     if (!v.upstream_version.empty() && v.upstream_version != v.version.to_string()) {
         out += std::format("upstream-version = {}\n", toml::quote(v.upstream_version));
     }
@@ -390,6 +452,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.license) {
         out += std::format("license = {}\n", toml::quote(*v.license));
+    }
+    if (v.homepage) {
+        out += std::format("homepage = {}\n", toml::quote(*v.homepage));
     }
     if (v.links) {
         out += std::format("links = {}\n", toml::quote(*v.links));
@@ -401,9 +466,18 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.language && v.standard) {
         out += std::format("language = {}\nstandard = {}\n", toml::quote(*v.language), *v.standard);
+        if (v.interface_standard) {
+            out += std::format("interface-standard = {}\n", *v.interface_standard);
+        }
+    }
+    if (v.freestanding) {
+        out += std::format("freestanding = {}\n", *v.freestanding);
     }
     if (!v.languages.empty()) {
         out += std::format("languages = {}\n", list(v.languages));
+    }
+    if (!v.platforms.empty()) {
+        out += std::format("platforms = {}\n", list(v.platforms));
     }
     if (v.cx_version) {
         out += std::format("cx-version = {}\n", toml::quote(*v.cx_version));
@@ -419,6 +493,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     }
     if (v.url) {
         out += std::format("url = {}\n", toml::quote(*v.url));
+    }
+    if (v.header) {
+        out += std::format("header = {}\n", toml::quote(*v.header));
     }
     if (v.strip_prefix) {
         out += std::format("strip-prefix = {}\n", toml::quote(*v.strip_prefix));
@@ -475,6 +552,11 @@ std::string serialize_index_version(const IndexVersion& v) {
                            toml::quote(b.platform), toml::quote(b.url), toml::quote(b.checksum), list(b.bins));
     }
     return out;
+}
+
+bool builds_on(const IndexVersion& version, const cfg::Platform& platform) {
+    return version.platforms.empty() ||
+           std::ranges::any_of(version.platforms, [&](const std::string& key) { return cfg::applies(key, platform); });
 }
 
 std::optional<std::filesystem::path> file_url_path(std::string_view url) {
@@ -538,10 +620,12 @@ Result<Index> Index::open(const std::string& url, std::optional<std::string> nam
     if (auto located = locate(url, index.upstream_base_, index.upstream_root_); !located) {
         return forward_error(located);
     }
-    // A mirror belongs to a configured registry: only that registry's index URL uses it.
+    // These belong to a configured registry: only that registry's index URL uses them.
+    const auto& config = config::current();
+    const auto configured = config.registry_url(index.name_);
+    index.list_required_ = configured && *configured == url && config.requires_signed_list(index.name_);
     if (!mirror) {
-        const auto& config = config::current();
-        if (const auto configured = config.registry_url(index.name_); configured && *configured == url) {
+        if (configured && *configured == url) {
             if (const auto found = config.mirror(index.name_)) {
                 mirror = IndexMirror{
                     .url = found->url, .archives = found->archives, .token = config::mirror_token_source(index.name_)};
@@ -584,12 +668,12 @@ std::filesystem::path Index::cached_index_file(const std::string& relative) cons
     return cache_ / "index" / relative;
 }
 
-std::filesystem::path Index::extracted_dir(const std::string& name, const Version& version) const {
-    return cache_ / "src" / std::format("{}-{}", package_file_name(name), version);
+std::filesystem::path Index::extracted_dir(const std::string& name, const IndexVersion& version) const {
+    return cache_ / "src" / std::format("{}-{}", package_file_name(name), revision_label(version));
 }
 
-std::filesystem::path Index::cached_archive(const std::string& name, const Version& version) const {
-    return cache_ / "archives" / std::format("{}-{}.tar.gz", package_file_name(name), version);
+std::filesystem::path Index::cached_archive(const std::string& name, const IndexVersion& version) const {
+    return cache_ / "archives" / std::format("{}-{}.tar.gz", package_file_name(name), revision_label(version));
 }
 
 Result<std::optional<std::string>> Index::token() const {
@@ -701,6 +785,37 @@ std::string Index::archive_location(const std::string& name, const IndexVersion&
     return absolute ? url : join(upstream_base_, upstream_root_, url);
 }
 
+std::optional<std::string> Index::archive_copy(const IndexVersion& version) const {
+    constexpr std::string_view kSha256 = "sha256:";
+    const bool upstream = version.url && version.url->contains("://");
+    if (!archive_mirror_ || !upstream || (mirror_ && mirror_archives_) || !version.checksum.starts_with(kSha256)) {
+        return std::nullopt;
+    }
+    return std::format("{}/archives/{}", *archive_mirror_, std::string_view{version.checksum}.substr(kSha256.size()));
+}
+
+Result<std::string> Index::read_copy(const std::string& name, const IndexVersion& version, Error problem) {
+    const auto copy = archive_copy(version);
+    if (!copy) {
+        return std::unexpected(std::move(problem));
+    }
+    auto bytes = http::is_http_url(*copy)
+                     ? request(*copy).and_then([](const http::Request& r) { return http::get(r); })
+                           .and_then([&](http::Response response) -> Result<std::string> {
+                               if (!response.ok()) {
+                                   return std::unexpected(status_error(response.status, *copy));
+                               }
+                               return std::move(response.body);
+                           })
+                     : fs::read_file(file_url_path(*copy).value_or(std::filesystem::path{*copy}));
+    if (!bytes || !verify_checksum(name, version, *bytes)) {
+        return std::unexpected(std::move(problem)); // what is wrong upstream is what matters
+    }
+    term::warn(std::format("the archive of `{}` {} came from the index's mirror: {}", name, version.version,
+                           problem.message()));
+    return bytes;
+}
+
 std::string Index::binary_location(const IndexBinary& binary) const {
     if (binary.url.find("://") != std::string::npos) {
         return binary.url;
@@ -713,17 +828,18 @@ std::string Index::binary_location(const IndexBinary& binary) const {
                         : std::format("{}/{}", base, binary.url);
 }
 
-std::filesystem::path Index::cached_overlay(const std::string& name, const Version& version) const {
-    return cache_ / "archives" / std::format("{}-{}.overlay", package_file_name(name), version);
+std::filesystem::path Index::cached_overlay(const std::string& name, const IndexVersion& version) const {
+    return cache_ / "archives" / std::format("{}-{}.overlay", package_file_name(name), revision_label(version));
 }
 
-Result<std::optional<std::string>> Index::load_text(const std::string& relative, bool allow_cached) {
-    auto text = load_unverified(relative, allow_cached);
+Result<std::optional<std::string>> Index::load_signed(const std::string& relative, bool allow_cached,
+                                                      bool past_caches) {
+    auto text = load_unverified(relative, allow_cached, past_caches);
     if (!text || !*text || keys_.empty()) {
         return text;
     }
-    // Signed indexes: checked before anything is parsed, cached copies included.
-    return load_unverified(relative + ".sig", allow_cached)
+    // Checked before anything is parsed, cached copies included.
+    return load_unverified(relative + ".sig", allow_cached, past_caches)
         .and_then([&](const std::optional<std::string>& signature) -> Result<void> {
             if (!signature) {
                 return fail("`{}` in the registry at `{}` has no signature (`{}.sig`), but cx is configured to "
@@ -735,7 +851,173 @@ Result<std::optional<std::string>> Index::load_text(const std::string& relative,
         .transform([&] { return std::move(*text); });
 }
 
-Result<std::optional<std::string>> Index::load_unverified(const std::string& relative, bool allow_cached) {
+Result<std::optional<std::string>> Index::load_text(const std::string& relative, bool allow_cached) {
+    const auto cached = cached_index_file(relative);
+    // What the cache has was checked when it was downloaded, and that will do for a locked package.
+    const bool from_cache = is_http() && (allow_cached || http::offline()) && fs::exists(cached);
+    if (keys_.empty() || from_cache || (is_http() && http::offline())) {
+        return load_signed(relative, allow_cached);
+    }
+    // Once with what the caches have. If that doesn't fit together, the index may have been published between
+    // two of the requests: once more, past the caches between here and the server.
+    std::optional<Error> problem;
+    for (const bool again : {false, true}) {
+        auto list = file_list(allow_cached && !again, again);
+        if (!list) {
+            return forward_error(list);
+        }
+        if (*list == nullptr) {
+            return load_signed(relative, allow_cached);
+        }
+        const auto listed = (*list)->files.find(relative);
+        if (listed == (*list)->files.end()) {
+            if (!again && (!list_current_ || !is_http())) {
+                continue; // it may have been added since cx read the list
+            }
+            if (is_http()) {
+                (void)fs::remove_file(cached);
+            }
+            return std::optional<std::string>{};
+        }
+        const auto is_listed = [&](std::string_view text) { return "sha256:" + sha256_hex(text) == listed->second; };
+        if (is_http() && fs::exists(cached) && fs::exists(cached.string() + ".sig")) {
+            if (const auto text = fs::read_file(cached); text && is_listed(*text)) {
+                if (auto known = load_signed(relative, true)) {
+                    if (list_current_) {
+                        fresh_.insert(relative);
+                    }
+                    return known; // unchanged, so there is nothing to ask the server
+                }
+            }
+        }
+        auto text = load_signed(relative, false, again);
+        if (text && *text && is_listed(**text)) {
+            return text;
+        }
+        problem =
+            !text
+                ? std::move(text).error()
+                : Error{std::format("`{}` in the registry at `{}` {}, so it is not what the registry "
+                                    "published last: it may be an old copy, or the registry is being updated; "
+                                    "try again in a few minutes",
+                                    relative, url_,
+                                    *text ? std::format("isn't the one its signed list (`{}`) names", kFileList)
+                                          : std::format("is missing, but its signed list (`{}`) names it", kFileList))};
+    }
+    return std::unexpected(std::move(*problem));
+}
+
+Result<const FileList*> Index::file_list(bool allow_cached, bool past_caches) {
+    const std::string file{kFileList};
+    const auto expired = [&](const FileList& list) { return list.expires && time::system_now() > *list.expires; };
+    if (list_ && !past_caches && (list_current_ || allow_cached) && (allow_cached || !expired(*list_))) {
+        return &*list_;
+    }
+    if (no_list_ && !past_caches) {
+        return nullptr;
+    }
+    // Whoever got hold of a key could date a list so late that every real one looks old, for good.
+    constexpr std::int64_t kClockSkew = 24 * 60 * 60;
+    const auto from_future = [](const FileList& list) { return list.created > time::system_now() + kClockSkew; };
+    const auto what = std::format("{}/{}", url_, kFileList);
+    // The newest list cx has accepted from this registry. Kept apart from the cached download, so that a server
+    // can't replace it with an older one.
+    const auto accepted = cache_ / "accepted-files.toml";
+    std::optional<FileList> seen;
+    if (const auto text = fs::read_file(accepted)) {
+        if (auto parsed = parse_file_list(*text, accepted.string()); parsed && !from_future(*parsed)) {
+            seen = std::move(*parsed);
+        }
+    }
+
+    auto text = load_signed(file, allow_cached, past_caches);
+    if (!text) {
+        // A new key may be named in config.toml only, which a trusted one has signed.
+        auto adopted = load_signed("config.toml", allow_cached, past_caches)
+                           .and_then([&](const std::optional<std::string>& config) {
+                               return toml::parse(config.value_or(""), url_ + "/config.toml");
+                           })
+                           .and_then([&](const toml::Table& config) { return adopt_keys(config); });
+        auto retried = adopted ? load_signed(file, allow_cached, true) : text;
+        // The list and its signature are two files, and every publish replaces both: while others publish, cx can
+        // get one of each more than once. A registry whose config.toml a trusted key signed gets a few more tries.
+        constexpr int kTries = 4;
+        for (int i = 0; adopted && !retried && retried.error().kind() != ErrorKind::Network && is_http() &&
+                        !http::offline() && i < kTries;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{100} * (1 << i));
+            retried = load_signed(file, allow_cached, true);
+        }
+        if (retried) {
+            text = std::move(retried);
+        } else {
+            return forward_error(text);
+        }
+    }
+    if (!*text) {
+        if (seen || list_required_) {
+            return fail("the registry at `{}` has no signed list of its files (`{}`){}, so cx can't tell its current "
+                        "files from old copies{}",
+                        url_, kFileList, seen ? " any more" : "",
+                        seen ? std::string{"; its maintainers can write it with `cx index sign`"}
+                             : std::string{"; `cx index sign` writes it"});
+        }
+        no_list_ = true;
+        return nullptr;
+    }
+    auto parsed = parse_file_list(**text, what);
+    if (!parsed) {
+        return forward_error(parsed);
+    }
+    if (from_future(*parsed)) {
+        return fail("the signed list of the files of the registry at `{}` was made on {}, which is in the future; this "
+                    "computer's clock says {}",
+                    url_, time::format_rfc3339(parsed->created), time::format_rfc3339(time::system_now()));
+    }
+    if (seen && parsed->created < seen->created) {
+        // A mirror, or a cache on the way, can be behind. The newer list still says what is current.
+        term::warn(std::format("the registry at `{}` sent an old list of its files, from {}; using the one from {}",
+                               mirror_.value_or(url_), time::format_rfc3339(parsed->created),
+                               time::format_rfc3339(seen->created)));
+        parsed = std::move(*seen);
+    } else if (!seen || *seen != *parsed) {
+        if (auto kept = fs::write_file(accepted, **text); !kept) {
+            return forward_error(kept);
+        }
+    }
+    list_ = std::move(*parsed);
+    list_current_ = !is_http() || fresh_.contains(file);
+    if (!allow_cached && expired(*list_)) {
+        return fail("the registry at `{}` was last signed on {}, and that expired on {}, so cx can't tell whether "
+                    "its files are current: somebody may be holding back newer ones, the registry's maintainers may "
+                    "have to publish it again, or this computer's clock is wrong (it says {}); what `cx.lock` has "
+                    "still builds",
+                    url_, time::format_rfc3339(list_->created), time::format_rfc3339(*list_->expires),
+                    time::format_rfc3339(time::system_now()));
+    }
+    return &*list_;
+}
+
+Result<void> Index::adopt_keys(const toml::Table& config) {
+    const auto* keys = toml::find(config, "keys");
+    if (keys_.empty() || keys == nullptr || !keys->is_array()) {
+        return {};
+    }
+    for (const auto& key : keys->as_array()) {
+        auto parsed = key.is_string() ? signing::parse_public_key(key.as_string())
+                                      : Result<signing::PublicKey>{fail("not a string")};
+        if (!parsed) {
+            return fail("`{}/config.toml`: `keys` must hold `ed25519:<base64>` keys", url_);
+        }
+        if (!std::ranges::contains(keys_, *parsed)) {
+            keys_.push_back(*parsed);
+        }
+    }
+    return {};
+}
+
+Result<std::optional<std::string>> Index::load_unverified(const std::string& relative, bool allow_cached,
+                                                          bool past_caches) {
     if (!is_http()) {
         const auto file = root_ / relative;
         if (!fs::exists(file)) {
@@ -749,7 +1031,7 @@ Result<std::optional<std::string>> Index::load_unverified(const std::string& rel
     const auto from_cache = [&]() -> Result<std::optional<std::string>> {
         return fs::read_file(file).transform([](std::string text) { return std::optional{std::move(text)}; });
     };
-    if (cached && (allow_cached || http::offline() || fresh_.contains(relative))) {
+    if (cached && !past_caches && (allow_cached || http::offline() || fresh_.contains(relative))) {
         return from_cache();
     }
     if (http::offline()) {
@@ -758,12 +1040,14 @@ Result<std::optional<std::string>> Index::load_unverified(const std::string& rel
                          url_);
     }
 
-    auto prepared = this->request(base_ + "/" + relative);
+    // Caches on the way keep files by their whole URL; servers of files ignore the query.
+    const auto query = past_caches ? std::format("?t={}", time::system_now()) : std::string{};
+    auto prepared = this->request(base_ + "/" + relative + query);
     if (!prepared) {
         return forward_error(prepared);
     }
     http::Request request = std::move(*prepared);
-    if (cached) {
+    if (cached && !past_caches) {
         const auto meta = read_meta(file);
         request.etag = meta.etag;
         request.last_modified = meta.last_modified;
@@ -798,7 +1082,12 @@ Result<const std::vector<IndexVersion>*> Index::parse_and_store(const std::strin
         if (!parsed) {
             return std::unexpected(std::move(parsed).error().with_context(std::format("registry `{}`", url_)));
         }
-        list = std::move(*parsed);
+        auto& all = revisions_.insert_or_assign(name, std::move(*parsed)).first->second;
+        each_version(all, [&](std::span<const IndexVersion> revisions) {
+            list.push_back(chooser_ ? chooser_(name, revisions) : current_revision(revisions));
+        });
+    } else {
+        revisions_.erase(name);
     }
     for (const auto& s : staged_) {
         if (s.name == name) {
@@ -823,6 +1112,20 @@ Result<const std::vector<IndexVersion>*> Index::versions(const std::string& name
     }
     return load_text(index_path(name), allow_cached).and_then([&](const std::optional<std::string>& text) {
         return parse_and_store(name, text);
+    });
+}
+
+Result<const IndexVersion*> Index::find(const std::string& name, std::string_view version, int revision,
+                                        bool allow_cached) {
+    return versions(name, allow_cached).transform([&](const std::vector<IndexVersion>*) -> const IndexVersion* {
+        const auto all = revisions_.find(name);
+        if (all == revisions_.end()) {
+            return nullptr;
+        }
+        const auto it = std::ranges::find_if(all->second, [&](const IndexVersion& v) {
+            return v.revision == revision && v.version.to_string() == version;
+        });
+        return it == all->second.end() ? nullptr : &*it;
     });
 }
 
@@ -915,17 +1218,8 @@ Result<void> Index::load_config(bool allow_cached) {
             }
             download_ = dl->as_string();
             // Key rotation: a signed config.toml may name more keys (signed by a trusted one).
-            if (const auto* keys = toml::find(config, "keys"); !keys_.empty() && keys != nullptr && keys->is_array()) {
-                for (const auto& key : keys->as_array()) {
-                    auto parsed = key.is_string() ? signing::parse_public_key(key.as_string())
-                                                  : Result<signing::PublicKey>{fail("not a string")};
-                    if (!parsed) {
-                        return fail("`{}/config.toml`: `keys` must hold `ed25519:<base64>` keys", url_);
-                    }
-                    if (!std::ranges::contains(keys_, *parsed)) {
-                        keys_.push_back(*parsed);
-                    }
-                }
+            if (auto adopted = adopt_keys(config); !adopted) {
+                return adopted;
             }
             if (const auto* api = toml::find(config, "api"); api != nullptr && api->is_string()) {
                 api_ = api->as_string();
@@ -935,6 +1229,15 @@ Result<void> Index::load_config(bool allow_cached) {
                 }
                 while (api_->ends_with('/')) {
                     api_->pop_back();
+                }
+            }
+            if (const auto* copies = toml::find(config, "archive-mirror"); copies != nullptr) {
+                if (!copies->is_string() || !copies->as_string().contains("://")) {
+                    return fail("`{}/config.toml`: `archive-mirror` must be a URL", url_);
+                }
+                archive_mirror_ = copies->as_string();
+                while (archive_mirror_->ends_with('/')) {
+                    archive_mirror_->pop_back();
                 }
             }
             return {};
@@ -959,12 +1262,14 @@ Result<std::string> Index::download_uncached(const std::string& name, const Inde
         return forward_error(prepared);
     }
     const auto& req = *prepared;
-    return http::get(req).and_then([&](const http::Response& response) -> Result<std::string> {
-        if (!response.ok()) {
-            return std::unexpected(status_error(response.status, req.url));
-        }
-        return response.body;
-    });
+    return http::get(req)
+        .and_then([&](const http::Response& response) -> Result<std::string> {
+            if (!response.ok()) {
+                return std::unexpected(status_error(response.status, req.url));
+            }
+            return response.body;
+        })
+        .or_else([&](Error problem) { return read_copy(name, version, std::move(problem)); });
 }
 
 Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<ArchiveRequest>& requests) {
@@ -986,13 +1291,13 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
             dirs.push_back(local->get().dir); // unpacked already, and never in the cache
             continue;
         }
-        dirs.push_back(extracted_dir(name, version->version));
+        dirs.push_back(extracted_dir(name, *version));
         cache::touch(dirs.back()); // for `cx cache gc`
-        cache::touch(cached_archive(name, version->version));
+        cache::touch(cached_archive(name, *version));
         if (!version->overlay.empty()) {
-            cache::touch(cached_overlay(name, version->version));
+            cache::touch(cached_overlay(name, *version));
         }
-        if (!fs::exists(dirs.back() / ".cx-ok") && !fs::exists(cached_archive(name, version->version))) {
+        if (!fs::exists(dirs.back() / ".cx-ok") && !fs::exists(cached_archive(name, *version))) {
             missing.push_back(i);
         }
     }
@@ -1030,17 +1335,22 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         for (std::size_t k = 0; k < to_download.size(); ++k) {
             const auto& [name, version] = requests[to_download[k]];
             auto& response = responses[k];
-            if (!response) {
-                return forward_error(response);
-            }
-            if (!response->ok()) {
-                return std::unexpected(status_error(response->status, downloads[k].url)
-                                           .with_context(std::format("could not download `{}` {}", name,
-                                                                     version->version)));
-            }
-            auto stored = verify_checksum(name, *version, response->body).and_then([&] {
-                return fs::write_file(cached_archive(name, version->version), response->body);
-            });
+            auto stored =
+                std::move(response)
+                    .and_then([&](http::Response answer) -> Result<std::string> {
+                        if (!answer.ok()) {
+                            return std::unexpected(status_error(answer.status, downloads[k].url)
+                                                       .with_context(std::format("could not download `{}` {}", name,
+                                                                                 version->version)));
+                        }
+                        return verify_checksum(name, *version, answer.body).transform([&] {
+                            return std::move(answer.body);
+                        });
+                    })
+                    .or_else([&](Error problem) { return read_copy(name, *version, std::move(problem)); })
+                    .and_then([&](const std::string& bytes) {
+                        return fs::write_file(cached_archive(name, *version), bytes);
+                    });
             if (!stored) {
                 return forward_error(stored);
             }
@@ -1066,7 +1376,7 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
         if (fs::exists(dir / ".cx-ok")) {
             continue;
         }
-        std::filesystem::path archive = cached_archive(name, version->version);
+        std::filesystem::path archive = cached_archive(name, *version);
         if (!fs::exists(archive)) {
             const auto url = archive_location(name, *version);
             archive = file_url_path(url).value_or(std::filesystem::path{url});
@@ -1078,7 +1388,7 @@ Result<std::vector<std::filesystem::path>> Index::fetch_all(const std::vector<Ar
             return verify_checksum(name, *version, bytes)
                 .and_then([&] { return fs::remove_all(dir); })
                 .and_then([&](std::uintmax_t) {
-                    return unpack(bytes, dir, *version)
+                    return unpack_archive(bytes, dir, *version)
                         .transform_error(context(std::format("could not extract `{}`", archive.string())));
                 })
                 .and_then([&] { return apply_overlay(name, *version, dir); })
@@ -1104,16 +1414,16 @@ Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) 
     std::vector<Pending> pending;
     std::vector<http::Request> downloads;
     for (const auto& r : requests) {
-        if (r.version->overlay.empty() || fs::exists(extracted_dir(r.name, r.version->version) / ".cx-ok")) {
+        if (r.version->overlay.empty() || fs::exists(extracted_dir(r.name, *r.version) / ".cx-ok")) {
             continue;
         }
         for (const auto& [file, checksum] : r.version->overlay) {
-            const auto cached = cached_overlay(r.name, r.version->version) / file;
+            const auto cached = cached_overlay(r.name, *r.version) / file;
             if (fs::exists(cached)) {
                 continue;
             }
-            auto prepared = request(
-                std::format("{}/overlays/{}/{}/{}", base_, package_file_name(r.name), r.version->version, file));
+            auto prepared = request(std::format("{}/overlays/{}/{}/{}", base_, package_file_name(r.name),
+                                                revision_label(*r.version), file));
             if (!prepared) {
                 return forward_error(prepared);
             }
@@ -1155,9 +1465,8 @@ Result<void> Index::fetch_overlays(const std::vector<ArchiveRequest>& requests) 
 Result<void> Index::apply_overlay(const std::string& name, const IndexVersion& version,
                                   const std::filesystem::path& dir) {
     for (const auto& [file, checksum] : version.overlay) {
-        const auto source = is_http()
-                                ? cached_overlay(name, version.version) / file
-                                : root_ / "overlays" / package_file_name(name) / version.version.to_string() / file;
+        const auto source = is_http() ? cached_overlay(name, version) / file
+                                      : root_ / "overlays" / package_file_name(name) / revision_label(version) / file;
         auto applied = fs::read_file(source).and_then([&](const std::string& bytes) {
             // Checked on every extraction, like archives: the cache may have been changed.
             return verify_overlay(name, version, file, checksum, bytes).and_then([&] {

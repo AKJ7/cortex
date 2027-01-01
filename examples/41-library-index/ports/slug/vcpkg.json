@@ -1,0 +1,12 @@
+{
+  "name": "slug",
+  "version": "1.0.0",
+  "description": "Titles as they appear in URLs",
+  "license": "CC0-1.0",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

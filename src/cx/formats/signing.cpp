@@ -1,6 +1,9 @@
 #include "cx/formats/signing.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <format>
 #include <random>
 
 extern "C" {
@@ -51,6 +54,16 @@ std::array<std::uint8_t, 64> expand(const SecretKey& key, std::array<std::uint8_
 }
 
 } // namespace
+
+std::string sha512_hex(std::string_view data) {
+    std::array<std::uint8_t, 64> digest{};
+    crypto_sha512(digest.data(), reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    std::string out;
+    for (const auto byte : digest) {
+        out += std::format("{:02x}", byte);
+    }
+    return out;
+}
 
 std::string base64_encode(const std::uint8_t* data, std::size_t size) {
     std::string out;

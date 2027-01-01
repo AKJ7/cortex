@@ -515,7 +515,8 @@ std::vector<std::string> debugger_command(Debugger kind, const std::string& debu
 }
 
 bool runner_supports_debugging(const std::vector<std::string>& runner) {
-    return !runner.empty() && std::filesystem::path{runner.front()}.filename().string().starts_with("qemu-");
+    const auto name = runner.empty() ? std::string{} : std::filesystem::path{runner.front()}.filename().string();
+    return name.starts_with("qemu-") && !name.starts_with("qemu-system-");
 }
 
 } // namespace cx::inspect

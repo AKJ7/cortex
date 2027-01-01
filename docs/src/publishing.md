@@ -79,6 +79,10 @@ $ cx publish --no-semver-check        # skip the check
   `<name>/export.h(pp)`. When a header doesn't compile with the usual include
   directories, cx configures the CMake dependencies once to learn which ones
   their targets really export.
+- **C++20 modules:** what the package's module interface units export is
+  compared the same way, partitions included, and so are the names of the
+  modules. A package can have headers, modules or both. See
+  [Modules in the developer tools](modules.md#modules-in-the-developer-tools).
 - **What counts:** removed functions, types, variables and enumerators;
   changed parameter or return types; lost default arguments; class layout
   (members added before others, reordered or retyped; new bases; virtual
@@ -124,18 +128,17 @@ semver-check-exclude = ["include/mylib/win32.hpp"]
 It applies to both versions, and always comes from the current `cx.toml`. A
 pattern that matches no header is a warning.
 
-## Checking a release without a registry
+## Checking a release first
 
-`cx publish --dry-run` runs every check and uploads nothing. Without a
-configured registry it still checks the metadata and the dependencies'
-sources, packages, and builds the archive, then says what it left out:
+`cx publish --dry-run` runs every check and uploads nothing: the metadata, the
+dependencies' sources, the archive (which it builds), whether the version is new
+in the registry, and the API. Without a configured registry it compares with
+[the public index](registries.md#the-public-index). If that can't be reached,
+the version, the dependencies' registry and the API aren't checked, with a warning.
 
-```
-warning: no registry is configured: the version, the dependencies' registry and the API were not checked
-```
-
-With `--registry` or `--index`, and for a real `cx publish`, the registry is
-needed.
+The public index takes packages by pull request, not from `cx publish`. Fork
+[cx-index](https://github.com/AKJ7/cx-index), run `cx publish --index
+<CHECKOUT>` in your package, and propose the change.
 
 ## Publishing a workspace
 
@@ -174,6 +177,9 @@ core = "^1.2"      # inside the workspace this is still the member `core`
   member that the registry doesn't have yet, cx says to publish that one too.
 
 `--binaries` takes one package at a time.
+
+[`examples/42-team-registry`](https://github.com/AKJ7/cortex/tree/master/examples/42-team-registry)
+publishes a workspace to a registry on your machine.
 
 ## What a registry requires
 
@@ -240,6 +246,8 @@ The API, for anyone writing a registry server:
 | `PUT <api>/v1/packages/<name>/<version>/yank` | empty | yank |
 | `PUT <api>/v1/packages/<name>/<version>/unyank` | empty | undo a yank |
 | `GET <api>/v1/search?q=<text>&limit=<n>` | | [search](registries.md#search): a `search.toml` of the matches, best first (optional) |
+| `GET <api>/v1/checks/pending?platform=<platform>` | | versions [nobody has built](#building-what-is-published) on a platform, as `[[version]]` tables with `name` and `version` (optional) |
+| `PUT <api>/v1/packages/<name>/<version>/check` | `platform = "linux-x86_64"` and `ok = true` | record a build result (optional) |
 | `GET <api>/v1/packages/<name>/owners` | | the package's [owners](#package-owners): `owners = ["alice", "team:infra"]` (optional) |
 | `PUT <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | add owners |
 | `DELETE <api>/v1/packages/<name>/owners` | `owners = ["bob"]` | remove owners |
@@ -284,8 +292,8 @@ Clients use it like any HTTP registry (`registries.company =
   `config.toml`.
 - **`token add <ROOT> --name <NAME>`** prints a new token once and stores
   only its SHA-256 hash in `<ROOT>/.cx-registry/tokens.toml` (mode `0600`;
-  `--tokens <FILE>` puts it elsewhere). `--scope` is `publish`, `yank` or
-  `owners` (repeatable; default `publish` and `yank`, and all three with
+  `--tokens <FILE>` puts it elsewhere). `--scope` is `publish`, `yank`,
+  `owners` or [`check`](#building-what-is-published) (repeatable; default `publish` and `yank`, and all three with
   `--user`), `--package <GLOB>` limits a token to some packages, and `--user
   <USER>` makes it a [user's token](#package-owners). `token list` and `token remove <ROOT> <NAME>` manage them. The
   server reads the file on every upload, so changes need no restart.
@@ -294,22 +302,134 @@ Clients use it like any HTTP registry (`registries.company =
   served with ETags, so clients' conditional requests work. Files and
   directories starting with `.` are never served. `--max-upload <MIB>` limits
   uploads (default 64); an upload may unpack to at most 16 times that.
+  `--threads <N>` requests are handled at the same time (default 8).
+- **Limits per user:** `--quota <MIB>` is what a user's published archives and
+  prebuilt binaries may take together (then uploads fail with HTTP 403), and
+  `--max-uploads-per-hour <N>` how often they may upload, accepted or not
+  (HTTP 429). Both count for all of a user's tokens together, and for each
+  repository and workflow that publishes with [trusted
+  publishing](#trusted-publishing-from-ci). Tokens without a user are the
+  administrator's and have no limits. Without these options there are none.
 
 Before it writes anything, the server checks each upload: the token and its
 scope, that the checksum matches the archive, that the archive contains
 `<name>-<version>/cx.toml` with the same name and version as the URL, and
 that the index entry is exactly what that `cx.toml` produces (so a client
 can't publish dependencies its package doesn't have). Versions are never
-replaced. With `--signing-key`, every index file it changes is signed again.
+replaced. With `--signing-key`, every index file it changes is signed again, and
+so is `files.toml`, the [list of them](security.md#old-copies), which it also renews every day.
 It answers `GET /api/v1/search` from a list it builds at start-up and keeps
 current on every publish and yank, and writes the same list to `search.toml`
 for static mirrors.
 
 The index directory has the same layout as a static registry, so it can also
 be served by any static web server, copied with `rsync`, or published to with
-`cx publish --index`. The server handles one request at a time: run one per
-directory. It has no TLS; put it behind a reverse proxy such as Caddy or nginx
-for `https://`.
+`cx publish --index`. Clients can publish at the same time; run only one
+server per directory. The other `cx-registry` commands may run next to it. It
+has no TLS; put it behind a reverse proxy such as Caddy or nginx for
+`https://`.
+
+### Web pages and download counts
+
+`cx-registry serve` also is a website, for everyone who can read the index:
+
+- **`/`** lists the packages, and `/packages/<name>/` shows one: its versions
+  with a line to copy, features, dependencies, which packages use it, its
+  README, its downloads, and the build results in the index's `checks.toml`, if
+  [`cx index check`](registries.md#maintaining-an-index-of-upstream-libraries)
+  recorded any. They are the pages `cx index site` writes, with `index.json`
+  and `feed.xml`, and always up to date. An `index.html` of your own in the
+  index directory replaces the first one. The README is that of the newest
+  version, kept when it is published through the server.
+- **`/source/<name>/<version>/`** shows the files of a published archive as
+  text. Versions whose archive is on another server have none.
+- **Downloads** are counted per version, once for every time the server sends
+  an archive, in `<ROOT>/.cx-registry/downloads.toml`. cx downloads a version
+  once per machine, and a proxy or CDN that answers from its cache isn't
+  counted. The pages show new counts within a minute.
+
+### Object stores
+
+With `--storage`, the index, archives and prebuilt binaries live in a bucket of
+an S3 object store (Amazon S3, Cloudflare R2, MinIO, Garage and others) instead
+of the index directory:
+
+```console
+$ export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_REGION=eu-central-1
+$ cx-registry serve /srv/cx --storage s3://my-packages/index
+$ cx-registry serve /srv/cx --storage s3://my-packages --s3-endpoint https://<ACCOUNT>.r2.cloudflarestorage.com
+```
+
+- **What is where:** the bucket holds a complete static index, so clients can
+  also read it through a CDN and need the server only to publish. `/srv/cx` keeps
+  `config.toml`, which the server copies into the bucket when it starts, and
+  `.cx-registry/` with users, tokens and the log. Back that directory up: it is
+  never in the bucket.
+- **An existing registry:** copy its files into the bucket first (all but
+  `.cx-registry/`), e.g. with `aws s3 sync --exclude ".cx-registry/*"`.
+- **When the store can't be reached,** requests fail; the server never takes
+  that for a package that doesn't exist.
+- One server per bucket, as with a directory.
+
+### Accounts through GitHub
+
+For a registry that anybody may publish to, people can make their accounts
+themselves. [Register an OAuth app](https://github.com/settings/developers)
+whose callback URL is `https://<HOST>/login/callback`, and write its client ID
+into `<ROOT>/.cx-registry/github.toml`:
+
+```toml
+client-id = "Ov23li..."
+min-account-age = "30d"       # refuse new users whose GitHub account is younger
+scoped-only = true            # users start packages only in a scope (default: false)
+# GitHub Enterprise Server:
+# url = "https://github.corp.example"
+# api = "https://github.corp.example/api/v3"
+```
+
+`cx-registry serve` then needs the app's secret in `CX_GITHUB_CLIENT_SECRET`,
+and its own address as `api` in `config.toml` (`cx-registry init --url
+https://cx.example.com`). The website gets the page `/account`:
+
+- **Signing in** makes a [user](#package-owners) named after the GitHub account, in
+  lower case. What counts afterwards is the account's number, so renaming it
+  changes nothing, and nobody gets an account by taking an old name.
+- **Tokens** are made and revoked there, for publishing, yanking or changing
+  owners, for all of the user's packages or some. One is shown once.
+- **Scopes:** a visitor can claim the [scope](#scoped-packages) with their GitHub name,
+  and those of the organizations they administer, while nobody has them.
+- **Existing users** are never handed to a GitHub account with the same name.
+  Connect them yourself: `cx-registry user link <ROOT> alice --github-id <N>`,
+  with the `id` from `https://api.github.com/users/<LOGIN>`.
+- **Removing a user** (`cx-registry user remove`) also keeps their GitHub account
+  out. `<ROOT>/.cx-registry/accounts.toml` lists the accounts.
+
+The server asks GitHub for the account and its organizations while somebody
+signs in, and doesn't keep GitHub's token. Sessions last eight hours and end
+when the server restarts. Use [the limits](#running-a-registry-cx-registry)
+(`--quota`, `--max-uploads-per-hour`) on such a registry.
+
+### Building what is published
+
+A worker can build every published version, so that its page shows where it
+builds. The result is only shown: a version that fails can still be used.
+
+```console
+$ cx-registry token add /srv/cx --name worker --scope check
+$ CX_TOKEN=cxr_... cx index check --pending --every 5m          # the default registry
+$ CX_TOKEN_CORP=cxr_... cx index check --pending --registry corp --target aarch64-linux-gnu
+```
+
+It asks the registry for the versions without a result on its platform, builds
+each like [`cx index check`](registries.md#maintaining-an-index-of-upstream-libraries),
+and sends the result, which the server records in the index's `checks.toml`.
+Without `--every`, it stops when nothing is left. Run one worker per platform.
+A download that fails isn't a result; that version is tried again.
+
+**A worker runs build scripts that strangers wrote.** They can read what the
+worker can, including its token, and use its network. Run it as its own user in
+a virtual machine or container that holds nothing else, never next to the
+server. Its token can record build results, and nothing more.
 
 ### Package owners
 

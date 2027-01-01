@@ -227,6 +227,7 @@ Manifest workspace_root_manifest(const Workspace& ws, const MemberSelection& sel
     root.build.hip = ws.manifest.build.hip;
     root.build.sycl = ws.manifest.build.sycl;
     root.platforms = ws.manifest.platforms;
+    root.target_builds = ws.manifest.target_builds; // firmware settings, for every member's programs
     // The standard dependencies are measured against: the newest any C++
     // member uses (or, in a C-only workspace, the newest C standard).
     const bool any_cxx = std::ranges::any_of(ws.members, [](const Manifest& m) { return m.language == Language::Cxx; });

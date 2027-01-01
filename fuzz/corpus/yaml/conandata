@@ -1,0 +1,12 @@
+sources:
+  "1.2.0":
+    url:
+      - "https://example.com/a-1.2.0.tar.gz" # mirror
+      - https://example.org/a-1.2.0.tar.gz
+    sha256: "ab"
+patches:
+  "1.2.0":
+    - patch_file: "patches/a.patch"
+      patch_description: >
+        folded
+        text

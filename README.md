@@ -32,7 +32,10 @@ Hello, world!
 - Packages described by one `cx.toml`; sources found by convention, no build
   files to write. cx writes the build itself (Ninja), or a CMake project
   where only CMake can build something.
-- C and C++ (C++98 to C++26, C90 to C23), mixed in one package.
+- C and C++ (C++98 to C++26, C90 to C23), mixed in one package, each with its
+  own standard and flags (`c-standard`, `c-flags`, `cxx-flags`), and libraries
+  whose headers need an older standard than their sources
+  (`interface-standard`).
 - Binaries (`src/main.cpp`, `src/bin/`), static, shared or both kinds of
   libraries with generated export headers, examples, benchmarks and tests.
 - Build profiles: `debug`, `release` and your own, with optimization level,
@@ -44,13 +47,15 @@ Hello, world!
 - Toolchains: choose compilers, require a minimum version, cross-compile with
   `--target` and run through an emulator.
 - C++20 modules (`.cppm`, `.ixx`) and `import std`, with the standard
-  library module built by cx (and cached across projects with Clang).
+  library module built once and cached across projects. `cx check`, `cx expand`,
+  `cx asm` and `cx semver-check` work with them.
 - CUDA and HIP sources next to C++ ones, and SYCL code, behind features if
   you like; bare-metal firmware with linker scripts, `.bin`/`.hex` images and
   QEMU runners.
 - The Ninja backend, the default: cx writes `build.ninja` itself and skips
   CMake's configure step, falling back to CMake only for what needs it
-  (`build.backend`); C++ module dependencies from the compilers' P1689 scans
+  (`build.backend`). A build with nothing to do takes about 10 ms
+  ([Performance](docs/src/performance.md)). C++ module dependencies from the compilers' P1689 scans
   with `build.module-scan = "p1689"`.
 - Code generation with `[[generate]]` commands, build scripts in C or C++
   (`build.cpp` with `<cx/build.h>`: generated sources, defines, libraries and
@@ -189,7 +194,7 @@ template, a CMake project fed by `cx cmake-provider`, inspection commands and
 `[package.metadata]`, Conan and xmake packages, `import std`, the Ninja
 backend, firmware, a static musl program, `[lints]`, constraints, overrides,
 `cx upgrade` and resolving as of a date, a build script in C++, and resources
-shipped with `cx dist`). Each `cx.toml` starts with the commands to try.
+shipped with `cx dist`, and C and C++ with standards and flags of their own). Each `cx.toml` starts with the commands to try.
 
 ## Installing cx
 

@@ -19,14 +19,18 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <print>
 #include <random>
 #include <ranges>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -578,6 +582,151 @@ std::string gcc_mapper(const std::vector<std::pair<std::string, path>>& bmis) {
     return out;
 }
 
+std::map<std::string, std::string> parse_gcc_mapper(std::string_view text) {
+    std::map<std::string, std::string> out;
+    for (const auto part : std::views::split(text, '\n')) {
+        std::string_view line{part.begin(), part.end()};
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        const auto space = line.find(' ');
+        if (line.empty() || line.front() == '#' || line.front() == '$' || space == std::string_view::npos) {
+            continue;
+        }
+        out.emplace(line.substr(0, space), line.substr(space + 1));
+    }
+    return out;
+}
+
+namespace {
+
+/** The words of a mapper request: separated by spaces, and in `'...'` with backslash escapes when needed. */
+std::vector<std::string> mapper_words(std::string_view line) {
+    std::vector<std::string> out;
+    std::string word;
+    bool in_word = false;
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (!quoted && (c == ' ' || c == '\t')) {
+            if (in_word) {
+                out.push_back(std::exchange(word, {}));
+                in_word = false;
+            }
+            continue;
+        }
+        in_word = true;
+        if (c == '\'') {
+            quoted = !quoted;
+        } else if (quoted && c == '\\' && i + 1 < line.size()) {
+            const char escaped = line[++i];
+            unsigned code = 0;
+            switch (escaped) {
+            case 'n': word += '\n'; break;
+            case 't': word += '\t'; break;
+            case '_': word += ' '; break;
+            case '\'':
+            case '\\': word += escaped; break;
+            default: {
+                // One or two hexadecimal digits.
+                const auto digits = line.substr(i, 2);
+                const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), code, 16);
+                if (parsed.ec == std::errc{}) {
+                    word += static_cast<char>(code);
+                    i += static_cast<std::size_t>(parsed.ptr - digits.data()) - 1;
+                } else {
+                    word += escaped;
+                }
+            }
+            }
+        } else {
+            word += c;
+        }
+    }
+    if (in_word) {
+        out.push_back(std::move(word));
+    }
+    return out;
+}
+
+/** One word of a mapper answer, quoted when it has other characters than libcody's plain ones. */
+std::string mapper_word(std::string_view word) {
+    const bool plain = !word.empty() && std::ranges::all_of(word, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               std::string_view{"-+_/%.:"}.contains(c);
+    });
+    if (plain) {
+        return std::string{word};
+    }
+    std::string out = "'";
+    for (const char c : word) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '\'' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (byte < 0x20 || byte == 0x7f) {
+            out += std::format("\\{:02x}", static_cast<unsigned>(byte));
+        } else {
+            out += c;
+        }
+    }
+    return out + "'";
+}
+
+} // namespace
+
+std::string gcc_mapper_answer(std::string_view message, const std::map<std::string, std::string>& modules) {
+    std::string out;
+    for (const auto part : std::views::split(message, '\n')) {
+        auto words = mapper_words(std::string_view{part.begin(), part.end()});
+        if (!words.empty() && words.back() == ";") {
+            words.pop_back();
+        }
+        std::string answer;
+        const std::string_view request = words.empty() ? std::string_view{} : std::string_view{words.front()};
+        if (request == "HELLO") {
+            answer = "HELLO 1 cx";
+        } else if (request == "MODULE-REPO") {
+            answer = "PATHNAME ."; // relative BMIs are relative to the compiler's directory, CMake's build tree
+        } else if ((request == "MODULE-EXPORT" || request == "MODULE-IMPORT") && words.size() >= 2) {
+            const auto found = modules.find(words[1]);
+            answer = found != modules.end() ? "PATHNAME " + mapper_word(found->second)
+                                            : "ERROR 'no package of this build provides the module'";
+        } else if (request == "MODULE-COMPILED") {
+            answer = "OK";
+        } else if (request == "INCLUDE-TRANSLATE") {
+            answer = "BOOL FALSE"; // headers stay headers
+        } else {
+            answer = "ERROR 'unknown request'";
+        }
+        out += (out.empty() ? "" : " ;\n") + answer;
+    }
+    return (out.empty() ? std::string{"ERROR 'empty request'"} : out) + "\n";
+}
+
+Result<void> serve_gcc_mapper(const path& modmap, const std::vector<std::pair<std::string, std::string>>& prebuilt) {
+    auto text = fs::read_file(modmap);
+    if (!text) {
+        return forward_error(text);
+    }
+    auto modules = parse_gcc_mapper(*text);
+    for (const auto& [name, bmi] : prebuilt) {
+        modules.emplace(name, bmi); // the build's own module of that name wins, as it's what CMake scanned
+    }
+    std::string message;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        message += (message.empty() ? "" : "\n") + line;
+        if (line.ends_with(" ;")) {
+            continue; // more requests of the same message
+        }
+        std::print("{}", gcc_mapper_answer(message, modules));
+        std::fflush(stdout);
+        message.clear();
+    }
+    return {};
+}
+
 Result<path> cache_root() {
     return fs::cache_dir().transform([](const path& cache) { return cache / "std-modules"; });
 }
@@ -660,10 +809,38 @@ Result<Built> ensure(const Request& request, const std::vector<Module>& modules)
     return built;
 }
 
-bool cmake_uses_cache(const Compiler& compiler, bool cross) { return compiler.kind == Kind::Clang && !cross; }
+Result<Built> ensure_for(const path& cxx, int standard, const std::vector<std::string>& flags) {
+    return probe(cxx, flags).and_then([&](const Compiler& compiler) {
+        return check_supported(compiler)
+            .and_then([&] { return find_sources(compiler, flags); })
+            .and_then([&](const std::vector<Module>& modules) {
+                return ensure({.compiler = compiler, .standard = standard, .flags = flags}, modules);
+            });
+    });
+}
+
+bool cmake_uses_cache(const Compiler& compiler, bool cross, [[maybe_unused]] const std::vector<path>& paths) {
+    if (cross) {
+        return false;
+    }
+    if (compiler.kind == Kind::Gcc) {
+#ifdef _WIN32
+        return false; // its paths have a drive's colon and backslashes, which nobody tested with GCC's mapper
+#else
+        return !paths.empty() && std::ranges::all_of(paths, [](const path& p) {
+            // Characters that neither GCC's splitting nor the shell changes.
+            return std::ranges::all_of(p.generic_string(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       std::string_view{"-+_/.,@=~"}.contains(c);
+            });
+        });
+#endif
+    }
+    return compiler.kind == Kind::Clang;
+}
 
 std::vector<std::string> cmake_args(const Request& request, const std::vector<Module>& modules,
-                                    const std::optional<Built>& built) {
+                                    const std::optional<Built>& built, const path& cx_program) {
     const auto list = [](const auto& items, auto&& text) {
         std::string out;
         for (const auto& item : items) {
@@ -674,12 +851,16 @@ std::vector<std::string> cmake_args(const Request& request, const std::vector<Mo
     std::vector<std::string> out{std::format("-DCX_STD_STANDARD={}", request.standard),
                                  std::format("-DCX_STD_IDENTITY={}", identity(request, modules))};
     if (built) {
-        out.emplace_back("-DCX_STD_MODULE=cached");
+        const bool mapper = request.compiler.kind == Kind::Gcc;
+        out.push_back(std::format("-DCX_STD_MODULE={}", mapper ? "mapper" : "cached"));
         out.push_back("-DCX_STD_BMIS=" + list(built->bmis, [](const std::pair<std::string, path>& b) {
                           return std::format("{}={}", b.first, b.second.generic_string());
                       }));
         out.push_back("-DCX_STD_OBJECTS=" + list(built->objects, [](const path& p) { return p.generic_string(); }));
-        return out;
+        if (!mapper) {
+            return out;
+        }
+        out.push_back("-DCX_STD_MAPPER=" + cx_program.generic_string());
     }
     std::vector<path> base_dirs;
     std::vector<path> include_dirs;
@@ -693,7 +874,9 @@ std::vector<std::string> cmake_args(const Request& request, const std::vector<Mo
             }
         }
     }
-    out.emplace_back("-DCX_STD_MODULE=sources");
+    if (!built) {
+        out.emplace_back("-DCX_STD_MODULE=sources");
+    }
     out.push_back("-DCX_STD_SOURCES=" + list(modules, [](const Module& m) { return m.source.generic_string(); }));
     out.push_back("-DCX_STD_BASE_DIRS=" + list(base_dirs, [](const path& p) { return p.generic_string(); }));
     out.push_back("-DCX_STD_INCLUDE_DIRS=" + list(include_dirs, [](const path& p) { return p.generic_string(); }));

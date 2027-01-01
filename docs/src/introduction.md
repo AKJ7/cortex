@@ -66,6 +66,7 @@ the existing C and C++ ecosystem is usable from day one.
 - @subpage dev-tools
 - @subpage ides
 - @subpage external-tools
+- @subpage performance
 
 ### Reference
 

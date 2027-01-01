@@ -233,6 +233,42 @@ TEST_CASE("build plan: shared libraries, precompiled headers, generators and wha
     CHECK(plan->unsupported_by_ninja.empty());
 }
 
+TEST_CASE("build plan: interface-standard, c-standard and the flags of one language") {
+    TempDir dir;
+    REQUIRE_OK(write(dir.path, {{"cx.toml", "[package]\nname = \"mix\"\nstandard = 23\ninterface-standard = 17\n"
+                                            "c-standard = 11\n[build]\nflags = [\"-fboth\"]\nc-flags = [\"-fc\"]\n"
+                                            "cxx-flags = [\"-fcxx\"]\n"},
+                                {"src/a.cpp", "int a() { return 1; }\n"},
+                                {"src/b.c", "int b(void) { return 2; }\n"},
+                                {"src/main.cpp", "int main() {}\n"}}));
+    auto root = load_manifest(dir.path);
+    REQUIRE_OK(root);
+    Resolution res;
+    res.root = *root;
+    auto layouts = build_model::scan_layouts(res);
+    REQUIRE_OK(layouts);
+    const auto plan = build_model::plan(res, *layouts, {.warn = false});
+    REQUIRE_OK(plan);
+    const auto lib = plan->find("cx_mix");
+    REQUIRE(lib.has_value());
+    std::vector<std::string> standards;
+    for (const auto& s : lib->get().settings.standards) {
+        standards.push_back(std::format("{}{} {}", s.value.language == Language::C ? "c" : "c++", s.value.year,
+                                        s.scope == Scope::Private ? "private" : "interface"));
+    }
+    CHECK_EQ(standards, (std::vector<std::string>{"c++23 private", "c++17 interface", "c11 private"}));
+    CHECK(has(lib->get().settings.flags, std::string{"-fboth"}, Scope::Private));
+    CHECK(has(lib->get().settings.c_flags, std::string{"-fc"}, Scope::Private));
+    CHECK(has(lib->get().settings.cxx_flags, std::string{"-fcxx"}, Scope::Private));
+    // Importers of a module read its BMI with the standard it was built with.
+    REQUIRE_OK(fs::write_file(dir.path / "src" / "m.cppm", "export module m;\n"));
+    auto with_module = build_model::scan_layouts(res);
+    REQUIRE_OK(with_module);
+    const auto refused = build_model::plan(res, *with_module, {.warn = false});
+    REQUIRE(!refused);
+    CHECK(refused.error().message().contains("package.interface-standard"));
+}
+
 TEST_CASE("build plan: a dependency built by CMake that uses a cx package stays with CMake") {
     TempDir dir;
     auto res = chain(dir);

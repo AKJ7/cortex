@@ -8,6 +8,7 @@ What cx protects against, and how.
 | An archive made to fill the disk or write elsewhere | [limits and path checks](#hostile-archives) while unpacking |
 | A compromised network path | TLS with certificate verification, always |
 | A compromised index | [signed index files](#signed-indexes), when the registry signs them |
+| An old copy of the index, which hides a fix or a yanked version | [the signed list of its files](#old-copies) |
 | Dependency confusion | [one name, one registry](#dependency-confusion) |
 | Known vulnerabilities | [`cx audit`](#auditing) |
 | A registry or tag that changed after locking | [`cx verify`](#verifying-the-lockfile), and `cx.lock` itself |
@@ -40,12 +41,41 @@ keys = ["ed25519:…"]   # printed by `cx index keygen`
 Signatures use Ed25519 (RFC 8032), through
 [Monocypher](https://monocypher.org).
 
+### Old copies
+
+A signature says who wrote a file, not that it is the current one. Whoever controls the server or the way to it
+could serve last month's files, signatures included, and so hide that a version was yanked. That is what
+`files.toml` is for, which `cx index sign` writes and `cx-registry` keeps current: the signed list of every
+index file with its checksum, and when it was made.
+
+- **Every file must be the listed one.** An older copy, another signed file in its place and a file that is
+  missing are errors. A file the list doesn't name doesn't exist for cx.
+- **The list never goes back.** cx remembers the newest one it accepted from each registry. When a server or
+  mirror sends an older one, cx warns and goes on with the newer. A list from the future is refused.
+- **It can expire.** With `cx index sign --valid-for 14d`, cx refuses the index once it wasn't signed again for
+  14 days. Without it, a computer that has never seen the registry can't tell that everything there is old.
+  Pick a time that a schedule renews well before it ends; `cx-registry` uses 14 days and renews every day.
+- **What `cx.lock` has still builds** when the list has expired, also on a new computer: the lockfile says
+  which version and archive it is.
+
+A signed registry without a `files.toml` still works, unless cx has seen one there before. To refuse it from the
+first time on, which matters for CI machines that start empty:
+
+```toml
+[registries.default]
+index = "https://registry.example.com/index"
+keys = ["ed25519:…"]
+signed-list = true
+```
+
+[The public index](registries.md#the-public-index) must always have one.
+
 ### Signing a static registry
 
 ```console
 $ cx index keygen --out index.key      # prints the public key for `keys`
 ed25519:3d4017c3e843895a…
-$ cx index sign --key index.key ./my-index
+$ cx index sign --key index.key ./my-index      # --valid-for 14d if a schedule signs it again
       Signed 42 index files in `./my-index`
 $ cx publish --index ./my-index --sign-key index.key
 $ cx yank mylib@1.0.0 --index ./my-index --sign-key index.key
@@ -53,9 +83,10 @@ $ cx index pubkey --key index.key      # print the public key again
 ```
 
 `index.key` holds the secret key (mode `0600`); keep it out of the index's
-repository. `cx index sign` signs `config.toml` and every package file, and
-can be run again at any time. `--sign-key` re-signs only the file that
-`publish` or `yank` changed. An API registry signs on the server.
+repository. `cx index sign` signs `config.toml`, every package file and the
+list of them, and can be run again at any time. `--sign-key` re-signs only the
+files that `publish` or `yank` changed, and the list. An API registry signs on
+the server.
 
 ## Dependency confusion
 
@@ -150,8 +181,8 @@ affected = [">=1.0.0, <1.2.0"]   # requirements, as in cx.toml; any of them matc
 patched = [">=1.2.0"]            # optional, shown in the report
 ```
 
-There is no public advisory database for cx packages yet; the format is
-ready for one.
+The public database is [cx-advisories](https://github.com/AKJ7/cx-advisories). It isn't
+used unless you name it: `cx audit --db https://github.com/AKJ7/cx-advisories`.
 
 ## Dependency policy
 

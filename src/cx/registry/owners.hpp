@@ -21,6 +21,7 @@
 
 #include "cx/support/error.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -82,6 +83,30 @@ Result<Owners> parse_owners(std::string_view text, std::string_view origin);
  * @return The file's text
  */
 std::string format_owners(const Owners& owners);
+
+/**
+ * @brief Reads the file `users.toml`.
+ *
+ * @param file Its path
+ * @return The users and teams, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Users> load_users(const std::filesystem::path& file);
+
+/**
+ * @brief Reads the file `owners.toml`.
+ *
+ * @param file Its path
+ * @return Package -> owners, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Owners> load_owners(const std::filesystem::path& file);
+
+/**
+ * @brief Reads the file `scopes.toml`.
+ *
+ * @param file Its path
+ * @return Scope -> owners, none if the file doesn't exist, or an error for a malformed file
+ */
+Result<Owners> load_scopes(const std::filesystem::path& file);
 
 /**
  * @brief Whether a user owns a package, directly or through a team.
@@ -149,7 +174,7 @@ std::string format_owner_list(const std::vector<std::string>& list);
 
 /** @brief One audit log entry. */
 struct Event {
-    /** "publish", "yank", "unyank", "owner-add", "owner-remove", "scope-add", "scope-remove". */
+    /** "publish", "yank", "unyank", "owner-add", "owner-remove", "scope-add", "scope-remove", "user-add". */
     std::string action;
     std::string package;
     /** The version (publish, yank), or the owners added or removed. */
@@ -158,7 +183,20 @@ struct Event {
     std::string user;
     /** The token's name, or "cx-registry" for the administrator's commands. */
     std::string token;
+    /** Publishing: the bytes stored, archive and prebuilt binaries. Not in entries from before cx 1.7. */
+    std::optional<std::uint64_t> size = std::nullopt;
+    /** When it happened, in Unix seconds, for events read back; log() uses the current time. */
+    std::int64_t time = 0;
 };
+
+/**
+ * @brief Reads `log.toml`.
+ *
+ * @param text The file's text
+ * @param origin Names it in errors
+ * @return The events, oldest first, or an error for a malformed file
+ */
+Result<std::vector<Event>> parse_log(std::string_view text, std::string_view origin);
 
 /**
  * @brief Appends an event to `<ROOT>/.cx-registry/log.toml`, with the current UTC time.

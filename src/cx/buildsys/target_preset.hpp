@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include "cx/buildsys/compilers.hpp"
 #include "cx/support/error.hpp"
 
 #include <filesystem>
@@ -60,15 +61,21 @@ struct Environment {
     std::function<std::optional<std::filesystem::path>(std::string_view)> program;
     /** A command's trimmed standard output, if it ran and succeeded (`xcrun`, `em-config`). */
     std::function<std::optional<std::string>(const std::vector<std::string>&)> output;
+    /**
+     * cx's managed cross GCC for a triple such as `arm-none-eabi`: nullopt when cx has none. Only asked
+     * for when PATH has no such compiler.
+     */
+    std::function<Result<std::optional<compilers::Installed>>(std::string_view)> managed;
     /** The running cx, for the Android runner. */
     std::filesystem::path cx;
 
     /**
      * @brief The real environment.
      *
+     * @param fetch Whether a missing managed cross compiler may be downloaded
      * @return An environment that reads the process's variables and PATH
      */
-    static Environment system();
+    static Environment system(compilers::Fetch fetch);
 };
 
 /** @brief Choices for `cx target add`. */

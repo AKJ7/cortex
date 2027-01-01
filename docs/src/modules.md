@@ -128,10 +128,15 @@ no experimental CMake setting.
   library's own macros (`_GLIBCXX_ASSERTIONS`, `_LIBCPP_HARDENING_MODE`, ...).
   Optimization, debug info and warnings don't matter. `cx cache gc`
   removes old ones (cache kind `std-modules`).
-- **GCC and MSVC** only read modules through the mapping the build tool
-  writes, so with the CMake backend CMake builds the module once per build
-  directory from the sources cx found. The [Ninja backend](toolchains.md#build-backends)
-  writes that mapping itself and uses the cached module for GCC too.
+- **GCC** uses the cached module too. It finds modules through a mapping the
+  build tool writes; the [Ninja backend](toolchains.md#build-backends) writes
+  it itself, and with the CMake backend cx answers GCC's questions from
+  CMake's mapping plus the cached module (GCC runs `cx __gcc-mapper` for each
+  source). When a path has a space or another special character, or in builds
+  with a toolchain file, CMake builds the module once per build directory
+  instead.
+- **MSVC** with the CMake backend builds the module once per build directory
+  from the sources cx found.
 - **One standard per build:** the module is built for the newest standard
   among the packages that import it, and those packages are compiled with
   that standard.
@@ -139,6 +144,22 @@ no experimental CMake setting.
   package that imports it.
 
 Header units (`import <vector>;`) aren't supported.
+
+## Modules in the developer tools
+
+- **`cx check`** builds the module interfaces its files import, then checks
+  the files' syntax, with either backend and in a fresh `target/`. `cx expand`
+  and `cx asm` prepare the same way.
+- **`cx semver-check`** compares what the module interface units of a package
+  export, together with its headers. Declarations without `export` can change
+  freely. Dependencies' modules and `import std` are compiled for it, with
+  Clang. A declaration that moves from one of the package's modules to
+  another isn't noticed. See
+  [API checks](publishing.md#api-checks-cx-semver-check).
+- **`cx doc`** documents modules with Doxygen's own parser. When a package's
+  `Doxyfile` sets `CLANG_ASSISTED_PARSING = YES` and the package has modules
+  or imports `std`, cx turns that setting off and says so: Doxygen's Clang
+  can't read modules another Clang built.
 
 `examples/28-import-std` is a small module library and program that use
 `import std;`.

@@ -309,10 +309,10 @@ C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
   `[build] defines` of any package, the profile's `defines`, `CX_FEATURE_<PACKAGE>_<FEATURE>` with
   what enabled the feature (as `cx why NAME[FEATURE]` says), and static libraries'
   `<ID>_STATIC_DEFINE`.
-- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard` or a profile's
-  `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
-  reproducible output, `flags` and `link-flags` (through `inherits`), CMake's build type defaults
-  (`-O3`, `-g`), `[build] flags` and `link-flags`, the members' `[lints]` (or the default
+- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard`, `c-standard`, a library's
+  `interface-standard` or a profile's `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
+  reproducible output, `flags`, `c-flags`, `cxx-flags` and `link-flags` (through `inherits`),
+  CMake's build type defaults (`-O3`, `-g`), the same keys of `[build]`, the members' `[lints]` (or the default
   warnings) and `-Werror`. A flag matches exactly, as a prefix (`-O`), or as one entry of a list
   (`-fsanitize=address` in `-fsanitize=address,undefined`).
 - **`--toolchain`:** the C++ and C compilers (the managed release, or the program and its
@@ -392,7 +392,86 @@ binaries and libraries; it fails if any differ (shown with `diffoscope` when it'
 build options say what to build. See [Reproducible builds](../profiles.md#reproducible-builds).
 )md"},
 {"index", R"md(
-See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.md#search).
+See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#search) and
+[Maintaining an index of upstream libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
+)md"},
+{"index init", R"md(
+Writes `config.toml`, a README and three GitHub workflows: one builds the versions a pull request
+changes, one proposes upstream's new releases every night, and one signs the index and publishes it with
+its website on GitHub Pages. It never overwrites a file.
+)md"},
+{"index sign", R"md(
+Writes `<file>.sig` next to every index file, and `files.toml`: the signed list of them all with their
+checksums and the time. cx refuses a file that isn't the listed one, so nobody can serve an old copy of it.
+With `--valid-for 14d`, cx also refuses the whole index when it wasn't signed again for that long: use it where
+a schedule signs the index, as in the workflows of `cx index init`. Signing again keeps the time that was given
+before; `--valid-for 0` removes it. See [Signed indexes](../security.md#signed-indexes).
+
+A single file, such as a release's `cx-release.toml`, only gets its signature.
+)md"},
+{"index revise", R"md(
+Appends a copy of the version's entry with the next `revision`, a new `published` time and a copy of its
+overlay, and leaves the published entry alone. Make the repair in the copy. New resolutions and `cx update`
+take it; projects that have the version in their `cx.lock` keep what they have until then. See
+[Repairing a published entry](../registries.md#repairing-a-published-entry).
+)md"},
+{"index import", R"md(
+Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
+from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
+against the recorded hash, applies the port's patches (the changed files become the entry's
+overlay) and appends the entry to the index. What it can't translate faithfully is printed and
+written above the entry as `# TODO:` comments. Versions the index has already are skipped.
+)md"},
+{"index check", R"md(
+Builds each version as a dependency of a small generated program that includes one of its headers,
+in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
+It fails with exit code 6 when a version doesn't build.
+
+`--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
+CI on pull requests; with `--dependents`, it builds the newest versions of the packages that depend on
+those instead. `--all` takes the newest version of every package. `--shard 2/4` builds the second
+quarter of them, so that several machines can share the work. The program includes the header that the
+entry names (`header`), else the one named after the package. `--feature-sets` also builds a package
+without its default features and with all its features.
+
+`--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+it asks the registry which versions have no result for this platform, builds them, and sends the
+results. **It runs the build scripts of packages other people published, so run it in a machine or
+container that holds nothing else.**
+)md"},
+{"index lint", R"md(
+Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
+`license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
+index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
+`# TODO:` lines that `cx index import` left; and a revision of a version that is there twice.
+
+With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
+that were there already: they can be yanked, but not changed or removed, because projects have them in
+their `cx.lock`. `cx index revise` makes the entry that a repair goes into.
+)md"},
+{"index archives", R"md(
+Compares every version that isn't yanked and has a `url` with its checksum. With `--out <DIR>`, the
+archives are kept as `DIR/archives/<sha256>`, and those that are there already aren't downloaded again.
+Uploaded somewhere and named as `archive-mirror` in the index's `config.toml`, cx reads them when
+upstream's archive is gone. See
+[Archives that change or disappear](../registries.md#archives-that-change-or-disappear).
+)md"},
+{"index bump", R"md(
+Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
+by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
+checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+`--all` goes through every package that has an upstream archive.
+)md"},
+{"index site", R"md(
+Writes plain files that any web server can host. The package pages show the versions, their license,
+platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
+checkout of an advisory database knows about them. `--repository` links each package to its entry.
+
+`--outside <DIR>` lets the search also find the libraries of Conan, vcpkg and xmake, below the index's own
+and marked as not checked, with the `cx add` line for each. It reads the checkouts `<DIR>/conan`
+(conan-center-index), `<DIR>/vcpkg` and `<DIR>/xmake` (xmake-repo) as text and runs nothing in them.
+See [Maintaining an index of upstream
+libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 )md"},
 
 // --- installing and distributing -----------------------------------------------------
@@ -462,12 +541,14 @@ Versions already in the registry are skipped, and nothing is uploaded before eve
 packaged and checked. Members must depend on each other by version. See
 [Publishing a workspace](../publishing.md#publishing-a-workspace).
 
-`--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
-that need it (the version, the dependencies' registry, the API) with a warning.
+`--dry-run` runs every check without uploading. When no registry is configured, it compares with the
+public index, or skips the checks that need one (the version, the dependencies' registry, the API)
+with a warning if that can't be reached.
 )md"},
 {"semver-check", R"md(
-Compares the public API (`include/`) with the newest older version in the registry, prints the
-changes, and fails when the version bump is too small for them. Needs Clang. `cx package` and
+Compares the public API (the headers in `include/` and what C++20 modules export) with the newest
+older version in the registry, prints the changes, and fails when the version bump is too small
+for them. Needs Clang. `cx package` and
 `cx publish` run the same check (`--no-semver-check` skips it).
 
 Every header has to compile on its own, with the dependencies and dev-dependencies. To leave one
@@ -621,16 +702,33 @@ With `--signing-key`, `config.toml` is signed.
 )md"},
 {"cx-registry serve", R"md(
 Serves the index directory (no dot files) with ETags and implements the publish API. Every upload
-is checked before anything is written. It handles one request at a time and has no TLS: put it
-behind a reverse proxy.
+is checked before anything is written. `/` is a website: a page per package with its versions,
+README, dependents and downloads, and the published sources. It has no TLS: put it behind a reverse
+proxy.
+
+`--quota` and `--max-uploads-per-hour` count for each user, and for each repository that publishes
+with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
+administrator's and have no limits.
+
+With `--storage`, the public files live in a bucket of an S3 object store, and `ROOT` keeps only
+`config.toml` and the server's own files. The credentials are `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_REGION`; see [Object stores](../publishing.md#object-stores).
+
+With `ROOT/.cx-registry/github.toml`, people sign in with GitHub to make their own accounts, tokens and
+scopes; see [Accounts through GitHub](../publishing.md#accounts-through-github).
 )md"},
 {"cx-registry token", R"md(
-`add` prints the new token once; the tokens file stores only its SHA-256.
+`add` prints the new token once; the tokens file stores only its SHA-256. The scope `check` is for
+[the worker that builds what is published](../publishing.md#building-what-is-published), and only works
+without `--user`.
 )md"},
 {"cx-registry user", R"md(
 `user add` creates a user and prints their first token (named after them). A user's tokens may
 publish and yank only the packages the user owns; see
 [Package owners](../publishing.md#package-owners).
+
+`user link --github-id <N>` lets a GitHub account sign in as an existing user; see
+[Accounts through GitHub](../publishing.md#accounts-through-github).
 )md"},
 {"cx-registry scope", R"md(
 A scope's owners may publish and yank every `<scope>/<name>` package; nobody else can publish a new

@@ -2,13 +2,12 @@
 
 #include "cx/fetch/http.hpp"
 #include "cx/formats/toml.hpp"
-#include "cx/project/manifest.hpp"
+#include "cx/registry/site.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <format>
-#include <system_error>
 #include <utility>
 
 namespace cx::registry {
@@ -29,7 +28,8 @@ std::string normalize(std::string_view text) {
 
 std::optional<SearchEntry> search_entry(const std::string& name, const std::vector<IndexVersion>& versions) {
     const IndexVersion* best = nullptr;
-    for (const auto& v : versions) {
+    const auto current = current_revisions(versions);
+    for (const auto& v : current) {
         if (v.yanked) {
             continue;
         }
@@ -117,64 +117,34 @@ std::vector<SearchEntry> rank(const std::vector<SearchEntry>& entries, std::stri
     return out;
 }
 
-Result<std::vector<SearchEntry>> collect_search_entries(const std::filesystem::path& root) {
-    constexpr std::string_view kScopes = "scopes/";
-    std::vector<SearchEntry> out;
-    std::error_code ec;
-    std::filesystem::recursive_directory_iterator it{root, ec};
-    for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
-        const auto filename = it->path().filename().string();
-        if (it->is_directory(ec)) {
-            if (filename.starts_with('.')) {
-                it.disable_recursion_pending();
+Result<std::vector<SearchEntry>> collect_search_entries(const Storage& storage) {
+    return collect_packages(storage).transform([](const std::vector<SitePackage>& packages) {
+        std::vector<SearchEntry> out;
+        for (const auto& package : packages) {
+            if (auto entry = search_entry(package.name, package.versions)) {
+                out.push_back(std::move(*entry));
             }
-            continue;
         }
-        // Package files are exactly where index_path() puts them ("fm/t/fmt"); that tells
-        // them apart from config.toml, archives, overlays and signatures.
-        if (!is_valid_name(filename)) {
-            continue;
-        }
-        auto rel = fs::relative(it->path(), root);
-        if (!rel) {
-            continue;
-        }
-        const auto relative = rel->generic_string();
-        const auto name =
-            relative.starts_with(kScopes) ? relative.substr(kScopes.size()) : filename; // "scopes/acme/zlib"
-        if (!is_valid_package_name(name) || relative != index_path(name)) {
-            continue;
-        }
-        auto parsed = fs::read_file(it->path()).and_then([&](const std::string& text) {
-            return parse_index_file(text, name, it->path().string());
-        });
-        if (!parsed) {
-            return forward_error(parsed);
-        }
-        if (auto entry = search_entry(name, *parsed)) {
-            out.push_back(std::move(*entry));
-        }
-    }
-    if (ec) {
-        return fail("could not list `{}`: {}", root.string(), ec.message());
-    }
-    std::ranges::sort(out, {}, &SearchEntry::name);
-    return out;
+        return out;
+    });
 }
 
-Result<void> update_search_file(const std::filesystem::path& root, const std::string& name) {
-    const auto file = root / kSearchFile;
-    if (!fs::exists(file)) {
-        return rebuild_search_file(root).transform([](std::size_t) {});
+Result<void> update_search_file(Storage& storage, const std::string& name) {
+    const std::string file{kSearchFile};
+    auto listed = storage.read(file);
+    if (!listed) {
+        return forward_error(listed);
     }
-    auto entries =
-        fs::read_file(file).and_then([&](const std::string& text) { return parse_search_file(text, file.string()); });
+    if (!*listed) {
+        return rebuild_search_file(storage).transform([](std::size_t) {});
+    }
+    auto entries = parse_search_file(**listed, file);
     if (!entries) {
         return forward_error(entries);
     }
     std::erase_if(*entries, [&](const SearchEntry& e) { return e.name == name; });
-    auto versions = fs::read_file(root / index_path(name)).and_then([&](const std::string& text) {
-        return parse_index_file(text, name, (root / index_path(name)).string());
+    auto versions = storage.read(index_path(name)).and_then([&](const std::optional<std::string>& text) {
+        return parse_index_file(text.value_or(""), name, index_path(name));
     });
     if (!versions) {
         return forward_error(versions);
@@ -182,7 +152,13 @@ Result<void> update_search_file(const std::filesystem::path& root, const std::st
     if (auto entry = search_entry(name, *versions)) {
         entries->push_back(std::move(*entry));
     }
-    return fs::write_if_changed(file, serialize_search_file(std::move(*entries))).transform([](bool) {});
+    const auto text = serialize_search_file(std::move(*entries));
+    return text == **listed ? Result<void>{} : storage.write(file, text);
+}
+
+Result<void> update_search_file(const std::filesystem::path& root, const std::string& name) {
+    LocalStorage storage{root};
+    return update_search_file(storage, name);
 }
 
 std::string url_encode(std::string_view text) {
@@ -233,13 +209,21 @@ Result<std::vector<SearchEntry>> search(Index& index, std::string_view query, st
         });
 }
 
-Result<std::size_t> rebuild_search_file(const std::filesystem::path& root) {
-    return collect_search_entries(root).and_then([&](std::vector<SearchEntry> entries) {
+Result<std::size_t> rebuild_search_file(Storage& storage) {
+    return collect_search_entries(storage).and_then([&](std::vector<SearchEntry> entries) -> Result<std::size_t> {
         const auto count = entries.size();
-        return fs::write_if_changed(root / kSearchFile, serialize_search_file(std::move(entries))).transform([&](bool) {
+        const std::string file{kSearchFile};
+        const auto text = serialize_search_file(std::move(entries));
+        if (const auto old = storage.read(file); old && *old == text) {
             return count;
-        });
+        }
+        return storage.write(file, text).transform([&] { return count; });
     });
+}
+
+Result<std::size_t> rebuild_search_file(const std::filesystem::path& root) {
+    LocalStorage storage{root};
+    return rebuild_search_file(storage);
 }
 
 } // namespace cx::registry

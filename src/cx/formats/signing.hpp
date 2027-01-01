@@ -45,6 +45,14 @@ std::string sign(std::string_view message, const SecretKey& key);
 Result<void> verify(std::string_view message, std::string_view signature_file, const std::vector<PublicKey>& keys,
                     std::string_view what);
 
+/**
+ * @brief SHA-512 of `data` as 128 lowercase hex characters (vcpkg ports pin archives with it).
+ *
+ * @param data The bytes to hash
+ * @return The digest in hex
+ */
+std::string sha512_hex(std::string_view data);
+
 std::string base64_encode(const std::uint8_t* data, std::size_t size);
 Result<std::vector<std::uint8_t>> base64_decode(std::string_view text);
 

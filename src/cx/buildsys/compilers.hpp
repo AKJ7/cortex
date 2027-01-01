@@ -19,7 +19,8 @@
 // native compilers, cross compilers for a target triple (`<family>-<version>-<target>-<platform>/`,
 // programs named `bin/<target>-gcc`) and musl sysroots for Clang (`sysroot-<target>-<version>-any/`).
 // Besides the pinned SHA-256, each of them must carry a signature by one of kToolchainKeys,
-// checked before unpacking. No such release is pinned yet, so `gcc@N` says so.
+// checked before unpacking. `toolchains/` builds them, and `toolchain_pins.hpp` lists them; while
+// that list is empty, `gcc@N` says so.
 //
 // Debug builds of cx read the pinned table (and the keys) from `CX_TEST_COMPILERS` (a TOML
 // file) instead, for the end-to-end test; release builds ignore it.
@@ -94,13 +95,6 @@ bool matches(std::string_view prefix, std::string_view version);
  * @return True if `a` is older than `b`
  */
 bool older(std::string_view a, std::string_view b);
-
-/**
- * @brief The public keys that sign the toolchains the cx project builds (GCC, sysroots).
- *
- * Comma-separated `ed25519:<base64>` keys; empty until the project publishes such releases.
- */
-inline constexpr std::string_view kToolchainKeys = "";
 
 /**
  * @brief A release cx can download.
@@ -255,6 +249,15 @@ enum class Fetch {
  */
 Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::string_view origin,
                                          std::string_view target = "");
+
+/**
+ * @brief The newest cross GCC cx has for a target, whatever its version, for the bare-metal presets.
+ *
+ * @param target The triple its programs carry, e.g. `arm-none-eabi`
+ * @param fetch Whether a missing one may be downloaded
+ * @return The compiler; nullopt when cx has none for it (or, without downloading, none installed)
+ */
+Result<std::optional<Installed>> resolve_cross(std::string_view target, Fetch fetch);
 
 /**
  * @brief The installed sysroot for a target, downloading it if `fetch` allows.

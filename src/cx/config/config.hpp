@@ -49,6 +49,8 @@ struct Layer {
     std::filesystem::path base = {};
     /** The file it was read from; empty for one made in memory. */
     std::filesystem::path file = {};
+    /** The file's text, for errors that show it; empty for credentials, which are never shown. */
+    std::string text = {};
 };
 
 /** @brief A registry's mirror: where its index and archives are downloaded from. */
@@ -84,6 +86,8 @@ struct Config {
     std::map<std::string, Entry, std::less<>> mirror_urls;
     /** `[registries.<name>] mirror-archives` from the files, by registry name. */
     std::map<std::string, bool, std::less<>> mirror_archives;
+    /** `[registries.<name>] signed-list` from the files, by registry name. */
+    std::map<std::string, bool, std::less<>> signed_lists;
     /** `[registries.<name>] mirror-credential-provider`: the only provider asked for the mirror's token. */
     std::map<std::string, std::vector<std::string>, std::less<>> mirror_credential_providers;
     /// Tokens the providers returned during this run, by registry name.
@@ -94,6 +98,12 @@ struct Config {
     /// The index URL of a registry (nullopt: the default one). `$CX_REGISTRY` /
     /// `$CX_REGISTRY_<NAME>` win over `registries.<name>` in the files.
     [[nodiscard]] Result<std::string> registry_url(const std::optional<std::string>& name) const;
+    /**
+     * @brief Whether the default registry is the public index built into cx, because nobody configured another.
+     *
+     * @return True when `registry_url(std::nullopt)` is the built-in URL
+     */
+    [[nodiscard]] bool uses_public_index() const;
     /// The token for a registry: `$CX_TOKEN` / `$CX_TOKEN_<NAME>`, then the registry's
     /// credential providers (default: credentials.toml). Providers run at most once per run.
     [[nodiscard]] Result<std::optional<std::string>> token(const std::optional<std::string>& name) const;
@@ -172,6 +182,13 @@ struct Config {
     [[nodiscard]] std::optional<std::string> audit_database() const;
     /// The keys that must have signed a registry's index (empty: unsigned is fine).
     [[nodiscard]] std::vector<std::string> keys(const std::optional<std::string>& name) const;
+    /**
+     * @brief Whether a registry must have a signed list of its files (`files.toml`), even when cx sees it first.
+     *
+     * @param name The registry's name; none: the default one
+     * @return `registries.<name>.signed-list`; without it, true for the public index only
+     */
+    [[nodiscard]] bool requires_signed_list(const std::optional<std::string>& name) const;
     /// `term.color` ("auto", "always" or "never"), if set.
     [[nodiscard]] std::optional<std::string> color() const;
     /// `tools.<name>` (or `$CX_<NAME>`, e.g. `CX_CLANG_FORMAT`) for an external tool:
@@ -205,6 +222,14 @@ struct Config {
      */
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> template_source(std::string_view name) const;
 };
+
+/**
+ * @brief The environment variable with a registry's token.
+ *
+ * @param name The registry's name; nullopt is the default one
+ * @return `CX_TOKEN`, or `CX_TOKEN_<NAME>`
+ */
+std::string token_variable(const std::optional<std::string>& name);
 
 /// A function that returns the registry's token when a request first needs it, so a
 /// build that makes no requests runs no credential provider.

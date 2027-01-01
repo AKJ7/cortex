@@ -192,6 +192,20 @@ std = []
     CHECK(!v.dependencies[1].default_features);
     CHECK(v.dependencies[1].features == std::vector<std::string>{"x"});
     CHECK_EQ(registry::serialize_index_version(v), text);
+    // What the public headers need, when it's less than what the package compiles with.
+    CHECK(!v.interface_standard.has_value());
+    CHECK_EQ(v.public_standard(), std::optional<int>{23});
+    auto older = *m;
+    older.interface_standard = 17;
+    const auto older_entry = registry::make_index_entry(older, "sha256:abc", "R", url_of);
+    REQUIRE_OK(older_entry);
+    const auto older_text = registry::serialize_index_version(*older_entry);
+    CHECK(older_text.contains("interface-standard = 17\n"));
+    const auto older_parsed = registry::parse_index_file(older_text, "p", "test");
+    REQUIRE_OK(older_parsed);
+    REQUIRE(older_parsed->size() == 1u);
+    CHECK_EQ(older_parsed->front().standard, std::optional<int>{23});
+    CHECK_EQ(older_parsed->front().public_standard(), std::optional<int>{17});
     // Packages that run their own code while building say so in the index.
     auto with_script = *entry;
     with_script.build_script = true;

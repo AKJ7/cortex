@@ -8,6 +8,7 @@
 #include "cx/buildsys/build.hpp"
 
 #include "cx/buildsys/artifact_store.hpp"
+#include "cx/buildsys/check.hpp"
 #include "cx/buildsys/cmake_external.hpp"
 #include "cx/formats/json.hpp"
 
@@ -146,6 +147,21 @@ bool uses_ninja(const path& build_dir) {
 }
 #endif
 
+/** An environment variable, if it's set. */
+std::optional<std::string> environment(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::optional<std::string>{value} : std::nullopt;
+}
+
+/**
+ * The environment variables CMake initializes a language's flags (`CMAKE_<LANG>_FLAGS`) and the linker
+ * flags (`CMAKE_<EXE|SHARED|MODULE>_LINKER_FLAGS`) from on its first configure.
+ */
+constexpr std::array kCMakeFlagVariables{"CFLAGS", "CXXFLAGS", "CUDAFLAGS", "HIPFLAGS", "LDFLAGS"};
+
+/** What starts their lines in the configure stamp. */
+constexpr std::string_view kEnvironmentLine = "environment ";
+
 Result<void> configure(const path &source_dir, const path &build_dir, const path &output_dir, const Profile &profile,
                        const Toolchain &toolchain, const std::string &install_lib,
                        const std::vector<std::string> &extra_args = {}) {
@@ -173,6 +189,8 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
                     profile.unity_batch_size > 0 ? std::to_string(profile.unity_batch_size) : ""),
         std::format("-DCX_PROFILE_DEFINES={}", cmake_list(profile.defines)),
         std::format("-DCX_PROFILE_FLAGS={}", cmake_list(profile.flags)),
+        std::format("-DCX_PROFILE_C_FLAGS={}", cmake_list(profile.c_flags)),
+        std::format("-DCX_PROFILE_CXX_FLAGS={}", cmake_list(profile.cxx_flags)),
         std::format("-DCX_PROFILE_LINK_FLAGS={}", cmake_list(profile.link_flags)),
         // Build output goes to our stderr. Ninja pipes compiler output, so compilers
         // never see a terminal; tell them explicitly whether to color diagnostics.
@@ -210,6 +228,12 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
     for (const auto &arg : args) {
         stamp += arg + '\n';
     }
+    // CMake reads these on a build tree's first configure only, so other values need a fresh cache (below).
+    for (const char* name : kCMakeFlagVariables) {
+        if (const auto value = environment(name); value && !value->empty()) {
+            stamp += std::format("{}{}={}\n", kEnvironmentLine, name, *value);
+        }
+    }
     const auto stamp_path = build_dir / "cx-configure.stamp";
     const auto previous = fs::exists(stamp_path) ? fs::read_file(stamp_path) : Result<std::string>{""};
     // A different compiler or toolchain file needs a fresh cache. CMake would delete
@@ -224,6 +248,9 @@ Result<void> configure(const path &source_dir, const path &build_dir, const path
                 if (line.starts_with(key)) {
                     out += std::string{line} + '\n';
                 }
+            }
+            if (line.starts_with(kEnvironmentLine)) {
+                out += std::string{line} + '\n';
             }
         }
         return out;
@@ -338,6 +365,20 @@ Result<void> compile(const path& build_dir, unsigned jobs, const Profile& profil
         .transform_error(with_kind(ErrorKind::Build));
 }
 
+/**
+ * check::module_map_targets() of a CMake build tree; none when its generator isn't Ninja (no other generator has
+ * them).
+ */
+std::vector<std::string> module_map_targets(const path& build_dir, const std::set<path>& files) {
+    const auto text = fs::read_file(build_dir / "compile_commands.json");
+    if (!text || !text->contains(".modmap") || !fs::is_regular_file(build_dir / "build.ninja")) {
+        return {};
+    }
+    return check::parse_compile_commands(*text)
+        .transform([&](const auto& commands) { return check::module_map_targets(commands, files); })
+        .value_or(std::vector<std::string>{});
+}
+
 /// Dependencies from registries or git that run their own code while building
 /// ([[generate]] or build.cmake) are pointed out once per version, like install
 /// scripts in other package managers.
@@ -444,16 +485,6 @@ void emit_artifacts(const BuiltPackage &p, const path &output_dir, const path &b
         }
     }
 }
-
-/// An environment variable, if it's set.
-std::optional<std::string> environment(const char* name) {
-    const char* value = std::getenv(name);
-    return value != nullptr ? std::optional<std::string>{value} : std::nullopt;
-}
-
-/// The environment variables CMake initializes a language's flags (`CMAKE_<LANG>_FLAGS`) and the linker
-/// flags (`CMAKE_<EXE|SHARED|MODULE>_LINKER_FLAGS`) from on its first configure.
-constexpr std::array kCMakeFlagVariables{"CFLAGS", "CXXFLAGS", "CUDAFLAGS", "HIPFLAGS", "LDFLAGS"};
 
 /// cx's cache directory, if it can be found (a reproducible build maps it to `/cx`).
 std::optional<path> cache_dir_or_none() {
@@ -600,7 +631,8 @@ Result<void> report_timings(const timings::Collector &collector, const timings::
 
 /// The flags a build compiles every package with that may change the standard library module.
 std::vector<std::string> std_module_flags(const Resolution& resolution, const Profile& profile) {
-    std::vector<std::string> flags;
+    // CXXFLAGS reaches every compile (`-D_GLIBCXX_ASSERTIONS`, `-fno-exceptions`), so the module needs it too.
+    auto flags = check::split_command(environment("CXXFLAGS").value_or(""), false);
     if (!profile.sanitizers.empty()) {
         std::string list;
         for (const auto& s : profile.sanitizers) {
@@ -612,11 +644,13 @@ std::vector<std::string> std_module_flags(const Resolution& resolution, const Pr
         flags.push_back("-D" + d);
     }
     flags.insert(flags.end(), profile.flags.begin(), profile.flags.end());
+    flags.insert(flags.end(), profile.cxx_flags.begin(), profile.cxx_flags.end());
     const auto add = [&](const Manifest& m) {
         for (const auto& d : m.build.defines) {
             flags.push_back("-D" + d);
         }
         flags.insert(flags.end(), m.build.flags.begin(), m.build.flags.end());
+        flags.insert(flags.end(), m.build.cxx_flags.begin(), m.build.cxx_flags.end());
     };
     if (!resolution.root.is_workspace_resolution()) {
         add(resolution.root);
@@ -674,11 +708,21 @@ Result<std::vector<std::string>> prepare_std_module(const Resolution& resolution
             return std_module::find_sources(compiler, flags)
                 .and_then([&](const std::vector<std_module::Module>& modules) -> Result<std::vector<std::string>> {
                     const std_module::Request request{.compiler = compiler, .standard = standard, .flags = flags};
-                    if (!std_module::cmake_uses_cache(compiler, cross)) {
+                    // GCC gets the BMIs from this program (`cx __gcc-mapper`), so its paths matter.
+                    const auto self = process::current_executable();
+                    const auto cache = std_module::cache_root();
+                    std::vector<path> paths;
+                    if (self && cache) {
+                        paths = {*self, *cache, resolution.root.root};
+                        for (const auto& pkg : resolution.packages) {
+                            paths.push_back(pkg.source_dir);
+                        }
+                    }
+                    if (!std_module::cmake_uses_cache(compiler, cross, paths)) {
                         return std_module::cmake_args(request, modules, std::nullopt);
                     }
                     return std_module::ensure(request, modules).transform([&](const std_module::Built& built) {
-                        return std_module::cmake_args(request, modules, built);
+                        return std_module::cmake_args(request, modules, built, self.value_or(path{}));
                     });
                 });
         });
@@ -1435,6 +1479,21 @@ path test_program_path(const path& build_dir, const Profile& profile, std::strin
     return !fs::exists(build_dir / file) && fs::exists(in_configuration) ? in_configuration : build_dir / file;
 }
 
+std::set<path> checked_sources(const BuiltPackage& package, bool all_targets) {
+    std::set<path> files;
+    for (const auto& f : package.layout.library_sources) {
+        files.insert(f.lexically_normal());
+    }
+    for (const auto& t : package.layout.targets) {
+        if (t.kind == Target::Kind::Bin || all_targets) {
+            for (const auto& f : t.sources) {
+                files.insert(f.lexically_normal());
+            }
+        }
+    }
+    return files;
+}
+
 std::vector<std::string> member_targets(const BuiltPackage &package, const BuildOptions &options, bool workspace) {
     std::vector<std::string> out;
     const auto &m = package.manifest;
@@ -1534,7 +1593,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
     // `[target.<...>.build]`: freestanding code, a linker script, images.
     firmware::Settings firmware_settings;
     return (workspace ? Result<void>{} : check_buildable(manifest))
-        .and_then([&] { return resolve(manifest, options.resolve); })
+        .and_then([&] {
+            auto resolving = options.resolve;
+            resolving.check_freestanding = true;
+            return resolve(manifest, resolving);
+        })
         .transform([&](Resolution resolution) {
             timed("resolve and fetch", phase_start);
             if (messages::json_mode()) {
@@ -1756,6 +1819,19 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                         env.emplace_back("ZERO_AR_DATE", "1"); // Apple's ar and ld64
                     }
                     const auto ninja = ninja_plan ? std::optional<path>{ninja_plan->ninja} : std::nullopt;
+                    if (options.check_only && !ninja_plan) {
+                        // CMake's module maps, which the checked sources' commands read.
+                        std::set<path> files;
+                        if (options.check_files) {
+                            files.insert(options.check_files->begin(), options.check_files->end());
+                        } else {
+                            for (const auto& p : packages) {
+                                files.merge(checked_sources(p, options.check_all_targets));
+                            }
+                        }
+                        const auto maps = module_map_targets(build_dir, files);
+                        targets.insert(targets.end(), maps.begin(), maps.end());
+                    }
                     Result<void> compiled;
                     if (generators_first() && !options.check_only) {
                         std::vector<std::string> names;
@@ -1794,11 +1870,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
                     return {};
                 })
                 .and_then([&]() -> Result<void> {
-                    if (!collector) {
-                        return {};
-                    }
-                    return report_timings(*collector, *options.timings, resolution, packages, manifest, profile, jobs,
-                                          build_dir);
+                if (!collector) {
+                    return {};
+                }
+                return report_timings(*collector, *options.timings, resolution, packages, manifest, profile, jobs,
+                                      build_dir);
                 })
                 .and_then([&]() -> Result<void> {
                     // The hashes of what a reproducible build made, for attestations.

@@ -3,6 +3,8 @@
 # it's installed, or downloads it except on Windows) and GCC 14+, Clang 17+ or MSVC.
 #
 #   cx run                     # area 42, perimeter 26
+#   cx check                   # only the syntax: builds the module interfaces, no programs
+#   cx expand src/main.cpp     # after the preprocessor; `cx asm` shows the machine code
 [package]
 name = "modules"
 version = "0.1.0"

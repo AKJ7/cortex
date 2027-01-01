@@ -7,6 +7,140 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
+### Added
+
+- **A public index.** Without a configured registry, cx uses
+  [cx-index](https://github.com/AKJ7/cx-index) at `https://akj7.github.io/cx-index`,
+  and checks its signature. Anyone can propose a package with a pull request.
+  `CX_REGISTRY` and `registries.default` still win. See
+  [The public index](docs/src/registries.md#the-public-index).
+
+- **Errors show the line they are about.** A mistake in `cx.toml`, `config.toml`,
+  `cx.lock`, a template, a script's manifest, a patch or a file read by `cx init
+  --from` is shown with the lines around it and marked, drawn by
+  [miette](https://github.com/AKJ7/miette). Below it, `help:` says what to do, and
+  `fix:` shows the corrected line where it is clear: missing quotes or commas,
+  mistyped names, `[bin]` for `[[bin]]`, `"1.0"` for `"1.0.0"` and more. `NO_GRAPHICS=1` prints sentences for
+  screen readers instead. Lines of `credentials.toml` are never shown. See
+  [Errors in files](docs/src/output.md#errors-in-files).
+
+- **C and C++ as separate languages.** `[build]` and profiles take `c-flags` and
+  `cxx-flags` next to `flags`; `package.c-standard` is the standard of a C++
+  package's C sources; and `package.interface-standard` says what a library's
+  public headers need when that is older than what it compiles with, so a C++23
+  library can be used by, and resolved for, a C++17 package. See
+  [Languages and standards](docs/src/package-layout.md#languages-and-standards).
+
+- **Modules in the developer tools.** `cx semver-check` compares what C++20
+  modules export, with `import std` if they use it, so packages without headers
+  are checked too. `cx check` works on modules in a fresh `target/` with the CMake
+  backend. See
+  [Modules in the developer tools](docs/src/modules.md#modules-in-the-developer-tools).
+
+- **Maintaining an index of upstream libraries.** `cx index import` drafts entries
+  from vcpkg ports and Conan recipes, `cx index check` builds them as a user
+  would, `cx index bump` adds upstream's newest releases, and `cx index site`
+  writes a website: a search, a page per package with its links, features and advisories,
+  and with `--outside` also what Conan, vcpkg and xmake have, marked as not checked and with
+  the `cx add` line for it. Entries can say where they build
+  (`platforms`), and `cx add` warns on other machines. `cx index lint` finds what is
+  missing or wrong in entries, and refuses changes to published versions; `cx index
+  archives` finds upstream archives that changed or are gone, and an index can name an
+  `archive-mirror` with copies of them. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **Repairs to published entries.** An index entry can have a `revision`: when an
+  option, a target or an overlay turns out to be wrong, `cx index revise` copies the
+  entry, and the repair goes into the copy. `cx.lock` records the revision and keeps it
+  until `cx update`. See
+  [Repairing a published entry](docs/src/registries.md#repairing-a-published-entry).
+
+- **Old copies of a signed index are refused.** `cx index sign` and `cx-registry` write
+  `files.toml`, a signed list of every file, and cx checks each file against it, so a
+  server can't hide a yanked version behind last month's files. `--valid-for 14d` makes
+  the list expire, and `signed-list = true` refuses a registry without one, as cx does
+  for the public index. `cx install`, `cx vendor` and `cx publish` now check a registry's
+  signatures too. See [Old copies](docs/src/security.md#old-copies).
+
+- **Test cases on firmware.** `cx test --target thumbv7m-none-eabi` lists and runs
+  each test case on QEMU's emulated board, and `cx run --target ... -- ARGS`
+  passes arguments to it, both through semihosting. The `embedded-cortex-m`
+  template and `examples/30-firmware` come with a small test framework that needs
+  no C++ library. A workspace's `cx.toml` can hold `[target.<...>.build]` for its
+  members, and registry entries say whether a package is `freestanding`, so a
+  hosted-only one is refused before it is downloaded. See
+  [Tests on the board](docs/src/embedded.md#tests-on-the-board).
+
+- **`cx-registry` for more users.** Requests are handled at the same time
+  (`--threads`), so clients can publish together. `--quota` and
+  `--max-uploads-per-hour` limit what each user stores and uploads. The server is
+  also a website: the pages of `cx index site`, the published sources, and
+  download counts. See
+  [Web pages and download counts](docs/src/publishing.md#web-pages-and-download-counts).
+
+- **An index as a repository.** `cx index init` starts the git repository of an
+  index, with GitHub workflows that build what a pull request changes, propose
+  upstream's new releases every night, and publish the signed index with its
+  website. `cx index check --changed-since` and `cx index bump --all` are what they
+  run. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **`cx-registry` for the public.** `--storage s3://...` keeps the index in an S3
+  object store. People can sign in with GitHub to make their own accounts and
+  tokens and to claim the scopes of their name and organizations. And `cx index
+  check --pending` is a worker that builds every published version and records
+  where it builds. See
+  [Accounts through GitHub](docs/src/publishing.md#accounts-through-github),
+  [Object stores](docs/src/publishing.md#object-stores) and
+  [Building what is published](docs/src/publishing.md#building-what-is-published).
+
+- **Managed compilers for bare metal.** `cx target add thumbv7m-none-eabi` (and the
+  other Cortex-M and RISC-V presets) uses a cross GCC managed by cx when PATH has
+  none, once such a release is pinned. `toolchains/` builds and signs the
+  project's GCC releases. See
+  [Managed cross toolchains](docs/src/toolchains.md#managed-cross-toolchains).
+
+- **Performance budgets.** `tests/perf.sh` times starting cx, builds with nothing
+  or one file to do, and resolving. CI fails when a change makes one of them
+  slower. The numbers, also compared with CMake, Ninja and Cargo, are in
+  [Performance](docs/src/performance.md).
+
+### Changed
+
+- With GCC and the CMake backend, `import std` uses the module in cx's cache, as
+  with Clang, instead of compiling it in every build directory (about 2.5 s less
+  for a first build).
+- A changed `CFLAGS`, `CXXFLAGS`, `CUDAFLAGS`, `HIPFLAGS` or `LDFLAGS` takes effect
+  on the next build with the CMake backend, too, not only in a new `target/`. The
+  standard library module of `import std` is built with `CXXFLAGS`.
+- TOML errors about an invalid value or a duplicate key give the column where it
+  starts, not where it ends.
+
+### Fixed
+
+- The artifact cache's key with the Ninja backend includes the flags from
+  `CFLAGS`, `CXXFLAGS` and toolchain files, so a library compiled with other
+  flags is never reused.
+- `cx check`, `cx expand` and `cx asm` failed on sources that may import modules
+  when the CMake backend hadn't built them, and `cx expand` and `cx asm` always
+  did with GCC. `cx check` with Clang no longer warns about an unused `-c`.
+- Firmware libraries are no longer built with `-fPIC`, and the `embedded-cortex-m`
+  template's `memory.x` puts `.got` into RAM: a library's global variables could
+  be read through an uninitialized table. In a project made from the template,
+  change `*(.data .data.*)` to `*(.data .data.*) *(.got .got.*)`.
+- The artifact cache never reuses a hosted build of a library in a freestanding
+  one.
+- `cx debug` no longer starts QEMU's emulated boards with an option they don't
+  have; it says that it can't debug through them.
+- `cx why --source` on a C source of a C++ package no longer lists the package's
+  C++ standard.
+- `cx doc` with `CLANG_ASSISTED_PARSING = YES` in a package's `Doxyfile` works for
+  packages with C++20 modules: the setting is off for them.  
+- On phones and tablets, the website of an index shows its whole wall of cubes instead of the upper half
+  ([Registries](docs/src/registries.md)).
+
 ## [1.6.0] - 2026-12-29
 
 ### Added
@@ -1163,7 +1297,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/AKJ7/cortex/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AKJ7/cortex/compare/v1.3.0...v1.4.0

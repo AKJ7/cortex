@@ -12,6 +12,7 @@
 #include "cx/commands/semver_check.hpp"
 
 #include "cx/buildsys/cmake_gen.hpp"
+#include "cx/buildsys/ninja_gen.hpp"
 #include "cx/formats/json.hpp"
 #include "cx/project/layout.hpp"
 #include "cx/support/fs.hpp"
@@ -257,8 +258,10 @@ bool is_function(std::string_view kind) {
 /// Builds the API from parsed declarations, following the location files in order.
 class Walker {
 public:
-    Walker(Api& api, std::string include_prefix, path root, std::string current)
-        : api_(api), include_(std::move(include_prefix)), root_(std::move(root)), current_(std::move(current)) {}
+    /** With `module`, the declarations of a module unit: only the exported ones are read. */
+    Walker(Api& api, std::string include_prefix, path root, std::string current, bool module)
+        : api_(api), include_(std::move(include_prefix)), root_(std::move(root)), current_(std::move(current)),
+          module_(module) {}
 
     void declaration(const json::Value& node, const std::string& scope) {
         handle(node, scope, nullptr, Access::Public);
@@ -269,6 +272,9 @@ private:
     std::string include_;
     path root_;
     std::string current_;
+    bool module_;
+    /** Inside `export`. */
+    bool exported_ = false;
 
     using Names = std::map<std::string, std::string, std::less<>>;
     /// The template parameters in scope, by name: `T` is `type-parameter-0-0`, as Clang names it
@@ -363,7 +369,8 @@ private:
         }
     }
 
-    [[nodiscard]] bool ours() const { return current_.starts_with(include_); }
+    /** An exported declaration belongs to the module wherever it's written (`export { #include "x.hpp" }`). */
+    [[nodiscard]] bool ours() const { return module_ ? exported_ : current_.starts_with(include_); }
 
     [[nodiscard]] std::string relative_file() const {
         return path{current_}.lexically_relative(root_).generic_string();
@@ -655,7 +662,19 @@ private:
                 return;
             }
             children(node, qualify(scope, *name));
-        } else if (kind == "LinkageSpecDecl" || kind == "ExportDecl") {
+        } else if (kind == "ExportDecl") {
+            const bool outer = std::exchange(exported_, true);
+            children(node, scope);
+            exported_ = outer;
+        } else if (kind == "UsingDecl" && module_ && cls == nullptr && name != nullptr) {
+            // `export using lib::f;`: how a module exports what a header declares.
+            if (ours()) {
+                const auto colon = name->rfind("::");
+                const auto key = qualify(scope, colon == std::string::npos ? *name : name->substr(colon + 2));
+                api_.types.try_emplace(key, class_entity("name", key, relative_file()));
+            }
+            scan_key(node, "inner");
+        } else if (kind == "LinkageSpecDecl") {
             children(node, scope);
         } else if (is_function(kind)) {
             function(node, scope, cls, access, false);
@@ -935,6 +954,7 @@ std::string without_locations(std::string_view type) {
 struct AstReader::State {
     std::string include;
     path root;
+    bool module = false;
     int depth = 0;
     bool in_string = false;
     bool escape = false;
@@ -960,20 +980,19 @@ struct AstReader::State {
             error = parsed.error();
             return;
         }
-        Walker{api, include, root, before}.declaration(*parsed, "");
+        Walker{api, include, root, before, module}.declaration(*parsed, "");
     }
 };
 
-AstReader::AstReader(path include_dir) : state_(std::make_unique<State>()) {
-    auto prefix = include_dir.lexically_normal().generic_string();
+AstReader::AstReader(path dir, Source source) : state_(std::make_unique<State>()) {
+    auto prefix = dir.lexically_normal().generic_string();
     if (!prefix.ends_with('/')) {
         prefix += '/';
     }
     state_->include = std::move(prefix);
-    state_->root = include_dir.lexically_normal().parent_path();
-    if (state_->root.filename().empty()) {
-        state_->root = state_->root.parent_path();
-    }
+    state_->module = source == Source::ModuleUnit;
+    auto root = path{state_->include}.parent_path(); // without the slash
+    state_->root = state_->module ? root : root.parent_path();
 }
 
 AstReader::~AstReader() = default;
@@ -1031,8 +1050,8 @@ Result<Api> AstReader::finish() {
     return std::move(state_->api);
 }
 
-Result<Api> read_api(std::string_view dump, const path& include_dir) {
-    AstReader reader{include_dir};
+Result<Api> read_api(std::string_view dump, const path& dir, AstReader::Source source) {
+    AstReader reader{dir, source};
     reader.feed(dump);
     return reader.finish();
 }
@@ -1214,6 +1233,185 @@ Result<path> find_clang(Language language, const std::optional<path>& compiler) 
                 name);
 }
 
+namespace {
+
+/** What a command prints: its first lines, indented. */
+std::string first_errors(const std::vector<std::string>& command) {
+    std::string errors;
+    (void)process::run(command, {.on_output = [&](std::string_view chunk) {
+                           if (errors.size() < 4000) {
+                               errors.append(chunk);
+                           }
+                       }});
+    std::string first;
+    std::size_t lines = 0;
+    for (std::size_t pos = 0; pos < errors.size() && lines < 10; ++lines) {
+        const auto end = errors.find('\n', pos);
+        first += "\n    " + errors.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = end == std::string::npos ? errors.size() : end + 1;
+    }
+    return first;
+}
+
+/** Runs a compile command with `-ast-dump=json` and reads the dump; the error is Clang's first lines. */
+Result<Api> dump_api(const std::vector<std::string>& command, AstReader reader) {
+    auto dump = command;
+    dump.insert(dump.end() - 1, {"-Xclang", "-ast-dump=json"});
+    auto run = process::run(dump, {.on_output = [&](std::string_view chunk) { reader.feed(chunk); }});
+    if (!run) {
+        return forward_error(run);
+    }
+    if (run->exit_code == 0) {
+        return reader.finish();
+    }
+    // Run again for the errors alone (the dump drowned them).
+    return fail("{}", first_errors(command));
+}
+
+/** @brief A module unit and what its declarations say. */
+struct ModuleUnit {
+    ModuleSource source;
+    ninja_gen::ModuleInfo info;
+    /** The package's own: its exports are the API. */
+    bool own = false;
+};
+
+Result<ModuleUnit> read_unit(ModuleSource source, bool own) {
+    return fs::read_file(source.file).transform([&](const std::string& text) {
+        return ModuleUnit{.source = std::move(source), .info = ninja_gen::scan_modules(text), .own = own};
+    });
+}
+
+/** The package's module units: `src/`'s, and `[lib] modules` whose features are on. */
+Result<std::vector<ModuleUnit>> module_units(const Manifest& package, const std::vector<std::string>& features) {
+    auto layout = scan_layout(package);
+    if (!layout) {
+        return forward_error(layout);
+    }
+    add_optional_module_units(*layout, package, features);
+    std::vector<ModuleUnit> out;
+    for (const auto& file : layout->module_units) {
+        auto unit = read_unit({.file = file, .include_dir = package.root / "src"}, true);
+        if (!unit) {
+            return forward_error(unit);
+        }
+        out.push_back(std::move(*unit));
+    }
+    return out;
+}
+
+/** Compiles the package's module interface units, and what they import before them, and reads their exports. */
+class ModuleReader {
+public:
+    ModuleReader(const Manifest& package, std::map<std::string, ModuleUnit> units, std::vector<std::string> args,
+                 path work_dir)
+        : package_(package), units_(std::move(units)), args_(std::move(args)), work_dir_(std::move(work_dir)) {}
+
+    /** Compiles a module once, its imports first. Modules nobody here provides are left to Clang's own error. */
+    Result<void> compile(const std::string& name) {
+        const auto found = units_.find(name);
+        if (found == units_.end() || !started_.insert(name).second) {
+            return {};
+        }
+        const auto& unit = found->second;
+        for (const auto& import : unit.info.imports) {
+            if (auto imported = compile(import); !imported) {
+                return imported;
+            }
+        }
+        auto command = args_;
+        command.insert(command.end(), {"-I", unit.source.include_dir.string()});
+        for (const auto& [module, bmi] : bmis_) {
+            command.push_back(std::format("-fmodule-file={}={}", module, bmi.string()));
+        }
+        command.insert(command.end(), {"-x", "c++-module"});
+        auto file_name = name;
+        std::ranges::replace(file_name, ':', '-');
+        const auto bmi = work_dir_ / (file_name + ".pcm");
+        auto precompile = command;
+        precompile.insert(precompile.end(), {"--precompile", "-o", bmi.string(), unit.source.file.string()});
+        auto run = process::run(precompile, {.on_output = [](std::string_view) {}});
+        if (!run) {
+            return forward_error(run);
+        }
+        if (run->exit_code != 0) {
+            return fail("the module `{}` that `{}` v{} needs doesn't compile with `{}`:{}", name, package_.get().name,
+                        package_.get().version, args_.front(), first_errors(precompile));
+        }
+        bmis_.emplace_back(name, bmi);
+        if (!unit.own || !unit.info.interface) {
+            return {};
+        }
+        command.insert(command.end(), {"-fsyntax-only", unit.source.file.string()});
+        auto exported = dump_api(command, AstReader{package_.get().root, AstReader::Source::ModuleUnit});
+        if (!exported) {
+            return forward_error(exported);
+        }
+        api_.functions.merge(exported->functions);
+        api_.types.merge(exported->types);
+        api_.variables.merge(exported->variables);
+        api_.enumerators.merge(exported->enumerators);
+        api_.records.merge(exported->records);
+        if (!name.contains(':')) {
+            // Importers name it, so the module itself is API (a partition isn't: only its module sees it).
+            api_.types.try_emplace(
+                std::format("import {};", name),
+                Entity{.kind = "module",
+                       .detail = "",
+                       .file = unit.source.file.lexically_relative(package_.get().root).generic_string(),
+                       .shown_name = name});
+        }
+        return {};
+    }
+
+    Api take() { return std::move(api_); }
+
+private:
+    std::reference_wrapper<const Manifest> package_;
+    std::map<std::string, ModuleUnit> units_;
+    std::vector<std::string> args_;
+    path work_dir_;
+    std::set<std::string> started_;
+    std::vector<std::pair<std::string, path>> bmis_;
+    Api api_;
+};
+
+/** The API of the package's module interface units. */
+Result<Api> module_apis(const Manifest& package, const std::vector<ModuleUnit>& own, const HeaderSetup& setup,
+                        const std::vector<std::string>& args, const path& work_dir) {
+    std::map<std::string, ModuleUnit> units;
+    std::vector<std::string> wanted;
+    for (const auto& unit : own) {
+        if (unit.info.provides) {
+            units.emplace(*unit.info.provides, unit);
+            if (unit.info.interface) {
+                wanted.push_back(*unit.info.provides);
+            }
+        }
+    }
+    for (const auto& source : setup.module_sources) {
+        auto unit = read_unit(source, false);
+        if (!unit) {
+            return forward_error(unit);
+        }
+        if (unit->info.provides) {
+            units.emplace(*unit->info.provides, std::move(*unit));
+        }
+    }
+    if (auto made = fs::create_directories(work_dir); !made) {
+        return forward_error(made);
+    }
+    ModuleReader reader{package, std::move(units), args, work_dir};
+    for (const auto& name : wanted) {
+        if (auto compiled = reader.compile(name); !compiled) {
+            return forward_error(compiled);
+        }
+    }
+    return reader.take();
+}
+
+} // namespace
+
 std::vector<std::string> unmatched_excludes(const Manifest& package) {
     std::vector<std::string> out = package.metadata_cx.semver_check_exclude;
     const auto files = fs::list_files(package.root / "include", true);
@@ -1243,7 +1441,11 @@ Result<Api> extract(const Manifest& package, const std::vector<std::string>& fea
             tu += std::format("#include \"{}\"\n", f.generic_string());
         }
     }
-    if (tu.empty()) {
+    auto units = module_units(package, features);
+    if (!units) {
+        return forward_error(units);
+    }
+    if (tu.empty() && units->empty()) {
         return Api{};
     }
     // Stand-ins for the `<name>/export.h(pp)` headers CMake generates: the macros, empty.
@@ -1268,20 +1470,14 @@ Result<Api> extract(const Manifest& package, const std::vector<std::string>& fea
         }
     }
     const bool c = package.language == Language::C;
-    const auto tu_file = work_dir / (c ? "api.c" : "api.cpp");
-    if (auto written = fs::write_if_changed(tu_file, tu); !written) {
-        return forward_error(written);
-    }
-    std::string standard = std::to_string(package.standard);
-    if (!c && package.standard == 26) {
+    // What the headers promise to need: a dependent may compile them with nothing newer.
+    std::string standard = std::to_string(package.public_standard());
+    if (!c && package.public_standard() == 26) {
         standard = "2c";
     }
     std::vector<std::string> args{setup.clang.string()};
-    if (c) {
-        args.insert(args.end(), {"-x", "c"});
-    }
-    args.insert(args.end(), {std::format("-std={}{}", c ? "c" : "c++", standard), "-fsyntax-only", "-w", "-I",
-                             include.string(), "-I", export_dir.string()});
+    args.insert(args.end(), {std::format("-std={}{}", c ? "c" : "c++", standard), "-w", "-I", include.string(), "-I",
+                             export_dir.string()});
     for (const auto& dir : package.build.include_dirs) {
         args.insert(args.end(), {"-I", (package.root / dir).string()});
     }
@@ -1298,33 +1494,33 @@ Result<Api> extract(const Manifest& package, const std::vector<std::string>& fea
         args.push_back(std::format("-D{}=1", feature_macro(package.name, feature)));
     }
     args.insert(args.end(), setup.defines.begin(), setup.defines.end());
-    args.push_back(tu_file.string());
-    auto dump = args;
-    dump.insert(dump.end() - 1, {"-Xclang", "-ast-dump=json"});
-    AstReader reader{include};
-    auto run = process::run(dump, {.on_output = [&](std::string_view chunk) { reader.feed(chunk); }});
-    if (!run) {
-        return forward_error(run);
+    for (const auto& [name, bmi] : setup.std_modules) {
+        args.push_back(std::format("-fmodule-file={}={}", name, bmi.string()));
     }
-    if (run->exit_code != 0) {
-        // Run again for the errors alone (the dump drowned them).
-        std::string errors;
-        (void)process::run(args, {.on_output = [&](std::string_view chunk) {
-                               if (errors.size() < 4000) {
-                                   errors.append(chunk);
-                               }
-                           }});
-        std::string first;
-        std::size_t lines = 0;
-        for (std::size_t pos = 0; pos < errors.size() && lines < 10; ++lines) {
-            const auto end = errors.find('\n', pos);
-            first += "\n    " + errors.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-            pos = end == std::string::npos ? errors.size() : end + 1;
+    Api api;
+    if (!tu.empty()) {
+        const auto tu_file = work_dir / (c ? "api.c" : "api.cpp");
+        if (auto written = fs::write_if_changed(tu_file, tu); !written) {
+            return forward_error(written);
         }
-        return fail("the public headers of `{}` v{} don't compile on their own with `{}`:{}", package.name,
-                    package.version, setup.clang.string(), first);
+        auto command = args;
+        command.insert(command.end(), {"-fsyntax-only", "-x", c ? "c" : "c++", tu_file.string()});
+        auto headers = dump_api(command, AstReader{include});
+        if (!headers) {
+            return fail("the public headers of `{}` v{} don't compile on their own with `{}`:{}", package.name,
+                        package.version, setup.clang.string(), headers.error().message());
+        }
+        api = std::move(*headers);
     }
-    return reader.finish();
+    return units->empty() ? std::move(api)
+                          : module_apis(package, *units, setup, args, work_dir / "modules").transform([&](Api modules) {
+                                api.functions.merge(modules.functions);
+                                api.types.merge(modules.types);
+                                api.variables.merge(modules.variables);
+                                api.enumerators.merge(modules.enumerators);
+                                api.records.merge(modules.records);
+                                return std::move(api);
+                            });
 }
 
 std::string abidiff_summary(std::string_view report) {

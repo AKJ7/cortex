@@ -51,7 +51,7 @@ TEST_CASE("check: splitting command lines") {
 TEST_CASE("check: syntax-only commands") {
     const auto gcc = check::syntax_only(
         {"/usr/bin/c++", "-DX", "-MD", "-MT", "o", "-MF", "o.d", "-o", "a.o", "-c", "/s/a.cpp"}, "/stamps/k.d");
-    CHECK_EQ(gcc, (std::vector<std::string>{"/usr/bin/c++", "-fsyntax-only", "-MD", "-MF", "/stamps/k.d", "-DX", "-c",
+    CHECK_EQ(gcc, (std::vector<std::string>{"/usr/bin/c++", "-fsyntax-only", "-MD", "-MF", "/stamps/k.d", "-DX",
                                             "/s/a.cpp"}));
     const auto msvc = check::syntax_only({"C:/VC/bin/cl.exe", "/nologo", "/FoCMakeFiles/a.obj", "/c", "a.cpp"}, "x.d");
     CHECK_EQ(msvc, (std::vector<std::string>{"C:/VC/bin/cl.exe", "/Zs", "/nologo", "/c", "a.cpp"}));
@@ -61,13 +61,37 @@ TEST_CASE("check: syntax-only commands") {
                             "-include", "-Xclang", "/b/cmake_pch.hxx", "-c", "/s/a.cpp"},
                            "k.d");
     CHECK_EQ(clang, (std::vector<std::string>{"/usr/bin/clang++", "-fsyntax-only", "-MD", "-MF", "k.d", "-Xclang",
-                                              "-include", "-Xclang", "/b/cmake_pch.hxx", "-c", "/s/a.cpp"}));
+                                              "-include", "-Xclang", "/b/cmake_pch.hxx", "/s/a.cpp"}));
     const auto msvc_pch = check::syntax_only(
         {"cl.exe", "/Yucmake_pch.hxx", "/FpCMakeFiles/a.pch", "/FIcmake_pch.hxx", "/c", "a.cpp"}, "x.d");
     CHECK_EQ(msvc_pch, (std::vector<std::string>{"cl.exe", "/Zs", "/FIcmake_pch.hxx", "/c", "a.cpp"}));
+    CHECK_EQ(check::without_outputs({"g++", "-fmodules-ts", "-fmodule-mapper=a.modmap", "-MD", "-fdeps-format=p1689r5",
+                                     "-x", "c++", "-o", "a.o", "-c", "a.cpp"}),
+             (std::vector<std::string>{"g++", "-fmodules-ts", "-fmodule-mapper=a.modmap", "-x", "c++", "-c", "a.cpp"}));
     CHECK(check::is_msvc("clang-cl.exe"));
     CHECK(check::is_msvc("/x/CL.EXE"));
     CHECK(!check::is_msvc("/usr/bin/clang++"));
+}
+
+TEST_CASE("check: the targets that write CMake's module maps") {
+    const std::vector<check::CompileCommand> commands{
+        {.directory = "/b",
+         .file = "/s/a.cpp",
+         .arguments = {"clang++", "@CMakeFiles/cx_app.dir/s/a.cpp.o.modmap", "-c"}},
+        {.directory = "/b",
+         .file = "/s/b.cpp",
+         .arguments = {"g++", "-fmodules-ts", "-fmodule-mapper=CMakeFiles/cx_app_bin.dir/s/b.cpp.o.modmap", "-c"}},
+        {.directory = "/b", .file = "/s/c.cpp", .arguments = {"g++", "@flags.txt", "-c"}},
+        {.directory = "/b", .file = "/s/t.cpp", .arguments = {"g++", "@CMakeFiles/cx_test_t.dir/s/t.cpp.o.modmap"}},
+        {.directory = "/b",
+         .file = "/s/m.cpp",
+         .arguments = {"g++", "-fmodule-mapper=|/usr/bin/cx __gcc-mapper CMakeFiles/cx_m.dir/s/m.cpp.o.modmap "
+                              "std=/c/std.gcm"}}};
+    CHECK_EQ(check::module_map_targets(commands, {"/s/a.cpp", "/s/b.cpp", "/s/c.cpp"}),
+             (std::vector<std::string>{"CMakeFiles/cx_app.dir/CXX.dd", "CMakeFiles/cx_app_bin.dir/CXX.dd"}));
+    CHECK_EQ(check::module_map_targets(commands, {"/s/m.cpp"}),
+             (std::vector<std::string>{"CMakeFiles/cx_m.dir/CXX.dd"}));
+    CHECK(check::module_map_targets(commands, {"/s/c.cpp"}).empty());
 }
 
 TEST_CASE("check: depfiles") {
@@ -88,5 +112,5 @@ TEST_CASE("check: nvcc compiles to a throwaway object, Clang's CUDA checks the s
     CHECK(!check::is_nvcc("/usr/bin/clang++"));
     const auto clang = check::syntax_only({"/usr/bin/clang++", "-x", "cuda", "-c", "k.cu", "-o", "k.o"}, "k.d");
     CHECK_EQ(clang, (std::vector<std::string>{"/usr/bin/clang++", "-fsyntax-only", "-MD", "-MF", "k.d", "-x", "cuda",
-                                              "-c", "k.cu"}));
+                                              "k.cu"}));
 }

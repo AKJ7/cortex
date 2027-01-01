@@ -39,7 +39,7 @@ server (API registry).
 $ cx package --list          # which files go in (cx.toml, include/, src/, tests/, examples/, benches/, fuzz/, LICENSE*, README*)
 $ cx semver-check            # API changes since the last published version, and whether the bump allows them
 $ cx package                 # target/package/<name>-<version>.tar.gz, then builds the unpacked copy
-$ cx publish --dry-run       # all checks, no upload (without a registry: those that need none)
+$ cx publish --dry-run       # all checks, no upload (without a registry: against the public index)
 $ cx publish                 # to the default registry (or --registry NAME)
 $ cx publish --workspace     # every member, in dependency order (or -p A -p B)
 ```
@@ -83,6 +83,25 @@ over the sources (a `cx.toml`, which makes it `build = "cx"`, or a fixed
 `CMakeLists.txt`) go under `overlays/<name>/<version>/` and are listed with
 their checksums in `[version.overlay]`.
 
+Don't write such entries by hand; these commands maintain a seed index:
+
+- `cx index init ./my-index` starts its git repository, with GitHub workflows that check pull requests, propose
+  upstream's releases every night, and publish the signed index on GitHub Pages (secret `CX_INDEX_KEY`).
+- `cx index import vcpkg <vcpkg>/ports <port>... --index ./my-index` (or `conan
+  <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
+  notes and fix the entry.
+- `cx index lint --index ./my-index` finds what is missing or wrong in entries without building them.
+- `cx index revise <pkg>@<version> --index ./my-index` copies a published entry as its next `revision`; make a
+  repair (options, targets, overlay) there, never in the published entry. `cx.lock` keeps the old one until `cx update`.
+- `cx index archives --index ./my-index` finds upstream archives that changed or are gone.
+- `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
+  instead of names takes what the branch changes.
+- `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked; `--all` for every package.
+- `cx index site ./my-index ./public` writes a website for it; `--outside <DIR>` adds the libraries of Conan,
+  vcpkg and xmake checkouts to its search.
+
+`cx help index import` (and the others) has their options.
+
 ## API registries
 
 `config.toml` of the index gains `api = "https://registry.example.com/api"`.
@@ -102,9 +121,18 @@ back to the credential providers, with a note saying why.
 
 To run a private API registry, use `cx-registry` (installed next to cx):
 `cx-registry init DIR`, `cx-registry token add DIR --name ci --scope publish`
-(prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`, behind
+(prints the token once), `cx-registry serve DIR --listen 0.0.0.0:8080`
+(`--quota MIB` and `--max-uploads-per-hour N` limit each user; `/` is a website
+with a page per package, its sources and download counts), behind
 an HTTPS reverse proxy. It checks every upload against its cx.toml, and
 answers `cx search` (`GET <api>/v1/search`).
+
+For a registry open to the public: `--storage s3://BUCKET[/PREFIX]` (`--s3-endpoint URL`, credentials in the
+`AWS_*` variables) keeps the files in an object store; `DIR/.cx-registry/github.toml` (`client-id`,
+`min-account-age = "30d"`, `scoped-only = true`) plus `CX_GITHUB_CLIENT_SECRET` lets people sign in with GitHub at
+`/account` to make tokens and claim scopes; and `cx index check --pending --every 5m` with a token of scope
+`check` builds what is published and records the results. That worker runs strangers' build scripts: only in an
+isolated machine or container.
 
 Package owners, so publishers decide who else may publish:
 `cx-registry user add DIR alice` (prints alice's token), `cx-registry team add
@@ -134,7 +162,7 @@ Yank instead of deleting: deleting an archive breaks everyone who locked it.
 
 ```console
 $ cx index keygen --out index.key              # prints the public key; keep index.key secret (mode 0600)
-$ cx index sign --key index.key ./my-index     # writes <file>.sig for every index file
+$ cx index sign --key index.key ./my-index     # writes <file>.sig for every index file, and files.toml
 $ cx publish --index ./my-index --sign-key index.key
 $ cx yank mylib@1.0.0 --index ./my-index --sign-key index.key
 ```
@@ -146,6 +174,10 @@ Consumers who trust it:
 index = "https://example.com/my-index"
 keys = ["ed25519:..."]          # the output of keygen / `cx index pubkey --key index.key`
 ```
+
+`files.toml` is the signed list of all files, so an old copy of one is refused. If a schedule signs the index,
+add `--valid-for 14d`: cx then refuses it once it wasn't signed for that long (what `cx.lock` has still builds).
+Consumers can insist on the list with `signed-list = true`.
 
 With keys configured, any unsigned or tampered index file is an error. To
 rotate, add the next key to the index's `config.toml` (`keys = [...]`), sign

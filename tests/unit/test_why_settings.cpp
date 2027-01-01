@@ -26,6 +26,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -301,4 +302,65 @@ TEST_CASE("toml: values remember the line of their key") {
     CHECK_EQ(line({"profile", "ci", "defines"}), std::size_t{10});
     CHECK_EQ(line({"profile", "ci", "inherits"}), std::size_t{13});
     CHECK(toml::find_path(*doc, {"profile", "release"}) == nullptr);
+}
+
+TEST_CASE("why settings: c-flags and cxx-flags, the package's and the profile's") {
+    Fixture f("\n[build]\ncxx-flags = [\"-fno-rtti\"]\n\n[profile.debug]\nc-flags = [\"-fcommon\"]\n");
+    REQUIRE(!f.res.root.name.empty());
+    auto profile = resolve_profile(f.res.root, "debug");
+    REQUIRE_OK(profile);
+    const auto context = f.context(*profile);
+    const auto cxx = text(matching(why_settings::all_flags(context), "-fno-rtti", false));
+    CHECK(cxx.contains("cxx-flags = [\"-fno-rtti\"]"));
+    CHECK(cxx.contains("(cx.toml:13)"));
+    const auto c = text(matching(why_settings::all_flags(context), "-fcommon", false));
+    CHECK(c.contains("[profile.debug] c-flags = [\"-fcommon\"]"));
+}
+
+TEST_CASE("why settings: --source lists only what reaches the file's language and package") {
+    TempDir dir;
+    REQUIRE_OK(fs::write_file(dir.path / "cx.toml", "[package]\nname = \"app\"\nstandard = 17\n\n[dependencies]\n"
+                                                    "mixed = { path = \"mixed\" }\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "src" / "main.cpp", "int main() {}\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "mixed" / "cx.toml",
+                              "[package]\nname = \"mixed\"\nstandard = 23\ninterface-standard = 20\n"
+                              "c-standard = 11\n\n[build]\nc-flags = [\"-fcommon\"]\ncxx-flags = [\"-fno-rtti\"]\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "mixed" / "src" / "a.c", "int a;\n"));
+    REQUIRE_OK(fs::write_file(dir.path / "mixed" / "src" / "b.cpp", "int b;\n"));
+    auto app = load_manifest(dir.path);
+    auto mixed = load_manifest(dir.path / "mixed");
+    REQUIRE_OK(app);
+    REQUIRE_OK(mixed);
+    Resolution res;
+    res.root = *app;
+    res.root_dependencies = {"mixed"};
+    ResolvedPackage package;
+    package.name = "mixed";
+    package.declaration = res.root.dependencies.front();
+    package.manifest = *mixed;
+    res.packages.push_back(std::move(package));
+    std::map<std::string, PackageLayout> layouts;
+    layouts["app"].library_sources = {dir.path / "src" / "main.cpp"};
+    layouts["mixed"].library_sources = {dir.path / "mixed" / "src" / "a.c", dir.path / "mixed" / "src" / "b.cpp"};
+    auto profile = resolve_profile(res.root, "debug");
+    REQUIRE_OK(profile);
+    const why_settings::Context context{
+        .resolution = res, .layouts = layouts, .profile = *profile, .compilers = {lints::Compiler::Gcc}};
+    const auto subjects = [&](const std::filesystem::path& file) {
+        std::set<std::string> out;
+        if (auto answer = why_settings::explain_source(context, dir.path / file, std::nullopt)) {
+            for (const auto& e : answer->settings) {
+                out.insert(e.subject);
+            }
+        }
+        return out;
+    };
+    const auto c = subjects("mixed/src/a.c");
+    CHECK(c.contains("-std=gnu11") && c.contains("-fcommon"));
+    CHECK(!c.contains("-std=c++23") && !c.contains("-std=c++20") && !c.contains("-fno-rtti"));
+    const auto cxx = subjects("mixed/src/b.cpp");
+    CHECK(cxx.contains("-std=c++23") && cxx.contains("-fno-rtti"));
+    CHECK(!cxx.contains("-std=c++20") && !cxx.contains("-std=gnu11") && !cxx.contains("-fcommon"));
+    const auto user = subjects("src/main.cpp");
+    CHECK(user.contains("-std=c++17") && user.contains("-std=c++20") && !user.contains("-std=c++23"));
 }

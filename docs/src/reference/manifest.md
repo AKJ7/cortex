@@ -9,6 +9,8 @@ name = "hello"            # required: letters, digits, - and _, starting with a 
 version = "0.1.0"         # semver; default 0.1.0
 language = "c++"          # "c" or "c++"; default "c++"
 standard = 23             # C++: 98 11 14 17 20 23 26 (default 23). C: 90 99 11 17 23 (default 17)
+interface-standard = 17   # optional: what the public headers need, when that is older than `standard`
+c-standard = 11           # optional: the standard of a C++ package's C sources (default: the compiler's)
 description = "..."       # optional
 authors = [{ name = "Ada Lovelace", email = "ada@example.com" }]  # optional, see below
 license = "MIT"           # optional (required by `cx publish`)
@@ -45,7 +47,9 @@ cli = []                        # used by required-features below
 
 [build]
 defines = ["MY_FLAG=1"]         # compile definitions
-flags = ["-fno-exceptions"]     # compiler flags
+flags = ["-ffast-math"]         # compiler flags for C and C++ sources
+c-flags = ["-Wstrict-prototypes"]   # only for C sources
+cxx-flags = ["-fno-rtti"]       # only for C++ sources
 link-flags = ["-Wl,--as-needed"]
 link-libraries = ["m"]          # extra libraries to link
 include-dirs = ["third_party"]  # extra include directories, relative to the package
@@ -316,7 +320,7 @@ these fit together.
 
 `[profile.<name>]` takes `inherits`, `opt-level`, `debug`, `lto`,
 `sanitizers`, `unity`, `unity-batch-size`, `reproducible`, `standard`,
-`defines`, `flags` and `link-flags`. See
+`defines`, `flags`, `c-flags`, `cxx-flags` and `link-flags`. See
 [Profiles](../profiles.md). Profile names follow the rules for package names;
 `cx` and `package` are reserved. `debug`, `release`, `coverage` and `fuzz`
 are built in; a section with one of their names adjusts it.

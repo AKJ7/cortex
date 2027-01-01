@@ -125,6 +125,9 @@ struct TargetSettings {
     std::vector<Scoped<Link>> links = {};
     /** `[build] flags`, as written. */
     std::vector<Scoped<std::string>> flags = {};
+    /** `[build] c-flags` and `cxx-flags`: for the C or the C++ sources only, after `flags`. */
+    std::vector<Scoped<std::string>> c_flags = {};
+    std::vector<Scoped<std::string>> cxx_flags = {};
     /** `[build] link-flags`, as written. */
     std::vector<Scoped<std::string>> link_options = {};
     Warnings warnings = Warnings::Off;
@@ -308,6 +311,9 @@ struct Usage {
     bool import_std = false;
     /** Interface compile options. */
     std::vector<std::string> flags;
+    /** Interface compile options for the C or the C++ sources only. */
+    std::vector<std::string> c_flags = {};
+    std::vector<std::string> cxx_flags = {};
 };
 
 /**

@@ -46,7 +46,11 @@ std::string language_name(const registry::IndexVersion& v) {
     if (!v.language || !v.standard) {
         return {};
     }
-    return std::format("{}{}", *v.language == "c" ? "C" : "C++", *v.standard);
+    const auto name = *v.language == "c" ? "C" : "C++";
+    if (v.interface_standard && v.interface_standard != v.standard) {
+        return std::format("{}{} (its headers need {}{})", name, *v.standard, name, *v.interface_standard);
+    }
+    return std::format("{}{}", name, *v.standard);
 }
 
 int kind_order(std::string_view kind) {
@@ -149,6 +153,10 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
         out += *shown.description + "\n";
     }
     out += "\n";
+    if (shown.revision != 1) {
+        out += std::format("{}{} (its registry entry was repaired; `cx.lock` keeps the one it has)\n",
+                           label("revision:"), shown.revision);
+    }
     if (shown.license) {
         out += std::format("{}{}\n", label("license:"), *shown.license);
     }
@@ -160,6 +168,9 @@ std::string format_info(const std::string& name, const std::vector<registry::Ind
     }
     out += std::format("{}{}{}\n", label("build:"), shown.cx_package ? "cx package" : "plain CMake project",
                        shown.build_script ? " that runs its own code while building (build-script)" : "");
+    if (shown.freestanding.value_or(false)) {
+        out += std::format("{}works without a hosted C or C++ library\n", label("bare metal:"));
+    }
     if (!shown.targets.empty()) {
         out += std::format("{}{}\n", label("targets:"), list(shown.targets));
     }
@@ -220,14 +231,17 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     out.set("format_version", 1);
     out.set("name", name);
     out.set("version", shown.version.to_string());
+    out.set("revision", static_cast<std::int64_t>(shown.revision));
     out.set("yanked", shown.yanked);
     out.set("description", optional(shown.description));
     out.set("license", optional(shown.license));
     out.set("links", optional(shown.links));
     out.set("language", optional(shown.language));
     out.set("standard", shown.standard ? json::Value{*shown.standard} : json::Value{});
+    out.set("interface_standard", shown.public_standard() ? json::Value{*shown.public_standard()} : json::Value{});
     out.set("build", shown.cx_package ? "cx" : "cmake");
     out.set("build_script", shown.build_script);
+    out.set("freestanding", shown.freestanding ? json::Value{*shown.freestanding} : json::Value{});
     out.set("targets", json::strings(shown.targets));
     out.set("languages", json::strings(shown.languages));
     out.set("source", source_url);
@@ -254,6 +268,7 @@ json::Value info_message(const std::string& name, const std::vector<registry::In
     for (const auto& v : versions) {
         json::Value item{json::Object{}};
         item.set("version", v.version.to_string());
+        item.set("revision", static_cast<std::int64_t>(v.revision));
         item.set("yanked", v.yanked);
         all.push_back(std::move(item));
     }

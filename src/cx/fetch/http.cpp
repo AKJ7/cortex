@@ -182,8 +182,15 @@ Result<std::unique_ptr<Transfer>> prepare(const Request& request) {
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method.c_str());
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body.data());
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(t->body.size()));
+    } else if (t->method == "HEAD") {
+        curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
     } else if (t->method != "GET") {
         return fail("internal error: unsupported HTTP method `{}`", t->method);
+    }
+    if (request.s3) {
+        curl_easy_setopt(e, CURLOPT_AWS_SIGV4, std::format("aws:amz:{}:s3", request.s3->region).c_str());
+        curl_easy_setopt(e, CURLOPT_USERNAME, request.s3->access_key.c_str());
+        curl_easy_setopt(e, CURLOPT_PASSWORD, request.s3->secret_key.c_str());
     }
     // The CA bundle is detected when curl is built; SSL_CERT_FILE overrides it, as for OpenSSL.
     if (const char* ca = std::getenv("SSL_CERT_FILE"); ca != nullptr && *ca != '\0') {
@@ -226,6 +233,11 @@ Result<Response> finish(Transfer& t, CURLcode code) {
         return fail_kind(ErrorKind::Network, "could not fetch `{}`: {}", t.url, detail);
     }
     curl_easy_getinfo(t.easy.get(), CURLINFO_RESPONSE_CODE, &t.response.status);
+    curl_off_t length = -1;
+    if (t.method == "HEAD" &&
+        curl_easy_getinfo(t.easy.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length) == CURLE_OK && length >= 0) {
+        t.response.length = static_cast<std::uint64_t>(length);
+    }
     return std::move(t.response);
 }
 

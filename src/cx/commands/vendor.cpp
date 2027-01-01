@@ -1,5 +1,6 @@
 #include "cx/commands/vendor.hpp"
 
+#include "cx/commands/discover.hpp"
 #include "cx/config/config.hpp"
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
@@ -122,18 +123,19 @@ Result<std::size_t> write(const Resolution& resolution, const path& dir) {
             registries.emplace(config::registry_name(name), *url);
             auto it = indexes.find(*url);
             if (it == indexes.end()) {
-                auto opened = registry::Index::open(*url, name, config::token_source(name));
+                auto opened = discover::open_index(*url, name);
                 if (!opened) {
                     return forward_error(opened);
                 }
                 it = indexes.emplace(*url, std::move(*opened)).first;
             }
-            auto versions = it->second.versions(pkg.name, true);
-            if (!versions) {
-                return forward_error(versions);
+            auto found =
+                it->second.find(pkg.name, pkg.version->to_string(), locked != nullptr ? locked->revision : 1, true);
+            if (!found) {
+                return forward_error(found);
             }
-            auto entry = std::ranges::find(**versions, *pkg.version, &registry::IndexVersion::version);
-            if (entry == (*versions)->end()) {
+            const auto* entry = *found;
+            if (entry == nullptr) {
                 return fail("`{}` {} is not in the registry at `{}` any more", pkg.name, *pkg.version, *url);
             }
             done = copy_package(pkg, locked, registry_dir(dir, pkg.name, pkg.version->to_string())).and_then([&] {

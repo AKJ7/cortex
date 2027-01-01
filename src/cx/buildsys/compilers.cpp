@@ -9,6 +9,7 @@
 
 #include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/provision.hpp"
+#include "cx/buildsys/toolchain_pins.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
 #include "cx/formats/archive.hpp"
@@ -513,6 +514,17 @@ Result<std::vector<Release>> pinned() {
                        .sha256 = std::string{pin.sha256},
                        .min_glibc = std::string{pin.min_glibc}});
     }
+    for (const auto& pin : kProjectPins) {
+        out.push_back({.family = Family::Gcc,
+                       .version = std::string{pin.version},
+                       .platform = std::string{pin.platform},
+                       .url = std::string{pin.url},
+                       .sha256 = std::string{pin.sha256},
+                       .min_glibc = std::string{pin.min_glibc},
+                       .target = std::string{pin.target},
+                       .sysroot = pin.kind == "sysroot",
+                       .signature = std::string{pin.signature}});
+    }
     return out;
 }
 
@@ -884,6 +896,20 @@ Result<std::optional<Installed>> resolve(const Spec& spec, Fetch fetch, std::str
     }
     return use_choice(choose(spec, *have, *releases, provision::host_platform().value_or(""), target), fetch, origin,
                       spec.text());
+}
+
+Result<std::optional<Installed>> resolve_cross(std::string_view target, Fetch fetch) {
+    auto have = installed();
+    auto releases = pinned();
+    if (!have || !releases) {
+        return std::unexpected(!have ? have.error() : releases.error());
+    }
+    const Spec spec{.family = Family::Gcc, .version = ""};
+    auto choice = choose(spec, *have, *releases, provision::host_platform().value_or(""), target);
+    if (!choice) {
+        return std::optional<Installed>{}; // no release for this machine and target
+    }
+    return use_choice(std::move(choice), fetch, std::format("for `{}`", target), spec.text());
 }
 
 Result<std::optional<Installed>> resolve_sysroot(std::string_view target, Fetch fetch, std::string_view origin) {

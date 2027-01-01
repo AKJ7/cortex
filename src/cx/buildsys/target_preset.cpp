@@ -179,8 +179,18 @@ constexpr std::array<BareMetal, 9> kBareMetal{{
 
 Result<Settings> bare_metal(const BareMetal& target, const Environment& env) {
     Settings out;
-    const auto cc = env.program(std::format("{}-gcc", target.prefix));
-    const auto cxx = env.program(std::format("{}-g++", target.prefix));
+    auto cc = env.program(std::format("{}-gcc", target.prefix));
+    auto cxx = env.program(std::format("{}-g++", target.prefix));
+    if ((!cc || !cxx) && env.managed) {
+        auto managed = env.managed(target.prefix);
+        if (!managed) {
+            return forward_error(managed);
+        }
+        if (*managed) {
+            cc = compilers::c_compiler(**managed);
+            cxx = compilers::cxx_compiler(**managed);
+        }
+    }
     if (!cc || !cxx) {
         if (target.prefix == "xtensa-esp32-elf") {
             return fail("no `xtensa-esp32-elf-gcc` in PATH: install ESP-IDF's tools and run its `export.sh`, which "
@@ -266,7 +276,7 @@ std::optional<Preset> find(std::string_view triple) {
     return it == all().end() ? std::nullopt : std::optional{*it};
 }
 
-Environment Environment::system() {
+Environment Environment::system(compilers::Fetch fetch) {
     Environment env;
     env.variable = [](std::string_view name) -> std::optional<std::string> {
         const char* value = std::getenv(std::string{name}.c_str());
@@ -284,6 +294,7 @@ Environment Environment::system() {
         auto text = trimmed(out->stdout_text);
         return text.empty() ? std::nullopt : std::optional{text};
     };
+    env.managed = [fetch](std::string_view target) { return compilers::resolve_cross(target, fetch); };
     auto self = process::current_executable();
     env.cx = self ? *self : path{"cx"};
     return env;

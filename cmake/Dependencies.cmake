@@ -89,6 +89,26 @@ target_include_directories(cx_monocypher SYSTEM PUBLIC
     "${monocypher_SOURCE_DIR}/src/optional")
 set_target_properties(cx_monocypher PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
 
+# --- miette: source snippets in error messages ---------------------------------
+# With `result`, which its headers use. `result` comes first: miette's own CMakeLists.txt would
+# otherwise look for an installed copy, or fetch it from a git tag.
+set(RESULT_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(result
+    URL https://github.com/AKJ7/result/archive/refs/tags/v1.6.0.tar.gz
+    URL_HASH SHA256=0c508507df2202a8c1eb4b32b92cb2992d49e54abda880795491a8e9fc9e3c03
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(result)
+set(MIETTE_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(miette
+    URL https://github.com/AKJ7/miette/archive/refs/tags/v2.0.0.tar.gz
+    URL_HASH SHA256=2a0ed5e90eb182d898fac22d4c5f9faca9c93aa94bd7e6016ee6e02bbb0c313f
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(miette)
+
 # --- cx_crypto: mbedTLS's RSA for cx's own code (trusted publishing) ----------
 # An interface target, so cx.toml can name it on every platform: on Windows, where
 # mbedTLS isn't built, it is empty and CX_HAVE_MBEDTLS is unset.

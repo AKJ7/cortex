@@ -16,9 +16,13 @@
 #include "cx/formats/sha256.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/toml_schema.hpp"
+#include "cx/project/cfg.hpp"
 #include "cx/project/manifest.hpp"
+#include "cx/registry/checks.hpp"
+#include "cx/registry/file_list.hpp"
 #include "cx/registry/owners.hpp"
 #include "cx/registry/publish.hpp"
+#include "cx/registry/s3_storage.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/net.hpp"
 #include "cx/support/term.hpp"
@@ -27,13 +31,21 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <functional>
 #include <print>
 #include <random>
 #include <ranges>
+#include <set>
 #include <system_error>
+#include <thread>
 
 namespace cx::registry::server {
 namespace {
@@ -44,6 +56,11 @@ constexpr std::size_t kMaxHead = 64U << 10U;
 /// How much larger than the upload limit an uploaded archive may be once decompressed.
 constexpr std::size_t kMaxUnpackedRatio = 16;
 constexpr int kTimeoutSeconds = 30;
+/// How long the signed list of files is valid, in seconds, and how often it is signed again.
+constexpr std::int64_t kListValidity = std::int64_t{14} * 24 * 60 * 60;
+constexpr std::chrono::hours kListRenewal{24};
+/// How many versions `GET /api/v1/checks/pending` lists; a worker asks again when it is through.
+constexpr std::size_t kMaxPending = 100;
 
 std::string lower(std::string_view text) {
     std::string out;
@@ -66,6 +83,8 @@ std::string_view reason(int status) {
     case 100: return "Continue";
     case 200: return "OK";
     case 201: return "Created";
+    case 301: return "Moved Permanently";
+    case 303: return "See Other";
     case 304: return "Not Modified";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
@@ -74,6 +93,9 @@ std::string_view reason(int status) {
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
     case 413: return "Content Too Large";
+    case 429: return "Too Many Requests";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
     default: return "Internal Server Error";
     }
 }
@@ -101,6 +123,11 @@ std::uint32_t get_le32(std::string_view data, std::size_t at) {
         value |= static_cast<std::uint32_t>(static_cast<unsigned char>(data[at + i])) << (8U * i);
     }
     return value;
+}
+
+/// Held while files in `.cx-registry/` or the index change, also by `cx-registry owner` and the others.
+Result<FileLock> lock_data_dir(const path& root) {
+    return FileLock::acquire(root / ".cx-registry" / "lock", "the registry's files");
 }
 
 /// A directory for unpacking an upload, removed when it goes out of scope.
@@ -206,9 +233,9 @@ Result<std::vector<Token>> parse_tokens(std::string_view text, std::string_view 
                 return fail("in `{}`: every `[[token]]` needs a `name` and the `sha256` of the token", origin);
             }
             for (const auto& scope : token.scopes) {
-                if (scope != "publish" && scope != "yank" && scope != "owners") {
-                    return fail("in `{}`: token `{}` has the unknown scope `{}` (expected `publish`, `yank` or "
-                                "`owners`)",
+                if (scope != "publish" && scope != "yank" && scope != "owners" && scope != "check") {
+                    return fail("in `{}`: token `{}` has the unknown scope `{}` (expected `publish`, `yank`, "
+                                "`owners` or `check`)",
                                 origin, token.name, scope);
                 }
             }
@@ -216,6 +243,13 @@ Result<std::vector<Token>> parse_tokens(std::string_view text, std::string_view 
         }
         return out;
     });
+}
+
+Result<std::vector<Token>> load_tokens(const path& file) {
+    if (!fs::exists(file)) {
+        return std::vector<Token>{};
+    }
+    return fs::read_file(file).and_then([&](const std::string& t) { return parse_tokens(t, file.string()); });
 }
 
 std::string format_tokens(const std::vector<Token>& tokens) {
@@ -278,7 +312,29 @@ std::optional<std::string> query_param(std::string_view query, std::string_view 
     return std::nullopt;
 }
 
-Result<Registry> Registry::open(Options options) {
+namespace {
+
+/// Writes the local config.toml (and its signature) into a storage elsewhere, which clients read it from.
+Result<void> copy_config(const path& root, Storage& storage) {
+    for (const std::string file : {"config.toml", "config.toml.sig"}) {
+        if (!fs::is_regular_file(root / file)) {
+            continue;
+        }
+        auto copied = fs::read_file(root / file).and_then([&](const std::string& text) {
+            return storage.read(file).and_then([&](const std::optional<std::string>& there) {
+                return there == text ? Result<void>{} : storage.write(file, text);
+            });
+        });
+        if (!copied) {
+            return copied;
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+Result<Registry> Registry::open(Options options, std::unique_ptr<Storage> storage) {
     if (!fs::is_regular_file(options.root / "config.toml")) {
         return fail("`{}` has no config.toml; create the registry with `cx-registry init {}`",
                     options.root.string(), options.root.string());
@@ -286,11 +342,46 @@ Result<Registry> Registry::open(Options options) {
     if (options.tokens_file.empty()) {
         options.tokens_file = options.root / ".cx-registry" / "tokens.toml";
     }
-    return Index::open(options.root.string()).and_then([&](Index index) {
-        // The search list, built once; publish and yank keep it current.
-        return collect_search_entries(options.root).transform([&](std::vector<SearchEntry> search) {
-            return Registry{std::move(options), std::move(index), std::move(search)};
-        });
+    if (!storage) {
+        storage = std::make_unique<LocalStorage>(options.root);
+    } else if (auto copied = copy_config(options.root, *storage); !copied) {
+        return forward_error(copied);
+    }
+    return Index::open(options.root.string()).and_then([&](Index index) -> Result<Registry> {
+        const auto data = options.root / ".cx-registry";
+        // Read once; publish and yank keep the search list, the quotas and the pages current.
+        auto packages = collect_packages(*storage);
+        const auto log_file = data / "log.toml";
+        auto events = fs::exists(log_file) ? fs::read_file(log_file).and_then([&](const std::string& text) {
+            return owners::parse_log(text, log_file.string());
+        })
+                                           : Result<std::vector<owners::Event>>{std::vector<owners::Event>{}};
+        if (!packages || !events) {
+            return std::unexpected(!packages ? packages.error() : events.error());
+        }
+        auto web = Web::open(data, *packages, index);
+        if (!web) {
+            return forward_error(web);
+        }
+        if (options.github) {
+            (*web)->link_accounts();
+        }
+        std::vector<SearchEntry> search;
+        for (const auto& package : *packages) {
+            if (auto entry = search_entry(package.name, package.versions)) {
+                search.push_back(std::move(*entry));
+            }
+        }
+        // Entries from before the log recorded sizes: the archive's.
+        const auto size_of = [&](const owners::Event& event) -> std::uint64_t {
+            const auto version = Version::parse(event.detail);
+            const auto size = version ? storage->size(index.archive_url(event.package, *version))
+                                      : Result<std::optional<std::uint64_t>>{std::nullopt};
+            return size ? size->value_or(0) : 0;
+        };
+        auto quota = std::make_unique<Quota>(options.limits, *events, size_of);
+        return Registry{std::move(options), std::move(index), std::move(storage),
+                        std::move(quota),   std::move(*web),  std::move(search)};
     });
 }
 
@@ -307,6 +398,14 @@ std::pair<std::string, std::vector<std::string>> split_api_path(std::span<const 
 }
 
 HttpResponse Registry::handle(const HttpRequest& request) {
+    auto response = route(request);
+    web_->flush_downloads();
+    // Browsers must not take an uploaded file for a page.
+    response.headers.emplace_back("X-Content-Type-Options", "nosniff");
+    return response;
+}
+
+HttpResponse Registry::route(const HttpRequest& request) {
     const auto parts = split_path(request.target);
     // /api/v1/packages/<name>/<rest...>, where the name may be `<scope>/<name>`.
     std::string name;
@@ -321,6 +420,13 @@ HttpResponse Registry::handle(const HttpRequest& request) {
             return text(400, std::format("invalid package name `{}`", name));
         }
         return owners(request, name);
+    }
+    if (request.target == "/login" || request.target.starts_with("/login/") || request.target == "/logout" ||
+        request.target == "/account" || request.target.starts_with("/account/")) {
+        return account(request);
+    }
+    if (request.target == "/api/v1/checks/pending" && request.method == "GET") {
+        return pending_checks(request);
     }
     if (request.target == "/api/v1/trusted-publishing/token") {
         if (request.method != "POST") {
@@ -351,34 +457,35 @@ HttpResponse Registry::handle(const HttpRequest& request) {
     if (rest.size() == 1) {
         return publish(request, name, *version);
     }
+    if (rest[1] == "check") {
+        return record_check(request, name, *version);
+    }
     if (rest[1] != "yank" && rest[1] != "unyank") {
-        return text(404, std::format("unknown action `{}` (expected `yank` or `unyank`)", rest[1]));
+        return text(404, std::format("unknown action `{}` (expected `yank`, `unyank` or `check`)", rest[1]));
     }
     return yank(request, name, *version, rest[1] == "yank");
 }
 
 HttpResponse Registry::get_file(const HttpRequest& request) {
     const auto parts = split_path(request.target);
-    if (parts.empty()) {
-        return text(200, std::format("cx-registry {}", kVersion));
-    }
-    path file = options_.root;
+    std::string key;
     for (const auto& part : parts) {
         // Nothing outside the index, and no dot files (the tokens file lives in .cx-registry/).
         if (part.starts_with('.') || part.find('\\') != std::string::npos || part.find('%') != std::string::npos) {
-            return text(404, "not found");
+            return web_page(request); // which has no such files of the index, but shows a package's sources
         }
-        file /= part;
+        key += (key.empty() ? "" : "/") + part;
     }
-    if (!fs::is_regular_file(file)) {
-        return text(404, "not found");
+    auto stored = key.empty() ? Result<std::optional<std::string>>{std::nullopt} : storage_->read(key);
+    if (!stored) {
+        return text(500, stored.error().message());
     }
-    auto content = fs::read_file(file);
-    if (!content) {
-        return text(500, content.error().message());
+    if (!*stored) {
+        return web_page(request);
     }
+    auto& content = *stored;
     const auto etag = std::format("\"{}\"", fs::hex(fs::fnv1a(*content)));
-    const bool archive = file.extension() == ".gz";
+    const bool archive = key.ends_with(".gz");
     HttpResponse response{.status = 200,
                           .headers = {{"ETag", etag},
                                       {"Content-Type", archive ? "application/gzip" : "text/plain; charset=utf-8"}},
@@ -386,8 +493,31 @@ HttpResponse Registry::get_file(const HttpRequest& request) {
     if (request.header("if-none-match") == etag) {
         response.status = 304;
         response.body.clear();
+    } else if (request.method == "GET") {
+        web_->count_download(key);
     }
     return response;
+}
+
+HttpResponse Registry::web_page(const HttpRequest& request) {
+    auto page = web_->page(request.target, *storage_, index_);
+    if (!page) {
+        term::warn(page.error().message());
+        return text(500, page.error().message());
+    }
+    if (!*page) {
+        return text(404, "not found");
+    }
+    if ((*page)->location) {
+        return {.status = 301, .headers = {{"Location", *(*page)->location}}, .body = {}};
+    }
+    // Everything on a page is escaped; the policy is a second fence around what publishers wrote.
+    return {.status = 200,
+            .headers = {{"Content-Type", (*page)->content_type},
+                        {"Content-Security-Policy",
+                         "default-src 'none'; style-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; "
+                         "form-action 'none'; frame-ancestors 'none'"}},
+            .body = std::move((*page)->body)};
 }
 
 namespace {
@@ -414,11 +544,7 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
     }
     const auto hash = sha256_hex(header->substr(7));
     // Read on every request, so `cx-registry token add` takes effect without a restart.
-    auto tokens = fs::exists(options_.tokens_file)
-                      ? fs::read_file(options_.tokens_file).and_then([&](const std::string& t) {
-                            return parse_tokens(t, options_.tokens_file.string());
-                        })
-                      : Result<std::vector<Token>>{std::vector<Token>{}};
+    auto tokens = load_tokens(options_.tokens_file);
     if (!tokens) {
         term::warn(tokens.error().message());
         return std::unexpected(text(500, "the server's tokens file is invalid"));
@@ -426,13 +552,14 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
     auto token = std::ranges::find(*tokens, hash, &Token::sha256);
     if (token == tokens->end()) {
         // A token from trusted publishing, while it lasts.
+        const std::scoped_lock guard{locks_->tokens};
         const auto now = time::system_now();
         std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
         const auto issued = std::ranges::find(issued_, hash, &Issued::sha256);
         if (issued == issued_.end()) {
             return unauthorized("the token was not accepted");
         }
-        tokens->push_back({.name = "trusted publishing: " + issued->identity,
+        tokens->push_back({.name = std::string{kTrustedTokenPrefix} + issued->identity,
                            .sha256 = hash,
                            .scopes = {"publish"},
                            .packages = issued->packages});
@@ -443,6 +570,10 @@ std::expected<Token, HttpResponse> Registry::authorize(const HttpRequest& reques
                                                      "token (`cx-registry token add <ROOT> --user <USER> --name "
                                                      "<NAME>`)",
                                                      token->name)));
+    }
+    // What a check says is the registry's word, not a publisher's.
+    if (scope == "check" && token->user) {
+        return std::unexpected(text(403, "build results are recorded with an administrator's token, not a user's"));
     }
     const auto action = scope == "owners" ? std::format("change the owners of `{}`", package) : std::string{scope};
     if (!std::ranges::contains(token->scopes, scope)) {
@@ -484,8 +615,11 @@ std::string random_token() {
 
 Result<std::vector<jwt::Key>> Registry::issuer_keys(const std::string& issuer, const trusted::Settings& settings,
                                                     bool refresh) {
-    if (const auto cached = jwks_.find(issuer); cached != jwks_.end() && !refresh) {
-        return cached->second;
+    if (!refresh) {
+        const std::scoped_lock guard{locks_->tokens};
+        if (const auto cached = jwks_.find(issuer); cached != jwks_.end()) {
+            return cached->second;
+        }
     }
     // The configured location, else the issuer's OpenID configuration says where its keys are.
     Result<std::string> where = [&]() -> Result<std::string> {
@@ -509,6 +643,7 @@ Result<std::vector<jwt::Key>> Registry::issuer_keys(const std::string& issuer, c
     return where.and_then(read_location)
         .and_then([](const std::string& text) { return jwt::parse_jwks(text); })
         .transform([&](std::vector<jwt::Key> keys) {
+            const std::scoped_lock guard{locks_->tokens};
             jwks_.insert_or_assign(issuer, keys);
             return keys;
         })
@@ -562,11 +697,14 @@ HttpResponse Registry::trusted_token(const HttpRequest& request) {
     }
     const auto secret = random_token();
     const auto who = trusted::identity(*token);
-    std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
-    issued_.push_back({.sha256 = sha256_hex(secret),
-                       .packages = *packages,
-                       .expires = now + trusted::kTokenLifetime,
-                       .identity = who});
+    {
+        const std::scoped_lock guard{locks_->tokens};
+        std::erase_if(issued_, [&](const Issued& i) { return i.expires <= now; });
+        issued_.push_back({.sha256 = sha256_hex(secret),
+                           .packages = *packages,
+                           .expires = now + trusted::kTokenLifetime,
+                           .identity = who});
+    }
     std::string names;
     for (const auto& package : *packages) {
         names += (names.empty() ? "" : ", ") + package;
@@ -581,38 +719,13 @@ HttpResponse Registry::trusted_token(const HttpRequest& request) {
                     "\n"};
 }
 
-namespace {
-
-Result<owners::Users> load_users(const path& file) {
-    if (!fs::exists(file)) {
-        return owners::Users{};
-    }
-    return fs::read_file(file).and_then([&](const std::string& t) { return owners::parse_users(t, file.string()); });
-}
-
-Result<owners::Owners> load_owners(const path& file) {
-    if (!fs::exists(file)) {
-        return owners::Owners{};
-    }
-    return fs::read_file(file).and_then([&](const std::string& t) { return owners::parse_owners(t, file.string()); });
-}
-
-Result<owners::Owners> load_scopes(const path& file) {
-    if (!fs::exists(file)) {
-        return owners::Owners{};
-    }
-    return fs::read_file(file).and_then([&](const std::string& t) { return owners::parse_scopes(t, file.string()); });
-}
-
-} // namespace
-
 std::optional<HttpResponse> Registry::check_owner(const Token& token, const std::string& package, bool exists) {
     if (!token.user) {
         return std::nullopt; // a token without a user: its scopes and package globs decide (as before package owners)
     }
-    auto users = load_users(data_dir() / "users.toml");
-    auto table = load_owners(data_dir() / "owners.toml");
-    auto scopes = load_scopes(data_dir() / "scopes.toml");
+    auto users = owners::load_users(data_dir() / "users.toml");
+    auto table = owners::load_owners(data_dir() / "owners.toml");
+    auto scopes = owners::load_scopes(data_dir() / "scopes.toml");
     if (!users || !table || !scopes) {
         term::warn(!users ? users.error().message() : !table ? table.error().message() : scopes.error().message());
         return text(500, "the server's users, owners or scopes file is invalid");
@@ -627,6 +740,11 @@ std::optional<HttpResponse> Registry::check_owner(const Token& token, const std:
             (exists && owners::owns(*table, *users, package, *token.user))) {
             return std::nullopt;
         }
+        if (!scopes->contains(scope) && options_.github) {
+            return text(403, std::format("the scope `{}` doesn't exist on this registry; if it is your GitHub name or "
+                                         "organization, claim it at {}/account",
+                                         scope, options_.public_url));
+        }
         if (!scopes->contains(scope)) {
             return text(403, std::format("the scope `{0}` doesn't exist on this registry; an administrator creates it "
                                          "with `cx-registry scope add <ROOT> {0} --owner {1}`",
@@ -638,6 +756,11 @@ std::optional<HttpResponse> Registry::check_owner(const Token& token, const std:
     const auto it = table->find(package);
     if (it == table->end() || it->second.empty()) {
         if (!exists) {
+            if (options_.github && options_.github->scoped_only) {
+                return text(403, std::format("new packages belong into a scope on this registry, e.g. `{0}/{1}`; claim "
+                                             "one at {2}/account",
+                                             *token.user, package, options_.public_url));
+            }
             return std::nullopt; // a new package: the first publish makes the user its owner
         }
         return text(403, std::format("`{0}` has no owners yet, so only an administrator can give it some: "
@@ -652,25 +775,55 @@ std::optional<HttpResponse> Registry::check_owner(const Token& token, const std:
     return std::nullopt;
 }
 
-void Registry::log(std::string action, const std::string& package, std::string detail, const Token& token) {
+void Registry::log(std::string action, const std::string& package, std::string detail, const Token& token,
+                   std::optional<std::uint64_t> size) {
     const owners::Event event{.action = std::move(action),
                               .package = package,
                               .detail = std::move(detail),
                               .user = token.user.value_or(""),
-                              .token = token.name};
+                              .token = token.name,
+                              .size = size};
     if (auto logged = owners::log(data_dir() / "log.toml", event); !logged) {
         term::warn(std::format("could not write the audit log: {}", logged.error().message()));
     }
 }
 
+Result<Registry::WriteLock> Registry::lock_writes() {
+    // Threads wait for each other here, silently; the file lock is for other processes.
+    std::unique_lock thread{locks_->writes};
+    return lock_data_dir(options_.root).transform([&](FileLock process) {
+        return WriteLock{.thread = std::move(thread), .process = std::move(process)};
+    });
+}
+
+Result<std::vector<IndexVersion>> Registry::versions_of(const std::string& name) const {
+    const auto key = index_path(name);
+    return storage_->read(key).and_then([&](const std::optional<std::string>& text) {
+        return parse_index_file(text.value_or(""), name, key).transform(current_revisions);
+    });
+}
+
 HttpResponse Registry::owners(const HttpRequest& request, const std::string& name) {
-    const bool exists = fs::exists(options_.root / index_path(name));
-    auto table = load_owners(data_dir() / "owners.toml");
+    const bool changes = request.method == "PUT" || request.method == "DELETE";
+    std::optional<WriteLock> lock;
+    if (changes) {
+        auto locked = lock_writes();
+        if (!locked) {
+            return text(500, locked.error().message());
+        }
+        lock.emplace(std::move(*locked));
+    }
+    const auto stored = storage_->size(index_path(name));
+    if (!stored) {
+        return text(500, stored.error().message());
+    }
+    const bool exists = stored->has_value();
+    auto table = owners::load_owners(data_dir() / "owners.toml");
     if (!table) {
         term::warn(table.error().message());
         return text(500, "the server's owners file is invalid");
     }
-    auto scopes = load_scopes(data_dir() / "scopes.toml");
+    auto scopes = owners::load_scopes(data_dir() / "scopes.toml");
     if (!scopes) {
         term::warn(scopes.error().message());
         return text(500, "the server's scopes file is invalid");
@@ -683,7 +836,7 @@ HttpResponse Registry::owners(const HttpRequest& request, const std::string& nam
                 .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
                 .body = owners::format_owner_list(owners::all_owners(*table, *scopes, name))};
     }
-    if (request.method != "PUT" && request.method != "DELETE") {
+    if (!changes) {
         return {.status = 405, .headers = {{"Allow", "GET, HEAD, PUT, DELETE"}}, .body = {}};
     }
     auto token = authorize(request, "owners", name);
@@ -700,7 +853,7 @@ HttpResponse Registry::owners(const HttpRequest& request, const std::string& nam
     if (!names) {
         return text(400, names.error().message());
     }
-    auto users = load_users(data_dir() / "users.toml");
+    auto users = owners::load_users(data_dir() / "users.toml");
     if (!users) {
         return text(500, "the server's users file is invalid");
     }
@@ -757,18 +910,18 @@ HttpResponse Registry::search(const HttpRequest& request) const {
         }
         limit = std::min<std::size_t>(parsed, 1000);
     }
+    const std::shared_lock guard{locks_->search};
     return {.status = 200,
             .headers = {{"Content-Type", "text/plain; charset=utf-8"}},
             .body = serialize_search_file(rank(search_, query, limit))};
 }
 
 Result<void> Registry::refresh_search(const std::string& name) {
-    const auto file = options_.root / index_path(name);
-    return update_search_file(options_.root, name)
-        .and_then([&] { return sign(options_.root / kSearchFile); })
-        .and_then([&] { return fs::read_file(file); })
-        .and_then([&](const std::string& text) { return parse_index_file(text, name, file.string()); })
+    return update_search_file(*storage_, name)
+        .and_then([&] { return sign(std::string{kSearchFile}); })
+        .and_then([&] { return versions_of(name); })
         .transform([&](const std::vector<IndexVersion>& versions) {
+            const std::scoped_lock guard{locks_->search};
             std::erase_if(search_, [&](const SearchEntry& e) { return e.name == name; });
             if (auto entry = search_entry(name, versions)) {
                 search_.push_back(std::move(*entry));
@@ -776,13 +929,64 @@ Result<void> Registry::refresh_search(const std::string& name) {
         });
 }
 
-Result<void> Registry::sign(const path& file) {
+Result<void> Registry::sign(const std::string& key) {
     if (!options_.signing_key) {
         return {};
     }
-    return fs::read_file(file).and_then([&](const std::string& content) {
-        return fs::write_file(file.string() + ".sig", signing::sign(content, *options_.signing_key));
+    return storage_->read(key).and_then([&](const std::optional<std::string>& content) {
+        return storage_->write(key + ".sig", signing::sign(content.value_or(""), *options_.signing_key)).and_then([&] {
+            return update_file_list(*storage_, {key}, *options_.signing_key, time::system_now());
+        });
     });
+}
+
+Result<void> Registry::renew_file_list(std::int64_t now) {
+    if (!options_.signing_key) {
+        return {};
+    }
+    auto lock = lock_writes();
+    if (!lock) {
+        return forward_error(lock);
+    }
+    const auto& key = *options_.signing_key;
+    // Only what this server signed: listing a file someone else put there would vouch for it.
+    const auto is_ours = [&](const std::string& name) -> Result<bool> {
+        const auto text = storage_->read(name);
+        const auto signature = storage_->read(name + ".sig");
+        if (!text || !signature) {
+            return std::unexpected(!text ? text.error() : signature.error());
+        }
+        return *text && *signature &&
+               signing::verify(**text, **signature, {signing::public_key(key)}, name).has_value();
+    };
+    if (const auto list = load_file_list(*storage_, key); list && *list) {
+        // Every change since has updated it, but for config.toml, which is edited by hand.
+        return is_ours("config.toml").and_then([&](bool ours) {
+            return replace_file_list(*storage_, **list,
+                                     ours ? std::vector<std::string>{"config.toml"} : std::vector<std::string>{}, key,
+                                     now, kListValidity);
+        });
+    }
+    auto stored = storage_->list();
+    if (!stored) {
+        return forward_error(stored);
+    }
+    std::vector<std::string> ours;
+    for (const auto& file : *stored) {
+        constexpr std::string_view kSignature = ".sig";
+        if (!file.ends_with(kSignature)) {
+            continue;
+        }
+        auto name = file.substr(0, file.size() - kSignature.size());
+        auto mine = name == kFileList ? Result<bool>{false} : is_ours(name);
+        if (!mine) {
+            return forward_error(mine);
+        }
+        if (*mine) {
+            ours.push_back(std::move(name));
+        }
+    }
+    return write_file_list(*storage_, ours, key, now, kListValidity);
 }
 
 HttpResponse Registry::publish(const HttpRequest& request, const std::string& name, const Version& version) {
@@ -790,9 +994,23 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     if (!token) {
         return token.error();
     }
-    const bool new_package = !fs::exists(options_.root / index_path(name));
-    if (auto denied = check_owner(*token, name, !new_package)) {
+    const auto index_file = index_path(name);
+    // Asked again when the lock is held: another upload may have come first.
+    const auto refuse = [&]() -> std::optional<HttpResponse> {
+        const auto stored = storage_->size(index_file);
+        return stored ? check_owner(*token, name, stored->has_value()) : text(500, stored.error().message());
+    };
+    if (auto denied = refuse()) {
         return *denied;
+    }
+    const auto publisher = Quota::publisher(token->user.value_or(""), token->name);
+    if (publisher) {
+        if (const auto wait = quota_->try_upload(*publisher, time::system_now())) {
+            auto refused = text(429, std::format("`{}` may send {} uploads per hour; try again in {} min", *publisher,
+                                                 options_.limits.uploads_per_hour, (*wait + 59) / 60));
+            refused.headers.emplace_back("Retry-After", std::to_string(*wait));
+            return refused;
+        }
     }
     // The body: u32 LE length, the index entry, u32 LE length, the archive, then for each prebuilt
     // binary its path and its bytes, each also after a u32 LE length.
@@ -833,11 +1051,9 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
                                      checksum));
     }
 
-    const auto index_file = options_.root / index_path(name);
-    if (fs::exists(index_file)) {
-        auto existing = fs::read_file(index_file).and_then([&](const std::string& t) {
-            return parse_index_file(t, name, index_file.string());
-        });
+    // Why the version can't be added to what is stored now.
+    const auto conflict = [&]() -> std::optional<HttpResponse> {
+        const auto existing = versions_of(name);
         if (!existing) {
             return text(500, existing.error().message());
         }
@@ -846,11 +1062,16 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
                                          "version)",
                                          name, version));
         }
+        return std::nullopt;
+    };
+    if (auto refused = conflict()) {
+        return *refused;
     }
 
     // Unpack the archive and check that its cx.toml says what the entry says.
     const auto prefix = std::format("{}-{}", package_file_name(name), version);
-    const TempDir tmp{options_.root / ".cx-registry" / "tmp" / std::format("{}-{}", prefix, fs::hex(fs::fnv1a(checksum)))};
+    static std::atomic<unsigned> uploads{0}; // the same archive may be uploaded twice at the same time
+    const TempDir tmp{data_dir() / "tmp" / std::format("{}-{}", prefix, ++uploads)};
     if (auto cleared =
             fs::remove_all(tmp.get()).and_then([&](std::uintmax_t) { return fs::create_directories(tmp.get()); });
         !cleared) {
@@ -900,6 +1121,10 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
         return text(400, "the upload has binaries the index entry doesn't list");
     }
     expected->binaries = entry.binaries;
+    // Clients from before this key don't send it; the archive's cx.toml says it.
+    if (!entry.freestanding) {
+        entry.freestanding = expected->freestanding;
+    }
     if (serialize_index_version(*expected) != serialize_index_version(entry)) {
         return text(400, "the index entry doesn't match the package's cx.toml (its dependencies, features or "
                          "build scripts differ); publish with `cx publish`");
@@ -910,16 +1135,46 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
     for (const auto& [path, bytes] : binaries) {
         package.binaries.push_back({.path = path, .bytes = std::string{bytes}});
     }
-    auto published =
-        publish_static(index_, name, package, *expected).and_then([&] { return sign(index_file); }).and_then([&] {
-            return refresh_search(name);
-        });
+    std::uint64_t size = archive.size();
+    for (const auto& [path, bytes] : binaries) {
+        size += bytes.size();
+    }
+
+    // From here on one at a time. Another upload may have come first: look again.
+    const auto lock = lock_writes();
+    if (!lock) {
+        return text(500, lock.error().message());
+    }
+    if (auto denied = refuse()) {
+        return *denied;
+    }
+    if (auto refused = conflict()) {
+        return *refused;
+    }
+    if (publisher) {
+        if (const auto fits = quota_->check_storage(*publisher, size); !fits) {
+            return text(403, fits.error().message());
+        }
+    }
+    auto published = publish_static(index_, *storage_, name, package, *expected)
+                         .and_then([&] { return sign(index_file); })
+                         .and_then([&] { return refresh_search(name); });
     if (!published) {
         return text(500, published.error().message());
     }
+    if (publisher) {
+        quota_->add_storage(*publisher, size);
+    }
+    const auto all = versions_of(name);
+    const auto newest = all ? search_entry(name, *all) : std::nullopt;
+    if (newest && newest->version == version.to_string()) {
+        web_->set_readme(name, find_readme(tmp.get() / prefix));
+    }
+    web_->add_version(name, *expected, index_);
+    web_->changed();
     // The first publish by a user makes them the package's only owner; a scoped one has its scope's.
     if (token->user && package_scope(name).empty()) {
-        auto table = load_owners(data_dir() / "owners.toml");
+        auto table = owners::load_owners(data_dir() / "owners.toml");
         if (table && !table->contains(name)) {
             table->emplace(name, std::vector<std::string>{*token->user});
             table = fs::write_file(data_dir() / "owners.toml", owners::format_owners(*table)).transform([&] {
@@ -930,7 +1185,7 @@ HttpResponse Registry::publish(const HttpRequest& request, const std::string& na
             term::warn(std::format("could not record the owner of `{}`: {}", name, table.error().message()));
         }
     }
-    log("publish", name, version.to_string(), *token);
+    log("publish", name, version.to_string(), *token, size);
     std::println(stderr, "published {} {}", name, version);
     return text(201, std::format("published {} {}", name, version));
 }
@@ -941,27 +1196,138 @@ HttpResponse Registry::yank(const HttpRequest& request, const std::string& name,
     if (!token) {
         return token.error();
     }
-    const auto file = options_.root / index_path(name);
-    if (!fs::exists(file)) {
+    const auto lock = lock_writes();
+    if (!lock) {
+        return text(500, lock.error().message());
+    }
+    const auto file = index_path(name);
+    const auto stored = storage_->read(file);
+    if (!stored) {
+        return text(500, stored.error().message());
+    }
+    if (!*stored) {
         return text(404, std::format("`{}` is not in this registry", name));
     }
     if (auto denied = check_owner(*token, name, true)) {
         return *denied;
     }
-    auto updated = fs::read_file(file)
-                       .and_then([&](const std::string& t) { return set_yanked(t, version, yanked); });
+    auto updated = set_yanked(**stored, version, yanked);
     if (!updated) {
         return text(404, updated.error().message());
     }
-    auto written = fs::write_file(file, *updated).and_then([&] { return sign(file); }).and_then([&] {
+    auto written = storage_->write(file, *updated).and_then([&] { return sign(file); }).and_then([&] {
         return refresh_search(name);
     });
     if (!written) {
         return text(500, written.error().message());
     }
+    web_->changed();
     log(yanked ? "yank" : "unyank", name, version.to_string(), *token);
     std::println(stderr, "{} {} {}", yanked ? "yanked" : "un-yanked", name, version);
     return text(200, std::format("{} {} {}", yanked ? "yanked" : "un-yanked", name, version));
+}
+
+namespace {
+
+/// The platform a check's name means: `linux-x86_64` (a host) or a `--target` triple.
+cfg::Platform check_platform(std::string_view name) {
+    const auto dash = name.find('-');
+    const auto os = name.substr(0, dash);
+    if (dash != std::string_view::npos && (os == "linux" || os == "macos" || os == "windows")) {
+        const auto rest = os == "linux" ? "unknown-linux-gnu" : os == "macos" ? "apple-darwin" : "pc-windows-msvc";
+        return cfg::from_triple(std::format("{}-{}", name.substr(dash + 1), rest));
+    }
+    return cfg::from_triple(name);
+}
+
+bool is_platform_name(std::string_view name) {
+    return !name.empty() && name.size() <= 64 && std::ranges::all_of(name, [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.';
+    });
+}
+
+} // namespace
+
+HttpResponse Registry::pending_checks(const HttpRequest& request) {
+    // `*`: only a token for every package may see the whole queue.
+    if (auto token = authorize(request, "check", "*"); !token) {
+        return token.error();
+    }
+    const auto platform = query_param(request.query, "platform").value_or("");
+    if (!is_platform_name(platform)) {
+        return text(400, "`platform` must name one, e.g. `linux-x86_64`");
+    }
+    auto packages = collect_packages(*storage_);
+    auto checks = load_checks(*storage_);
+    if (!packages || !checks) {
+        return text(500, !packages ? packages.error().message() : checks.error().message());
+    }
+    std::set<std::pair<std::string, std::string>> done;
+    for (const auto& check : *checks) {
+        if (check.platform == platform) {
+            done.emplace(check.name, check.version);
+        }
+    }
+    struct Pending {
+        std::int64_t published = 0;
+        std::string name;
+        std::string version;
+        auto operator<=>(const Pending&) const = default;
+    };
+    std::vector<Pending> pending;
+    const auto target = check_platform(platform);
+    for (const auto& package : *packages) {
+        for (const auto& version : package.versions) {
+            auto number = version.version.to_string();
+            if (!version.yanked && builds_on(version, target) && !done.contains({package.name, number})) {
+                pending.push_back({version.published.value_or(0), package.name, std::move(number)});
+            }
+        }
+    }
+    std::ranges::sort(pending);
+    std::string body;
+    for (const auto& item : pending | std::views::take(kMaxPending)) {
+        body +=
+            std::format("[[version]]\nname = {}\nversion = {}\n", toml::quote(item.name), toml::quote(item.version));
+    }
+    return {.status = 200, .headers = {{"Content-Type", "text/plain; charset=utf-8"}}, .body = std::move(body)};
+}
+
+HttpResponse Registry::record_check(const HttpRequest& request, const std::string& name, const Version& version) {
+    auto token = authorize(request, "check", name);
+    if (!token) {
+        return token.error();
+    }
+    const auto body = toml::parse(request.body, "the request");
+    const auto* platform = body ? toml::find(*body, "platform") : nullptr;
+    const auto* ok = body ? toml::find(*body, "ok") : nullptr;
+    if (platform == nullptr || !platform->is_string() || !is_platform_name(platform->as_string()) || ok == nullptr ||
+        !ok->is_bool()) {
+        return text(400, "expected `platform = \"linux-x86_64\"` and `ok = true` or `false`");
+    }
+    const auto lock = lock_writes();
+    if (!lock) {
+        return text(500, lock.error().message());
+    }
+    const auto versions = versions_of(name);
+    if (!versions) {
+        return text(500, versions.error().message());
+    }
+    if (!std::ranges::contains(*versions, version, &IndexVersion::version)) {
+        return text(404, std::format("`{}` {} is not in this registry", name, version));
+    }
+    auto recorded = registry::record_check(*storage_, {.name = name,
+                                                       .version = version.to_string(),
+                                                       .platform = platform->as_string(),
+                                                       .ok = ok->as_bool(),
+                                                       .checked = time::system_now()})
+                        .and_then([&] { return sign(std::string{kChecksFile}); });
+    if (!recorded) {
+        return text(500, recorded.error().message());
+    }
+    web_->changed();
+    return text(200, std::format("recorded that {} {} {} on {}", name, version, ok->as_bool() ? "builds" : "fails",
+                                 platform->as_string()));
 }
 
 // --- the connection loop ------------------------------------------------------
@@ -970,6 +1336,8 @@ namespace {
 
 /// Reads one request, answers it and closes the connection.
 void handle_connection(Registry& registry, const net::Socket& socket) {
+    // A client that sends its headers a byte at a time mustn't keep a thread busy.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{kTimeoutSeconds};
     std::string data;
     std::array<char, 16384> buffer{};
     std::size_t head_end = std::string::npos;
@@ -983,6 +1351,9 @@ void handle_connection(Registry& registry, const net::Socket& socket) {
         }
         data.append(buffer.data(), *n);
         head_end = data.find("\r\n\r\n");
+        if (head_end == std::string::npos && std::chrono::steady_clock::now() > deadline) {
+            return;
+        }
         if (head_end == std::string::npos && data.size() > kMaxHead) {
             reply(text(413, "the request headers are too large"));
             return;
@@ -1055,13 +1426,6 @@ path tokens_path(const args::Matches& m, const path& root) {
     return explicit_file ? path{*explicit_file} : root / ".cx-registry" / "tokens.toml";
 }
 
-Result<std::vector<Token>> load_tokens(const path& file) {
-    if (!fs::exists(file)) {
-        return std::vector<Token>{};
-    }
-    return fs::read_file(file).and_then([&](const std::string& t) { return parse_tokens(t, file.string()); });
-}
-
 const args::Option kTokens{"tokens", 0, "FILE", "The tokens file (default: <ROOT>/.cx-registry/tokens.toml)"};
 const args::Option kKey{"signing-key", 0, "FILE", "Sign index files with this key (from `cx index keygen`)"};
 
@@ -1080,7 +1444,12 @@ std::vector<args::Command> commands() {
          {{"listen", 0, "HOST:PORT", "Where to listen (default: 127.0.0.1:8080; port 0 picks a free one)"},
           kTokens,
           kKey,
-          {"max-upload", 0, "MIB", "The largest accepted upload, in MiB (default: 64)"}},
+          {"max-upload", 0, "MIB", "The largest accepted upload, in MiB (default: 64)"},
+          {"quota", 0, "MIB", "What a user's packages may take together, in MiB (default: no limit)"},
+          {"max-uploads-per-hour", 0, "N", "How often a user may upload within an hour (default: no limit)"},
+          {"storage", 0, "URL", "Keep the index and archives in an object store: s3://<BUCKET>[/<PREFIX>]"},
+          {"s3-endpoint", 0, "URL", "The object store's address (default: Amazon's for AWS_REGION)"},
+          {"threads", 0, "N", "How many requests are handled at the same time (default: 8)"}},
          std::nullopt},
         {"token",
          "Manage publish tokens: `token add|list|remove`",
@@ -1089,17 +1458,18 @@ std::vector<args::Command> commands() {
           {"NAME", "The token's name (remove)", false}},
          {{"name", 0, "NAME", "The new token's name (add)"},
           {"scope", 0, "SCOPE",
-           "publish, yank or owners (repeatable; default: all three with --user, else the first two)", true},
+           "publish, yank, owners or check (repeatable; default: the first three with --user, else the first two)",
+           true},
           {"package", 0, "GLOB", "Only for these packages (repeatable; default: all)", true},
           {"user", 0, "USER", "The token's user, who may then only publish packages they own (add)"},
           kTokens},
          std::nullopt},
         {"user",
-         "Manage users, who own packages: `user add|list|remove`",
-         {{"ACTION", "add, list or remove", true},
+         "Manage users, who own packages: `user add|list|remove|link`",
+         {{"ACTION", "add, list, remove or link", true},
           {"ROOT", "The index directory", true},
-          {"NAME", "The user (add, remove)", false}},
-         {kTokens},
+          {"NAME", "The user (add, remove, link)", false}},
+         {{"github-id", 0, "N", "The number of the user's GitHub account (link)"}, kTokens},
          std::nullopt},
         {"team",
          "Manage teams of users, which can own packages as `team:<name>`: `team add|list|remove`",
@@ -1186,6 +1556,80 @@ Result<int> cmd_init(const args::Matches& m) {
         });
 }
 
+std::string variable(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? value : "";
+}
+
+/// `--storage s3://...`: the bucket, with the usual AWS variables. Null without the option.
+Result<std::unique_ptr<Storage>> open_storage(const args::Matches& m) {
+    const auto where = m.value("storage");
+    if (!where) {
+        if (m.value("s3-endpoint")) {
+            return fail_kind(ErrorKind::Usage, "`--s3-endpoint` needs `--storage s3://<BUCKET>`");
+        }
+        return nullptr;
+    }
+    S3Options s3;
+    if (auto parsed = parse_s3_url(*where, s3); !parsed) {
+        return forward_error(parsed);
+    }
+    s3.credentials = {.region = variable("AWS_REGION"),
+                      .access_key = variable("AWS_ACCESS_KEY_ID"),
+                      .secret_key = variable("AWS_SECRET_ACCESS_KEY")};
+    if (s3.credentials.access_key.empty() || s3.credentials.secret_key.empty()) {
+        return fail("`--storage {}` needs the bucket's credentials in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",
+                    *where);
+    }
+    s3.endpoint = m.value("s3-endpoint").value_or("");
+    while (s3.endpoint.ends_with('/')) {
+        s3.endpoint.pop_back();
+    }
+    if (s3.credentials.region.empty()) {
+        if (s3.endpoint.empty()) {
+            return fail("`--storage {}` needs the bucket's region in AWS_REGION (or `--s3-endpoint` for a store that "
+                        "isn't Amazon's)",
+                        *where);
+        }
+        s3.credentials.region = "us-east-1"; // what other stores take when they have no regions
+    }
+    if (s3.endpoint.empty()) {
+        s3.endpoint = std::format("https://s3.{}.amazonaws.com", s3.credentials.region);
+    }
+    if (!http::is_http_url(s3.endpoint)) {
+        return fail("`--s3-endpoint` must be an https:// address, not `{}`", s3.endpoint);
+    }
+    return std::make_unique<S3Storage>(std::move(s3));
+}
+
+/// Accounts through GitHub, when `.cx-registry/github.toml` exists.
+Result<void> open_accounts(const path& root, Options& options) {
+    const auto file = root / ".cx-registry" / "github.toml";
+    if (!fs::exists(file)) {
+        return {};
+    }
+    return fs::read_file(file)
+        .and_then([&](const std::string& text) { return accounts::parse_settings(text, file.string()); })
+        .and_then([&](accounts::Settings settings) {
+            settings.client_secret = variable("CX_GITHUB_CLIENT_SECRET");
+            return Index::open(root.string()).and_then([&](const Index& index) -> Result<void> {
+                options.public_url = public_address(index);
+                if (options.public_url.empty()) {
+                    return fail("signing in with GitHub needs the registry's address: set `api = "
+                                "\"https://<HOST>/api\"` in `{}`",
+                                (root / "config.toml").string());
+                }
+                if (settings.client_secret.empty()) {
+                    return fail("`{}` turns on signing in with GitHub, which needs the OAuth app's client secret in "
+                                "CX_GITHUB_CLIENT_SECRET",
+                                file.string());
+                }
+                options.github = std::move(settings);
+                return {};
+            });
+        });
+}
+
 Result<int> cmd_serve(const args::Matches& m) {
     const path root{*m.positional(0)};
     auto listen_at = parse_listen(m.value("listen").value_or("127.0.0.1:8080"));
@@ -1208,8 +1652,40 @@ Result<int> cmd_serve(const args::Matches& m) {
         }
         options.max_upload = value << 20U;
     }
-    return Registry::open(std::move(options)).and_then([&](Registry registry) {
-        return serve(registry, listen_at->first, listen_at->second).transform([] { return 0; });
+    const auto number = [&](std::string_view option, std::uint64_t max) -> Result<std::optional<std::uint64_t>> {
+        const auto given = m.value(option);
+        if (!given) {
+            return std::optional<std::uint64_t>{};
+        }
+        std::uint64_t value = 0;
+        auto [ptr, ec] = std::from_chars(given->data(), given->data() + given->size(), value);
+        if (ec != std::errc{} || ptr != given->data() + given->size() || value == 0 || value > max) {
+            return fail("`--{}` must be a number from 1 to {}", option, max);
+        }
+        return std::optional{value};
+    };
+    auto quota = number("quota", std::uint64_t{1} << 30U);
+    auto uploads = number("max-uploads-per-hour", 1'000'000);
+    auto threads = number("threads", 256);
+    for (const auto& given : {std::ref(quota), std::ref(uploads), std::ref(threads)}) {
+        if (!given.get()) {
+            return forward_error(given.get());
+        }
+    }
+    auto storage = open_storage(m);
+    if (!storage) {
+        return forward_error(storage);
+    }
+    if (auto set = open_accounts(root, options); !set) {
+        return forward_error(set);
+    }
+    options.limits = {.storage = quota->value_or(0) << 20U, .uploads_per_hour = uploads->value_or(0)};
+    return Registry::open(std::move(options), std::move(*storage)).and_then([&](Registry registry) -> Result<int> {
+        if (auto renewed = registry.renew_file_list(time::system_now()); !renewed) {
+            return forward_error(renewed);
+        }
+        return serve(registry, listen_at->first, listen_at->second, static_cast<unsigned>(threads->value_or(8)))
+            .transform([] { return 0; });
     });
 }
 
@@ -1264,7 +1740,7 @@ Result<int> cmd_token(const args::Matches& m) {
     }
     const auto user = m.value("user");
     if (user) {
-        auto users = load_users(root / ".cx-registry" / "users.toml");
+        auto users = owners::load_users(root / ".cx-registry" / "users.toml");
         if (!users) {
             return forward_error(users);
         }
@@ -1299,7 +1775,7 @@ Result<int> cmd_user(const args::Matches& m) {
     const auto action = *m.positional(0);
     const path root{*m.positional(1)};
     const auto file = root / ".cx-registry" / "users.toml";
-    auto users = load_users(file);
+    auto users = owners::load_users(file);
     if (!users) {
         return forward_error(users);
     }
@@ -1314,6 +1790,29 @@ Result<int> cmd_user(const args::Matches& m) {
     const auto name = m.positional(2);
     if (!name || !is_valid_name(*name)) {
         return fail("usage: `cx-registry user {} <ROOT> <NAME>` (letters, digits, `-` and `_`)", action);
+    }
+    const auto links_file = root / ".cx-registry" / "accounts.toml";
+    auto links = fs::exists(links_file) ? fs::read_file(links_file).and_then([&](const std::string& t) {
+        return accounts::parse_links(t, links_file.string());
+    })
+                                        : Result<accounts::Links>{accounts::Links{}};
+    if (!links) {
+        return forward_error(links);
+    }
+    if (action == "link") {
+        const auto id = m.value("github-id").value_or("");
+        if (id.empty() || !std::ranges::all_of(id, [](char c) { return c >= '0' && c <= '9'; })) {
+            return fail("`cx-registry user link` needs `--github-id <N>`: the `id` of "
+                        "https://api.github.com/users/<LOGIN>");
+        }
+        if (!users->has_user(*name)) {
+            return fail("there is no user `{0}`; create it with `cx-registry user add {1} {0}`", *name, root.string());
+        }
+        links->insert_or_assign(id, *name);
+        return fs::write_file(links_file, accounts::format_links(*links)).transform([&] {
+            term::status("Linked", "user `{}` to the GitHub account {}", *name, id);
+            return 0;
+        });
     }
     const auto tokens_file = tokens_path(m, root);
     auto tokens = load_tokens(tokens_file);
@@ -1338,7 +1837,7 @@ Result<int> cmd_user(const args::Matches& m) {
             });
     }
     if (action != "add") {
-        return fail("unknown `cx-registry user` action `{}` (expected `add`, `list` or `remove`)", action);
+        return fail("unknown `cx-registry user` action `{}` (expected `add`, `list`, `remove` or `link`)", action);
     }
     if (users->has_user(*name)) {
         return fail("the user `{}` already exists; give them another token with `cx-registry token add {} --user {} "
@@ -1369,7 +1868,7 @@ Result<int> cmd_team(const args::Matches& m) {
     const auto action = *m.positional(0);
     const path root{*m.positional(1)};
     const auto file = root / ".cx-registry" / "users.toml";
-    auto users = load_users(file);
+    auto users = owners::load_users(file);
     if (!users) {
         return forward_error(users);
     }
@@ -1425,7 +1924,7 @@ Result<int> cmd_scope(const args::Matches& m) {
     const auto action = *m.positional(0);
     const path root{*m.positional(1)};
     const auto file = root / ".cx-registry" / "scopes.toml";
-    auto scopes = load_scopes(file);
+    auto scopes = owners::load_scopes(file);
     if (!scopes) {
         return forward_error(scopes);
     }
@@ -1462,7 +1961,7 @@ Result<int> cmd_scope(const args::Matches& m) {
         if (owners_given.empty()) {
             return fail("`cx-registry scope add` needs `--owner <OWNER>`: a user, or `team:<name>`");
         }
-        auto users = load_users(root / ".cx-registry" / "users.toml");
+        auto users = owners::load_users(root / ".cx-registry" / "users.toml");
         if (!users) {
             return forward_error(users);
         }
@@ -1590,7 +2089,7 @@ Result<int> cmd_owner(const args::Matches& m) {
     const auto package = *m.positional(2);
     const auto owner = m.positional(3);
     const auto file = root / ".cx-registry" / "owners.toml";
-    auto table = load_owners(file);
+    auto table = owners::load_owners(file);
     if (!table) {
         return forward_error(table);
     }
@@ -1601,7 +2100,7 @@ Result<int> cmd_owner(const args::Matches& m) {
             }
         }
         if (const std::string scope{package_scope(package)}; !scope.empty()) {
-            auto scopes = load_scopes(root / ".cx-registry" / "scopes.toml");
+            auto scopes = owners::load_scopes(root / ".cx-registry" / "scopes.toml");
             if (!scopes) {
                 return forward_error(scopes);
             }
@@ -1618,7 +2117,7 @@ Result<int> cmd_owner(const args::Matches& m) {
     }
     auto& list = (*table)[package];
     if (action == "add") {
-        auto users = load_users(root / ".cx-registry" / "users.toml");
+        auto users = owners::load_users(root / ".cx-registry" / "users.toml");
         if (!users) {
             return forward_error(users);
         }
@@ -1653,17 +2152,53 @@ Result<int> cmd_owner(const args::Matches& m) {
 
 } // namespace
 
-Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port) {
+Result<void> serve(Registry& registry, const std::string& host, std::uint16_t port, unsigned threads) {
     return net::listen(host, port).and_then([&](const net::Listener& listener) -> Result<void> {
         const bool v6 = host.find(':') != std::string::npos;
         term::status("Listening", "on http://{}{}{}:{}", v6 ? "[" : "", host, v6 ? "]" : "", listener.port);
+        // Connections wait here for a free thread. Never more than a few: the others wait in the
+        // system's own queue, where they cost nothing.
+        std::mutex lock;
+        std::condition_variable changed;
+        std::deque<net::Socket> waiting;
+        const std::size_t most = std::size_t{threads} * 2;
+        // std::thread, not std::jthread: Apple's libc++ only has jthread behind -fexperimental-library.
+        std::vector<std::thread> workers;
+        for (unsigned i = 0; i < threads; ++i) {
+            workers.emplace_back([&] {
+                for (;;) {
+                    std::unique_lock guard{lock};
+                    changed.wait(guard, [&] { return !waiting.empty(); });
+                    const auto connection = std::move(waiting.front());
+                    waiting.pop_front();
+                    guard.unlock();
+                    changed.notify_all();
+                    handle_connection(registry, connection);
+                }
+            });
+        }
+        // The clients refuse a list of files that has expired, so it is signed again long before that.
+        workers.emplace_back([&registry] {
+            for (;;) {
+                std::this_thread::sleep_for(kListRenewal);
+                if (auto renewed = registry.renew_file_list(time::system_now()); !renewed) {
+                    term::warn(std::format("could not sign `{}` again: {}", kFileList, renewed.error().message()));
+                }
+            }
+        });
+        // The loop only ends with the process, and so do the threads.
         for (;;) {
             auto connection = net::accept(listener, kTimeoutSeconds);
             if (!connection) {
                 term::warn(connection.error().message());
+                std::this_thread::sleep_for(std::chrono::milliseconds{100}); // e.g. out of file descriptors
                 continue;
             }
-            handle_connection(registry, *connection);
+            std::unique_lock guard{lock};
+            changed.wait(guard, [&] { return waiting.size() < most; });
+            waiting.push_back(std::move(*connection));
+            guard.unlock();
+            changed.notify_all();
         }
     });
 }
@@ -1702,6 +2237,16 @@ Result<int> run(std::span<const std::string> args) {
         }
         if (command->name == "serve") {
             return cmd_serve(m);
+        }
+        // The others may change the same files as a running server.
+        const auto action = m.positional(0).value_or("");
+        std::optional<FileLock> lock;
+        if (action != "list" && m.positional(1) && fs::exists(path{*m.positional(1)} / "config.toml")) {
+            auto locked = lock_data_dir(*m.positional(1));
+            if (!locked) {
+                return forward_error(locked);
+            }
+            lock.emplace(std::move(*locked));
         }
         if (command->name == "user") {
             return cmd_user(m);

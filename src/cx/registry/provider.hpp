@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -154,6 +155,11 @@ private:
     /** Whether `name` was selected as a stand-in for the root's Conan or xmake declaration. */
     [[nodiscard]] bool is_external_override(const std::string& name) const;
     [[nodiscard]] const LockedPackage* locked(const Package& pkg) const;
+    /** The same, for a package of the registry `source`. */
+    [[nodiscard]] const LockedPackage* locked(const std::string& name, const std::string& source) const;
+    /** Which revision of a version to use: cx.lock's, else the newest that isn't yanked or too new for a cooldown. */
+    [[nodiscard]] const IndexVersion& choose_revision(const std::string& name, const std::string& source,
+                                                      std::span<const IndexVersion> revisions) const;
     /** Whether `version` of `pkg` is pinned by cx.lock or, after a merge, by the other side. */
     [[nodiscard]] bool pinned(const Package& pkg, const Version& version) const;
     /// Whether a version needs a newer language standard than the root allows.

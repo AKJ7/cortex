@@ -227,6 +227,30 @@ TEST_CASE("presets: bare-metal targets with GNU cross compilers and QEMU") {
     REQUIRE_OK(v8);
     CHECK(presets::config_section("thumbv8m.main-none-eabi", *v8).contains("[target.\"thumbv8m.main-none-eabi\"]"));
 
+    // cx's own cross compiler, when PATH has none; PATH's wins otherwise.
+    auto managed = fake({});
+    managed.managed = [](std::string_view target) -> Result<std::optional<compilers::Installed>> {
+        if (target != "arm-none-eabi") {
+            return std::nullopt;
+        }
+        return compilers::Installed{
+            .family = compilers::Family::Gcc, .version = "15.3.0", .dir = "/cache/gcc", .target = std::string{target}};
+    };
+    const auto own = presets::settings("thumbv7m-none-eabi", {}, managed);
+    REQUIRE_OK(own);
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    CHECK_EQ(own->cc, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-gcc" + exe});
+    CHECK_EQ(own->cxx, std::optional<std::filesystem::path>{"/cache/gcc/bin/arm-none-eabi-g++" + exe});
+    CHECK_ERR(presets::settings("riscv32imac-unknown-none-elf", {}, managed));
+    auto both = arm;
+    both.managed = managed.managed;
+    CHECK_EQ(presets::settings("thumbv7m-none-eabi", {}, both)->cc,
+             std::optional<std::filesystem::path>{"/opt/arm/bin/arm-none-eabi-gcc"});
+
     // No cross compiler: the message says which one to install.
     const auto missing = presets::settings("thumbv6m-none-eabi", {}, fake({}));
     REQUIRE(!missing);

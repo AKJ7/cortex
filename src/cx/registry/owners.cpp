@@ -11,6 +11,7 @@
 #include "cx/formats/toml_schema.hpp"
 #include "cx/project/manifest.hpp"
 #include "cx/support/fs.hpp"
+#include "cx/support/time.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -205,6 +206,24 @@ std::vector<std::string> all_owners(const Owners& owners, const Owners& scopes, 
     return out;
 }
 
+Result<Users> load_users(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Users{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_users(text, file.string());
+    });
+}
+
+Result<Owners> load_owners(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Owners{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_owners(text, file.string());
+    });
+}
+
+Result<Owners> load_scopes(const std::filesystem::path& file) {
+    return !fs::exists(file) ? Owners{} : fs::read_file(file).and_then([&](const std::string& text) {
+        return parse_scopes(text, file.string());
+    });
+}
+
 bool owns(const Owners& owners, const Users& users, std::string_view package, std::string_view user) {
     const auto it = owners.find(package);
     if (it == owners.end() || !users.has_user(user)) {
@@ -268,7 +287,45 @@ std::string format_event(const Event& event, std::string_view time) {
         out += std::format("user = {}\n", toml::quote(event.user));
     }
     out += std::format("token = {}\n", toml::quote(event.token));
+    if (event.size) {
+        out += std::format("size = {}\n", *event.size);
+    }
     return out;
+}
+
+Result<std::vector<Event>> parse_log(std::string_view text, std::string_view origin) {
+    return toml::parse(text, origin).and_then([&](const toml::Table& doc) -> Result<std::vector<Event>> {
+        std::vector<Event> out;
+        const auto* events = toml::find(doc, "event");
+        if (events == nullptr) {
+            return out;
+        }
+        if (!events->is_array()) {
+            return fail("in `{}`: `event` must be an array of tables (`[[event]]`)", origin);
+        }
+        for (const auto& item : events->as_array()) {
+            const auto field = [&](std::string_view key) -> std::string {
+                const auto* value = item.is_table() ? item.find(key) : nullptr;
+                return value != nullptr && value->is_string() ? value->as_string() : std::string{};
+            };
+            Event event{.action = field("action"),
+                        .package = field("package"),
+                        .detail = field("detail"),
+                        .user = field("user"),
+                        .token = field("token")};
+            const auto time = time::parse_rfc3339(field("time"));
+            if (event.action.empty() || !time) {
+                return fail("in `{}`: every `[[event]]` needs an `action` and a `time`", origin);
+            }
+            event.time = *time;
+            if (const auto* size = item.find("size");
+                size != nullptr && size->is_integer() && size->as_integer() >= 0) {
+                event.size = static_cast<std::uint64_t>(size->as_integer());
+            }
+            out.push_back(std::move(event));
+        }
+        return out;
+    });
 }
 
 Result<void> log(const std::filesystem::path& file, const Event& event) {

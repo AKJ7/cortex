@@ -1,5 +1,6 @@
 add_executable(cx_unit_tests
     unit/main.cpp
+    unit/test_accounts.cpp
     unit/test_agent.cpp
     unit/test_archive.cpp
     unit/test_args.cpp
@@ -18,6 +19,7 @@ add_executable(cx_unit_tests
     unit/test_conan_xmake.cpp
     unit/test_config.cpp
     unit/test_coverage.cpp
+    unit/test_diagnostic.cpp
     unit/test_diff.cpp
     unit/test_dist.cpp
     unit/test_exclude_newer.cpp
@@ -30,6 +32,7 @@ add_executable(cx_unit_tests
     unit/test_hygiene.cpp
     unit/test_inspect.cpp
     unit/test_importer.cpp
+    unit/test_index_tools.cpp
     unit/test_install.cpp
     unit/test_layout.cpp
     unit/test_limits.cpp
@@ -47,6 +50,7 @@ add_executable(cx_unit_tests
     unit/test_pkg_config.cpp
     unit/test_policy.cpp
     unit/test_prebuilt.cpp
+    unit/test_revisions.cpp
     unit/test_process.cpp
     unit/test_msvc.cpp
     unit/test_ninja_gen.cpp
@@ -66,6 +70,8 @@ add_executable(cx_unit_tests
     unit/test_scopes.cpp
     unit/test_script.cpp
     unit/test_server.cpp
+    unit/test_registry_service.cpp
+    unit/test_s3_storage.cpp
     unit/test_std_module.cpp
     unit/test_signing.cpp
     unit/test_solver.cpp

@@ -214,7 +214,14 @@ TEST_CASE("std module: compile commands") {
 TEST_CASE("std module: how CMake gets it") {
     CHECK(std_module::cmake_uses_cache(clang21(), false));
     CHECK(!std_module::cmake_uses_cache(clang21(), true)); // a toolchain file's flags are CMake's
-    CHECK(!std_module::cmake_uses_cache(gcc15(), false));  // GCC reads BMIs through CMake's own mapper
+#ifndef _WIN32
+    // GCC reads them through `cx __gcc-mapper`, whose command line can't quote a path.
+    CHECK(std_module::cmake_uses_cache(gcc15(), false, {"/usr/bin/cx", "/home/me/my-app_1.0"}));
+    CHECK(!std_module::cmake_uses_cache(gcc15(), false, {"/usr/bin/cx", "/home/me/my app"}));
+    CHECK(!std_module::cmake_uses_cache(gcc15(), false, {"/usr/bin/cx", "/home/me/a$b"}));
+    CHECK(!std_module::cmake_uses_cache(gcc15(), true, {"/usr/bin/cx"}));
+#endif
+    CHECK(!std_module::cmake_uses_cache(gcc15(), false)); // the paths aren't known
 
     const std::vector<std_module::Module> modules{
         {.name = "std", .source = "/usr/include/c++/15/bits/std.cc"},
@@ -227,8 +234,36 @@ TEST_CASE("std module: how CMake gets it") {
     CHECK(contains(sources, "-DCX_STD_BASE_DIRS=/usr/include/c++/15/bits"));
 
     std_module::Built built{.identity = "x", .dir = "/c", .bmis = {{"std", "/c/std.pcm"}}, .objects = {"/c/std.o"}};
-    const auto cached = std_module::cmake_args(gcc, modules, built);
+    const auto mapped = std_module::cmake_args(gcc, modules, built, "/usr/bin/cx");
+    CHECK(contains(mapped, "-DCX_STD_MODULE=mapper"));
+    CHECK(contains(mapped, "-DCX_STD_MAPPER=/usr/bin/cx"));
+    CHECK(contains(mapped, "-DCX_STD_BMIS=std=/c/std.pcm"));
+    CHECK(contains(mapped, "-DCX_STD_BASE_DIRS=/usr/include/c++/15/bits")); // for a CMake that can't use the mapper
+    const std_module::Request clang{.compiler = clang21(), .standard = 23, .flags = {}};
+    const auto cached = std_module::cmake_args(clang, modules, built);
     CHECK(contains(cached, "-DCX_STD_MODULE=cached"));
     CHECK(contains(cached, "-DCX_STD_BMIS=std=/c/std.pcm"));
     CHECK(contains(cached, "-DCX_STD_OBJECTS=/c/std.o"));
+}
+
+TEST_CASE("std module: GCC's module mapper answers from CMake's map and the cached modules") {
+    auto modules = std_module::parse_gcc_mapper("$root .\n# a comment\nshapes CMakeFiles/cx_a.dir/shapes.gcm\r\n"
+                                                "shapes:detail CMakeFiles/cx_a.dir/shapes-detail.gcm\n\nbroken\n");
+    CHECK_EQ(modules.size(), 2u);
+    modules.emplace("std", "/cache/std modules/std.gcm");
+    // What GCC 15 sends, message by message.
+    CHECK_EQ(std_module::gcc_mapper_answer("HELLO 1 GCC ''", modules), "HELLO 1 cx\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("HELLO 1 GCC 'main.cpp' ;\nMODULE-REPO", modules),
+             "HELLO 1 cx ;\nPATHNAME .\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("INCLUDE-TRANSLATE /usr/include/stdc-predef.h", modules), "BOOL FALSE\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("MODULE-EXPORT shapes", modules),
+             "PATHNAME CMakeFiles/cx_a.dir/shapes.gcm\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("MODULE-COMPILED shapes", modules), "OK\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("MODULE-IMPORT 'shapes:detail' ;\nMODULE-IMPORT std", modules),
+             "PATHNAME CMakeFiles/cx_a.dir/shapes-detail.gcm ;\nPATHNAME '/cache/std modules/std.gcm'\n");
+    CHECK_EQ(std_module::gcc_mapper_answer("MODULE-IMPORT 'sh\\61pes'", modules),
+             "PATHNAME CMakeFiles/cx_a.dir/shapes.gcm\n");
+    CHECK(std_module::gcc_mapper_answer("MODULE-IMPORT nope", modules).starts_with("ERROR "));
+    CHECK(std_module::gcc_mapper_answer("MODULE-IMPORT", modules).starts_with("ERROR "));
+    CHECK(std_module::gcc_mapper_answer("", modules).starts_with("ERROR "));
 }

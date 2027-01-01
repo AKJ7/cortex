@@ -93,6 +93,9 @@ add_library(cx_core STATIC
     src/cx/commands/discover.cpp
     src/cx/commands/dist.cpp
     src/cx/commands/hygiene.cpp
+    src/cx/commands/index_init.cpp
+    src/cx/commands/index_lint.cpp
+    src/cx/commands/index_tools.cpp
     src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp
     src/cx/commands/doc.cpp
@@ -125,6 +128,7 @@ add_library(cx_core STATIC
     src/cx/formats/toml.cpp
     src/cx/formats/toml_schema.cpp
     src/cx/formats/xz.cpp
+    src/cx/formats/yaml.cpp
     src/cx/formats/zip.cpp
     src/cx/project/cfg.cpp
     src/cx/project/importer.cpp
@@ -137,13 +141,24 @@ add_library(cx_core STATIC
     src/cx/project/script.cpp
     src/cx/project/workspace.cpp
     src/cx/registry/binary.cpp
+    src/cx/registry/accounts.cpp
+    src/cx/registry/checks.cpp
+    src/cx/registry/file_list.cpp
     src/cx/registry/index.cpp
+    src/cx/registry/index_import.cpp
+    src/cx/registry/outside.cpp
     src/cx/registry/owners.cpp
     src/cx/registry/provider.cpp
     src/cx/registry/publish.cpp
+    src/cx/registry/quota.cpp
     src/cx/registry/search.cpp
+    src/cx/registry/s3_storage.cpp
     src/cx/registry/server.cpp
+    src/cx/registry/server_account.cpp
+    src/cx/registry/site.cpp
+    src/cx/registry/storage.cpp
     src/cx/registry/trusted_publishing.cpp
+    src/cx/registry/web.cpp
     src/cx/resolve/links.cpp
     src/cx/resolve/lockfile.cpp
     src/cx/resolve/resolver.cpp
@@ -151,6 +166,7 @@ add_library(cx_core STATIC
     src/cx/resolve/version_set.cpp
     src/cx/solver/pubgrub.cpp
     src/cx/solver/report.cpp
+    src/cx/support/diagnostic.cpp
     src/cx/support/fs.cpp
     src/cx/support/lock_posix.cpp
     src/cx/support/lock_win.cpp
@@ -160,6 +176,7 @@ add_library(cx_core STATIC
     src/cx/support/process.cpp
     src/cx/support/process_posix.cpp
     src/cx/support/process_win.cpp
+    src/cx/support/suggest.cpp
     src/cx/support/term.cpp
     src/cx/support/time.cpp
 )
@@ -179,7 +196,7 @@ add_custom_command(
 target_sources(cx_core PRIVATE "${_cx_skills_data}")
 target_compile_definitions(cx_core PUBLIC "CX_VERSION=\"${PROJECT_VERSION}\"")
 target_compile_features(cx_core PUBLIC cxx_std_23)
-target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto)
+target_link_libraries(cx_core PRIVATE CURL::libcurl cx_monocypher cx_crypto miette::miette)
 
 if(MSVC)
     # /utf-8: the sources are UTF-8 (e.g. the box-drawing characters of `cx tree`).

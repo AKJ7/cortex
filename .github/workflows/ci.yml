@@ -25,12 +25,15 @@ jobs:
       matrix:
         include:
           # zsh and fish: the e2e test checks their completion scripts when they're installed; with
-          # MinGW-w64 it builds for `--target x86_64-w64-mingw32`.
+          # MinGW-w64 it builds for `--target x86_64-w64-mingw32`, and with the Arm compiler and QEMU it
+          # runs firmware and its test cases on an emulated board.
           - name: linux-gcc
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
-            apt: zsh fish g++-mingw-w64-x86-64
+            apt: >-
+              zsh fish g++-mingw-w64-x86-64
+              gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib qemu-system-arm
             werror: "ON"
           # Clang 19 or newer: with Clang 18 (the runner's default), libstdc++'s
           # <expected> sees __cpp_concepts < 202002L and declares no std::expected.
@@ -161,6 +164,43 @@ jobs:
           "@
           $p = Start-Process cmd.exe -ArgumentList "/c", "run.cmd" -WorkingDirectory $dir -UseNewEnvironment -NoNewWindow -Wait -PassThru
           exit $p.ExitCode
+
+  # tests/perf.sh: startup, no-op and incremental builds, and resolving, against their budgets, and on
+  # a pull request also against its base branch, built and timed on the same runner.
+  performance:
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build cx, and the base branch's for a pull request
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          build() {
+            for attempt in 1 2 3; do
+              cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release && break
+              [ "$attempt" = 3 ] && return 1
+              sleep $((attempt * 15))
+            done
+            cmake --build "$2" --target cx --parallel 4
+          }
+          build . "$RUNNER_TEMP/head"
+          if [ -n "$BASE_REF" ]; then
+            git worktree add "$RUNNER_TEMP/base-src" "origin/$BASE_REF"
+            build "$RUNNER_TEMP/base-src" "$RUNNER_TEMP/base"
+          fi
+
+      # A shared runner is slower than a developer's machine, and less even: twice the budgets.
+      - name: Measure
+        env:
+          CX_PERF_SCALE: "2"
+          BASE_REF: ${{ github.base_ref }}
+        run: bash tests/perf.sh "$RUNNER_TEMP/head/cx" ${BASE_REF:+"$RUNNER_TEMP/base/cx"}
 
   # Builds cortex with the latest released cx instead of CMakeLists.txt, as a user
   # would build any cx package. This catches a cx.toml that the released cx can't

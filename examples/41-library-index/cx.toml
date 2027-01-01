@@ -1,0 +1,29 @@
+# Making an index of libraries that know nothing about cx. `slug` stands for one: a plain CMake
+# project whose releases are in upstream/. ports/ has its vcpkg port, from which cx drafts the
+# index entry. The index is written to target/index, where .cx/config.toml looks for it, so run
+# these in order. The first line stands for the upstream project's website.
+#
+#   python3 -m http.server 8000 --bind 127.0.0.1 --directory upstream &
+#   cx index init target/index                  # config.toml, and GitHub workflows for a real one
+#   cx index import vcpkg ports slug --index target/index       # Added slug v1.0.0
+#   cat target/index/sl/ug/slug                 # the entry: url, checksum, license, CMake options
+#   cx index check slug --index target/index    # builds it as a user would, in debug and release
+#   cx run -- "Hello, World!"                   # hello-world- (slug 1.0.0)
+#
+# Upstream has fixed the `-` at the end in 1.1.0:
+#
+#   cx index bump slug --index target/index     # finds, checks and adds slug v1.1.0
+#   cx update && cx run -- "Hello, World!"      # hello-world (slug 1.1.0)
+#   cx index site target/index target/site      # a website: open target/site/index.html
+#   kill %1                                     # stops the server
+#
+# With a clone of vcpkg: `cx index import vcpkg ~/src/vcpkg/ports fmt --index target/index`.
+# The public index, https://github.com/AKJ7/cx-index, is made with the same commands.
+[package]
+name = "library_index"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+slug = { version = "^1", registry = "demo" }

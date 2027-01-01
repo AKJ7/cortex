@@ -961,10 +961,10 @@ C++ compiler: /usr/bin/g++ (g++ (GCC) 15.2.0)
   `[build] defines` of any package, the profile's `defines`, `CX_FEATURE_<PACKAGE>_<FEATURE>` with
   what enabled the feature (as `cx why NAME[FEATURE]` says), and static libraries'
   `<ID>_STATIC_DEFINE`.
-- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard` or a profile's
-  `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
-  reproducible output, `flags` and `link-flags` (through `inherits`), CMake's build type defaults
-  (`-O3`, `-g`), `[build] flags` and `link-flags`, the members' `[lints]` (or the default
+- **`--flag FLAG`:** the standard (`-std=c++23`, from `package.standard`, `c-standard`, a library's
+  `interface-standard` or a profile's `standard`), the profile's opt-level, debug info, sanitizers, LTO, coverage, fuzzing,
+  reproducible output, `flags`, `c-flags`, `cxx-flags` and `link-flags` (through `inherits`),
+  CMake's build type defaults (`-O3`, `-g`), the same keys of `[build]`, the members' `[lints]` (or the default
   warnings) and `-Werror`. A flag matches exactly, as a prefix (`-O`), or as one entry of a list
   (`-fsanitize=address` in `-fsanitize=address,undefined`).
 - **`--toolchain`:** the C++ and C compilers (the managed release, or the program and its
@@ -1204,7 +1204,8 @@ Manage a static registry index: signing keys, signatures and search.toml
 
 **Usage:** `cx index [OPTIONS] <COMMAND>`
 
-See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.md#search).
+See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#search) and
+[Maintaining an index of upstream libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
 
 **Commands:**
 
@@ -1213,6 +1214,14 @@ See [Signed indexes](../security.md#signed-indexes) and [Search](../registries.m
 | `cx index keygen` | Write a new secret signing key, and print its public key |
 | `cx index sign` | Sign every index file in a directory, or one file |
 | `cx index search` | Write search.toml (what `cx search` reads) from the index's package files |
+| `cx index init` | Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it |
+| `cx index import` | Draft entries from vcpkg ports or Conan recipes |
+| `cx index check` | Build versions as a user would, with nothing from the cache |
+| `cx index lint` | Check entries without building them: fields, overlays, dependencies, and that published versions stay |
+| `cx index revise` | Copy a published entry as its next revision, to repair it there |
+| `cx index archives` | Download upstream's archives, and report those that changed or are gone |
+| `cx index bump` | Add upstream's newest releases of packages |
+| `cx index site` | Write the index's website: a page per package, index.json and a feed of new versions |
 | `cx index pubkey` | Print the public key of a secret key |
 
 ### cx index keygen
@@ -1233,6 +1242,14 @@ Sign every index file in a directory, or one file
 
 **Usage:** `cx index sign [OPTIONS] [PATH]`
 
+Writes `<file>.sig` next to every index file, and `files.toml`: the signed list of them all with their
+checksums and the time. cx refuses a file that isn't the listed one, so nobody can serve an old copy of it.
+With `--valid-for 14d`, cx also refuses the whole index when it wasn't signed again for that long: use it where
+a schedule signs the index, as in the workflows of `cx index init`. Signing again keeps the time that was given
+before; `--valid-for 0` removes it. See [Signed indexes](../security.md#signed-indexes).
+
+A single file, such as a release's `cx-release.toml`, only gets its signature.
+
 **Arguments:**
 
 | Argument | Description |
@@ -1244,6 +1261,7 @@ Sign every index file in a directory, or one file
 | Option | Description |
 | --- | --- |
 | `--key <FILE>` | The secret key to sign with |
+| `--valid-for <TIME>` | cx refuses the index after this long unless it is signed again (`14d`; default: as before, or never) |
 
 ### cx index search
 
@@ -1262,6 +1280,222 @@ Write search.toml (what `cx search` reads) from the index's package files
 | Option | Description |
 | --- | --- |
 | `--key <FILE>` | Also sign search.toml with this secret key |
+
+### cx index init
+
+Start the repository of an index: config.toml, and GitHub workflows that check, update and publish it
+
+**Usage:** `cx index init [OPTIONS] [DIR]`
+
+Writes `config.toml`, a README and three GitHub workflows: one builds the versions a pull request
+changes, one proposes upstream's new releases every night, and one signs the index and publishes it with
+its website on GitHub Pages. It never overwrites a file.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[DIR]` | Where to write it (default: .) |
+
+### cx index import
+
+Draft entries from vcpkg ports or Conan recipes
+
+**Usage:** `cx index import [OPTIONS] <KIND> <FROM> [-- <ARGS>...]`
+
+Reads the archive's URL and hash, the version, the license, the dependencies and the CMake options
+from vcpkg ports or Conan recipes, without running them. It downloads each archive, checks it
+against the recorded hash, applies the port's patches (the changed files become the entry's
+overlay) and appends the entry to the index. What it can't translate faithfully is printed and
+written above the entry as `# TODO:` comments. Versions the index has already are skipped.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<KIND>` | What to read: `vcpkg` or `conan` |
+| `<FROM>` | vcpkg's `ports` or conan-center-index's `recipes` directory |
+| `[ARGS]...` | The ports or recipes |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--version <VERSION>` | The recipe's version (Conan; default: the newest) |
+| `--dry-run` | Print the entries instead of adding them |
+
+### cx index check
+
+Build versions as a user would, with nothing from the cache
+
+**Usage:** `cx index check [OPTIONS] [-- <ARGS>...]`
+
+Builds each version as a dependency of a small generated program that includes one of its headers,
+in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
+It fails with exit code 6 when a version doesn't build.
+
+`--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
+CI on pull requests; with `--dependents`, it builds the newest versions of the packages that depend on
+those instead. `--all` takes the newest version of every package. `--shard 2/4` builds the second
+quarter of them, so that several machines can share the work. The program includes the header that the
+entry names (`header`), else the one named after the package. `--feature-sets` also builds a package
+without its default features and with all its features.
+
+`--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
+it asks the registry which versions have no result for this platform, builds them, and sends the
+results. **It runs the build scripts of packages other people published, so run it in a machine or
+container that holds nothing else.**
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[ARGS]...` | The packages, as `NAME` (its newest version) or `NAME@VERSION` |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--profile <NAME>` | Build this profile (repeatable; default: debug and release) |
+| `--target <TRIPLE>` | Cross-compile for this target instead of the host (repeatable) |
+| `--header <HEADER>` | The header the test program includes (`""`: none) |
+| `--record` | Write the results into the index's checks.toml |
+| `--changed-since <REF>` | Check what was added or changed since this branch or commit |
+| `--dependents` | With `--changed-since`: check what depends on the changed packages instead |
+| `--all` | Check the newest version of every package |
+| `--shard <K/N>` | Only check the K-th of N parts, to spread the work over machines |
+| `--feature-sets` | Also build with no features and with all of them |
+| `--pending` | Check what a `cx-registry` has no result for, and send it the results |
+| `--registry <NAME>` | The registry of `--pending` (default: the default one) |
+| `--every <TIME>` | With `--pending`: look for new versions this often (`5m`), forever |
+
+### cx index lint
+
+Check entries without building them: fields, overlays, dependencies, and that published versions stay
+
+**Usage:** `cx index lint [OPTIONS]`
+
+Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
+`license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
+index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
+`# TODO:` lines that `cx index import` left; and a revision of a version that is there twice.
+
+With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
+that were there already: they can be yanked, but not changed or removed, because projects have them in
+their `cx.lock`. `cx index revise` makes the entry that a repair goes into.
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--changed-since <REF>` | Only what was added or changed since this branch or commit |
+
+### cx index revise
+
+Copy a published entry as its next revision, to repair it there
+
+**Usage:** `cx index revise [OPTIONS] <PACKAGE>`
+
+Appends a copy of the version's entry with the next `revision`, a new `published` time and a copy of its
+overlay, and leaves the published entry alone. Make the repair in the copy. New resolutions and `cx update`
+take it; projects that have the version in their `cx.lock` keep what they have until then. See
+[Repairing a published entry](../registries.md#repairing-a-published-entry).
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<PACKAGE>` | The package, as `NAME` (its newest version) or `NAME@VERSION` |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+
+### cx index archives
+
+Download upstream's archives, and report those that changed or are gone
+
+**Usage:** `cx index archives [OPTIONS]`
+
+Compares every version that isn't yanked and has a `url` with its checksum. With `--out <DIR>`, the
+archives are kept as `DIR/archives/<sha256>`, and those that are there already aren't downloaded again.
+Uploaded somewhere and named as `archive-mirror` in the index's `config.toml`, cx reads them when
+upstream's archive is gone. See
+[Archives that change or disappear](../registries.md#archives-that-change-or-disappear).
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--out <DIR>` | Keep them as DIR/archives/&lt;sha256&gt;, for an `archive-mirror` |
+
+### cx index bump
+
+Add upstream's newest releases of packages
+
+**Usage:** `cx index bump [OPTIONS] [-- <ARGS>...]`
+
+Finds upstream's newer releases: from the repository's tags for archives on GitHub and GitLab, else
+by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
+checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
+`--all` goes through every package that has an upstream archive.
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `[ARGS]...` | The packages |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--version <VERSION>` | Upstream's version to add (default: the newest) |
+| `--all` | Every package with an upstream archive |
+| `--no-check` | Don't build the new version |
+| `--dry-run` | Print the new entries instead of adding them |
+
+### cx index site
+
+Write the index's website: a page per package, index.json and a feed of new versions
+
+**Usage:** `cx index site [OPTIONS] <DIR> <OUT>`
+
+Writes plain files that any web server can host. The package pages show the versions, their license,
+platforms (from `platforms` and `checks.toml`), dependencies and dependents. `--advisories` adds what a
+checkout of an advisory database knows about them. `--repository` links each package to its entry.
+
+`--outside <DIR>` lets the search also find the libraries of Conan, vcpkg and xmake, below the index's own
+and marked as not checked, with the `cx add` line for each. It reads the checkouts `<DIR>/conan`
+(conan-center-index), `<DIR>/vcpkg` and `<DIR>/xmake` (xmake-repo) as text and runs nothing in them.
+See [Maintaining an index of upstream
+libraries](../registries.md#maintaining-an-index-of-upstream-libraries).
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<DIR>` | The index directory |
+| `<OUT>` | Where to write the site |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--url <URL>` | The site's address, for the links in the feed |
+| `--title <TEXT>` | The site's title (default: `cx packages`) |
+| `--readme` | Download each package's newest version to show its README |
+| `--advisories <DIR>` | Show the advisories of this directory on the packages' pages |
+| `--repository <URL>` | The index's repository on GitHub, to link to its entries and issues |
+| `--intro` | Say on the start page what cx is and how to install it |
+| `--outside <DIR>` | Let the search find the packages of the `conan/`, `vcpkg/` and `xmake/` checkouts in this directory |
 
 ### cx index pubkey
 
@@ -1615,8 +1849,9 @@ Compare the public API with the last published version, and check the version bu
 
 **Usage:** `cx semver-check [OPTIONS]`
 
-Compares the public API (`include/`) with the newest older version in the registry, prints the
-changes, and fails when the version bump is too small for them. Needs Clang. `cx package` and
+Compares the public API (the headers in `include/` and what C++20 modules export) with the newest
+older version in the registry, prints the changes, and fails when the version bump is too small
+for them. Needs Clang. `cx package` and
 `cx publish` run the same check (`--no-semver-check` skips it).
 
 Every header has to compile on its own, with the dependencies and dev-dependencies. To leave one
@@ -1655,8 +1890,9 @@ Versions already in the registry are skipped, and nothing is uploaded before eve
 packaged and checked. Members must depend on each other by version. See
 [Publishing a workspace](../publishing.md#publishing-a-workspace).
 
-`--dry-run` runs every check without uploading. When no registry is configured, it skips the ones
-that need it (the version, the dependencies' registry, the API) with a warning.
+`--dry-run` runs every check without uploading. When no registry is configured, it compares with the
+public index, or skips the checks that need one (the version, the dependencies' registry, the API)
+with a warning if that can't be reached.
 
 **Options:**
 
@@ -2233,8 +2469,20 @@ Serve the registry and its publish API
 **Usage:** `cx-registry serve [OPTIONS] <ROOT>`
 
 Serves the index directory (no dot files) with ETags and implements the publish API. Every upload
-is checked before anything is written. It handles one request at a time and has no TLS: put it
-behind a reverse proxy.
+is checked before anything is written. `/` is a website: a page per package with its versions,
+README, dependents and downloads, and the published sources. It has no TLS: put it behind a reverse
+proxy.
+
+`--quota` and `--max-uploads-per-hour` count for each user, and for each repository that publishes
+with [trusted publishing](../publishing.md#trusted-publishing-from-ci); tokens without a user are the
+administrator's and have no limits.
+
+With `--storage`, the public files live in a bucket of an S3 object store, and `ROOT` keeps only
+`config.toml` and the server's own files. The credentials are `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_REGION`; see [Object stores](../publishing.md#object-stores).
+
+With `ROOT/.cx-registry/github.toml`, people sign in with GitHub to make their own accounts, tokens and
+scopes; see [Accounts through GitHub](../publishing.md#accounts-through-github).
 
 **Arguments:**
 
@@ -2250,6 +2498,11 @@ behind a reverse proxy.
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 | `--signing-key <FILE>` | Sign index files with this key (from `cx index keygen`) |
 | `--max-upload <MIB>` | The largest accepted upload, in MiB (default: 64) |
+| `--quota <MIB>` | What a user's packages may take together, in MiB (default: no limit) |
+| `--max-uploads-per-hour <N>` | How often a user may upload within an hour (default: no limit) |
+| `--storage <URL>` | Keep the index and archives in an object store: s3://&lt;BUCKET&gt;[/&lt;PREFIX&gt;] |
+| `--s3-endpoint <URL>` | The object store's address (default: Amazon's for AWS_REGION) |
+| `--threads <N>` | How many requests are handled at the same time (default: 8) |
 
 ### cx-registry token
 
@@ -2257,7 +2510,9 @@ Manage publish tokens: `token add|list|remove`
 
 **Usage:** `cx-registry token [OPTIONS] <ACTION> <ROOT> [NAME]`
 
-`add` prints the new token once; the tokens file stores only its SHA-256.
+`add` prints the new token once; the tokens file stores only its SHA-256. The scope `check` is for
+[the worker that builds what is published](../publishing.md#building-what-is-published), and only works
+without `--user`.
 
 **Arguments:**
 
@@ -2272,14 +2527,14 @@ Manage publish tokens: `token add|list|remove`
 | Option | Description |
 | --- | --- |
 | `--name <NAME>` | The new token's name (add) |
-| `--scope <SCOPE>` | publish, yank or owners (repeatable; default: all three with --user, else the first two) |
+| `--scope <SCOPE>` | publish, yank, owners or check (repeatable; default: the first three with --user, else the first two) |
 | `--package <GLOB>` | Only for these packages (repeatable; default: all) |
 | `--user <USER>` | The token's user, who may then only publish packages they own (add) |
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 
 ### cx-registry user
 
-Manage users, who own packages: `user add|list|remove`
+Manage users, who own packages: `user add|list|remove|link`
 
 **Usage:** `cx-registry user [OPTIONS] <ACTION> <ROOT> [NAME]`
 
@@ -2287,18 +2542,22 @@ Manage users, who own packages: `user add|list|remove`
 publish and yank only the packages the user owns; see
 [Package owners](../publishing.md#package-owners).
 
+`user link --github-id <N>` lets a GitHub account sign in as an existing user; see
+[Accounts through GitHub](../publishing.md#accounts-through-github).
+
 **Arguments:**
 
 | Argument | Description |
 | --- | --- |
-| `<ACTION>` | add, list or remove |
+| `<ACTION>` | add, list, remove or link |
 | `<ROOT>` | The index directory |
-| `[NAME]` | The user (add, remove) |
+| `[NAME]` | The user (add, remove, link) |
 
 **Options:**
 
 | Option | Description |
 | --- | --- |
+| `--github-id <N>` | The number of the user's GitHub account (link) |
 | `--tokens <FILE>` | The tokens file (default: &lt;ROOT&gt;/.cx-registry/tokens.toml) |
 
 ### cx-registry team

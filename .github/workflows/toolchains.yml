@@ -1,0 +1,120 @@
+# Builds the toolchains cx downloads (toolchains/README.md): GCC for Linux, cross compilers, and musl
+# sysroots for Clang, each from source in a container and tried out there.
+#
+# To release:
+#   1. Update toolchains/sources.txt, commit, and run this workflow by hand: it builds and tests
+#      everything, and publishes nothing.
+#   2. `git tag toolchains-<YYYY-MM-DD> && git push origin toolchains-<YYYY-MM-DD>` makes a GitHub release
+#      with the archives, their sources and the signed toolchains.toml.
+#   3. `toolchains/release.py pin toolchains.toml` writes the release into cx's source; the next cx has it.
+#
+# Signing: the repository secret CX_TOOLCHAIN_SIGNING_KEY (a secret key from `cx index keygen`), whose
+# public key is `kToolchainKeys` in src/cx/buildsys/toolchain_pins.hpp. A tag without it fails.
+name: toolchains
+
+on:
+  push:
+    tags: ["toolchains-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolchains-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        recipe:
+          - gcc
+          - gcc:x86_64-linux-musl
+          - gcc:aarch64-linux-musl
+          - gcc:x86_64-linux-gnu
+          - gcc:aarch64-linux-gnu
+          - gcc:armv7-linux-gnueabihf
+          - gcc:riscv64-linux-gnu
+          - gcc:arm-none-eabi
+          - gcc:riscv64-unknown-elf
+        exclude: # the native compiler
+          - { runner: ubuntu-24.04, recipe: "gcc:x86_64-linux-gnu" }
+          - { runner: ubuntu-24.04-arm, recipe: "gcc:aarch64-linux-gnu" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    env:
+      RECIPE: ${{ matrix.recipe }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and test
+        run: toolchains/run.sh "$RECIPE" "$RUNNER_TEMP/out"
+
+      - name: Try the sysroot with Clang
+        if: matrix.runner == 'ubuntu-24.04' && endsWith(matrix.recipe, '-linux-musl')
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy clang lld qemu-user-static
+          target="${RECIPE#gcc:}"
+          mkdir sysroot && tar -xJf "$RUNNER_TEMP"/out/dist/sysroot-*.tar.xz -C sysroot --strip-components=1
+          printf '#include <cstdio>\n#include <stdexcept>\nint main() { try { throw std::runtime_error("caught"); } catch (const std::exception& e) { std::puts(e.what()); } }\n' > try.cpp
+          clang++ "--target=$target" --sysroot="$PWD/sysroot" -static -fuse-ld=lld try.cpp -o try
+          [[ "$("qemu-${target%%-*}-static" ./try)" == caught ]]
+
+      - id: name
+        run: echo "name=${RECIPE//:/-}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/out/dist/*.tar.xz
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: AKJ7/cortex/setup-cx@v1
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: toolchain-*
+          path: dist
+          merge-multiple: true
+
+      - name: Sign the release
+        env:
+          CX_TOOLCHAIN_SIGNING_KEY: ${{ secrets.CX_TOOLCHAIN_SIGNING_KEY }}
+        run: |
+          [[ -n "$CX_TOOLCHAIN_SIGNING_KEY" ]] ||
+            { echo "::error::the secret CX_TOOLCHAIN_SIGNING_KEY is not set"; exit 1; }
+          (umask 077 && printf '%s\n' "$CX_TOOLCHAIN_SIGNING_KEY" > "$RUNNER_TEMP/key")
+          toolchains/release.py table dist --sign "$RUNNER_TEMP/key" \
+            --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          rm "$RUNNER_TEMP/key"
+
+      # The licenses of GCC, binutils, glibc and Linux's headers ask for the sources next to the programs.
+      - name: Add the sources
+        run: |
+          toolchains/fetch.sh sources
+          tar -cf dist/sources.tar sources toolchains
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.xz
+
+      # Never the repository's latest release: that is where the install scripts and `cx self update` look.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "Toolchains ${GITHUB_REF_NAME#toolchains-}" \
+            --notes "Compilers that cx downloads for \`compiler = \"gcc@...\"\` and for \`--target\`. This is not a release of cx." \
+            dist/*

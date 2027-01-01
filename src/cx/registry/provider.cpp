@@ -7,6 +7,7 @@
  */
 #include "cx/registry/provider.hpp"
 
+#include "cx/buildsys/firmware.hpp"
 #include "cx/buildsys/foreign.hpp"
 #include "cx/commands/vendor.hpp"
 #include "cx/config/config.hpp"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <deque>
 #include <functional>
+#include <ranges>
 
 namespace cx::registry {
 
@@ -218,8 +220,15 @@ Result<Index*> Provider::index_for(const std::optional<std::string>& registry) {
         if (auto it = indexes_.find(url); it != indexes_.end()) {
             return &it->second;
         }
+        const auto choose = [this](const std::string& source) {
+            return [this, source](const std::string& name,
+                                  std::span<const IndexVersion> revisions) -> const IndexVersion& {
+                return choose_revision(name, source, revisions);
+            };
+        };
         if (vendor_dir) {
             return Index::open_vendored(url, *vendor_dir).transform([&](Index index) {
+                index.choose_revisions(choose(index.source_id()));
                 return &indexes_.emplace(url, std::move(index)).first->second;
             });
         }
@@ -236,6 +245,7 @@ Result<Index*> Provider::index_for(const std::optional<std::string>& registry) {
             if (options_.staging && options_.staging->url == url) {
                 index.stage(options_.staging->packages);
             }
+            index.choose_revisions(choose(index.source_id()));
             return &indexes_.emplace(url, std::move(index)).first->second;
         });
     });
@@ -334,11 +344,46 @@ Result<PackageId> Provider::declare(const Dependency& declared, PackageId by) {
     });
 }
 
-const LockedPackage* Provider::locked(const Package& pkg) const {
-    if (options_.update || std::ranges::contains(options_.update_packages, pkg.name)) {
+const LockedPackage* Provider::locked(const Package& pkg) const { return locked(pkg.name, pkg.source); }
+
+const LockedPackage* Provider::locked(const std::string& name, const std::string& source) const {
+    if (options_.update || std::ranges::contains(options_.update_packages, name)) {
         return nullptr;
     }
-    return lock_.find(pkg.name, pkg.source);
+    return lock_.find(name, source);
+}
+
+const IndexVersion& Provider::choose_revision(const std::string& name, const std::string& source,
+                                              std::span<const IndexVersion> revisions) const {
+    const auto version = revisions.front().version.to_string();
+    const auto revision_of = [&](const LockedPackage& entry) -> const IndexVersion* {
+        if (entry.name != name || entry.source != source || entry.version != version) {
+            return nullptr;
+        }
+        const auto it = std::ranges::find(revisions, entry.revision, &IndexVersion::revision);
+        return it == revisions.end() ? nullptr : &*it;
+    };
+    if (const auto* lock = locked(name, source)) {
+        if (const auto* kept = revision_of(*lock)) {
+            return *kept;
+        }
+        for (const auto& other : options_.lock_alternatives) {
+            if (const auto* kept = revision_of(other)) {
+                return *kept;
+            }
+        }
+    }
+    if (dates_.active()) {
+        // A repair is as new as a release: until it is old enough, the revision before it stays in use.
+        const auto* before = previous_.find(name, source);
+        const auto* kept = before != nullptr ? revision_of(*before) : nullptr;
+        for (const auto& v : revisions | std::views::reverse) {
+            if (!v.yanked && !dates_.excludes(v.published, &v == kept)) {
+                return v;
+            }
+        }
+    }
+    return current_revision(revisions);
 }
 
 Result<void> Provider::locate(PackageId package) {
@@ -424,7 +469,7 @@ Result<const std::vector<IndexVersion>*> Provider::index_versions(PackageId pack
     return index->versions(name, lock != nullptr)
         .and_then([&](const std::vector<IndexVersion>* list) -> Result<const std::vector<IndexVersion>*> {
             const bool has_locked = lock == nullptr || std::ranges::any_of(*list, [&](const IndexVersion& v) {
-                                        return v.version.to_string() == lock->version;
+                                        return v.version.to_string() == lock->version && v.revision == lock->revision;
                                     });
             return has_locked ? Result<const std::vector<IndexVersion>*>{list} : index->refresh(name);
         })
@@ -520,7 +565,7 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
             if ((it->yanked || (it->version.is_prerelease() && !p.allow_prerelease)) && !is_locked) {
                 continue;
             }
-            if (deny && !is_locked && too_new(it->language, it->standard)) {
+            if (deny && !is_locked && too_new(it->language, it->public_standard())) {
                 packages_[package].standard_filtered = true;
                 continue;
             }
@@ -535,7 +580,8 @@ Result<std::vector<Version>> Provider::base_versions(PackageId package) {
                 } else {
                     // What cx.lock already has stays, even for `cx update`: a cooldown only delays upgrades.
                     const auto* before = previous_.find(p.name, p.source);
-                    const bool kept = before != nullptr && before->version == it->version.to_string();
+                    const bool kept = before != nullptr && before->version == it->version.to_string() &&
+                                      before->revision == it->revision;
                     if (auto why = dates_.excludes(it->published, kept)) {
                         if (!packages_[package].date_excluded) {
                             const auto hint = why->contains("exclude-newer")
@@ -886,7 +932,7 @@ std::optional<Version> Provider::choose(PackageId package, const std::vector<Ver
             continue;
         }
         const bool cx_fits = !cx_versions || !needs_newer_cx(*entry);
-        if (cx_fits && (!standards || !too_new(entry->language, entry->standard))) {
+        if (cx_fits && (!standards || !too_new(entry->language, entry->public_standard()))) {
             return v;
         }
         if (cx_fits && !buildable) {
@@ -1245,6 +1291,38 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         }
     }
 
+    // A freestanding build: what the index knows to be hosted-only is refused before it is downloaded.
+    // (Entries that don't say, and other sources, are checked once their cx.toml is here.)
+    if (options_.check_freestanding && !options_.all_platforms && firmware::is_freestanding(root_, platform)) {
+        std::set<std::string> linked{root_.name}; // not build-dependencies: those run on the host
+        std::deque<std::string> queue{root_.name};
+        while (!queue.empty()) {
+            const auto parent = std::move(queue.front());
+            queue.pop_front();
+            for (const auto& name : edges[parent]) {
+                auto it = selected.find(name);
+                if (it == selected.end() || !linked.insert(name).second) {
+                    continue;
+                }
+                queue.push_back(name);
+                const auto& package = packages_[it->second.first];
+                if (package.external_override || package.declaration->kind != Dependency::Kind::Registry) {
+                    continue;
+                }
+                auto entry = index_entry(it->second.first, it->second.second);
+                if (!entry) {
+                    return forward_error(entry);
+                }
+                if ((*entry)->freestanding == false) {
+                    return fail("this build is freestanding (`freestanding = true` in `[target.<...>.build]`), but "
+                                "`{} {}`, which `{}` depends on, needs a hosted C or C++ library, its registry entry "
+                                "says; use another version or package, or make the dependency platform-specific",
+                                name, it->second.second, parent);
+                }
+            }
+        }
+    }
+
     // --- fetch the active registry packages, in parallel per registry ---
     std::map<Index*, std::vector<ArchiveRequest>> downloads;
     for (const auto& name : active) {
@@ -1309,6 +1387,7 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
         lock_entry.commit = pkg.commit;
         if (iv != nullptr) {
             lock_entry.checksum = iv->checksum;
+            lock_entry.revision = iv->revision;
         }
         // A changed patch file is a lockfile change, so --locked notices it.
         const auto patch_spec = root_.patches.find(name);
@@ -1341,10 +1420,10 @@ Result<Resolution> Provider::materialize(const solver::Solution& solution) {
             std::optional<int> standard;
             if (iv != nullptr) {
                 language = iv->language;
-                standard = iv->standard;
+                standard = iv->public_standard();
             } else if (pkg.manifest) {
                 language = std::string{to_string(pkg.manifest->language)};
-                standard = pkg.manifest->standard;
+                standard = pkg.manifest->public_standard();
             }
             if (too_new(language, standard)) {
                 term::warn(std::format("`{}` {} needs {}{}, but this package uses {}; raise `package.standard`, "

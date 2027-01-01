@@ -190,3 +190,24 @@ TEST_CASE("cmake_gen: the resources header") {
     CHECK(!c.contains("std::filesystem"));
     CHECK_EQ(resources::header_name(Language::C), std::string_view{"resources.h"});
 }
+
+TEST_CASE("cmake_gen: flags of one language, and the standards of a mixed package") {
+    TempDir dir;
+    const auto text = generated(dir, "standard = 23\ninterface-standard = 17\nc-standard = 11\n"
+                                     "[build]\nc-flags = [\"-Wstrict-prototypes\"]\n"
+                                     "cxx-flags = [\"-fno-rtti\", \"-DGT=a>b\"]\n");
+    REQUIRE_OK(text);
+    CHECK(text->contains("target_compile_options(cx_pc PRIVATE \"$<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>\")"));
+    CHECK(text->contains("target_compile_options(cx_pc PRIVATE \"$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>\" "
+                         "\"$<$<COMPILE_LANGUAGE:CXX>:-DGT=a$<ANGLE-R>b>\")"));
+    // The library compiles as C++23; what uses it needs C++17 only.
+    CHECK(text->contains("target_compile_features(cx_pc PRIVATE cxx_std_23 INTERFACE cxx_std_17)"));
+    CHECK(text->contains("target_compile_features(cx_pc_bin PRIVATE cxx_std_23)"));
+    CHECK(text->contains("set_target_properties(cx_pc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)"));
+    // Without the keys, nothing about them.
+    TempDir plain;
+    const auto none = generated(plain, "");
+    REQUIRE_OK(none);
+    CHECK(none->contains("target_compile_features(cx_pc PUBLIC cxx_std_23)"));
+    CHECK(!none->contains("C_STANDARD 1"));
+}

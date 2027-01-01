@@ -19,8 +19,11 @@
 #include "cx/formats/spdx.hpp"
 #include "cx/formats/toml.hpp"
 #include "cx/formats/xz.hpp"
+#include "cx/formats/yaml.hpp"
 #include "cx/formats/zip.hpp"
 #include "cx/project/cfg.hpp"
+#include "cx/registry/accounts.hpp"
+#include "cx/registry/s3_storage.hpp"
 #include "cx/registry/server.hpp"
 #include "cx/resolve/lockfile.hpp"
 #include "cx/resolve/version_set.hpp"
@@ -106,6 +109,8 @@ inline void toml(std::string_view data) { (void)toml::parse(data); }
 
 inline void json(std::string_view data) { (void)json::parse(data); }
 
+inline void yaml(std::string_view data) { (void)yaml::parse(data); }
+
 inline void tar(std::string_view data) {
     const Sandbox box;
     (void)archive::untar(data, box.dest(), {.limits = kLimits});
@@ -189,8 +194,11 @@ inline void request(std::string_view data) {
     if (const auto head = registry::server::parse_head(data)) {
         (void)registry::server::query_param(head->query, "q");
         (void)head->header("content-length");
+        (void)registry::accounts::cookie(head->header("cookie").value_or(""), "cx_session");
     }
 }
+
+inline void s3_listing(std::string_view data) { (void)registry::parse_s3_listing(data); }
 
 /** @brief A fuzz target: the name of its file and corpus, and what it runs. */
 struct Target {
@@ -201,6 +209,7 @@ struct Target {
 inline constexpr std::array kTargets{
     Target{"toml", toml},
     Target{"json", json},
+    Target{"yaml", yaml},
     Target{"tar", tar},
     Target{"gunzip", gunzip},
     Target{"xz", xz},
@@ -211,6 +220,7 @@ inline constexpr std::array kTargets{
     Target{"requirement", requirement},
     Target{"lockfile", lockfile},
     Target{"request", request},
+    Target{"s3_listing", s3_listing},
 };
 
 } // namespace cx::fuzz

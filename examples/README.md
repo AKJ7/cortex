@@ -2,9 +2,10 @@
 
 Small, complete cx projects, one feature each. Each `cx.toml` starts with the
 commands to try (18 is a single file and 24 a template: their commands are at
-the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–38 build
+the top of `top-words.cpp` and `cx-template.toml`). 01–11, 14, 16–26 and 28–42 build
 offline: their dependencies are path dependencies inside their own directory,
-come from the system, or (19, 33, 36, 38) from a registry mirror kept in the example. 12,
+come from the system, or (19, 33, 36, 38) from a registry mirror
+kept in the example; 41 and 42 start a server on your machine. 12,
 13, 15 and 27 fetch real libraries, so their first build needs the network.
 
 ```sh
@@ -24,7 +25,7 @@ cx run
 | [08-profiles](08-profiles) | `[build]` defines and precompiled headers, `[profile.release]` LTO, a sanitizer profile, a custom profile and a unity-build profile (`ci`) |
 | [09-shared-library](09-shared-library) | `[lib] kind = "shared"` with the generated export header |
 | [10-platform-deps](10-platform-deps) | `[target.'cfg(unix)'.dependencies]` and `cfg(windows)`, and `cx tree --target` |
-| [11-modules](11-modules) | C++20 modules (`.cppm`), imported by the binary. Needs Ninja |
+| [11-modules](11-modules) | C++20 modules (`.cppm`), imported by the binary, and `cx check`, `cx expand` and `cx asm` with them. Needs Ninja |
 | [12-cmake-dependencies](12-cmake-dependencies) | Plain CMake projects from git: fmt as a dependency and doctest as a dev-dependency, with `targets` and `options`. Needs the network |
 | [13-vcpkg-dependencies](13-vcpkg-dependencies) | vcpkg ports (fmt, zlib), installed by cx through vcpkg and found with `find_package`. Needs vcpkg and the network |
 | [14-configure-dependencies](14-configure-dependencies) | An Autotools project (`configure.ac`, `Makefile.am`) built with `autoreconf`, `configure` and `make`. Needs Autoconf, Automake and make |
@@ -41,7 +42,7 @@ cx run
 | [25-cmake-provider](25-cmake-provider) | A CMake project that keeps its `CMakeLists.txt`: `build = "cmake"`, `cmake --preset cx`, and `find_package()` answered by `cx cmake-provider` |
 | [26-inspection-and-metadata](26-inspection-and-metadata) | `[package.metadata]`, `--unused-deps`, `--each-feature`/`--feature-powerset` with `skip-feature-sets`, `cx expand`, `cx asm`, `cx build --timings` and `cx debug` |
 | [27-conan-xmake](27-conan-xmake) | zlib from Conan and xxhash from xmake-repo (`xrepo`), pinned in `cx-conan.lock` and `cx-xmake.lock`. Needs the network |
-| [28-import-std](28-import-std) | `import std;` in a module library and its program, with the standard library module built by cx (and, with Clang, shared through cx's cache). Needs Clang 18+/GCC 15+ and Ninja |
+| [28-import-std](28-import-std) | `import std;` in a module library and its program, with the standard library module built once by cx and shared through its cache, and the developer tools that work with it. Needs Clang 18+/GCC 15+ and Ninja |
 | [29-ninja-backend](29-ninja-backend) | `build.backend = "auto"`: a library, a program, a test and a feature built by Ninja without CMake's configure step (`cx build -v` says which backend builds) |
 | [30-firmware](30-firmware) | A Cortex-M3 program with a board support package (path dependency) that ships `memory.x` and the start-up code: `freestanding`, `linker-script = "{pkg:...}"`, `binary-formats`, `cx target add thumbv7m-none-eabi` and QEMU |
 | [31-static-musl](31-static-musl) | A C program linked statically against musl for `--target x86_64-linux-musl` (static by default; `static = false`), with `musl-gcc` |
@@ -52,6 +53,10 @@ cx run
 | [36-scoped-packages](36-scoped-packages) | `"acme/text"` from a registry next to an unrelated package `text`, a feature of a scoped dependency (`"acme/text/title"`), and an optional scoped path dependency (`dep:acme/frame`) |
 | [37-windows-programs](37-windows-programs) | One program for Linux, macOS and Windows with a source file per platform, its `.exe` built with MinGW-w64 (`--target x86_64-w64-mingw32`, no `cc`/`cxx` needed) and run through Wine (`runner`), and how to choose MSVC or clang-cl on Windows |
 | [38-fetch-offline](38-fetch-offline) | `cx fetch`, then `cx run --offline`: a dependency only Windows builds is fetched too, `--target` leaves it out, and a `Dockerfile` keeps the downloads in a layer of their own |
+| [39-c-and-cpp](39-c-and-cpp) | A C++17 program and a C++23 library with old C code in it: `c-standard`, `interface-standard`, `c-flags` and `cxx-flags` in the package and in a profile, and `cx why --flag`/`--source` to see which source gets what |
+| [40-readable-errors](40-readable-errors) | What cx says about mistakes in `cx.toml`: the line, `help:` and `fix:`, for a version, missing quotes, `[bin]`, two sources and a mistyped feature (`mistakes/`), and `NO_GRAPHICS=1` |
+| [41-library-index](41-library-index) | An index of upstream libraries: `cx index init`, `import` (from a vcpkg port), `check`, `bump` to upstream's next release and `site`, and a program that uses the library |
+| [42-team-registry](42-team-registry) | `cx-registry` with a user's token, a quota and package owners, a workspace published to it with `cx publish --workspace` (a member with `publish = false` stays out), and `cx x` running the published program |
 
 - **Where things go:** each example gets its own `target/` and `cx.lock`
   when you build it. The repository ignores both.
@@ -62,6 +67,6 @@ cx run
   `std` module; 29 with the Ninja backend where Ninja is installed; 30 for the
   host, and on QEMU only by hand; 31's musl build only where `musl-gcc` is; 34
   with both backends; 37's `.exe` only where MinGW-w64 is, and never through
-  Wine; 38 without its `Dockerfile`), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
+  Wine; 38 without its `Dockerfile`; 41 and 42 on free ports), so they stay in step with cx. For 16 it also checks that `cx init --from` still drafts its `cx.toml`, and for 24 it creates a package from the template. 12, 13, 15 and 27 can't be part of an offline test.
 - **More:** [The cx Book](../docs/src/introduction.md) documents every key used here;
   [the manifest reference](../docs/src/reference/manifest.md) lists them all.

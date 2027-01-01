@@ -4,20 +4,20 @@
 # dependencies (cmake/Dependencies.cmake) and this file's version.
 [package]
 name = "cx"
-version = "1.6.0"
+version = "1.7.0"
 description = "A package manager and build tool for C and C++"
 license = "Apache-2.0"
 language = "c++"
 standard = 23
 
 [dependencies]
-# libcurl (with mbedTLS, or Schannel on Windows) and Monocypher, fetched and pinned
+# libcurl (with mbedTLS, or Schannel on Windows), Monocypher and miette, fetched and pinned
 # exactly as in the CMake build.
-third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher", "cx_crypto"] }
+third-party = { path = "cmake/deps", targets = ["CURL::libcurl", "cx_monocypher", "cx_crypto", "miette::miette"] }
 
 [build]
 # The version, for src/cx/support/version.hpp. CMake checks that it matches `package.version`.
-defines = ['CX_VERSION="1.6.0"']
+defines = ['CX_VERSION="1.7.0"']
 
 # The agent skills of skills/, compiled in for `cx skills install` (CMakeLists.txt runs
 # the same script).

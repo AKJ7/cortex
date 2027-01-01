@@ -11,6 +11,7 @@
 //   description = "A modern formatting library"
 
 #include "cx/registry/index.hpp"
+#include "cx/registry/storage.hpp"
 #include "cx/support/error.hpp"
 
 #include <cstddef>
@@ -47,15 +48,17 @@ std::string serialize_search_file(std::vector<SearchEntry> entries);
 std::vector<SearchEntry> rank(const std::vector<SearchEntry>& entries, std::string_view query, std::size_t limit);
 
 /// The entries of every package file in a local index directory.
-Result<std::vector<SearchEntry>> collect_search_entries(const std::filesystem::path& root);
+Result<std::vector<SearchEntry>> collect_search_entries(const Storage& storage);
 
 /// Updates `<root>/search.toml` for one package after its index file changed (its
 /// entry is replaced, or removed when every version is yanked). Creates the file if
 /// needed, from every package in the index.
 Result<void> update_search_file(const std::filesystem::path& root, const std::string& name);
+Result<void> update_search_file(Storage& storage, const std::string& name);
 
 /// Writes `<root>/search.toml` from every package in the index; returns how many it lists.
 Result<std::size_t> rebuild_search_file(const std::filesystem::path& root);
+Result<std::size_t> rebuild_search_file(Storage& storage);
 
 /// The search file's name inside an index.
 inline constexpr std::string_view kSearchFile = "search.toml";

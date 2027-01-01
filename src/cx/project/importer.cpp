@@ -60,63 +60,6 @@ void add_unique(std::vector<std::string>& list, std::string item) {
     }
 }
 
-/// A name cx accepts for a package or dependency: letters, digits, `-` and `_`, starting
-/// with a letter. Nothing when there's no letter to start with.
-std::optional<std::string> package_name(std::string_view text) {
-    std::string out;
-    for (char c : text) {
-        const auto u = static_cast<unsigned char>(c);
-        if (std::isalnum(u) != 0 || c == '-' || c == '_') {
-            out += c;
-        } else if (!out.empty() && out.back() != '-') {
-            out += '-';
-        }
-    }
-    while (!out.empty() && std::isalpha(static_cast<unsigned char>(out.front())) == 0) {
-        out.erase(0, 1);
-    }
-    while (!out.empty() && out.back() == '-') {
-        out.pop_back();
-    }
-    if (out.empty() || !is_valid_package_name(out)) {
-        return std::nullopt;
-    }
-    return out;
-}
-
-/// "1.2" -> "1.2.0"; nothing when the text isn't a version cx can use.
-std::optional<std::string> semver_of(std::string_view text) {
-    if (text.starts_with('v')) {
-        text.remove_prefix(1);
-    }
-    if (const auto hash = text.find('#'); hash != std::string_view::npos) {
-        text = text.substr(0, hash); // vcpkg's port version
-    }
-    std::string candidate{text};
-    if (Version::parse(candidate)) {
-        return candidate;
-    }
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (start <= candidate.size()) {
-        const auto dot = candidate.find('.', start);
-        parts.push_back(candidate.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
-        if (dot == std::string::npos) {
-            break;
-        }
-        start = dot + 1;
-    }
-    if (parts.empty() || parts.size() > 4) {
-        return std::nullopt;
-    }
-    parts.resize(3, "0");
-    candidate = std::format("{}.{}.{}", parts[0], parts[1], parts[2]);
-    if (Version::parse(candidate)) {
-        return candidate;
-    }
-    return std::nullopt;
-}
-
 bool is_header(const path& p) {
     const auto ext = lower(p.extension().string());
     return ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".h++" || ext == ".inl" ||
@@ -329,14 +272,16 @@ public:
                 ++pos_;
             }
             if (pos_ == start) {
-                return fail("line {}: expected a command name, found `{}`", line_, text_[pos_]);
+                return fail_from(pos_, "expected a command name", "line {}: expected a command name, found `{}`", line_,
+                                 text_[pos_]);
             }
             CMakeCommand command{.name = lower(text_.substr(start, pos_ - start)), .arguments = {}, .line = line};
             while (pos_ < text_.size() && (text_[pos_] == ' ' || text_[pos_] == '\t')) {
                 ++pos_;
             }
             if (pos_ >= text_.size() || text_[pos_] != '(') {
-                return fail("line {}: expected `(` after `{}`", line_, command.name);
+                return fail_from(start, "expected `(` after this", "line {}: expected `(` after `{}`", line_,
+                                 command.name);
             }
             ++pos_;
             if (auto args = arguments(command.arguments); !args) {
@@ -347,6 +292,14 @@ public:
     }
 
 private:
+    /// An error about the text from `start` to the current position, at least one character.
+    template <typename... Args>
+    [[nodiscard]] std::unexpected<Error> fail_from(std::size_t start, std::string label,
+                                                   std::format_string<Args...> fmt, Args&&... args) const {
+        return std::unexpected(Error{std::format(fmt, std::forward<Args>(args)...)}.at(
+            {.offset = start, .length = pos_ > start ? pos_ - start : 1}, std::move(label)));
+    }
+
     std::string_view text_;
     std::size_t pos_ = 0;
     int line_ = 1;
@@ -372,6 +325,7 @@ private:
 
     Result<std::string> bracket(std::size_t open_length) {
         const std::string close = "]" + std::string(open_length - 2, '=') + "]";
+        const auto start = pos_;
         for (std::size_t i = 0; i < open_length; ++i) {
             advance();
         }
@@ -381,7 +335,8 @@ private:
         }
         const auto end = text_.find(close, pos_);
         if (end == std::string_view::npos) {
-            return fail("line {}: unterminated bracket `{}`", line_, std::string(open_length, '['));
+            return fail_from(start, "never closed", "line {}: unterminated bracket `{}`", line_,
+                             std::string(open_length, '['));
         }
         std::string out{text_.substr(pos_, end - pos_)};
         while (pos_ < end + close.size()) {
@@ -416,12 +371,13 @@ private:
     Result<void> arguments(std::vector<CMakeArgument>& out) {
         int depth = 0;
         const auto open_line = line_;
+        const auto open = pos_ - 1; // the `(` before the arguments
         while (true) {
             if (auto skipped = skip_space_and_comments(); !skipped) {
                 return skipped;
             }
             if (pos_ >= text_.size()) {
-                return fail("line {}: missing `)`", open_line);
+                return fail_from(open, "never closed", "line {}: missing `)`", open_line);
             }
             const char c = text_[pos_];
             if (c == ')') {
@@ -441,8 +397,8 @@ private:
                     return std::unexpected(text.error());
                 }
                 out.push_back({.text = std::move(*text), .quoted = true});
-            } else if (const auto open = bracket_open(); open != 0) {
-                auto text = bracket(open);
+            } else if (const auto length = bracket_open(); length != 0) {
+                auto text = bracket(length);
                 if (!text) {
                     return std::unexpected(text.error());
                 }
@@ -455,6 +411,7 @@ private:
 
     Result<std::string> quoted() {
         const auto start_line = line_;
+        const auto start = pos_;
         advance(); // "
         std::string out;
         while (pos_ < text_.size() && text_[pos_] != '"') {
@@ -476,7 +433,7 @@ private:
             advance();
         }
         if (pos_ >= text_.size()) {
-            return fail("line {}: unterminated string", start_line);
+            return fail_from(start, "never closed", "line {}: unterminated string", start_line);
         }
         advance(); // "
         return out;
@@ -616,7 +573,10 @@ public:
         }
         auto commands = tokenize_cmake(*text);
         if (!commands) {
-            return std::unexpected(Error{std::format("`{}`: {}", file.string(), commands.error().message())});
+            return std::unexpected(std::move(commands)
+                                       .error()
+                                       .in_source(file.string(), *text)
+                                       .with_context(std::format("`{}`", file.string())));
         }
         const auto dir = file.parent_path();
         const auto shown = relative(file);
@@ -1531,7 +1491,10 @@ Result<void> CMakeScanner::add_subdirectory(Frame& frame, const CMakeCommand& co
     }
     auto commands = tokenize_cmake(*text);
     if (!commands) {
-        return std::unexpected(Error{std::format("`{}`: {}", file.string(), commands.error().message())});
+        return std::unexpected(std::move(commands)
+                                   .error()
+                                   .in_source(file.string(), *text)
+                                   .with_context(std::format("`{}`", file.string())));
     }
     const bool own_project = std::ranges::any_of(*commands, [](const CMakeCommand& c) { return c.name == "project"; });
     if (own_project) {
@@ -2049,6 +2012,65 @@ std::string dependency_line(const DependencyDraft& dep) {
 
 Result<std::vector<CMakeCommand>> tokenize_cmake(std::string_view text) { return Tokenizer{text}.commands(); }
 
+std::optional<std::string> package_name(std::string_view text) {
+    std::string out;
+    for (char c : text) {
+        const auto u = static_cast<unsigned char>(c);
+        if (std::isalnum(u) != 0 || c == '-' || c == '_') {
+            out += c;
+        } else if (!out.empty() && out.back() != '-') {
+            out += '-';
+        }
+    }
+    while (!out.empty() && std::isalpha(static_cast<unsigned char>(out.front())) == 0) {
+        out.erase(0, 1);
+    }
+    while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+    }
+    if (out.empty() || !is_valid_package_name(out)) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<std::string> semver_of(std::string_view text) {
+    if (text.starts_with('v')) {
+        text.remove_prefix(1);
+    }
+    if (const auto hash = text.find('#'); hash != std::string_view::npos) {
+        text = text.substr(0, hash); // vcpkg's port version
+    }
+    std::string candidate{text};
+    if (Version::parse(candidate)) {
+        return candidate;
+    }
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= candidate.size()) {
+        const auto dot = candidate.find('.', start);
+        parts.push_back(candidate.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    if (parts.empty() || parts.size() > 4) {
+        return std::nullopt;
+    }
+    parts.resize(3, "0");
+    candidate = std::format("{}.{}.{}", parts[0], parts[1], parts[2]);
+    if (Version::parse(candidate)) {
+        return candidate;
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> known_targets(std::string_view port) {
+    const auto* known = known_port(port);
+    return known == nullptr ? std::vector<std::string>{} : split_spaces(known->targets);
+}
+
 std::optional<std::string> vcpkg_platform(std::string_view expression) {
     auto inner = PlatformParser{expression}.parse();
     if (!inner) {
@@ -2074,7 +2096,8 @@ Result<Draft> from_cmake(const path& file, const path& package_dir) {
 Result<Draft> from_vcpkg(std::string_view json_text, std::string_view file) {
     auto document = json::parse(json_text);
     if (!document) {
-        return fail("`{}`: {}", file, document.error().message());
+        return std::unexpected(
+            std::move(document).error().in_source(file, json_text).with_context(std::format("`{}`", file)));
     }
     if (document->as_object() == nullptr) {
         return fail("`{}`: expected a JSON object", file);

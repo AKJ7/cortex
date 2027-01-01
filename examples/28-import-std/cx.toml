@@ -1,13 +1,18 @@
 # `import std;` with no experimental CMake setting: cx finds the compiler's standard
-# library module sources and builds the module itself. With Clang it is built once
-# per compiler, standard and flags in cx's cache and shared by every project; with
-# GCC, CMake builds it in the build directory. Needs Clang 18+ with libc++, Clang 19+
+# library module sources and builds the module itself, once per compiler, standard
+# and flags in cx's cache, shared by every project (MSVC with the CMake backend
+# builds it in the build directory). Needs Clang 18+ with libc++, Clang 19+
 # or GCC 15+ with libstdc++ 15+, or MSVC 19.35+, and Ninja.
 #
 #   cx run -- 3 4 5          # perimeter 12, area 6
 #   cx test
 #   CXX=clang++ cx run -v    # "Compiling std module" only the first time
 #   cx cache info            # the `std-modules` entries
+#   cx check                 # only the syntax, with either backend and in a fresh target/ too
+#   cx expand src/main.cpp   # after the preprocessor; `cx asm` shows the machine code
+#
+# In a published package, `cx semver-check` (and `cx publish`) compares what the modules export
+# with the last version's, as it does with headers.
 #
 # `cx new <name> --modules` starts a project like this one.
 [package]

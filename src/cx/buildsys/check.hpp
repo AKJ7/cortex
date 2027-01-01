@@ -68,6 +68,20 @@ bool is_nvcc(std::string_view compiler);
  */
 std::vector<std::string> syntax_only(std::vector<std::string> arguments, const std::filesystem::path& depfile);
 
+/**
+ * @brief The CMake targets that write the module maps some sources' compile commands read.
+ *
+ * With CMake's Ninja generator, a source that may import modules compiles with `<object>.modmap`, which the
+ * target's scan (`CMakeFiles/<target>.dir/CXX.dd`) writes. A syntax check needs those files, but not the
+ * objects.
+ *
+ * @param commands The build tree's compile commands
+ * @param files The sources that will be checked (absolute, normalized)
+ * @return The Ninja targets, sorted
+ */
+std::vector<std::string> module_map_targets(const std::vector<CompileCommand>& commands,
+                                            const std::set<std::filesystem::path>& files);
+
 /// The prerequisites a Make-style depfile lists.
 std::vector<std::string> parse_depfile(std::string_view text);
 

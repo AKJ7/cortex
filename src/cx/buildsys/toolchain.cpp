@@ -7,6 +7,7 @@
  */
 #include "cx/buildsys/toolchain.hpp"
 
+#include "cx/buildsys/cache.hpp"
 #include "cx/buildsys/msvc.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/support/fs.hpp"
@@ -19,8 +20,19 @@
 namespace cx {
 namespace {
 
+/// Marks the managed release a configured compiler belongs to as used, so `cx cache gc` keeps it: the
+/// bare-metal presets write its path into `.cx/config.toml`.
+void touch_managed(const std::filesystem::path& compiler) {
+    const auto root = compilers::toolchains_dir();
+    if (root && compiler.parent_path().filename() == "bin" &&
+        compiler.parent_path().parent_path().parent_path() == *root) {
+        cache::touch(compiler.parent_path().parent_path());
+    }
+}
+
 Result<std::filesystem::path> find_compiler(const std::string& name, std::string_view key) {
     if (auto found = process::find_program(name)) {
+        touch_managed(*found);
         return *found;
     }
     return fail("the compiler `{}` (`{}`) was not found in PATH; install it, or change `{}` in cx.toml or "

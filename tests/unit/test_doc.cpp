@@ -146,3 +146,21 @@ TEST_CASE("doc: the INPUT of a package's own Doxyfile") {
     CHECK(doc::doxyfile_inputs("INPUT = docs/src docs/design/pubgrub-resolver.md\n") ==
           (std::vector<P>{"docs/src", "docs/design/pubgrub-resolver.md"}));
 }
+
+TEST_CASE("doc: Clang's parser is off for packages with modules") {
+    CHECK(doc::doxyfile_uses_clang("INPUT = src\n  CLANG_ASSISTED_PARSING = YES\n"));
+    CHECK(!doc::doxyfile_uses_clang("CLANG_ASSISTED_PARSING = YES\nCLANG_ASSISTED_PARSING = NO\n"));
+    CHECK(!doc::doxyfile_uses_clang("# CLANG_ASSISTED_PARSING = YES\nCLANG_OPTIONS = YES\n"));
+
+    TempDir dir;
+    auto m = manifest(dir.path / "mods", "mods");
+    REQUIRE_OK(fs::write_file(m.root / "Doxyfile", "CLANG_ASSISTED_PARSING = YES\n"));
+    doc::Unit unit{.manifest = &m, .features = {}, .dependencies = {}, .root = true, .modules = true};
+    CHECK(contains(doc::doxyfile(unit, dir.path / "doc", {}, std::nullopt), "CLANG_ASSISTED_PARSING = NO"));
+    unit.modules = false;
+    CHECK(!contains(doc::doxyfile(unit, dir.path / "doc", {}, std::nullopt), "CLANG_ASSISTED_PARSING"));
+    // Without the setting there is nothing to turn off (a Doxygen without Clang would warn).
+    unit.modules = true;
+    REQUIRE_OK(fs::write_file(m.root / "Doxyfile", "INPUT = src\n"));
+    CHECK(!contains(doc::doxyfile(unit, dir.path / "doc", {}, std::nullopt), "CLANG_ASSISTED_PARSING"));
+}

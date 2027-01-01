@@ -3,7 +3,7 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx.lock`: what a resolution used (written as version 2, version 1 still read).
+ * @brief `cx.lock`: what a resolution used (written as version 2, or 3 with revisions; version 1 still read).
  */
 #pragma once
 
@@ -23,6 +23,8 @@ namespace cx {
 struct LockedPackage {
     std::string name;
     std::string version; // empty only in migrated v1 lockfiles
+    /** The index entry's revision of that version: 1 unless the entry was repaired. */
+    int revision = 1;
     std::string source;  // "registry+<url>", "git+<url>?tag=...", or "path+<relative path>"
     std::optional<std::string> commit = std::nullopt;   // git
     std::optional<std::string> checksum = std::nullopt; // registry: "sha256:<hex>"
@@ -35,6 +37,8 @@ struct LockedPackage {
 
 struct Lockfile {
     static constexpr int kVersion = 2;
+    /** Written only when a package has a later revision, which a cx that can't read it would silently ignore. */
+    static constexpr int kRevisionVersion = 3;
 
     std::vector<LockedPackage> packages;
 
@@ -44,12 +48,12 @@ struct Lockfile {
     bool operator==(const Lockfile&) const = default;
 };
 
-/// Loads cx.lock (version 1 or 2); returns an empty lockfile if it does not exist.
+/// Loads cx.lock (version 1 to 3); returns an empty lockfile if it does not exist.
 /// A file with merge-conflict markers fails with a message that names `cx lock`.
 Result<Lockfile> load_lockfile(const std::filesystem::path& path);
 
 /**
- * @brief Parses the text of a lockfile (version 1 or 2).
+ * @brief Parses the text of a lockfile (version 1 to 3).
  *
  * @param text The contents of a `cx.lock` without conflict markers
  * @return The lockfile, or an error if the text is not a valid lockfile
@@ -127,7 +131,7 @@ struct LockMerge {
  */
 LockMerge merge_lockfiles(const Lockfile& ours, const Lockfile& theirs, const std::optional<Lockfile>& base);
 
-/// Serializes a lockfile as version 2 (packages sorted by name).
+/// Serializes a lockfile as version 2, or 3 if a package has a later revision (packages sorted by name).
 std::string serialize_lockfile(const Lockfile& lockfile);
 
 Result<void> save_lockfile(const std::filesystem::path& path, const Lockfile& lockfile);

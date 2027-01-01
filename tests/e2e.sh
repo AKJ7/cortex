@@ -72,7 +72,12 @@ export GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.invalid
 export GIT_COMMITTER_NAME=cx GIT_COMMITTER_EMAIL=cx@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null
 
+# Without a configured registry, cx would ask the public index.
+export CX_TEST_DEFAULT_REGISTRY=none
+
 STEP=""
+# Pipes from cx end in `sed -n 1p` or `grep ... >/dev/null`, never `head -1` or `grep -q`: those stop reading
+# early, and with pipefail a cx that still writes then fails the step.
 step() { STEP="$*"; printf '\n=== %s\n' "$*"; }
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -84,7 +89,7 @@ fail() {
 step_status() { [[ "$1" == 0 ]] || { echo "FAIL: the step ended with status $1" >&2; FAILED_STEPS+=("$STEP"); }; }
 # Both sides without CRs: on Windows, cx's own output (also when it's the expected value) has CRLF line ends.
 expect_eq() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == "$want" ]] || fail "expected '$want', got '$got'"; }
-expect_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain '$2', got: $1"; }
+expect_contains() { local got="${1//$'\r'/}" want="${2//$'\r'/}"; [[ "$got" == *"$want"* ]] || fail "expected output to contain '$want', got: $got"; }
 # slashes TEXT: TEXT with `/` for `\`, to compare the native paths cx prints on Windows with $WORK's.
 slashes() { printf '%s' "${1//\\//}"; }
 # clang_has_std: whether clang++ can compile the standard library's headers. On Windows it uses MSVC's,
@@ -400,6 +405,39 @@ step "invalid add is rolled back"
 before="$(cat cx.toml)"
 if "$CX" -q add nope --path ../does-not-exist 2>/dev/null; then fail "add of missing path succeeded"; fi
 expect_eq "$(cat cx.toml)" "$before"
+
+step "errors show the line they are about"
+(
+    mkdir -p "$WORK/diagnostics/src" && cd "$WORK/diagnostics"
+    echo 'int main() {}' > src/main.cpp
+    printf '[package]\nname = "diagnostics"\nversion = 1\n' > cx.toml
+    status=0
+    out="$("$CX" metadata 2>&1 >/dev/null)" || status=$?
+    expect_eq "$status" 3
+    expect_contains "$out" "error: failed to parse"
+    expect_contains "$out" "cx.toml:3:11]"
+    expect_contains "$out" "expected a string"
+    [[ "$out" != *$'\x1b'* ]] || fail "NO_COLOR is ignored: $out"
+    expect_contains "$(NO_GRAPHICS=1 "$CX" metadata 2>&1 || true)" "snippet line 3: version = 1"
+    printf '[package]\nname = "diagnostics"\n\n[build]\nbackend = "make"\nbackend = "ninja"\n' > cx.toml
+    out="$("$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "first defined here"
+    expect_contains "$out" "defined again"
+    # What to do about it, and the corrected line where that is clear.
+    printf '[package]\nname = "diagnostics"\nversion = "1.0"\n' > cx.toml
+    out="$("$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "help: write three numbers"
+    expect_contains "$out" "  fix: "
+    expect_contains "$out" '+ version = "1.0.0"'
+    # Credentials are never shown, not even next to the mistake.
+    printf '[package]\nname = "diagnostics"\n' > cx.toml
+    mkdir -p config/cx
+    printf '[registries.default]\ntoken = "s3cret"\ntoken = "s3cret"\n' > config/cx/credentials.toml
+    chmod 600 config/cx/credentials.toml
+    out="$(XDG_CONFIG_HOME="$PWD/config" "$CX" metadata 2>&1 || true)"
+    expect_contains "$out" "duplicate key"
+    [[ "$out" != *s3cret* ]] || fail "a token was printed: $out"
+)
 
 step "failing test is reported"
 mkdir -p tests
@@ -1145,8 +1183,7 @@ cd "$WORK"
 
 step "import std: cx new --modules, one cached module per compiler and standard (needs Clang and Ninja)"
 # Clang reads a prebuilt standard library module, so cx builds it once in <cache>/std-modules/
-# and every project with the same compiler, standard and flags reuses it. GCC (through CMake)
-# builds it in each build tree instead, so only Clang shows the cache here.
+# and every project with the same compiler, standard and flags reuses it.
 (
     cd "$WORK"
     if ! command -v ninja >/dev/null || ! command -v clang++ >/dev/null; then
@@ -1250,8 +1287,8 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     CX_BUILD_BACKEND=cmake "$CX" -q test >/dev/null 2>&1 || fail "the CMake build failed"
     CX_BUILD_BACKEND=ninja "$CX" -q test >/dev/null || fail "the Ninja build failed"
     same_flags target/debug/build target/debug/cx-ninja
-    # CFLAGS, CXXFLAGS and LDFLAGS reach every compile and link, as CMake applies them (a fresh copy:
-    # CMake reads them on its first configure only).
+    # CFLAGS, CXXFLAGS and LDFLAGS reach every compile and link, as CMake applies them, and a changed
+    # value takes effect in a build tree that was configured with another (CMake alone would keep the old).
     rm -rf ../nb-env && cp -R . ../nb-env && rm -rf ../nb-env/target
     (
         cd ../nb-env
@@ -1261,6 +1298,21 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
         grep -q -- "-DCX_FROM_ENV=1" target/debug/cx-ninja/compile_commands.json || fail "CXXFLAGS didn't reach Ninja"
         grep -q -- "-Wl,-rpath,/cx-from-env" target/debug/cx-ninja/build.ninja || fail "LDFLAGS didn't reach Ninja"
         same_flags target/debug/build target/debug/cx-ninja
+        export CXXFLAGS=-DCX_FROM_ENV=2
+        for backend in cmake ninja; do
+            CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1 || fail "$backend: a changed CXXFLAGS failed"
+        done
+        unset CXXFLAGS LDFLAGS
+        for tree in build cx-ninja; do
+            grep -q -- "-DCX_FROM_ENV=2" "target/debug/$tree/compile_commands.json" ||
+                fail "$tree: a changed CXXFLAGS was ignored"
+        done
+        for backend in cmake ninja; do
+            CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1 || fail "$backend: the build without CXXFLAGS failed"
+        done
+        if grep -q "CX_FROM_ENV" target/debug/build/compile_commands.json target/debug/cx-ninja/compile_commands.json; then
+            fail "an unset CXXFLAGS still reached the compiler"
+        fi
     )
     rm -rf ../nb-env
     # The compiler is asked what it is once, then again only when its program changes (as CMake
@@ -1334,7 +1386,7 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     expect_eq "$(cd 08-profiles && "$CX" -q run --profile ci 2>/dev/null)" "profiles: assertions off"
     [[ -f 08-profiles/target/ci/cx-ninja/CMakeFiles/cx_profiles.dir/Unity/unity_0_cxx.cxx ]] ||
         fail "08-profiles' unity build didn't use Ninja"
-    expect_eq "$(cd 22-test-cases-and-baselines && "$CX" -q test --list 2>/dev/null | head -1)" \
+    expect_eq "$(cd 22-test-cases-and-baselines && "$CX" -q test --list 2>/dev/null | sed -n 1p)" \
         "checksums/adler32/empty"
     (cd 22-test-cases-and-baselines && "$CX" -q test fnv1a >/dev/null 2>&1) || fail "22: cx test fnv1a failed"
     for example in 07-codegen:debug 08-profiles:debug 08-profiles:ci 22-test-cases-and-baselines:debug; do
@@ -1351,8 +1403,8 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     (cd 06-plain && CX_BUILD_BACKEND=cmake "$CX" -q build >/dev/null 2>&1) || fail "06-plain: the CMake build failed"
     same_flags 06-plain/target/debug/build 06-plain/target/debug/cx-ninja
     # A system dependency too (CMake finds it in the dependencies' project)...
-    expect_eq "$(cd 06-cmake-interop && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null | head -1)" \
-        "$(cd 06-cmake-interop && CX_BUILD_BACKEND=cmake "$CX" -q run 2>/dev/null | head -1)"
+    expect_eq "$(cd 06-cmake-interop && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null | sed -n 1p)" \
+        "$(cd 06-cmake-interop && CX_BUILD_BACKEND=cmake "$CX" -q run 2>/dev/null | sed -n 1p)"
     [[ -f 06-cmake-interop/target/debug/cx-ninja/build.ninja ]] || fail "06-cmake-interop didn't use the Ninja backend"
     # CMake builds only what it has to: greet's library, not the found Threads (nothing to build).
     shim_step="$(grep -A1 '^build cx_cmake_dependencies' 06-cmake-interop/target/debug/cx-ninja/build.ninja)"
@@ -1364,6 +1416,68 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     expect_contains "$out" "has a \`build.cmake\`"
     [[ ! -e nb-script/target/debug/cx-ninja ]] || fail "a build.cmake package used the Ninja backend"
 )
+cd "$WORK"
+
+step "languages: c-flags, cxx-flags, c-standard and interface-standard in a package with C and C++"
+if [[ -n "$WINDOWS" ]] || ! command -v ninja >/dev/null; then
+    echo "(skipped: needs Ninja, on Linux or macOS)"
+else
+(
+    mkdir -p langs/include/langs langs/src && cd langs
+    cat > cx.toml <<'TOML'
+[package]
+name = "langs"
+standard = 23
+interface-standard = 17
+c-standard = 11
+
+[build]
+c-flags = ["-Wstrict-prototypes"]
+cxx-flags = ["-fno-rtti", "-DANGLE=(3>2)"]
+
+[profile.debug]
+c-flags = ["-DONLY_C=1"]
+cxx-flags = ["-DONLY_CXX=1"]
+TOML
+    printf '#pragma once\n#ifdef __cplusplus\nextern "C"\n#endif\nint c_part(void);\nint cxx_part();\n' \
+        > include/langs/langs.h
+    cat > src/c_part.c <<'C'
+#include <langs/langs.h>
+#if __STDC_VERSION__ != 201112L || defined(ONLY_CXX) || defined(ANGLE)
+#error "wrong flags for a C source"
+#endif
+int c_part(void) { return 20; }
+C
+    cat > src/cxx_part.cpp <<'CPP'
+#include <langs/langs.h>
+#if __cplusplus <= 202002L || defined(__GXX_RTTI) || !ANGLE || defined(ONLY_C)
+#error "wrong flags for a C++ source"
+#endif
+int cxx_part() { return 22; }
+CPP
+    printf '#include <langs/langs.h>\n#include <cstdio>\nint main() { std::printf("%%d\\n", c_part() + cxx_part()); }\n' \
+        > src/main.cpp
+    for backend in cmake ninja; do
+        out="$(CX_BUILD_BACKEND=$backend "$CX" run 2>&1)" || fail "$backend: the package with C and C++ failed: $out"
+        expect_contains "$out" "42"
+    done
+    same_flags target/debug/build target/debug/cx-ninja
+    # The profile's reach the root package only.
+    expect_eq "$(grep -c -- "-DONLY_C=1" target/debug/cx-ninja/compile_commands.json)" "1"
+    expect_eq "$(grep -c -- "-DONLY_CXX=1" target/debug/cx-ninja/compile_commands.json)" "2"
+    expect_contains "$("$CX" why --flag=-fno-rtti 2>&1)" 'cxx-flags'
+    # A C++17 program uses the C++23 library, and compiles as C++17.
+    mkdir -p ../langs-user/src && cd ../langs-user
+    printf '[package]\nname = "langs-user"\nstandard = 17\n[dependencies]\nlangs = { path = "../langs" }\n' > cx.toml
+    printf '#include <langs/langs.h>\n#if __cplusplus != 201703L\n#error "not C++17"\n#endif\nint main() { return c_part() - 20; }\n' \
+        > src/main.cpp
+    for backend in cmake ninja; do
+        out="$(CX_BUILD_BACKEND=$backend "$CX" run 2>&1)" || fail "$backend: a C++17 user of the library failed: $out"
+        [[ "$out" != *"needs C++"* ]] || fail "$backend: a warning about a standard the headers don't need: $out"
+    done
+    same_flags target/debug/build target/debug/cx-ninja
+)
+fi
 cd "$WORK"
 
 step "build scripts: build.cpp under both backends, its stamps and its clean environment"
@@ -2018,6 +2132,8 @@ edit 's/^(version = "1\.3\.0")$/$1\nyanked = true/' "$INDEX/$(index_file mathx)"
 
 # The test server: Python's http.server, plus an optional bearer token
 # (CX_TEST_TOKEN) that every request must carry. Authorization headers are logged.
+# Each file in the served directory's stale-signatures/ is sent once in place of files.toml.sig,
+# as if the index were being published between a client's two requests.
 # The publish API is tested against cx-registry instead.
 cat > "$WORK/server.py" <<'PY'
 import http.server, os, sys
@@ -2034,8 +2150,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return True
 
     def do_GET(self):
-        if self.authorized():
-            super().do_GET()
+        if not self.authorized():
+            return
+        stale = os.path.join(self.directory, "stale-signatures")
+        if self.path.split("?")[0] == "/files.toml.sig" and os.path.isdir(stale) and os.listdir(stale):
+            name = os.path.join(stale, sorted(os.listdir(stale))[0])
+            with open(name, "rb") as f:
+                body = f.read()
+            os.remove(name)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
 
     def do_HEAD(self):
         if self.authorized():
@@ -2050,6 +2178,9 @@ PY
 
 # start_server [DIR]: serves DIR (default: the test index) on a free port, in $PORT.
 start_server() {
+    # Emptied here, not only by the redirection below: that happens in the background, so the loop could
+    # still read the last server's port.
+    : > "$WORK/server.log"
     "$PYTHON" -u -I "$WORK/server.py" "${1:-$INDEX}" > "$WORK/server.log" 2>&1 &
     SERVER_PID=$!
     # Up to 30s: a busy CI machine (macOS especially) can take seconds to start Python.
@@ -2065,6 +2196,28 @@ stop_server() {
     kill "$SERVER_PID"
     wait "$SERVER_PID" 2>/dev/null || true
     SERVER_PID=""
+}
+
+# start_registry ROOT [ARGS...]: runs `cx-registry serve` on a free port, in $REGISTRY_PORT.
+start_registry() {
+    local root="$1"
+    shift
+    : > "$WORK/registry.log" # as in start_server
+    PATH="$WORK/no-tar:$PATH" "$CX_REGISTRY_BIN" serve "$root" --listen 127.0.0.1:0 "$@" > "$WORK/registry.log" 2>&1 &
+    REGISTRY_PID=$!
+    # Up to 30s, as in start_server.
+    for _ in $(seq 300); do
+        REGISTRY_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/registry.log" | head -1)"
+        [[ -n "$REGISTRY_PORT" ]] && return 0
+        kill -0 "$REGISTRY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
+}
+stop_registry() {
+    kill "$REGISTRY_PID"
+    wait "$REGISTRY_PID" 2>/dev/null || true
+    REGISTRY_PID=""
 }
 
 start_server
@@ -2163,6 +2316,255 @@ printf '\n[dependencies]\n' >> "$INDEX/overlays/seedcx/1.0.0/cx.toml"
 out="$("$CX" build 2>&1)" && fail "a changed overlay file was accepted"
 expect_contains "$out" "checksum mismatch for the overlay file \`cx.toml\` of \`seedcx\` 1.0.0"
 cd "$WORK"
+
+step "cx index: import a vcpkg port and a Conan recipe, check, bump and the site"
+(
+# upstream VERSION [LINE]: "wave" as its project releases it, served by the test server.
+upstream() {
+    local dir="$WORK/stage/wave-$1"
+    mkdir -p "$dir/include/wave" "$INDEX/upstream"
+    printf '#pragma once\nint wave();\n%s\n' "${2:-}" > "$dir/include/wave/wave.h"
+    printf '#include <wave/wave.h>\nint wave() { return 0; }\n' > "$dir/wave.cpp"
+    cat > "$dir/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(wave LANGUAGES CXX)
+if(NOT WAVE_READY)
+    message(FATAL_ERROR "WAVE_READY is not set")
+endif()
+add_library(wave wave.cpp)
+add_library(wave::wave ALIAS wave)
+target_include_directories(wave PUBLIC include)
+EOF
+    echo "wave says <hello>" > "$dir/README.md"
+    tar -czf "$INDEX/upstream/wave-$1.tar.gz" -C "$WORK/stage" "wave-$1"
+}
+upstream 1.0.0
+index="$WORK/seed"
+mkdir -p "$index" "$WORK/ports/wave" "$WORK/recipes/ripple/all"
+echo 'dl = "archives/{name}-{version}.tar.gz"' > "$index/config.toml"
+sha512="$("$PYTHON" -I -c 'import hashlib, sys; print(hashlib.sha512(open(sys.argv[1], "rb").read()).hexdigest())' "$INDEX/upstream/wave-1.0.0.tar.gz")"
+sha256="$(sha256 "$INDEX/upstream/wave-1.0.0.tar.gz")"
+cat > "$WORK/ports/wave/vcpkg.json" <<'EOF'
+{"name": "wave", "version": "1.0.0", "description": "Waves", "license": "MIT",
+ "dependencies": [{"name": "vcpkg-cmake", "host": true}]}
+EOF
+cat > "$WORK/ports/wave/portfile.cmake" <<EOF
+vcpkg_download_distfile(ARCHIVE
+    URLS "http://127.0.0.1:$PORT/upstream/wave-\${VERSION}.tar.gz"
+    FILENAME wave.tar.gz
+    SHA512 $sha512)
+vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "\${ARCHIVE}" PATCHES answer.patch)
+vcpkg_cmake_configure(SOURCE_PATH "\${SOURCE_PATH}" OPTIONS -DWAVE_READY=ON)
+EOF
+cat > "$WORK/ports/wave/answer.patch" <<'EOF'
+--- a/wave.cpp
++++ b/wave.cpp
+@@ -1,2 +1,2 @@
+ #include <wave/wave.h>
+-int wave() { return 0; }
++int wave() { return 42; }
+EOF
+cd "$index"
+expect_contains "$("$CX" index import vcpkg "$WORK/ports" wave --dry-run 2>/dev/null)" 'options = { WAVE_READY = "ON" }'
+[[ ! -e wa ]] || fail "--dry-run wrote an entry"
+"$CX" -q index import vcpkg "$WORK/ports" wave
+expect_contains "$(cat wa/ve/wave)" "published = "
+expect_contains "$(cat wa/ve/wave)" "checksum = \"sha256:$sha256\""
+expect_contains "$(cat wa/ve/wave)" '"wave.cpp" = "sha256:'
+expect_contains "$(cat search.toml)" 'name = "wave"'
+expect_contains "$("$CX" index import vcpkg "$WORK/ports" wave 2>&1)" "already in the index"
+# An archive that isn't the one the port pins is refused.
+mkdir "$WORK/seed2" && cp config.toml "$WORK/seed2/"
+edit 's/SHA512 \w+/SHA512 0123/' "$WORK/ports/wave/portfile.cmake"
+out="$("$CX" index import vcpkg "$WORK/ports" wave --index "$WORK/seed2" 2>&1)" && fail "an archive with another hash was imported"
+expect_contains "$out" "doesn't match the recipe's SHA-512"
+# Conan: the same project under another name.
+printf 'versions:\n  "1.0.0":\n    folder: all\n' > "$WORK/recipes/ripple/config.yml"
+cat > "$WORK/recipes/ripple/all/conandata.yml" <<EOF
+sources:
+  "1.0.0":
+    url: "http://127.0.0.1:$PORT/upstream/wave-1.0.0.tar.gz"
+    sha256: "$sha256"
+EOF
+cat > "$WORK/recipes/ripple/all/conanfile.py" <<'EOF'
+class RippleConan(ConanFile):
+    license = "MIT"
+
+    def generate(self):
+        tc = CMakeToolchain(self)
+        tc.variables["WAVE_READY"] = True
+
+    def package_info(self):
+        self.cpp_info.set_property("cmake_target_name", "wave::wave")
+EOF
+"$CX" -q index import conan "$WORK/recipes" ripple
+expect_contains "$(cat ri/pp/ripple)" 'targets = ["wave::wave"]'
+# The check builds it as a user would, and cx add works from the index.
+"$CX" -q index check wave@1.0.0 --record 2>"$WORK/check.log" || fail "the check failed: $(cat "$WORK/check.log")"
+expect_contains "$(cat checks.toml)" "ok = true"
+cd "$WORK"
+"$CX" -q new waveapp --vcs none
+cd waveapp
+export CX_REGISTRY="${FILE_URL}$index"
+"$CX" -q add wave
+printf '#include <wave/wave.h>\n#include <print>\nint main() { std::println("{}", wave()); }\n' > src/main.cpp
+expect_eq "$("$CX" -q run 2>/dev/null)" "42"
+# bump: the newest release after this one, by trying the next versions; 1.2.0 doesn't build.
+cd "$index"
+expect_contains "$("$CX" index bump wave 2>&1)" "upstream's newest release"
+upstream 1.0.1
+upstream 1.1.0
+"$CX" -q index bump wave 2>"$WORK/bump.log" || fail "the bump failed: $(cat "$WORK/bump.log")"
+expect_contains "$(cat wa/ve/wave)" 'version = "1.1.0"'
+[[ -f overlays/wave/1.1.0/wave.cpp ]] || fail "the overlay was not copied"
+upstream 1.2.0 '#error broken'
+cp wa/ve/wave "$WORK/wave.before"
+out="$("$CX" index bump wave 2>&1)" && fail "a release that doesn't build was added"
+expect_contains "$out" "\`wave\` 1.2.0 doesn't build"
+cmp wa/ve/wave "$WORK/wave.before" || fail "a failed bump changed the index"
+[[ ! -e overlays/wave/1.2.0 ]] || fail "a failed bump left its overlay"
+"$CX" -q index bump wave --version 1.2.0 --no-check 2>/dev/null
+code=0; "$CX" index check wave --record >/dev/null 2>&1 || code=$?
+expect_eq "$code" 6
+expect_contains "$(cat checks.toml)" "ok = false"
+# The site.
+"$CX" -q index site . "$WORK/site" --url https://packages.example --readme
+expect_contains "$(cat "$WORK/site/packages/wave/index.html")" "cx add wave"
+expect_contains "$(cat "$WORK/site/packages/wave/index.html")" "wave says &lt;hello&gt;"
+expect_contains "$(cat "$WORK/site/index.html")" "packages/ripple/index.html"
+expect_contains "$(cat "$WORK/site/feed.xml")" "https://packages.example/packages/wave/index.html"
+"$PYTHON" -I -c 'import json, sys, xml.dom.minidom as x; json.load(open(sys.argv[1])); x.parse(sys.argv[2])' "$WORK/site/index.json" "$WORK/site/feed.xml"
+[[ -s "$WORK/site/site.js" && ! -e "$WORK/site/outside.json" ]] || fail "cx index site wrote the wrong files"
+# Other package managers' libraries: listed for the search, with a command that cx add accepts.
+mkdir -p "$WORK/outside/xmake/packages/q/quill-x"
+printf 'package("quill-x")\n    set_homepage("https://quill.example")\n    add_versions("v2.1", "00")\n' \
+    > "$WORK/outside/xmake/packages/q/quill-x/xmake.lua"
+"$CX" -q index site . "$WORK/site2" --outside "$WORK/outside" --intro --repository https://github.com/o/index/
+expect_contains "$(cat "$WORK/site2/index.html")" "install.sh"
+expect_contains "$(cat "$WORK/site2/packages/wave/index.html")" "https://github.com/o/index/blob/HEAD/"
+add="$("$PYTHON" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["packages"][0]["from"][0]["add"])' "$WORK/site2/outside.json")"
+expect_eq "$add" 'cx add quill-x --xmake "quill-x v2.1"'
+if out="$("$CX" index site . "$WORK/site3" --repository 'javascript:x' 2>&1)"; then fail "a repository that is no link was accepted"; fi
+expect_contains "$out" "--repository"
+# archives: what upstream still has, and the copies an index can name for the rest.
+"$CX" -q index archives --out "$WORK/mirror" || fail "the archives aren't as the index says"
+cmp "$INDEX/upstream/wave-1.0.0.tar.gz" "$WORK/mirror/archives/$sha256" || fail "the archive was not kept"
+mv "$INDEX/upstream/wave-1.0.0.tar.gz" "$WORK/wave-1.0.0.gone"
+out="$("$CX" index archives 2>&1)" && fail "a missing archive was not reported"
+expect_contains "$out" "\`ripple\` 1.0.0: " # the same archive as wave's, so it is listed once
+expect_contains "$out" "answered HTTP 404"
+cp config.toml "$WORK/config.before"
+rm -rf "$WORK/mirror-home"
+cd "$WORK/waveapp"
+sed 's/^wave = .*/wave = "=1.0.0"/' cx.toml > cx.toml.new && mv cx.toml.new cx.toml
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" && fail "a build without its archive passed"
+expect_contains "$out" "could not download \`wave\` 1.0.0"
+printf 'archive-mirror = "%s"\n' "$FILE_URL$WORK/mirror" >> "$index/config.toml"
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" || fail "the index's copy was not used: $out"
+expect_contains "$out" "came from the index's mirror"
+# A copy that was changed is as good as none.
+echo changed >> "$WORK/mirror/archives/$sha256"
+rm -rf "$WORK/mirror-home"
+out="$(CX_HOME="$WORK/mirror-home" "$CX" build 2>&1)" && fail "a changed copy was accepted"
+expect_contains "$out" "could not download \`wave\` 1.0.0"
+mv "$WORK/wave-1.0.0.gone" "$INDEX/upstream/wave-1.0.0.tar.gz"
+cp "$WORK/config.before" "$index/config.toml"
+cd "$index"
+# platforms: cx add warns when this machine isn't listed.
+edit 's/^(build = .*)/$1\nplatforms = ["cfg(target_os = \\"none\\")"]/' ri/pp/ripple
+cd "$WORK/waveapp"
+expect_contains "$("$CX" add ripple 2>&1)" "is only known to build on"
+)
+
+step "cx index init: a repository whose workflows check what changed and propose upstream's releases"
+(
+cd "$WORK"
+"$CX" -q index init idx
+if out="$("$CX" index init idx 2>&1)"; then fail "an index was overwritten"; fi
+expect_contains "$out" "never overwrites"
+git init -q --bare idx-origin.git
+cd idx
+git init -q -b main && git add . && git commit -qm "Start the index" && git push -q ../idx-origin.git main
+git remote add origin ../idx-origin.git && git fetch -q origin
+upstream() { # VERSION [LINE]
+    local dir="$WORK/stage/tide-$1"
+    mkdir -p "$dir/include/tide" "$INDEX/upstream"
+    printf '#pragma once\ninline int tide() { return 1; }\n%s\n' "${2:-}" > "$dir/include/tide/tide.h"
+    printf '[package]\nname = "tide"\nversion = "%s"\n' "$1" > "$dir/cx.toml"
+    tar -czf "$INDEX/upstream/tide-$1.tar.gz" -C "$WORK/stage" "tide-$1"
+}
+upstream 1.0.0
+mkdir -p ti/de
+printf '[[version]]\nversion = "1.0.0"\nurl = "http://127.0.0.1:%s/upstream/tide-1.0.0.tar.gz"\nstrip-prefix = "tide-1.0.0"\nchecksum = "sha256:%s"\n' \
+    "$PORT" "$(sha256 "$INDEX/upstream/tide-1.0.0.tar.gz")" > ti/de/tide
+# Only what differs from the branch is built.
+out="$("$CX" index check --changed-since origin/main 2>&1)" || fail "checking the changed version failed: $out"
+expect_contains "$out" "Passed tide v1.0.0"
+git add ti && git commit -qm "tide 1.0.0" && git push -q origin main && git fetch -q origin
+expect_contains "$("$CX" index check --changed-since origin/main 2>&1)" "no version to check has changed"
+if out="$("$CX" index check --changed-since nowhere 2>&1)"; then fail "an unknown branch was accepted"; fi
+expect_contains "$out" "git doesn't know \`nowhere\`"
+# lint: a published version can be yanked, but not changed or removed.
+if out="$("$CX" index lint 2>&1)"; then fail "an entry without a license passed"; fi
+expect_contains "$out" "no-license: \`tide\` 1.0.0"
+"$CX" -q index lint --changed-since origin/main || fail "an unchanged index has problems"
+cp ti/de/tide "$WORK/tide.before"
+echo 'yanked = true' >> ti/de/tide
+"$CX" -q index lint --changed-since origin/main || fail "a version can't be yanked"
+sed 's/^strip-prefix = .*/strip-prefix = "other"/' "$WORK/tide.before" > ti/de/tide
+if out="$("$CX" index lint --changed-since origin/main 2>&1)"; then fail "a published version was changed"; fi
+expect_contains "$out" "changed-version: \`tide\` 1.0.0"
+rm ti/de/tide
+if out="$("$CX" index lint --changed-since origin/main 2>&1)"; then fail "a published version was removed"; fi
+expect_contains "$out" "removed-version: \`tide\` 1.0.0"
+cp "$WORK/tide.before" ti/de/tide
+# --dependents, --all, --shard, the entry's header and feature sets.
+mkdir -p "$WORK/stage/surf-1.0.0/include/deep" su/rf
+printf '#pragma once\n#include <tide/tide.h>\n#ifdef CX_FEATURE_SURF_BIG\ninline int big() { return 2; }\n#endif\n' > "$WORK/stage/surf-1.0.0/include/deep/water.h"
+printf '[package]\nname = "surf"\nversion = "1.0.0"\n[features]\nbig = []\n[dependencies]\ntide = { version = "^1", public = true }\n' > "$WORK/stage/surf-1.0.0/cx.toml"
+tar -czf "$INDEX/upstream/surf-1.0.0.tar.gz" -C "$WORK/stage" surf-1.0.0
+printf '[[version]]\nversion = "1.0.0"\nurl = "http://127.0.0.1:%s/upstream/surf-1.0.0.tar.gz"\nheader = "deep/water.h"\nchecksum = "sha256:%s"\n[version.dependencies]\ntide = { version = "^1", public = true }\n[version.features]\nbig = []\n' \
+    "$PORT" "$(sha256 "$INDEX/upstream/surf-1.0.0.tar.gz")" > su/rf/surf
+out="$("$CX" index check --all --shard 1/2 --profile debug --feature-sets 2>&1)" || fail "checking a shard failed: $out"
+expect_contains "$out" "Checking surf v1.0.0 with all features"
+expect_contains "$out" "Passed surf v1.0.0"
+[[ "$out" != *"Passed tide"* ]] || fail "a shard built the other one's package"
+expect_contains "$("$CX" index check --all --shard 3/3 2>&1)" "shard 3/3 has no version to check"
+code=0; "$CX" index check --all --shard 3/2 >/dev/null 2>&1 || code=$?
+expect_eq "$code" 2
+sed 's/^strip-prefix = .*/platforms = []\n&/; s/^checksum/description = "Tides"\n&/' "$WORK/tide.before" > ti/de/tide
+out="$("$CX" index check --changed-since origin/main --dependents --profile debug 2>&1)" || fail "checking the dependents failed: $out"
+expect_contains "$out" "nothing depends on what has changed"
+git add su && git commit -qm surf && git push -q origin main && git fetch -q origin
+out="$("$CX" index check --changed-since origin/main --dependents --profile debug 2>&1)" || fail "checking the dependents failed: $out"
+expect_contains "$out" "Passed surf v1.0.0"
+cp "$WORK/tide.before" ti/de/tide
+# bump.yml's script, with a \`gh\` that only writes down what it was asked.
+upstream 1.0.1 '#error broken'
+"$CX" -q index bump --all --no-check
+if [[ -z "$WINDOWS" ]]; then
+    mkdir -p "$WORK/gh-bin"
+    printf '#!/bin/sh\necho "$@" >> "%s/gh.log"\n' "$WORK" > "$WORK/gh-bin/gh" && chmod +x "$WORK/gh-bin/gh"
+    "$PYTHON" -I -c 'import sys, textwrap
+print(textwrap.dedent(open(".github/workflows/bump.yml").read().split("run: |\n")[-1]))' > "$WORK/bump.sh"
+    PATH="$WORK/gh-bin:$PATH" MAIN=origin/main bash -e "$WORK/bump.sh" >/dev/null 2>&1 || fail "bump.yml's script failed"
+    expect_contains "$(cat "$WORK/gh.log")" "pr create --head bump/tide --title tide 1.0.1"
+    expect_contains "$(cat "$WORK/gh.log")" "workflow run check.yml --ref bump/tide"
+    git fetch -q origin
+    git checkout -q -f -B review origin/bump/tide
+    expect_eq "$(git diff --name-only origin/main)" "ti/de/tide"
+    if out="$("$CX" index check --changed-since origin/main 2>&1)"; then fail "a broken release passed the check"; fi
+    expect_contains "$out" "the check failed for \`tide\` 1.0.1"
+    # The next night finds the same release, and leaves the pull request alone.
+    rm "$WORK/gh.log"
+    git checkout -q -f -B main origin/main
+    "$CX" -q index bump --all --no-check
+    edit 's/^published = .*/published = "2001-01-01T00:00:00Z"/' ti/de/tide
+    grep -q '^published = "2001' ti/de/tide || fail "the new entry doesn't say when it was published"
+    PATH="$WORK/gh-bin:$PATH" MAIN=origin/main bash -e "$WORK/bump.sh" >/dev/null 2>&1
+    [[ ! -e "$WORK/gh.log" ]] || fail "the same update was proposed again: $(cat "$WORK/gh.log")"
+fi
+)
 
 step "vendor: builds need neither the registry, git, nor the cache"
 cd "$WORK"
@@ -2334,6 +2736,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     # without them the error says so, as in the modules step above.
     if out="$(cd 11-modules && "$CX" -q run 2>&1)"; then
         expect_contains "$out" "area 42, perimeter 26"
+        run_in 11-modules "$CX" -q check >/dev/null || fail "11-modules: cx check failed"
     else
         case "$out" in
             *"C++20 modules, which need the Ninja generator"*) ;;
@@ -2484,6 +2887,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     if out="$(cd 28-import-std && "$CX" -q run -- 3 4 5 2>&1)"; then
         expect_contains "$out" "perimeter 12, area 6"
         run_in 28-import-std "$CX" -q test >/dev/null || fail "28-import-std: cx test failed"
+        run_in 28-import-std "$CX" -q check >/dev/null || fail "28-import-std: cx check failed"
     else
         case "$out" in
             *"\`import std\` needs Clang 18 or newer"* | *"module sources"* | *"need the Ninja generator"* | \
@@ -2500,6 +2904,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
     fi
     # 30: firmware, built for the host (the Cortex-M build needs arm-none-eabi-gcc).
     expect_eq "$(run_in 30-firmware "$CX" -q run)" "blinked 6 times"
+    run_in 30-firmware "$CX" -q test >/dev/null || fail "30-firmware: cx test failed"
     # 31: the host build; the musl one where musl-gcc is installed.
     expect_eq "$(run_in 31-static-musl "$CX" -q run -- 360)" "360 = 2 * 2 * 2 * 3 * 3 * 5"
     run_in 31-static-musl "$CX" -q test >/dev/null || fail "31-static-musl: cx test failed"
@@ -2598,6 +3003,71 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         [[ ! -e target ]] || fail "38-fetch-offline: cx fetch built something"
         expect_eq "$("$CX" -q run --offline --locked -- 2026 2>/dev/null)" "2026 = MMXXVI"
     ) || fail "38-fetch-offline failed"
+    # C and C++ with their own standards and flags, with both backends. rle.c isn't valid C23.
+    for backend in auto cmake; do
+        export CX_BUILD_BACKEND="$backend"
+        rm -rf 39-c-and-cpp/target
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run -- aaabccdd)" "3a1b2c2d"
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run -- --decode 3a1b2c2d)" "aaabccdd"
+        expect_eq "$(run_in 39-c-and-cpp "$CX" -q run --profile small -- xx)" "2x"
+        run_in 39-c-and-cpp "$CX" -q test >/dev/null || fail "39-c-and-cpp: cx test failed"
+    done
+    unset CX_BUILD_BACKEND
+    expect_contains "$(run_in 39-c-and-cpp "$CX" why --flag=-fno-rtti)" "the C++ sources of \`codec\`"
+    out="$(run_in 39-c-and-cpp "$CX" why --source codec/src/rle.c)"
+    expect_contains "$out" "-std=gnu11"
+    [[ "$out" != *"-fno-rtti"* && "$out" != *"-std=c++"* ]] || fail "39-c-and-cpp: C++ settings on a C source: $out"
+    # Each mistake is reported with its line, and with the fix where there is one.
+    expect_eq "$(run_in 40-readable-errors "$CX" -q run)" "HELLO!"
+    for mistake in 'version|+ version = "1.0.0"' 'quotes|possible fix: put it in quotes' 'brackets|+ [[bin]]' \
+        'sources|help: remove the others' 'feature|possible fix: did you mean `color`?'; do
+        dir="40-readable-errors/mistakes/${mistake%%|*}"
+        status=0
+        out="$(cd "$dir" && "$CX" tree 2>&1)" || status=$?
+        expect_eq "$status" "3"
+        expect_contains "$out" "${mistake#*|}"
+    done
+    # An index made from a vcpkg port, then upstream's next release. The server stands for upstream.
+    (
+        cd 41-library-index
+        start_server "$PWD/upstream"
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/slug/portfile.cmake
+        "$CX" -q index init target/index
+        "$CX" -q index import vcpkg ports slug --index target/index
+        out="$("$CX" index check slug --index target/index 2>&1)" || fail "41-library-index: the check failed: $out"
+        expect_contains "$out" "Passed slug v1.0.0"
+        expect_eq "$("$CX" -q run -- "Hello, World!" 2>/dev/null)" "hello-world- (slug 1.0.0)"
+        out="$("$CX" index bump slug --index target/index 2>&1)" || fail "41-library-index: the bump failed: $out"
+        expect_contains "$out" "Added slug v1.1.0"
+        "$CX" -q update
+        expect_eq "$("$CX" -q run -- "Hello, World!" 2>/dev/null)" "hello-world (slug 1.1.0)"
+        "$CX" -q index site target/index target/site
+        [[ -f target/site/packages/slug/index.html ]] || fail "41-library-index: the site has no page for slug"
+        stop_server
+    ) || fail "41-library-index failed"
+    # A workspace published to a cx-registry, whose packages belong to who published them first.
+    (
+        cd 42-team-registry
+        "$CX_REGISTRY_BIN" init target/registry 2>/dev/null
+        CX_TOKEN_TEAM="$("$CX_REGISTRY_BIN" user add target/registry alice 2>/dev/null | tr -d '\r')"
+        bob="$("$CX_REGISTRY_BIN" user add target/registry bob 2>/dev/null | tr -d '\r')"
+        start_registry target/registry --quota 100 --max-uploads-per-hour 60
+        export CX_TOKEN_TEAM CX_REGISTRY_TEAM="http://127.0.0.1:$REGISTRY_PORT"
+        "$CX" -q test >/dev/null 2>&1 || fail "42-team-registry: cx test failed"
+        expect_eq "$("$CX" -q run -p howlong -- 1h30m 2>/dev/null)" "1h30m = 5400 s"
+        out="$("$CX" publish --workspace --registry team 2>&1)" || fail "42-team-registry: cx publish failed: $out"
+        expect_contains "$out" "Published howlong v0.1.0"
+        [[ "$out" != *"warning:"* ]] || fail "42-team-registry: publishing warns: $out"
+        expect_contains "$("$CX" publish --workspace --registry team 2>&1)" "nothing to publish"
+        expect_eq "$("$CX" -q x howlong --registry team -- 2h 2>/dev/null)" "2h = 7200 s"
+        if out="$(CX_TOKEN_TEAM="$bob" "$CX" yank durations@0.1.0 --registry team 2>&1)"; then
+            fail "42-team-registry: bob yanked alice's package"
+        fi
+        expect_contains "$out" "not an owner"
+        "$CX" -q owner add durations bob --registry team
+        expect_contains "$("$CX" owner list durations --registry team)" "bob"
+        stop_registry
+    ) || fail "42-team-registry failed"
     [[ -z "$EXAMPLES_FAILED" ]]
 )
 cd "$WORK"
@@ -3095,6 +3565,118 @@ expect_contains "$pubkey" "ed25519:"
 )
 cd "$WORK"
 
+step "security: repaired entries, and old copies of a signed index"
+REVINDEX="$WORK/revindex"
+mkdir -p "$WORK/revsrc/revlib-1.0.0/include/revlib" "$REVINDEX/archives" "$REVINDEX/re/vl"
+printf '[package]\nname = "revlib"\nversion = "1.0.0"\n' > "$WORK/revsrc/revlib-1.0.0/cx.toml"
+printf '#pragma once\ninline int revision() { return 1; }\n' > "$WORK/revsrc/revlib-1.0.0/include/revlib/revlib.hpp"
+tar -czf "$REVINDEX/archives/revlib-1.0.0.tar.gz" -C "$WORK/revsrc" revlib-1.0.0
+printf 'dl = "archives/{name}-{version}.tar.gz"\n' > "$REVINDEX/config.toml"
+printf '[[version]]\nversion = "1.0.0"\nbuild = "cx"\nchecksum = "sha256:%s"\npublished = "2026-01-01T00:00:00Z"\n' \
+    "$(sha256 "$REVINDEX/archives/revlib-1.0.0.tar.gz")" > "$REVINDEX/re/vl/revlib"
+REVKEY="$("$CX" -q index keygen --out "$WORK/rev.key" | tr -d '\r')"
+"$CX" -q index sign --key "$WORK/rev.key" --valid-for 14d "$REVINDEX"
+grep -q '^expires = "' "$REVINDEX/files.toml" || fail "--valid-for wrote no expiry"
+grep -q '^"re/vl/revlib" = "sha256:' "$REVINDEX/files.toml" || fail "the signed list lacks a package"
+cp -R "$REVINDEX" "$WORK/revindex-old"
+start_server "$REVINDEX"
+(
+    unset CX_REGISTRY
+    export CX_HOME="$WORK/rev-home"
+    cd "$WORK"
+    "$CX" -q new revapp --vcs none
+    cd revapp
+    mkdir -p .cx
+    printf '[registries.default]\nindex = "http://127.0.0.1:%s"\nkeys = ["%s"]\nsigned-list = true\n' "$PORT" "$REVKEY" \
+        > .cx/config.toml
+    printf '#include <revlib/revlib.hpp>\n#include <cstdio>\nint main() { std::printf("%%d\\n", revision()); }\n' > src/main.cpp
+    "$CX" -q add revlib@^1
+    expect_eq "$("$CX" -q run 2>/dev/null)" "1"
+    cp cx.lock "$WORK/rev-first.lock"
+
+    # The entry is repaired: a second revision with an overlay, and the first stays as it was.
+    before="$(cat "$REVINDEX/re/vl/revlib")"
+    "$CX" -q index revise revlib@1.0.0 --index "$REVINDEX"
+    [[ "$(cat "$REVINDEX/re/vl/revlib")" == "$before"* ]] || fail "cx index revise changed the published entry"
+    overlay="$REVINDEX/overlays/revlib/1.0.0~2/include/revlib/revlib.hpp"
+    mkdir -p "$(dirname "$overlay")"
+    printf '#pragma once\ninline int revision() { return 2; }\n' > "$overlay"
+    printf '\n[version.overlay]\n"include/revlib/revlib.hpp" = "sha256:%s"\n' "$(sha256 "$overlay")" >> "$REVINDEX/re/vl/revlib"
+    "$CX" -q index sign --key "$WORK/rev.key" "$REVINDEX"
+    grep -q '^expires = "' "$REVINDEX/files.toml" || fail "signing again dropped the expiry"
+
+    # What is locked stays, also on a machine that has nothing yet; `cx update` takes the repair.
+    expect_eq "$("$CX" -q run --locked 2>/dev/null)" "1"
+    rm -rf "$CX_HOME/registry"
+    expect_eq "$("$CX" -q run --locked 2>/dev/null)" "1"
+    out="$("$CX" update 2>&1)" || fail "cx update failed: $out"
+    expect_contains "$out" "Updating revlib v1.0.0 -> v1.0.0 (revision 2)"
+    expect_eq "$("$CX" -q run 2>/dev/null)" "2"
+    expect_contains "$(cat cx.lock)" $'version = "1.0.0"\nrevision = 2'
+    expect_contains "$("$CX" info revlib 2>/dev/null)" "revision:"
+    "$CX" -q verify || fail "cx verify refused a repaired entry"
+    # Both sit in the cache next to each other.
+    cp cx.lock "$WORK/rev-second.lock" && cp "$WORK/rev-first.lock" cx.lock
+    expect_eq "$("$CX" -q run --locked --offline 2>/dev/null)" "1"
+    cp "$WORK/rev-second.lock" cx.lock
+    expect_eq "$("$CX" -q run --locked --offline 2>/dev/null)" "2"
+    "$CX" -q vendor >/dev/null 2>&1 || fail "cx vendor failed"
+    out="$(CX_VENDOR=vendor CX_HOME="$WORK/rev-empty" "$CX" -q run --locked --offline 2>/dev/null)" || fail "the vendored build failed"
+    expect_eq "$out" "2"
+    rm -rf vendor
+
+    # A server that goes back to its old files, all of them signed correctly.
+    cp -R "$REVINDEX" "$WORK/revindex-new"
+    sleep 1.1 # the test server compares times in seconds
+    rm -rf "${REVINDEX:?}"/* && cp -R "$WORK/revindex-old/." "$REVINDEX"
+    out="$("$CX" update 2>&1)" || fail "cx has the current files, but refused them: $out"
+    expect_contains "$out" "sent an old list of its files"
+    cmp -s cx.lock "$WORK/rev-second.lock" || fail "an old copy of the index changed cx.lock"
+    rm -rf "$CX_HOME"/registry/*/index # but cx still knows the newest list it saw
+    if out="$("$CX" update 2>&1)"; then fail "an old copy of the index was accepted: $out"; fi
+    expect_contains "$out" "isn't the one its signed list"
+    # Only one file is old.
+    rm -rf "${REVINDEX:?}"/* && cp -R "$WORK/revindex-new/." "$REVINDEX"
+    "$CX" -q update || fail "the current index was refused"
+    cp "$WORK/revindex-old/re/vl/revlib" "$WORK/revindex-old/re/vl/revlib.sig" "$REVINDEX/re/vl/"
+    rm -rf "$CX_HOME/registry"
+    if out="$("$CX" update 2>&1)"; then fail "an old copy of a package file was accepted"; fi
+    expect_contains "$out" "isn't the one its signed list"
+    # Programs are installed with the same checks.
+    if out="$("$CX" install revlib 2>&1)"; then fail "cx install took an old copy"; fi
+    expect_contains "$out" "isn't the one its signed list"
+
+    # Others publish while cx reads the list: its signature is an older list's for a few requests. One that
+    # never fits is refused.
+    rm -rf "${REVINDEX:?}"/* && cp -R "$WORK/revindex-new/." "$REVINDEX"
+    mkdir "$REVINDEX/stale-signatures"
+    for n in 1 2 3; do cp "$WORK/revindex-old/files.toml.sig" "$REVINDEX/stale-signatures/$n"; done
+    rm -rf "$CX_HOME/registry"
+    out="$("$CX" update 2>&1)" || fail "an index that was being published was refused: $out"
+    [[ -z "$(ls "$REVINDEX/stale-signatures")" ]] || fail "the outdated signatures weren't used"
+    cp "$WORK/revindex-old/files.toml.sig" "$REVINDEX/files.toml.sig"
+    rm -rf "$CX_HOME/registry"
+    if out="$("$CX" update 2>&1)"; then fail "a list with another list's signature was accepted"; fi
+    expect_contains "$out" "doesn't match any trusted key"
+
+    # A server that stands still: refused once the list has expired, but what is locked builds anywhere.
+    rm -rf "${REVINDEX:?}"/* && cp -R "$WORK/revindex-new/." "$REVINDEX"
+    "$CX" -q index sign --key "$WORK/rev.key" --valid-for 1s "$REVINDEX"
+    sleep 3
+    rm -rf "$CX_HOME/registry"
+    if out="$("$CX" update 2>&1)"; then fail "an expired list was accepted"; fi
+    expect_contains "$out" "and that expired on"
+    rm -rf "$CX_HOME/registry"
+    expect_eq "$("$CX" -q run --locked 2>/dev/null)" "2"
+    # Without the list, a registry that must have one is refused.
+    rm "$REVINDEX/files.toml"
+    rm -rf "$CX_HOME/registry"
+    if out="$("$CX" update 2>&1)"; then fail "an index without its list was accepted"; fi
+    expect_contains "$out" "has no signed list of its files"
+)
+stop_server
+cd "$WORK"
+
 step "security: --locked refuses a package that moved to another registry"
 (
     cd "$WORK/pubuser"
@@ -3163,26 +3745,6 @@ step "publish: path dependencies and missing metadata are refused"
 cd "$WORK"
 
 step "cx-registry: publish through its API, with tokens, a credential provider and a signed index"
-# start_registry ROOT [ARGS...]: runs `cx-registry serve` on a free port, in $REGISTRY_PORT.
-start_registry() {
-    local root="$1"
-    shift
-    PATH="$WORK/no-tar:$PATH" "$CX_REGISTRY_BIN" serve "$root" --listen 127.0.0.1:0 "$@" > "$WORK/registry.log" 2>&1 &
-    REGISTRY_PID=$!
-    # Up to 30s, as in start_server.
-    for _ in $(seq 300); do
-        REGISTRY_PORT="$(sed -n 's/.*Listening on http:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$WORK/registry.log" | head -1)"
-        [[ -n "$REGISTRY_PORT" ]] && return 0
-        kill -0 "$REGISTRY_PID" 2>/dev/null || break
-        sleep 0.1
-    done
-    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
-}
-stop_registry() {
-    kill "$REGISTRY_PID"
-    wait "$REGISTRY_PID" 2>/dev/null || true
-    REGISTRY_PID=""
-}
 APIINDEX="$WORK/apiindex"
 "$CX" -q index keygen --out "$WORK/api.key" | tr -d '\r' > "$WORK/api.pub"
 "$CX_REGISTRY_BIN" init "$APIINDEX" --signing-key "$WORK/api.key" 2>/dev/null
@@ -3231,6 +3793,10 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     expect_eq "$("$CX" search pubm --registry corp 2>/dev/null)" \
         'pubmath = { version = "2.0.0", registry = "corp" }  # Math for tests'
     [[ -f "$APIINDEX/search.toml.sig" ]] || fail "the server did not sign search.toml"
+    # And the list of all files, which it renews long before it expires.
+    grep -q '^expires = "' "$APIINDEX/files.toml" && [[ -f "$APIINDEX/files.toml.sig" ]] || fail "the server signed no list"
+    grep -q "^\"pu/bm/pubmath\" = \"sha256:$(sha256 "$APIINDEX/pu/bm/pubmath")\"" "$APIINDEX/files.toml" ||
+        fail "the server's list isn't up to date"
     # A locked build with a warm cache makes no requests, so it never runs the credential provider.
     printf '[registries.corp]\nkeys = ["%s"]\ncredential-provider = "%s/no-such-provider"\n' \
         "$(cat "$WORK/api.pub")" "$WORK" > "$XDG_CONFIG_HOME/cx/config.toml"
@@ -3242,6 +3808,178 @@ start_registry "$APIINDEX" --signing-key "$WORK/api.key"
     expect_contains "$out" "signature"
 )
 stop_registry
+cd "$WORK"
+
+step "cx-registry: several clients at once, its web pages, download counts and limits"
+SVCINDEX="$WORK/svcindex"
+"$CX_REGISTRY_BIN" init "$SVCINDEX" --signing-key "$WORK/api.key" 2>/dev/null
+ANN_TOKEN="$("$CX_REGISTRY_BIN" user add "$SVCINDEX" ann 2>/dev/null | tr -d '\r')"
+start_registry "$SVCINDEX" --signing-key "$WORK/api.key" --quota 100
+(
+    export CX_REGISTRY="http://127.0.0.1:$REGISTRY_PORT" CX_TOKEN="$ANN_TOKEN"
+    export XDG_CONFIG_HOME="$WORK/svc-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx" "$WORK/svc" && cd "$WORK/svc"
+    printf '[net]\nretries = 0\n\n[registries.default]\nindex = "%s"\nkeys = ["%s"]\n' "$CX_REGISTRY" "$(cat "$WORK/api.pub")" \
+        > "$XDG_CONFIG_HOME/cx/config.toml"
+    for n in 1 2 3 4; do
+        mkdir -p "svc$n/include/svc$n"
+        printf '[package]\nname = "svc%s"\nversion = "1.0.0"\ndescription = "Service %s"\nlicense = "MIT"\n' $n $n \
+            > "svc$n/cx.toml"
+        echo "inline int svc$n() { return $n; }" > "svc$n/include/svc$n/svc$n.hpp"
+        echo "# Read me $n" > "svc$n/README.md"
+    done
+    pids=()
+    for n in 1 2 3 4; do
+        (cd "svc$n" && CX_HOME="$WORK/svc/home$n" "$CX" publish --no-verify > "../publish$n.log" 2>&1) &
+        pids+=($!)
+    done
+    # The administrator's commands wait for the server, and it for them.
+    "$CX_REGISTRY_BIN" user add "$SVCINDEX" ben >/dev/null 2>&1 || fail "user add failed next to a running server"
+    for i in "${!pids[@]}"; do
+        wait "${pids[$i]}" || fail "publishing at the same time failed: $(cat "publish$((i + 1)).log")"
+    done
+    # Every index file and the search list are complete and signed.
+    for n in 1 2 3 4; do
+        expect_contains "$("$CX" info "svc$n" 2>&1)" "Service $n"
+    done
+    expect_eq "$(grep -c '^\[\[package\]\]' "$SVCINDEX/search.toml")" "4"
+    expect_eq "$(grep -c '^action = "publish"' "$SVCINDEX/.cx-registry/log.toml")" "4"
+    # A build downloads an archive; the pages show it, the README and the sources.
+    "$CX" -q new svcuser --vcs none && cd svcuser
+    "$CX" -q add svc1 >/dev/null 2>&1 && "$CX" -q build >/dev/null 2>&1 || fail "building with svc1 failed"
+    fetch() { "$PYTHON" -c 'import sys, urllib.request as r; print(r.urlopen(sys.argv[1]).read().decode())' "$CX_REGISTRY$1"; }
+    expect_contains "$(fetch /)" "svc4"
+    page="$(fetch /packages/svc1)"
+    expect_contains "$page" $'<h3>Downloads</h3>\n<p>1</p>'
+    expect_contains "$page" "# Read me 1"
+    expect_contains "$(fetch /source/svc1/1.0.0/include/svc1/svc1.hpp)" "inline int svc1() { return 1; }"
+    expect_contains "$(cat "$SVCINDEX/.cx-registry/downloads.toml")" '"1.0.0" = 1'
+)
+stop_registry
+start_registry "$SVCINDEX" --signing-key "$WORK/api.key" --max-uploads-per-hour 4
+(
+    cd "$WORK/svc/svc1"
+    edit 's/1\.0\.0/1.1.0/' cx.toml
+    edit "s|^index = .*|index = \"http://127.0.0.1:$REGISTRY_PORT\"|" "$WORK/svc-config/cx/config.toml"
+    if out="$(XDG_CONFIG_HOME="$WORK/svc-config" CX_REGISTRY="http://127.0.0.1:$REGISTRY_PORT" CX_TOKEN="$ANN_TOKEN" \
+        "$CX" publish --no-verify 2>&1)"; then
+        fail "a fifth upload within the hour was accepted"
+    fi
+    expect_contains "$out" "may send 4 uploads per hour"
+)
+stop_registry
+cd "$WORK"
+
+step "cx-registry: its files in an object store, accounts through GitHub, and a worker that checks what is published"
+: > "$WORK/server.log" # as in start_server
+"$PYTHON" -u -I "$FIXTURES_DIR/registry-service/services.py" "$WORK/objects" > "$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 300); do
+    SERVICES="$(sed -n 's/^port \([0-9]*\).*/\1/p' "$WORK/server.log" | tr -d '\r')"
+    [[ -z "$SERVICES" ]] || break
+    sleep 0.1
+done
+[[ -n "$SERVICES" ]] || fail "the fake services did not start: $(cat "$WORK/server.log")"
+SERVICES="http://127.0.0.1:$SERVICES"
+CLOUDINDEX="$WORK/cloudindex"
+"$CX_REGISTRY_BIN" init "$CLOUDINDEX" --signing-key "$WORK/api.key" 2>/dev/null
+WORKER_TOKEN="$("$CX_REGISTRY_BIN" token add "$CLOUDINDEX" --name worker --scope check 2>/dev/null | tr -d '\r')"
+# GitHub sends browsers back to the registry's own address, so config.toml must have it.
+cloud_port="$("$PYTHON" -I -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' | tr -d '\r')"
+printf 'client-id = "app"\nmin-account-age = "30d"\nurl = "%s"\napi = "%s"\n' "$SERVICES" "$SERVICES" \
+    > "$CLOUDINDEX/.cx-registry/github.toml"
+cloud_registry() { # [ARGS...]: serves the index from the bucket
+    AWS_ACCESS_KEY_ID=test-key AWS_SECRET_ACCESS_KEY="${SECRET:-test-secret}" AWS_REGION=test-1 \
+        CX_GITHUB_CLIENT_SECRET=app-secret "$CX_REGISTRY_BIN" serve "$CLOUDINDEX" --listen "127.0.0.1:$cloud_port" \
+        --signing-key "$WORK/api.key" --storage s3://packages/index --s3-endpoint "$SERVICES" "$@"
+}
+if out="$(cloud_registry 2>&1)"; then fail "accounts without a public address were accepted"; fi
+expect_contains "$out" "signing in with GitHub needs the registry's address"
+edit "s|^api = .*|api = \"http://127.0.0.1:$cloud_port/api\"|" "$CLOUDINDEX/config.toml"
+"$CX" -q index sign --key "$WORK/api.key" "$CLOUDINDEX/config.toml"
+if out="$(SECRET=wrong cloud_registry 2>&1)"; then fail "the object store took a wrong signature"; fi
+expect_contains "$out" "HTTP 403: bad signature"
+# cloud_registry's function would be the background job, so stop_registry could not stop the server.
+start_cloud() {
+    : > "$WORK/registry.log" # as in start_server
+    AWS_ACCESS_KEY_ID=test-key AWS_SECRET_ACCESS_KEY=test-secret AWS_REGION=test-1 CX_GITHUB_CLIENT_SECRET=app-secret \
+        "$CX_REGISTRY_BIN" serve "$CLOUDINDEX" --listen "127.0.0.1:$cloud_port" --signing-key "$WORK/api.key" \
+        --storage s3://packages/index --s3-endpoint "$SERVICES" > "$WORK/registry.log" 2>&1 &
+    REGISTRY_PID=$!
+    for _ in $(seq 300); do
+        if grep -q "Listening on" "$WORK/registry.log"; then return 0; fi
+        kill -0 "$REGISTRY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    fail "cx-registry did not start: $(cat "$WORK/registry.log")"
+}
+start_cloud
+(
+    export CX_REGISTRY="http://127.0.0.1:$cloud_port" XDG_CONFIG_HOME="$WORK/cloud-config"
+    mkdir -p "$XDG_CONFIG_HOME/cx" "$WORK/cloud" && cd "$WORK/cloud"
+    printf '[registries.default]\nindex = "%s"\nkeys = ["%s"]\n' "$CX_REGISTRY" "$(cat "$WORK/api.pub")" \
+        > "$XDG_CONFIG_HOME/cx/config.toml"
+    ann="$("$PYTHON" -I "$FIXTURES_DIR/registry-service/sign_in.py" "$CX_REGISTRY" | tr -d '\r')"
+    [[ -n "$ann" ]] || fail "signing in gave no token"
+    expect_contains "$(cat "$CLOUDINDEX/.cx-registry/users.toml")" "ann-b"
+    # The token from the website publishes, also into the scope that was claimed there.
+    for name in good acme/wrong; do
+        dir="${name#*/}"
+        mkdir -p "$dir/include/$dir"
+        printf '[package]\nname = "%s"\nversion = "1.0.0"\ndescription = "d"\nlicense = "MIT"\n' "$name" > "$dir/cx.toml"
+        echo "inline int $dir() { return 1; }" > "$dir/include/$dir/$dir.hpp"
+    done
+    echo '#error this package never compiled' >> wrong/include/wrong/wrong.hpp
+    for dir in good wrong; do
+        (cd "$dir" && CX_TOKEN="$ann" "$CX" publish --no-verify --no-semver-check > ../publish.log 2>&1) ||
+            fail "publishing with the website's token failed: $(cat publish.log)"
+    done
+    # The files are in the bucket, and only the server's own ones in the directory.
+    [[ -f "$WORK/objects/packages/index/go/od/good.sig" ]] || fail "the index is not in the object store"
+    [[ -f "$WORK/objects/packages/index/config.toml.sig" ]] || fail "config.toml was not copied"
+    [[ ! -e "$CLOUDINDEX/go" && ! -e "$WORK/objects/packages/index/.cx-registry" ]] || fail "files in the wrong place"
+    # The worker builds both, and says so; then there is nothing left to do.
+    if out="$(CX_TOKEN="$ann" "$CX" index check --pending 2>&1)"; then fail "a user's token could record checks"; fi
+    expect_contains "$out" "scope \`check\`"
+    out="$(CX_TOKEN="$WORKER_TOKEN" "$CX" index check --pending --profile debug 2>&1)" || fail "the worker failed: $out"
+    expect_contains "$out" "good v1.0.0 builds on"
+    expect_contains "$out" "acme/wrong v1.0.0 fails on"
+    expect_contains "$out" "2 versions checked"
+    expect_contains "$(CX_TOKEN="$WORKER_TOKEN" "$CX" index check --pending 2>&1)" "0 versions checked"
+    expect_eq "$(grep -c '^ok = ' "$WORK/objects/packages/index/checks.toml")" "2"
+    [[ -f "$WORK/objects/packages/index/checks.toml.sig" ]] || fail "checks.toml is not signed"
+)
+# After a restart, everything comes back from the bucket.
+stop_registry
+start_cloud
+(
+    export CX_REGISTRY="http://127.0.0.1:$cloud_port" XDG_CONFIG_HOME="$WORK/cloud-config" CX_HOME="$WORK/cloud/home"
+    cd "$WORK/cloud"
+    "$CX" -q new clouduser --vcs none && cd clouduser
+    "$CX" -q add good 2>/dev/null
+    printf '#include <good/good.hpp>\nint main() { return good() - 1; }\n' > src/main.cpp
+    "$CX" -q run >/dev/null 2>&1 || fail "building with a package from the object store failed"
+    expect_contains "$("$CX" search wrong 2>/dev/null)" "acme/wrong"
+    # The registry built into cx (debug builds take it from a variable) needs no configuration, and is signed.
+    unset CX_REGISTRY
+    export XDG_CONFIG_HOME="$WORK/cloud/no-config" CX_TEST_DEFAULT_REGISTRY="http://127.0.0.1:$cloud_port $(cat "$WORK/api.pub")"
+    if "$CX" search good 2>&1 | grep "no registry" >/dev/null; then
+        echo "(skipped: a release build of cx ignores CX_TEST_DEFAULT_REGISTRY)"
+        exit 0
+    fi
+    expect_contains "$("$CX" search good 2>/dev/null)" 'good = "1.0.0"'
+    "$CX" -q index keygen --out "$WORK/cloud/other.key" > "$WORK/cloud/other.pub"
+    if out="$(CX_HOME="$WORK/cloud/home2" CX_TEST_DEFAULT_REGISTRY="http://127.0.0.1:$cloud_port $(cat "$WORK/cloud/other.pub")" \
+        "$CX" search good 2>&1)"; then
+        fail "the built-in registry was used without its signature"
+    fi
+    expect_contains "$out" "signature"
+    # A configured default registry wins, and has nothing to do with the built-in key.
+    expect_contains "$(CX_REGISTRY="${FILE_URL}$WORK/apiindex-plain" "$CX" search good 2>&1 || true)" "apiindex-plain"
+)
+stop_registry
+stop_server
 cd "$WORK"
 
 step "trusted publishing: a CI identity token instead of a stored token"
@@ -3796,6 +4534,55 @@ step "cx check: syntax-only, incremental, with the same diagnostics as a build"
 )
 cd "$WORK"
 
+step "cx check, cx expand and cx asm: modules and import std in a cold build tree, both backends"
+(
+    cd "$WORK"
+    if ! command -v ninja >/dev/null || [[ -n "$WINDOWS" ]]; then
+        echo "(skipped: needs Ninja, on Linux or macOS)"
+        exit 0
+    fi
+    for example in 11-modules 28-import-std; do
+        for compiler in g++ clang++; do
+            command -v "$compiler" >/dev/null || continue
+            export CXX="$compiler"
+            [[ "$compiler" == g++ ]] && export CC=gcc || export CC=clang
+            rm -rf coldmods && cp -R "$EXAMPLES/$example" coldmods
+            for backend in cmake ninja; do
+                # Whether this compiler can build the example with this backend at all: CMake needs
+                # `clang-scan-deps` for Clang, which the Ninja backend doesn't.
+                rm -rf coldmods/target
+                if ! (cd coldmods && CX_BUILD_BACKEND=$backend "$CX" -q build >/dev/null 2>&1); then
+                    echo "(skipped $example with $compiler and the $backend backend: it can't build it)"
+                    continue
+                fi
+                rm -rf coldmods/target
+                out="$(cd coldmods && CX_BUILD_BACKEND=$backend "$CX" check --all-targets 2>&1)" ||
+                    fail "$backend, $compiler: cx check of $example failed: $out"
+                [[ "$out" != *"warning"* ]] || fail "$backend, $compiler: cx check of $example warned: $out"
+                [[ ! -e coldmods/target/debug/modules && ! -e coldmods/target/debug/triangles ]] ||
+                    fail "$backend, $compiler: cx check linked a binary"
+                (cd coldmods && CX_BUILD_BACKEND=$backend "$CX" expand src/main.cpp >/dev/null 2>&1) ||
+                    fail "$backend, $compiler: cx expand of $example failed"
+                (cd coldmods && CX_BUILD_BACKEND=$backend "$CX" asm src/main.cpp >/dev/null 2>&1) ||
+                    fail "$backend, $compiler: cx asm of $example failed"
+            done
+        done
+    done
+    # GCC under the CMake backend reads the cached std module through cx's module mapper...
+    if [[ -f "$(find "$CX_HOME/std-modules" -name std.gcm 2>/dev/null | head -1)" ]]; then
+        export CXX=g++ CC=gcc
+        rm -rf coldmods && cp -R "$EXAMPLES/28-import-std" coldmods && rm -rf coldmods/target
+        out="$(cd coldmods && CX_BUILD_BACKEND=cmake "$CX" run -- 3 4 5 2>&1)" || fail "the mapped std module failed: $out"
+        grep -q "__gcc-mapper" coldmods/target/debug/build/compile_commands.json || fail "GCC doesn't use cx's module mapper"
+        [[ "$out" != *"cx_std.dir"* ]] || fail "GCC compiled the std module in the build tree: $out"
+        # ...except in a directory with a space, which GCC can't pass to a mapper: CMake builds the module there.
+        rm -rf "cold mods" && mv coldmods "cold mods" && rm -rf "cold mods/target"
+        out="$(cd "cold mods" && CX_BUILD_BACKEND=cmake "$CX" run -- 3 4 5 2>&1)" || fail "import std in a path with a space failed: $out"
+        expect_contains "$out" "cx_std.dir"
+    fi
+)
+cd "$WORK"
+
 step "resolution: versions that need a newer language standard are avoided"
 (
     export CX_REGISTRY="${FILE_URL}$INDEX"
@@ -3830,6 +4617,12 @@ step "resolution: versions that need a newer language standard are avoided"
     edit 's/"deny"/"allow"/' cx.toml
     out="$("$CX" build 2>&1)" || fail "allow refused: $out"
     [[ "$out" != *"needs C++23"* ]] || fail "allow still warned"
+    # What counts is what the public headers need: with an interface-standard, deny takes 2.0.0.
+    edit 's/"allow"/"deny"/' cx.toml
+    edit 's/^standard = 23$/standard = 23\ninterface-standard = 17/' "$INDEX/$(index_file stdpick)"
+    rm cx.lock
+    out="$("$CX" lock 2>&1)" || fail "deny refused a version whose headers need C++17: $out"
+    expect_contains "$(cat cx.lock)" 'version = "2.0.0"'
 )
 cd "$WORK"
 
@@ -3843,7 +4636,7 @@ step "minimum cx version: newer manifests stop, newer index versions are avoided
     edit 's/^cx-version = .*/cx-version = "99.0"\nfuture-key = 1/' future/cx.toml
     if out="$(cd future && "$CX" build 2>&1)"; then fail "a manifest for cx 99 built"; fi
     expect_contains "$out" '`future` needs cx 99.0 or newer (this is cx '
-    [[ "$out" != *"future-key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
+    [[ "$out" != *"unused manifest key"* ]] || fail "unknown keys were reported for a newer cx's manifest"
     rm -rf future
     for spec in 1.0.0:1.0 2.0.0:99.0; do
         version="${spec%%:*}"
@@ -3947,7 +4740,7 @@ with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99
         "$PORT" "$sum" > compilers.toml
     export CX_TEST_COMPILERS="$WORK/compilers.toml"
     export CX_HOME="$WORK/compilers-home"
-    if ! "$CX" toolchain list 2>/dev/null | grep -q "99.1.0"; then
+    if ! "$CX" toolchain list 2>/dev/null | grep "99.1.0" >/dev/null; then
         stop_server
         echo "(skipped: a release build of cx ignores CX_TEST_COMPILERS)"
         exit 0
@@ -3981,23 +4774,23 @@ with tarfile.open(sys.argv[2], "w:xz") as t: t.add(sys.argv[1], arcname="LLVM-99
     "$CX" -q clean
     out="$("$CX" build --offline --locked 2>&1)" || fail "an offline build with the compiler installed failed: $out"
     [[ "$out" != *"Downloading"* ]] || fail "the compiler was downloaded again"
-    out="$("$CX" tools list 2>/dev/null | head -1)"
+    out="$("$CX" tools list 2>/dev/null | sed -n 1p)"
     expect_contains "$out" "99.1.0"
     expect_contains "$out" "managed by cx"
     expect_contains "$("$CX" toolchain list 2>/dev/null)" "(used by this project)"
     expect_contains "$("$CX" cache info 2>&1)" "toolchains"
     # The configuration wins over cx.toml, and CXX over both.
     mkdir -p .cx && printf '[toolchain]\ncompiler = "system"\n' > .cx/config.toml
-    out="$("$CX" tools list 2>/dev/null | head -1)"
+    out="$("$CX" tools list 2>/dev/null | sed -n 1p)"
     expect_contains "$out" "CMake's default"
     rm .cx/config.toml
-    out="$(CXX="$real_cxx" "$CX" tools list 2>/dev/null | head -1)"
+    out="$(CXX="$real_cxx" "$CX" tools list 2>/dev/null | sed -n 1p)"
     expect_contains "$out" 'from `CXX`'
     # Unknown families and versions say what there is.
     printf '[package]\nname = "mcapp"\nversion = "0.1.0"\n[toolchain]\ncompiler = "clang@98"\n' > cx.toml
     if out="$("$CX" build 2>&1)"; then fail "clang@98 was accepted"; fi
     expect_contains "$out" "cx can download Clang 99.1.0"
-    "$CX" toolchain remove clang@99 2>&1 | grep -q "Removed clang v99.1.0" || fail "cx toolchain remove failed"
+    "$CX" toolchain remove clang@99 2>&1 | grep "Removed clang v99.1.0" >/dev/null || fail "cx toolchain remove failed"
     expect_contains "$("$CX" toolchain list 2>/dev/null)" "cx toolchain install clang@99.1.0"
 )
 cd "$WORK"
@@ -4012,34 +4805,31 @@ step "managed GCC: signed releases, a musl cross compiler, and static programs"
         exit 0
     fi
     unset CC CXX
-    rm -rf fake-gcc gcc-served && mkdir -p fake-gcc/gcc-99.2.0/bin fake-gcc/musl-99.2.0/bin gcc-served
-    real_gcc="$(command -v gcc)" real_gxx="$(command -v g++)"
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/gcc-99.2.0/bin/gcc
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/gcc-99.2.0/bin/g++
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gcc" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-gcc
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real_gxx" > fake-gcc/musl-99.2.0/bin/x86_64-linux-musl-g++
-    chmod +x fake-gcc/*/bin/*
-    "$PYTHON" -I -c 'import sys, tarfile
-for name in sys.argv[2:]:
-    with tarfile.open(f"{sys.argv[1]}/{name}.tar.xz", "w:xz") as t: t.add(f"fake-gcc/{name}", arcname=name)' \
-        gcc-served gcc-99.2.0 musl-99.2.0
+    rm -rf fake-gcc gcc-served && mkdir gcc-served
+    # fake_gcc [TARGET]: an archive as toolchains/build.sh names it, whose programs run the system's GCC.
+    fake_gcc() {
+        local name="gcc-99.2.0-${1:+$1-}linux-x86_64" program
+        mkdir -p "fake-gcc/$name/bin"
+        for program in gcc g++; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$program")" > "fake-gcc/$name/bin/${1:+$1-}$program"
+        done
+        chmod +x "fake-gcc/$name/bin"/*
+        "$PYTHON" -I -c 'import sys, tarfile
+with tarfile.open(f"gcc-served/{sys.argv[1]}.tar.xz", "w:xz") as t: t.add(f"fake-gcc/{sys.argv[1]}", arcname=sys.argv[1])' \
+            "$name"
+    }
+    real_gcc="$(command -v gcc)"
+    fake_gcc && fake_gcc x86_64-linux-musl && fake_gcc arm-none-eabi
     "$CX" -q index keygen --out "$WORK/toolchain.key" > "$WORK/toolchain.pub"
-    sign() { # <statement file>: the one-line signature of its contents
-        "$CX" -q index sign --key "$WORK/toolchain.key" "$1" && cat "$1.sig"
-    }
-    native_sum="$(sha256 gcc-served/gcc-99.2.0.tar.xz)" musl_sum="$(sha256 gcc-served/musl-99.2.0.tar.xz)"
-    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = \nsha256 = %s\n' \
-        "$native_sum" > "$WORK/native.statement"
-    printf 'cx-toolchain 1\nkind = gcc\nversion = 99.2.0\nplatform = linux-x86_64\ntarget = x86_64-linux-musl\nsha256 = %s\n' \
-        "$musl_sum" > "$WORK/musl.statement"
-    write_table() { # <native signature> <musl signature>
-        printf 'keys = ["%s"]\n' "$(cat "$WORK/toolchain.pub")"
-        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
-            "$WORK/gcc-served/gcc-99.2.0.tar.xz" "$native_sum" "$1"
-        printf '[[release]]\nfamily = "gcc"\nversion = "99.2.0"\ntarget = "x86_64-linux-musl"\nurl = "%s"\nsha256 = "%s"\nsignature = "%s"\n' \
-            "$WORK/gcc-served/musl-99.2.0.tar.xz" "$musl_sum" "$2"
-    }
-    write_table "$(sign "$WORK/native.statement")" "$(sign "$WORK/musl.statement")" > gcc-compilers.toml
+    # The project's own release tool describes and signs them.
+    "$PYTHON" "$EXAMPLES/../toolchains/release.py" table gcc-served --url "$WORK/gcc-served" \
+        --sign "$WORK/toolchain.key" --cx "$CX" > /dev/null
+    { printf 'keys = ["%s"]\n' "$(cat "$WORK/toolchain.pub")"; cat gcc-served/toolchains.toml; } > gcc-compilers.toml
+    # What it pins is the table it wrote.
+    cp "$EXAMPLES/../src/cx/buildsys/toolchain_pins.hpp" pins.hpp
+    "$PYTHON" "$EXAMPLES/../toolchains/release.py" pin gcc-served/toolchains.toml pins.hpp > /dev/null
+    expect_contains "$(cat pins.hpp)" "std::array<ProjectPin, 3> kProjectPins{{"
+    expect_contains "$(cat pins.hpp)" "$(sha256 gcc-served/gcc-99.2.0-linux-x86_64.tar.xz)"
     has_interpreter() { # <ELF program>: whether it has a PT_INTERP header, i.e. is linked dynamically
         "$PYTHON" -I -c 'import struct, sys
 d = open(sys.argv[1], "rb").read()
@@ -4049,7 +4839,7 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
     }
     export CX_TEST_COMPILERS="$WORK/gcc-compilers.toml"
     export CX_HOME="$WORK/gcc-home"
-    if ! "$CX" toolchain list 2>/dev/null | grep -q "99.2.0"; then
+    if ! "$CX" toolchain list 2>/dev/null | grep "99.2.0" >/dev/null; then
         echo "(skipped: a release build of cx ignores CX_TEST_COMPILERS)"
         exit 0
     fi
@@ -4059,7 +4849,10 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
     printf '#include <cstdio>\nint main() { std::puts("Hello, world!"); }\n' > src/main.cpp
     printf '\n[toolchain]\ncompiler = "gcc@99"\n' >> cx.toml
     # A signature that doesn't match: nothing is installed.
-    write_table "$(sign "$WORK/musl.statement")" "$(sign "$WORK/musl.statement")" > "$WORK/bad-gcc.toml"
+    "$PYTHON" -I -c 'import re, sys
+text = open(sys.argv[1]).read()
+other = re.findall("signature = .*", text)[0]
+print(re.sub("signature = .*", lambda _: other, text))' "$WORK/gcc-compilers.toml" > "$WORK/bad-gcc.toml"
     if out="$(CX_TEST_COMPILERS="$WORK/bad-gcc.toml" "$CX" build 2>&1)"; then fail "a bad signature was accepted"; fi
     expect_contains "$out" "doesn't match cx's toolchain keys"
     [[ ! -e "$CX_HOME/toolchains/gcc-99.2.0-linux-x86_64" ]] || fail "a release with a bad signature was installed"
@@ -4080,6 +4873,14 @@ sys.exit(0 if any(struct.unpack_from("<I", d, phoff + i * phentsize)[0] == 3 for
     "$CX" -q build --target x86_64-linux-musl >/dev/null 2>&1 || fail "the dynamic musl build failed"
     has_interpreter target/x86_64-linux-musl/debug/gccapp || fail "static = false still linked statically"
     expect_contains "$("$CX" toolchain list 2>/dev/null)" "(x86_64-linux-musl)"
+    # A bare-metal preset takes the managed cross compiler when there is none in PATH.
+    if ! command -v arm-none-eabi-gcc >/dev/null; then
+        expect_contains "$("$CX" target list 2>/dev/null)" "thumbv7m-none-eabi"
+        [[ ! -e "$CX_HOME/toolchains/gcc-99.2.0-arm-none-eabi-linux-x86_64" ]] || fail "listing targets downloaded one"
+        "$CX" -q target add thumbv7m-none-eabi 2>/dev/null
+        expect_contains "$(cat .cx/config.toml)" "/toolchains/gcc-99.2.0-arm-none-eabi-linux-x86_64/bin/arm-none-eabi-gcc\""
+        rm -r .cx
+    fi
     # Without a managed compiler, a managed target says what to set.
     printf '[package]\nname = "gccapp"\nversion = "0.1.0"\n' > cx.toml
     if out="$("$CX" build --target aarch64-linux-musl 2>&1)"; then fail "an unmanaged musl target was accepted"; fi
@@ -4584,6 +5385,58 @@ step "cx semver-check: a removed function needs a major version"
 )
 cd "$WORK"
 
+step "cx semver-check: what a module exports is the API, with import std"
+(
+    cd "$WORK"
+    if ! command -v clang++ >/dev/null; then
+        echo "(skipped: Clang is not installed)"
+        exit 0
+    fi
+    # Whether this clang++ can build the std module, as in the "import std" step.
+    export CXX=clang++ CC=clang
+    rm -rf svprobe && "$CX" -q new svprobe --modules --vcs none 2>/dev/null
+    if ! (cd svprobe && "$CX" -q build >/dev/null 2>&1); then
+        echo "(skipped: this clang++ can't build the std module)"
+        exit 0
+    fi
+    SVINDEX="$WORK/svmodindex"
+    rm -rf "$SVINDEX" svmod && mkdir -p "$SVINDEX" svmod/src
+    echo 'dl = "archives/{name}-{version}.tar.gz"' > "$SVINDEX/config.toml"
+    export CX_REGISTRY="${FILE_URL}$SVINDEX"
+    cd svmod
+    printf '[package]\nname = "svmod"\nversion = "1.0.0"\nstandard = 23\nimport-std = true\ndescription = "Modules"\nlicense = "MIT"\n' \
+        > cx.toml
+    printf 'export module svmod:text;\nimport std;\nexport namespace svmod { std::string shout(const std::string& s) { return s + "!"; } }\n' \
+        > src/text.cppm
+    cat > src/svmod.cppm <<'CPP'
+export module svmod;
+export import :text;
+import std;
+namespace svmod {
+int internal(int x) { return x; }
+export int twice(int x) { return internal(x) * 2; }
+export struct Point { int x = 0; int y = 0; };
+}
+CPP
+    "$CX" -q publish >/dev/null 2>&1 || fail "publishing svmod 1.0.0 failed"
+    edit 's/^version = "1.0.0"/version = "1.0.1"/' cx.toml
+    expect_contains "$("$CX" semver-check 2>&1)" "0 API changes since v1.0.0"
+    # What isn't exported may change; a partition's exports are the module's.
+    edit 's/internal/helper/g' src/svmod.cppm
+    edit 's/std::string shout\(const std::string& s\)/std::string shout(std::string_view s)/; s/return s/return std::string{s}/' src/text.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a changed export: $out"; fi
+    expect_contains "$out" "shout"
+    expect_contains "$out" "(src/text.cppm)"
+    [[ "$out" != *"helper"* && "$out" != *"internal"* ]] || fail "semver-check compared what isn't exported: $out"
+    edit 's/export int twice/int twice/' src/svmod.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a removed export"; fi
+    expect_contains "$out" 'removed:  `svmod::twice(int)` (src/svmod.cppm)'
+    printf 'export module svmod;\nexport int broken(\n' > src/svmod.cppm
+    if out="$("$CX" semver-check 2>&1)"; then fail "semver-check accepted a module that doesn't compile"; fi
+    expect_contains "$out" "the module \`svmod\`"
+)
+cd "$WORK"
+
 step "cx semver-check: lambdas, class templates and headers that don't compile"
 (
     if ! command -v clang++ >/dev/null; then
@@ -4697,6 +5550,14 @@ step "cx publish --dry-run without a registry"
     [[ -f target/package/dryrun-1.0.0.tar.gz ]] || fail "the dry run packaged nothing"
     if out="$("$CX" publish 2>&1)"; then fail "cx publish without a registry succeeded"; fi
     expect_contains "$out" "no package registry is configured"
+    # The public index is only the default: a dry run goes on when it can't be used, publishing doesn't.
+    export CX_TEST_DEFAULT_REGISTRY="${FILE_URL}$WORK/no-such-index"
+    out="$("$CX" publish --dry-run 2>&1)" || fail "a dry run without the public index failed: $out"
+    expect_contains "$out" "the public index can't be used"
+    expect_contains "$out" "the version, the dependencies' registry and the API were not checked"
+    if out="$("$CX" publish 2>&1)"; then fail "cx publish without the public index succeeded"; fi
+    expect_contains "$out" "no-such-index"
+    export CX_TEST_DEFAULT_REGISTRY=none
     if out="$("$CX" publish --dry-run --registry nowhere 2>&1)"; then fail "a dry run for an unknown registry succeeded"; fi
     expect_contains "$out" "nowhere"
     # What needs no registry is still checked.
@@ -5885,6 +6746,42 @@ step "firmware: freestanding programs with a linker script, images and sizes; ba
         if out="$("$CX" build --target x86_64-unknown-none-elf 2>&1)"; then fail "a hosted dependency was accepted"; fi
         expect_contains "$out" "\`fwdep\` doesn't say it works without a hosted C or C++ library"
         cd "$WORK"
+        # In a workspace the settings are the root's, and members needn't say that they are freestanding.
+        rm -rf fwws && mkdir fwws && cp -r fwhost fwws/fwhost && rm -rf fwws/fwhost/target fwws/fwhost/cx.lock
+        mv fwws/fwhost/memory.x fwws/
+        sed -n '/^\[target/,$p' fwhost/cx.toml | sed '/^\[dependencies\]/,$d' > fwws/target.toml
+        { printf '[workspace]\nmembers = ["fwhost"]\n\n'; cat fwws/target.toml; } > fwws/cx.toml
+        sed -i.bak '/^\[target/,$d; /^\[dependencies\]/,$d' fwws/fwhost/cx.toml
+        (cd fwws && "$CX" -q build --target x86_64-unknown-none-elf >/dev/null 2>&1 &&
+            [[ -s target/x86_64-unknown-none-elf/debug/fwhost.bin ]] &&
+            ./target/x86_64-unknown-none-elf/debug/fwhost) || fail "a workspace's firmware settings weren't used"
+        # A registry package whose entry says it needs a hosted library is refused before it is downloaded
+        # (the archive doesn't exist), and only in the freestanding build.
+        mkdir -p fwindex/ho/st && printf 'dl = "archives/{name}-{version}.tar.gz"\n' > fwindex/config.toml
+        printf '[[version]]\nversion = "1.0.0"\nbuild = "cx"\nchecksum = "sha256:%064d"\nfreestanding = false\n' 0 \
+            > fwindex/ho/st/hosted
+        printf '\n[dependencies]\nhosted = "1"\n' >> fwws/fwhost/cx.toml
+        if out="$(cd fwws && CX_REGISTRY="$WORK/fwindex" "$CX" build --target x86_64-unknown-none-elf 2>&1)"; then
+            fail "a hosted-only registry package was accepted"
+        fi
+        expect_contains "$out" "\`hosted 1.0.0\`, which \`fwhost\` depends on, needs a hosted C or C++ library"
+        expect_contains "$(CX_REGISTRY="$WORK/fwindex" "$CX" info hosted --message-format json)" '"freestanding":false'
+        # QEMU's emulated boards take arguments as `-append "..."` and print a program's semihosting output on
+        # stderr: with a stand-in for it, the template's test cases are listed and run one by one.
+        printf '%s\n' '#!/bin/sh' 'echo "qemu-system-stub: warning: not a real board" >&2' \
+            'echo "Timer with period zero, disabling" >&2' \
+            '[ "$1" = "-kernel" ] || exit 9' '[ $# -le 2 ] || [ "$3" = "-append" ] || exit 9' \
+            'exec "$2" "$4" >&2' > qemu-system-stub && chmod +x qemu-system-stub
+        rm -rf fwcases && "$CX" -q new fwcases --template embedded-cortex-m --vcs none
+        printf '\n[target.x86_64-board-linux-gnu]\ncc = "gcc"\ncxx = "g++"\nrunner = ["%s", "-kernel"]\n' \
+            "$WORK/qemu-system-stub" >> fwcases/cx.toml
+        for backend in ninja cmake; do
+            out="$(cd fwcases && CX_BUILD_BACKEND=$backend "$CX" test --target x86_64-board-linux-gnu 2>&1)" ||
+                fail "the template's tests failed with the $backend backend: $out"
+            expect_contains "$out" "startup/the start-up code prepares memory"
+            expect_contains "$out" "startup/static constructors run before main()"
+            expect_contains "$out" "Finished 2 passed"
+        done
     else
         echo "(skipped the freestanding x86-64 program: needs Linux x86-64 with GCC and objcopy)"
     fi
@@ -5892,11 +6789,19 @@ step "firmware: freestanding programs with a linker script, images and sizes; ba
     rm -rf blinky && "$CX" -q new blinky --template embedded-cortex-m --vcs none
     grep -q 'linker-script = "memory.x"' blinky/cx.toml || fail "the template has no linker script"
     (cd blinky && "$CX" -q build >/dev/null 2>&1) || fail "the Cortex-M template doesn't build for the host"
+    out="$(cd blinky && "$CX" test 2>&1)" || fail "the Cortex-M template's tests fail on the host: $out"
     if command -v arm-none-eabi-gcc >/dev/null && command -v qemu-system-arm >/dev/null; then
         cd blinky
+        unset CC CXX # they would win over the preset's cross compiler
         "$CX" -q target add thumbv7m-none-eabi >/dev/null 2>&1 || fail "cx target add thumbv7m-none-eabi failed"
         out="$("$CX" run --target thumbv7m-none-eabi 2>&1)" || fail "blinky didn't run on QEMU: $out"
         [[ -s target/thumbv7m-none-eabi/debug/blinky.bin ]] || fail "no blinky.bin"
+        for backend in ninja cmake; do
+            out="$(CX_BUILD_BACKEND=$backend "$CX" test --target thumbv7m-none-eabi 2>&1)" ||
+                fail "blinky's tests failed on QEMU with the $backend backend: $out"
+            expect_contains "$out" "startup/static constructors run before main()"
+            expect_contains "$out" "Finished 2 passed"
+        done
         cd "$WORK"
     else
         echo "(skipped blinky on QEMU: needs arm-none-eabi-gcc and qemu-system-arm)"
@@ -6212,7 +7117,7 @@ step "cx why for build settings: --flag, --define, --toolchain and --source"
     expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "compiled by the binary \`whyapp\` of \`whyapp\`"
     "$CX" -q build >/dev/null 2>&1 || fail "the build failed"
     expect_contains "$("$CX" why --source src/main.cpp 2>&1)" "command ($(build_tree target/debug)/compile_commands.json):"
-    json="$("$CX" why --define CX_FEATURE_WHYAPP_TLS --message-format json 2>/dev/null | head -n 1)"
+    json="$("$CX" why --define CX_FEATURE_WHYAPP_TLS --message-format json 2>/dev/null | sed -n 1p)"
     expect_contains "$json" '"reason":"why-setting"'
     expect_contains "$json" '"location":"cx.toml:'
     # One question at a time.

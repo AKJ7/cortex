@@ -15,6 +15,8 @@
 | `CX_ARTIFACT_CACHE` | `1` turns the artifact cache on, `0` off (wins over `build.artifact-cache`) |
 | `CX_ARTIFACT_STORE` | the shared artifact store (wins over `build.artifact-store`; see [Build caches](../build-cache.md#a-shared-artifact-store)) |
 | `CX_ARTIFACT_STORE_WRITE` | `1` uploads new artifacts to the store (wins over `build.artifact-store-write`) |
+| `CX_GITHUB_CLIENT_SECRET` | `cx-registry serve`: the secret of the OAuth app for [accounts through GitHub](../publishing.md#accounts-through-github) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | `cx-registry serve --storage s3://...`: the credentials and region of the [object store](../publishing.md#object-stores) |
 | `CX_TOKEN_ARTIFACT_STORE` | token for uploading to the artifact store |
 | `CX_CACHE_AUTO_GC` | an age like `90d`: clean up the cache automatically (wins over `cache.auto-gc`) |
 | `CX_INSTALL_ROOT` | where `cx install` installs (default: `~/.local`) |
@@ -39,6 +41,7 @@
 | `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR` | read by pkg-config for [pkg-config dependencies](../dependencies.md#pkg-config); cx sets the last two from the sysroot when cross-compiling, unless `PKG_CONFIG_LIBDIR` is set |
 | `SSL_CERT_FILE` | CA bundle for HTTPS, instead of the one detected when cx was built |
 | `NO_COLOR` | disables colors (unless `--color=always`) |
+| `NO_GRAPHICS` | shows the source lines below an error as sentences, for screen readers, instead of a drawing |
 | `CLICOLOR_FORCE`, `FORCE_COLOR` | any value except `0` enables colors even when output isn't a terminal |
 | `TERM=dumb` | disables colors |
 

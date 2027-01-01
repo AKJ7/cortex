@@ -49,8 +49,8 @@ $ cx clean --profile asan
 
 A custom profile must say which profile it builds on with `inherits`. It can
 inherit from another custom profile. Settings it doesn't set come from the
-profile it inherits; `defines`, `flags` and `link-flags` add to the inherited
-ones. A cycle in `inherits` is an error.
+profile it inherits; `defines`, `flags`, `c-flags`, `cxx-flags` and `link-flags`
+add to the inherited ones. A cycle in `inherits` is an error.
 
 ## Settings
 
@@ -67,6 +67,7 @@ ones. A cycle in `inherits` is an error.
 | `standard` | as `package.standard` | root package | the language standard instead of `package.standard`; see [Testing another standard](#testing-another-standard) |
 | `defines` | list | root package | added to `[build] defines` |
 | `flags` | list | root package | added to `[build] flags` |
+| `c-flags`, `cxx-flags` | list | root package | added to `[build] c-flags` and `cxx-flags`: flags for C or C++ sources only |
 | `link-flags` | list | root package | added to `[build] link-flags` |
 
 Most settings apply only to the root package. Dependencies are built with the
