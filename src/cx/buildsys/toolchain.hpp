@@ -30,6 +30,7 @@ struct Toolchain {
     std::optional<std::filesystem::path> cc;  // resolved in PATH
     std::optional<std::filesystem::path> cxx;
     std::optional<std::string> min_version;
+    /** `[target.<triple>] cmake-toolchain-file`, else `CMAKE_TOOLCHAIN_FILE` in the environment. */
     std::optional<std::filesystem::path> toolchain_file;
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::string> runner;          // prefix for running target programs

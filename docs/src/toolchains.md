@@ -276,7 +276,8 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
   one build plan, so they decide every target, setting and link the same way.
 - **What CMake still provides:** dependencies cx doesn't build itself
   (system, pkg-config, vcpkg, Conan, xmake, plain CMake, configure and SCons),
-  toolchain files and `cmake-defines` cx can't apply itself (the Android, iOS
+  toolchain files (also one in the `CMAKE_TOOLCHAIN_FILE` environment variable)
+  and `cmake-defines` cx can't apply itself (the Android, iOS
   and WebAssembly presets), the `CFLAGS`, `CXXFLAGS`, `CUDAFLAGS`, `HIPFLAGS`
   and `LDFLAGS` environment variables (which reach every package, with either
   backend; a changed value configures and compiles again), the CUDA and HIP toolkits, and

@@ -129,6 +129,36 @@ runner = "qemu-aarch64 -L /sysroot"
     CHECK(overridden->runner == std::vector<std::string>{"emu"});
 }
 
+TEST_CASE("toolchain: CMAKE_TOOLCHAIN_FILE in the environment") {
+    const Unset cc{"CC"};
+    const Unset cxx{"CXX"};
+    TempDir dir;
+    const auto from_env = dir.path / "env.cmake";
+    REQUIRE_OK(fs::write_file(from_env, ""));
+    REQUIRE_OK(fs::write_file(dir.path / "arm.cmake", ""));
+    const auto m = load(dir, "[target.aarch64-linux-gnu]\ncmake-toolchain-file = \"arm.cmake\"\n"
+                             "[target.x]\nrunner = \"emu\"\n");
+    REQUIRE_OK(m);
+    {
+        const Unset file{"CMAKE_TOOLCHAIN_FILE", from_env.string().c_str()};
+        const auto host = resolve_toolchain(*m, config::Config{}, std::nullopt);
+        REQUIRE_OK(host);
+        CHECK_EQ(host->toolchain_file, std::optional{from_env});
+        CHECK(std::ranges::contains(host->cmake_args(), "-DCMAKE_TOOLCHAIN_FILE=" + from_env.generic_string()));
+        // As with CMake's -D option, a target's own file wins.
+        const auto own = resolve_toolchain(*m, config::Config{}, "aarch64-linux-gnu");
+        REQUIRE_OK(own);
+        CHECK_EQ(own->toolchain_file, std::optional{dir.path / "arm.cmake"});
+        const auto none = resolve_toolchain(*m, config::Config{}, "x");
+        REQUIRE_OK(none);
+        CHECK_EQ(none->toolchain_file, std::optional{from_env});
+    }
+    const Unset missing{"CMAKE_TOOLCHAIN_FILE", "no-such-file.cmake"};
+    const auto failed = resolve_toolchain(*m, config::Config{}, std::nullopt);
+    REQUIRE(!failed);
+    CHECK(failed.error().message().contains("`CMAKE_TOOLCHAIN_FILE` names a file that doesn't exist"));
+}
+
 TEST_CASE("toolchain: errors") {
     const Unset cc{"CC"};
     const Unset cxx{"CXX"};

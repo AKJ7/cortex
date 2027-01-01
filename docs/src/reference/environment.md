@@ -10,6 +10,7 @@
 | `CX_TOKEN_<NAME>` | token for the registry named `<name>` |
 | `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | set by GitHub Actions (with `id-token: write`): `cx publish` trades the job's identity for a token ([trusted publishing](../publishing.md#trusted-publishing-from-ci)) unless a `CX_TOKEN` variable is set |
 | `CC`, `CXX` | the C and C++ compilers (win over `[toolchain]`, `compiler` included) |
+| `CMAKE_TOOLCHAIN_FILE` | a CMake toolchain file for every build, with either [backend](../toolchains.md#build-backends); a target's `cmake-toolchain-file` wins |
 | `CX_COMPILER_CACHE` | the compiler launcher (wins over `build.compiler-cache`) |
 | `CX_BUILD_COMPILE_COMMANDS` | `root`, `none` or a directory: where cx links `compile_commands.json` for editors (wins over `build.compile-commands`; see [Editors](../dev-tools.md#editors)) |
 | `CX_ARTIFACT_CACHE` | `1` turns the artifact cache on, `0` off (wins over `build.artifact-cache`) |

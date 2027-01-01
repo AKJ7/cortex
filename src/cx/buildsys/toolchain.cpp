@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
+#include <system_error>
 
 namespace cx {
 namespace {
@@ -267,6 +268,16 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
         if (out.toolchain_file && !fs::exists(*out.toolchain_file)) {
             return fail("`target.{}.cmake-toolchain-file` doesn't exist: `{}`", *triple, out.toolchain_file->string());
         }
+    }
+    // CMake would read this variable itself, but the Ninja backend has to know that there is a file whose
+    // flags it must ask CMake for; otherwise only the dependencies CMake builds would get them.
+    if (const char* env = std::getenv("CMAKE_TOOLCHAIN_FILE"); !out.toolchain_file && env != nullptr && *env != '\0') {
+        std::error_code ec;
+        const auto file = std::filesystem::absolute(env, ec);
+        if (ec || !fs::exists(file)) {
+            return fail("`CMAKE_TOOLCHAIN_FILE` names a file that doesn't exist: `{}`", env);
+        }
+        out.toolchain_file = file;
     }
     // CC and CXX in the environment win. They are passed explicitly too, because CMake
     // ignores them once a build directory has a compiler.

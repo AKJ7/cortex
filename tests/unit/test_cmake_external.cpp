@@ -162,6 +162,36 @@ TEST_CASE("cmake_external: what CMake made of a toolchain") {
     (void)fs::remove_all(dir);
 }
 
+TEST_CASE("cmake_external: link.exe gets none of the compiler's flags") {
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path(ec) / "cx-test-cmake-msvc-link";
+    (void)fs::remove_all(dir);
+    const auto reply = dir / ".cmake" / "api" / "v1" / "reply";
+    const auto write = [&](const std::string& name, const std::string& text) {
+        return fs::write_file(reply / name, text);
+    };
+    REQUIRE_OK(write("index-2026.json", R"({"reply": {"codemodel-v2": {"jsonFile": "codemodel.json"},
+                                                      "toolchains-v1": {"jsonFile": "toolchains.json"}}})"));
+    REQUIRE_OK(write("codemodel.json", R"({"configurations": [{"targets": [
+        {"name": "cx_probe", "jsonFile": "probe.json"}, {"name": "cx_probe__shared", "jsonFile": "shared.json"}]}]})"));
+    REQUIRE_OK(write("toolchains.json", R"({"toolchains": [
+        {"language": "CXX", "compiler": {"path": "C:/VC/cl.exe", "id": "MSVC"}}]})"));
+    REQUIRE_OK(write("probe.json", R"({"nameOnDisk": "cx_probe.exe",
+        "compileGroups": [{"language": "CXX", "compileCommandFragments": [{"fragment": "/DWIN32 /O2 -std:c++20 -MT"}]}],
+        "link": {"commandFragments": [{"fragment": "/DWIN32 /O2 -MT", "role": "flags"},
+                                      {"fragment": "/machine:x64 /INCREMENTAL:NO", "role": "flags"},
+                                      {"fragment": "kernel32.lib", "role": "libraries"}]}})"));
+    REQUIRE_OK(write("shared.json", R"({"type": "SHARED_LIBRARY",
+        "compileGroups": [{"language": "CXX", "compileCommandFragments": [{"fragment": "/DWIN32 /O2 -MT"}]}],
+        "link": {"commandFragments": [{"fragment": "/machine:x64", "role": "flags"}]}})"));
+    const auto t = cmake_external::read_toolchain(dir);
+    REQUIRE_OK(t);
+    CHECK_EQ(t->compile_flags.find(Language::Cxx)->second, (std::vector<std::string>{"/DWIN32", "/O2", "-MT"}));
+    CHECK_EQ(t->executable_link_flags, (std::vector<std::string>{"/machine:x64", "/INCREMENTAL:NO"}));
+    CHECK_EQ(t->shared_link_flags, (std::vector<std::string>{"/machine:x64"}));
+    (void)fs::remove_all(dir);
+}
+
 TEST_CASE("cmake_external: only probes of what CMake builds need a build step") {
     std::error_code ec;
     const auto dir = std::filesystem::temp_directory_path(ec) / "cx-test-cmake-build-step";

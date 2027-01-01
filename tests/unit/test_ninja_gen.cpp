@@ -823,6 +823,17 @@ TEST_CASE("ninja_gen: MSVC on Windows: cl, lib and link, DLLs and their import l
                                  ninja_path_text(output))));
     CHECK(n.contains("/debug /INCREMENTAL:NO /subsystem:console"));
     CHECK(n.contains("ws2_32.lib kernel32.lib"));
+    // With a toolchain file the flags are CMake's, which has /dll in its link rule instead.
+    auto with_file = s;
+    with_file.cmake_toolchain = cmake_external::Toolchain{};
+    with_file.cmake_toolchain->compile_flags[Language::Cxx] = {"/DWIN32", "-MT"};
+    with_file.cmake_toolchain->executable_link_flags = {"/machine:x64", "/subsystem:console"};
+    with_file.cmake_toolchain->shared_link_flags = {"/machine:x64"};
+    with_file.cmake_toolchain->executable_suffix = ".exe";
+    const auto from_file = generate_ninja(res, *layouts, with_file);
+    REQUIRE_OK(from_file);
+    CHECK(from_file->build_ninja.contains("  ldflags = /dll /machine:x64 /implib:" + output + "/vec.lib"));
+    CHECK(from_file->build_ninja.contains("  ldflags = /machine:x64 /subsystem:console"));
     // The example in examples/ gets the DLL copied next to it; the test finds it through PATH.
     CHECK(n.contains(std::format("build {0}/examples/vec.dll: copy_file {0}/vec.dll", ninja_path_text(output))));
     CHECK(n.contains("  command = C:/cx/cx.exe __copy-file $in $out"));
