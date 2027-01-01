@@ -981,7 +981,11 @@ private:
     /// static linking, then `CMAKE_<EXE|SHARED>_LINKER_FLAGS`.
     [[nodiscard]] std::vector<std::string> global_link_flags(bool executable, Language language) const {
         if (s_.cmake_toolchain) {
-            return executable ? s_.cmake_toolchain->executable_link_flags : s_.cmake_toolchain->shared_link_flags;
+            auto out = executable ? s_.cmake_toolchain->executable_link_flags : s_.cmake_toolchain->shared_link_flags;
+            if (msvc() && !executable) {
+                out.insert(out.begin(), "/dll"); // in CMake's link rule, so not among the flags it reports
+            }
+            return out;
         }
         if (msvc()) {
             // Never /INCREMENTAL, CMake's debug default (the generated CMake turns it off too): it goes by timestamps,

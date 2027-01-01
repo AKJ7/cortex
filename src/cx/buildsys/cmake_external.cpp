@@ -57,6 +57,23 @@ std::vector<std::string> fragments(const json::Array& items, Shell shell, std::s
     return out;
 }
 
+/// The flags of a target's link line. CMake lists the language's flags first, as a fragment of their
+/// own, also for MSVC, whose rules never pass them to link.exe (which takes `/MT` for a mistake).
+std::vector<std::string> link_flags(const json::Value& target, Shell shell, bool msvc) {
+    static const json::Value none;
+    const auto* link = target.find("link");
+    auto items = array_of(link != nullptr ? *link : none, "commandFragments");
+    std::erase_if(items, [](const json::Value& item) { return string_of(item, "role") != "flags"; });
+    if (msvc && !items.empty()) {
+        const auto compile = fragments(array_of(compile_group(target), "compileCommandFragments"), shell);
+        const auto first = split_fragment(string_of(items.front(), "fragment"), shell);
+        if (!first.empty() && std::ranges::contains(compile, first.front())) {
+            items.erase(items.begin());
+        }
+    }
+    return fragments(items, shell);
+}
+
 /// The words of `probe` that `base` doesn't have (each of base's words cancels one).
 template <typename T>
 std::vector<T> minus(std::vector<T> probe, const std::vector<T>& base) {
@@ -390,6 +407,7 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
         return forward_error(reply);
     }
     Toolchain out;
+    bool msvc = false;
     const auto language_of = [](std::string_view name) -> std::optional<Language> {
         if (name == "CXX") {
             return Language::Cxx;
@@ -415,6 +433,7 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
             }
             if (language && compiler != nullptr && !string_of(*compiler, "path").empty()) {
                 out.compilers[*language] = string_of(*compiler, "path");
+                msvc = msvc || string_of(*compiler, "id") == "MSVC";
             }
         }
     }
@@ -442,16 +461,11 @@ Result<Toolchain> read_toolchain(const path& build_dir) {
         out.includes.push_back(
             {.dir = path{string_of(inc, "path")}, .system = system != nullptr && system->as_bool().value_or(false)});
     }
-    static const json::Value none;
-    const auto* link = base.find("link");
-    out.executable_link_flags =
-        fragments(array_of(link != nullptr ? *link : none, "commandFragments"), kHostShell, "flags");
+    out.executable_link_flags = link_flags(base, kHostShell, msvc);
     const auto shared = reply->probes.find(std::string{kSharedProbe});
     out.shared_libraries = shared != reply->probes.end() && string_of(shared->second, "type") == "SHARED_LIBRARY";
     if (out.shared_libraries) {
-        const auto* shared_link = shared->second.find("link");
-        out.shared_link_flags =
-            fragments(array_of(shared_link != nullptr ? *shared_link : none, "commandFragments"), kHostShell, "flags");
+        out.shared_link_flags = link_flags(shared->second, kHostShell, msvc);
     }
     // The GPU probes' flags; a target's GPU standard is its own.
     for (const auto& [language, probe] : {std::pair{"CUDA", "cx_probe__cuda"}, std::pair{"HIP", "cx_probe__hip"}}) {

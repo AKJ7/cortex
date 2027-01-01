@@ -1623,6 +1623,15 @@ step "build backends: the Ninja backend with MSVC on Windows"
     expect_eq "$(cd 09-shared-library && "$CX" -q run 2>/dev/null)" "|(3, 4)| = 5"
     (cd 09-shared-library && "$CX" -q test >/dev/null 2>&1) || fail "09-shared-library: cx test failed with MSVC"
     [[ -f 01-hello/target/debug/cx-ninja/build.ninja ]] || fail "01-hello didn't use the Ninja backend"
+    # The static runtime through a toolchain file, as cx's own releases are built: cl gets its flags and
+    # link.exe doesn't, and the program needs none of the Visual C++ redistributable's DLLs.
+    echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)' > static-runtime.cmake
+    export CMAKE_TOOLCHAIN_FILE=../static-runtime.cmake
+    expect_eq "$(cd 01-hello && "$CX" -q run --release -- Ada 2>/dev/null)" "Hello, Ada!"
+    exe="$(find 01-hello/target/release -maxdepth 1 -name '*.exe')"
+    [[ -n "$exe" ]] || fail "01-hello built no program in target/release"
+    if grep -qaiE 'msvcp140|vcruntime140' "$exe"; then fail "$exe needs the Visual C++ runtime's DLLs"; fi
+    out="$(cd 09-shared-library && "$CX" build --release 2>&1)" || fail "a DLL with a toolchain file failed: $out"
 )
 cd "$WORK"
 
