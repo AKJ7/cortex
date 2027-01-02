@@ -169,7 +169,8 @@ Result<registry::Index> Checker::open() {
     return registry::Index::open(url_, "index-check", {}, std::move(keys), std::nullopt, caches());
 }
 
-/// Writes the project: a program that uses the package, and with `dependencies` lists theirs itself.
+/// Writes the project: a program that uses the package (its main has parameters, as SDL 2 needs: on Windows, its
+/// header renames main), and with `dependencies` lists theirs itself.
 Result<void> Checker::write(const Program& program) {
     const bool c = entry_.language == "c";
     const int standard =
@@ -194,8 +195,8 @@ Result<void> Checker::write(const Program& program) {
     if (program.whole) {
         manifest += std::format("\n[build]\nlink-flags = [{}]\n", toml::quote("@" + symbols_file().generic_string()));
     }
-    const auto source =
-        (header_ ? std::format("#include <{}>\n\n", *header_) : std::string{}) + "int main(void) { return 0; }\n";
+    const auto source = (header_ ? std::format("#include <{}>\n\n", *header_) : std::string{}) +
+                        "int main(int argc, char** argv) {\n    (void)argc;\n    (void)argv;\n    return 0;\n}\n";
     return fs::write_file(project() / "cx.toml", manifest).and_then([&] {
         return fs::write_file(project() / "src" / (c ? "main.c" : "main.cpp"), source);
     });

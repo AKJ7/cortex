@@ -319,8 +319,10 @@ $ cx index revise fmt@11.1.4                        # repair a published entry i
 $ cx index sign --key index.key                     # then sign the changed files
 ```
 
-**`cx index init [DIR]`** writes `config.toml`, a README, `CODEOWNERS` and GitHub
-workflows for the index's repository:
+**`cx index init [DIR]`** writes `config.toml`, a README, `CODEOWNERS`, a `.gitattributes` and GitHub
+workflows for the index's repository. An index that is older needs the line `* -text` in its
+`.gitattributes`: on Windows, git otherwise changes the line endings of overlay files, and they no longer match
+their checksums. The workflows:
 
 - `check.yml` builds what a pull request changes, on Linux (with `--isolated`), macOS and Windows.
 - `bump.yml` looks for upstream's releases every night, and opens a pull request

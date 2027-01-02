@@ -2669,6 +2669,7 @@ cd "$WORK"
 "$CX" -q index init idx
 if out="$("$CX" index init idx 2>&1)"; then fail "an index was overwritten"; fi
 expect_contains "$out" "never overwrites"
+grep -qxF -- '* -text' idx/.gitattributes || fail "git may change the line endings of an index's overlays"
 git init -q --bare idx-origin.git
 cd idx
 git init -q -b main && git add . && git commit -qm "Start the index" && git push -q ../idx-origin.git main

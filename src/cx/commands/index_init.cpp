@@ -34,6 +34,12 @@ constexpr std::string_view kIgnore = R"file(# Made from the entries when the ind
 /target/
 )file";
 
+constexpr std::string_view kAttributes =
+    R"file(# The index has the checksum of every overlay file, so git must not change line endings at a checkout, as it does
+# on Windows by default.
+* -text
+)file";
+
 constexpr std::string_view kOwners =
     R"file(# Who reviews changes to which packages. The first line is for everything without a line of its own.
 #
@@ -247,6 +253,7 @@ std::map<std::string, std::string> repository_files() {
             {".github/workflows/bump.yml", std::string{kBump}},
             {".github/workflows/check.yml", std::string{kCheck}},
             {".github/workflows/publish.yml", std::string{kPublish}},
+            {".gitattributes", std::string{kAttributes}},
             {".gitignore", std::string{kIgnore}},
             {"README.md", std::string{kReadme}},
             {"config.toml", std::string{kConfig}}};

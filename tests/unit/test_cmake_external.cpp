@@ -27,6 +27,13 @@ TEST_CASE("cmake_external: fragments split as a shell would") {
     CHECK(cmake_external::split_fragment("").empty());
     CHECK_EQ(cmake_external::link_items({"-framework", "A", "-lm", "-Xlinker", "-x", "lib.a"}),
              (std::vector<std::vector<std::string>>{{"-framework", "A"}, {"-lm"}, {"-Xlinker", "-x"}, {"lib.a"}}));
+    // Two weak frameworks: each keeps its own option.
+    CHECK_EQ(cmake_external::link_items({"-Xlinker", "-weak_framework", "-Xlinker", "A", "-Xlinker", "-weak_framework",
+                                         "-Xlinker", "B", "-Xlinker", "-x", "-Xlinker", "-y"}),
+             (std::vector<std::vector<std::string>>{{"-Xlinker", "-weak_framework", "-Xlinker", "A"},
+                                                    {"-Xlinker", "-weak_framework", "-Xlinker", "B"},
+                                                    {"-Xlinker", "-x"},
+                                                    {"-Xlinker", "-y"}}));
     CHECK_EQ(cmake_external::probe_target("my-lib"), std::string{"cx_probe_my_lib"});
 }
 

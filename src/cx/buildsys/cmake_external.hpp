@@ -218,7 +218,8 @@ bool is_standard_flag(std::string_view flag);
  *
  * `-framework`, `-weak_framework`, `-needed_framework` and `-Xlinker` take the next word
  * (`-framework CoreFoundation`, as CMake writes Apple frameworks), so that word is never read as a
- * library file, and items are compared and de-duplicated whole.
+ * library file, and items are compared and de-duplicated whole. So are the four words of
+ * `-Xlinker -weak_framework -Xlinker Metal`, as CMake writes weak frameworks.
  *
  * @param words The words, as split_fragment() splits them
  * @return The items, in order

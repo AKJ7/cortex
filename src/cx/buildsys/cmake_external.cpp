@@ -118,6 +118,13 @@ std::vector<std::vector<std::string>> link_items(const std::vector<std::string>&
         if (std::ranges::contains(kWithArgument, std::string_view{words[i]}) && i + 1 < words.size()) {
             out.back().push_back(words[++i]);
         }
+        // `-Xlinker -weak_framework -Xlinker Metal`: the linker's option and its name are one item, too.
+        if (words[i] != "-Xlinker" && out.back().front() == "-Xlinker" &&
+            std::ranges::contains(kWithArgument, std::string_view{words[i]}) && i + 2 < words.size() &&
+            words[i + 1] == "-Xlinker") {
+            out.back().insert(out.back().end(), {words[i + 1], words[i + 2]});
+            i += 2;
+        }
     }
     return out;
 }
