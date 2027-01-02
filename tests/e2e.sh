@@ -4359,6 +4359,15 @@ EOF
     cd apps/tool
     expect_eq "$("$CX" -q run 2>/dev/null)" "tool 1.1.0"
     [[ ! -e cx.lock && ! -e target ]] || fail "a command in a member wrote its own cx.lock or target/"
+    # Windows: started in `c:\...`, as VS Code does. A shell would correct the drive letter, so Python starts cx.
+    if [[ -n "$WINDOWS" ]]; then
+        for dir in "$WORK/ws" "$WORK/ws/apps/tool"; do
+            "$PYTHON" -I -c 'import subprocess, sys
+d = sys.argv[2].replace("/", "\\")
+sys.exit(subprocess.run([sys.argv[1], "metadata"], cwd=d[0].lower() + d[1:], stdout=subprocess.DEVNULL).returncode)' \
+                "$(cygpath -m "$CX")" "$dir" || fail "cx doesn't find the workspace from a lower-case drive letter in $dir"
+        done
+    fi
     # An excluded package is on its own.
     cd ../scratch
     "$CX" -q build 2>/dev/null

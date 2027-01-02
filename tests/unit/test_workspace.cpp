@@ -174,6 +174,41 @@ TEST_CASE("workspace: finding the project") {
     CHECK(!excluded->workspace);
 }
 
+TEST_CASE("workspace: finding the project from another spelling of its directory") {
+    TempDir dir;
+    write(dir, "ws/cx.toml", "[workspace]\nmembers = [\"a\"]\nexclude = [\"tools\"]\n");
+    member(dir, "ws/a", "a");
+    member(dir, "ws/stray", "stray");
+    member(dir, "ws/tools", "tools");
+#ifdef _WIN32
+    // The drive letter in the other case, as VS Code writes it.
+    auto text = (dir.path / "ws").string();
+    text[0] = static_cast<char>(text[0] ^ 0x20);
+    const std::filesystem::path other{text};
+#else
+    const auto other = dir.path / "link";
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(dir.path / "ws", other, ec);
+    REQUIRE(!ec);
+#endif
+    const auto at_root = find_project(other);
+    REQUIRE_OK(at_root);
+    CHECK(at_root->at_workspace_root);
+
+    const auto in_member = find_project(other / "a");
+    REQUIRE_OK(in_member);
+    REQUIRE(in_member->package.has_value());
+    CHECK_EQ(in_member->package->name, "a");
+
+    const auto excluded = find_project(other / "tools");
+    REQUIRE_OK(excluded);
+    CHECK(!excluded->workspace);
+
+    const auto stray = find_project(other / "stray");
+    REQUIRE(!stray);
+    CHECK(stray.error().message().find("add \"stray\" to `members`") != std::string::npos);
+}
+
 TEST_CASE("workspace: the resolution root") {
     TempDir dir;
     write(dir, "cx.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n[profile.fast]\ninherits = \"release\"\n");

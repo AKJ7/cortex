@@ -3380,7 +3380,10 @@ Result<int> why_setting(const Matches& m, const Context& ctx) {
                                                 .compilers = lint_compilers(toolchain->cxx),
                                                 .deny_warnings_flag = build.deny_warnings};
             if (const auto file = m.value("source")) {
-                auto absolute = fs::current_path().transform([&](const path& cwd) { return cwd / *file; });
+                // The directory as the packages' roots are spelled, see find_project().
+                auto absolute = fs::current_path().and_then(fs::weakly_canonical).transform([&](const path& cwd) {
+                    return cwd / *file;
+                });
                 if (!absolute) {
                     return forward_error(absolute);
                 }

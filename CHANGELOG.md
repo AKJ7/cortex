@@ -58,6 +58,10 @@ All notable changes to cx are listed here. The format follows
   changing line endings, which made overlay files fail their checksum. See
   [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
 
+- **Workspaces on Windows, from any spelling of their path.** Started in `c:\ws` instead of `C:\ws`, as VS Code
+  does, or through a short name such as `RUNNER~1`, cx said that the workspace's `members` doesn't list the
+  package.
+
 ## [1.7.0] - 2026-12-29
 
 ### Added
