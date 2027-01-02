@@ -12,6 +12,8 @@
  */
 #pragma once
 
+#include "cx/commands/index_tools.hpp"
+#include "cx/formats/ar.hpp"
 #include "cx/formats/archive.hpp"
 #include "cx/formats/diff.hpp"
 #include "cx/formats/json.hpp"
@@ -24,6 +26,7 @@
 #include "cx/project/cfg.hpp"
 #include "cx/registry/accounts.hpp"
 #include "cx/registry/s3_storage.hpp"
+#include "cx/registry/source_scan.hpp"
 #include "cx/registry/server.hpp"
 #include "cx/resolve/lockfile.hpp"
 #include "cx/resolve/version_set.hpp"
@@ -200,6 +203,17 @@ inline void request(std::string_view data) {
 
 inline void s3_listing(std::string_view data) { (void)registry::parse_s3_listing(data); }
 
+inline void ar(std::string_view data) { (void)cx::ar::symbols(data); }
+
+inline void source_scan(std::string_view data) {
+    (void)registry::recognize_license(data);
+    (void)index_tools::undefined_symbols(data);
+    const Sandbox box;
+    if (fs::write_file(box.dest() / "CMakeLists.txt", data)) {
+        (void)registry::scan_cmake(box.dest(), "x");
+    }
+}
+
 /** @brief A fuzz target: the name of its file and corpus, and what it runs. */
 struct Target {
     std::string_view name;
@@ -221,6 +235,8 @@ inline constexpr std::array kTargets{
     Target{"lockfile", lockfile},
     Target{"request", request},
     Target{"s3_listing", s3_listing},
+    Target{"ar", ar},
+    Target{"source_scan", source_scan},
 };
 
 } // namespace cx::fuzz

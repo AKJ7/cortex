@@ -1,0 +1,6 @@
+/usr/bin/ld: /src/a.c:2:(.text+0x5): undefined reference to `b'
+ld.lld: error: undefined symbol: c
+>>> referenced by a.c:2 (/src/a.c:2)
+  "_d", referenced from:
+      _e in libx.a[2](a.c.o)
+x.lib(a.obj) : error LNK2019: unresolved external symbol f referenced in function g

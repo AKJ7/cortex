@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <format>
 #include <map>
 #include <optional>
@@ -49,6 +50,7 @@ std::string fixed_part(IndexVersion entry) {
     entry.description.reset();
     entry.license.reset();
     entry.header.reset();
+    entry.link_all.reset();
     entry.homepage.reset();
     return registry::serialize_index_version(entry);
 }
@@ -131,6 +133,19 @@ public:
                 add("todo", std::format("`{}` has {} `# TODO:` line{}; solve each, or say in a comment why it "
                                         "doesn't matter",
                                         name, todos, todos == 1 ? "" : "s"));
+            }
+            // `link-all = false` turns a check off, so a reader has to learn why.
+            std::string_view above;
+            for (std::size_t at = 0; at < text.size();) {
+                const auto end = std::min(text.find('\n', at), text.size());
+                const auto line = std::string_view{text}.substr(at, end - at);
+                if (line.starts_with("link-all") && !line.contains('#') && !above.starts_with('#')) {
+                    add("no-reason", std::format("`{}` sets `link-all` without saying why; add a comment after it, such "
+                                                 "as `# the program defines its storage`",
+                                                 name));
+                }
+                above = line;
+                at = end + 1;
             }
         });
     }

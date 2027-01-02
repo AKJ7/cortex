@@ -1,13 +1,13 @@
 # CLion and VS Code {#ides}
 
-cx doesn't need an IDE plugin. After every configure it links
+cx doesn't need an IDE plugin, though VS Code has [one](#the-cx-extension). After every configure it links
 `compile_commands.json` into the project root (see
 [Editors](dev-tools.md#editors)), and that one file gives an IDE the flags,
 include paths and dependencies of every source file. Building, running and
 testing stay `cx build`, `cx run` and `cx test`; the IDE only has to call
 them.
 
-The steps are the same for both IDEs:
+Without the extension, the steps are the same for both IDEs:
 
 1. **Build once,** so that `compile_commands.json` exists, dependencies are
    fetched and generated headers are written:
@@ -112,6 +112,33 @@ debug a test, use a target that runs `cx build --tests`, and the executable
 `target/debug/cx-ninja/cx_test_<stem>` (`target/debug/build/` with the CMake backend).
 
 ## VS Code
+
+### The cx extension
+
+[vscode-cortex](https://github.com/AKJ7/vscode-cortex) runs cx from VS Code, so a project needs no
+`tasks.json` or `launch.json`:
+
+- **Building:** **Ctrl+Shift+B** builds, and saving a file runs `cx check`. Errors appear in the Problems
+  panel, also those of `cx.toml`.
+- **Running and debugging:** **F5** builds and debugs a program, with the CodeLLDB or C/C++ extension.
+- **Testing:** the Testing view lists the test programs and their [cases](testing.md), with coverage.
+- **Selection:** the status bar shows the profile, target, package and features that are built, and changes them.
+- **`cx.toml`:** completion, hover, newer versions of dependencies, and what `cx audit` finds.
+- **Language servers:** the C/C++ extension gets each file's flags from cx, and clangd is set up when you agree.
+
+It is a preview and not yet on the Visual Studio Marketplace. To try it, build it from a clone (Node 22 or newer)
+and install the file:
+
+```console
+$ npm install
+$ npm run package                          # writes cx.vsix
+$ code --install-extension cx.vsix
+```
+
+It needs cx 1.5 and VS Code 1.101, or newer. Its README describes the settings. The sections below are for VS Code
+without it.
+
+### Language extensions
 
 Pick **one** language extension:
 

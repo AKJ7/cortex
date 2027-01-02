@@ -49,7 +49,8 @@ enum class Kind {
     Patched,
     Conan,
     StdModules,
-    Runs
+    Runs,
+    IndexChecks
 };
 
 std::string_view to_string(Kind kind);

@@ -249,6 +249,45 @@ TEST_CASE("ninja_gen: cx check waits for the dependencies CMake builds") {
     CHECK(out->build_ninja.contains("build cx_check_prepare: phony cx_cmake_dependencies"));
 }
 
+TEST_CASE("ninja_gen: a static library comes after every package that uses it") {
+    TempDir dir;
+    const auto app = dir.path / "app";
+    REQUIRE_OK(write(app, {{"cx.toml", "[package]\nname = \"app\"\nversion = \"1.0.0\"\n"
+                                       "[dependencies]\n"
+                                       "base = { path = \"../base\", targets = [\"base\"] }\n"
+                                       "ring = { path = \"../ring\", targets = [\"ring\"] }\n"
+                                       "user = { path = \"../user\", targets = [\"user\"] }\n"},
+                           {"src/main.cpp", "int main() {}\n"}}));
+    const auto manifest = load_manifest(app);
+    REQUIRE_OK(manifest);
+    Resolution res;
+    res.root = *manifest;
+    for (const std::string name : {"base", "ring", "user"}) {
+        res.root_dependencies.push_back(name);
+        ResolvedPackage dep;
+        dep.name = name;
+        dep.source_dir = dir.path / name;
+        dep.kind = ResolvedPackage::Kind::CMake;
+        res.packages.push_back(std::move(dep));
+    }
+    const auto layouts = build_model::scan_layouts(res);
+    REQUIRE_OK(layouts);
+    auto s = settings(app);
+    auto& base = s.external_packages["base"];
+    base.libraries = {"/d/libbase.a"};
+    base.link_items = {"-lz", "-lm"};
+    // Two libraries that use each other: the first one is there twice.
+    s.external_packages["ring"].libraries = {"/d/libring.a", "/d/libback.a", "/d/libring.a", "/d/libbase.a"};
+    auto& user = s.external_packages["user"];
+    user.libraries = {"/d/libuser.a", "/d/libbase.a"};
+    user.link_items = {"-lssl", "-lz"};
+    const auto out = generate_ninja(res, *layouts, s);
+    REQUIRE_OK(out);
+    CHECK(out->build_ninja.contains(" /d/libring.a /d/libback.a /d/libring.a /d/libuser.a /d/libbase.a"));
+    CHECK(!out->build_ninja.contains("/d/libbase.a /d/libring.a"));
+    CHECK(out->build_ninja.contains("libs = -lm -lssl -lz\n"));
+}
+
 TEST_CASE("ninja_gen: [lints] and --deny-warnings reach the members only") {
     TempDir dir;
     auto res = project(dir);

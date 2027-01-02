@@ -7,6 +7,41 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`cx index check` links what it checks.** It links every object of a library
+  whose CMakeLists.txt is in the index's overlay, so a source file that is missing
+  there is found before a user finds it; `--link-all` does that for every package,
+  and `link-all = false` in an entry turns it off. Packages with dependencies are
+  also linked next to them. See
+  [Maintaining an index](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **Checking many packages.** `cx index check --jobs N` checks several at once,
+  with a log file for each, and `--resume` skips those that passed and haven't
+  changed.
+
+- **`cx index check --isolated`** builds in a container without a network and
+  without the machine's libraries (Linux, with Podman or Docker), which finds
+  forgotten dependencies and builds that download something. New index
+  repositories (`cx index init`) use it in their Linux job.
+
+- **`cx index overlay`** writes the CMakeLists.txt of a library that has none:
+  headers only, a list of sources, or upstream's project in a subdirectory. It
+  also updates an entry's checksums after an edit. `cx index bump` names source
+  files of a new release that an overlay doesn't list.
+
+- **`cx index import` finishes more of a draft.** It finds the CMake targets, the
+  header and an old CMake minimum in the sources, suggests the license, and
+  imports missing dependencies with `--with-dependencies`.
+
+### Fixed
+
+- **Undefined references with two packages where one uses the other.** The Ninja
+  backend put a static library that several CMake dependencies share before some
+  of its users, so `sqlite3` next to `sqlitecpp`, or `freetype` next to
+  `harfbuzz`, didn't link. See
+  [Build backends](docs/src/toolchains.md#build-backends).
+
 ## [1.7.0] - 2026-12-29
 
 ### Added

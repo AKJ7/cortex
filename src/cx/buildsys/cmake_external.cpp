@@ -265,6 +265,15 @@ Usage difference(const json::Value& probe, const json::Value& base, const path& 
 
 namespace {
 
+/// The latest file-API reply of a build tree, and every target of its first configuration.
+struct Codemodel {
+    path dir;
+    json::Value index;
+    /** The top directory of the sources. */
+    path source;
+    std::vector<std::pair<std::string, json::Value>> targets;
+};
+
 /// The latest file-API reply of a build tree: its index, and the probes' target objects by name.
 struct Reply {
     path dir;
@@ -274,8 +283,8 @@ struct Reply {
     std::set<std::string> artifacts;
 };
 
-Result<Reply> load_reply(const path& build_dir) {
-    Reply out{.dir = build_dir / ".cmake" / "api" / "v1" / "reply", .index = {}, .probes = {}, .artifacts = {}};
+Result<Codemodel> load_codemodel(const path& build_dir) {
+    Codemodel out{.dir = build_dir / ".cmake" / "api" / "v1" / "reply", .index = {}, .source = {}, .targets = {}};
     auto files = fs::list_files(out.dir, false);
     if (!files) {
         return fail("CMake wrote no file-API reply in `{}`", out.dir.string());
@@ -308,20 +317,30 @@ Result<Reply> load_reply(const path& build_dir) {
     if (configurations.empty()) {
         return fail("CMake's codemodel in `{}` has no configuration", out.dir.string());
     }
+    if (const auto* paths = model->find("paths")) {
+        out.source = string_of(*paths, "source");
+    }
     for (const auto& t : array_of(configurations.front(), "targets")) {
-        const auto name = string_of(t, "name");
+        auto target = load(out.dir / string_of(t, "jsonFile"));
+        if (!target) {
+            return forward_error(target);
+        }
+        out.targets.emplace_back(string_of(t, "name"), std::move(*target));
+    }
+    return out;
+}
+
+Result<Reply> load_reply(const path& build_dir) {
+    auto model = load_codemodel(build_dir);
+    if (!model) {
+        return forward_error(model);
+    }
+    Reply out{.dir = std::move(model->dir), .index = std::move(model->index), .probes = {}, .artifacts = {}};
+    for (auto& [name, target] : model->targets) {
         if (name.starts_with(kBaseProbe)) {
-            auto target = load(out.dir / string_of(t, "jsonFile"));
-            if (!target) {
-                return forward_error(target);
-            }
-            out.probes.emplace(name, std::move(*target));
+            out.probes.emplace(name, std::move(target));
         } else {
-            auto target = load(out.dir / string_of(t, "jsonFile"));
-            if (!target) {
-                return forward_error(target);
-            }
-            for (const auto& artifact : array_of(*target, "artifacts")) {
+            for (const auto& artifact : array_of(target, "artifacts")) {
                 out.artifacts.insert(path{string_of(artifact, "path")}.generic_string());
             }
         }
@@ -349,6 +368,38 @@ Result<std::map<std::string, Usage>> read(const path& build_dir, const std::vect
         out.emplace(package, difference(probe->second, base, build_dir, kHostShell, reply->artifacts));
     }
     return out;
+}
+
+Result<BuiltLibraries> libraries_of(const path& build_dir, const path& sources) {
+    return load_codemodel(build_dir).transform([&](const Codemodel& model) {
+        BuiltLibraries out;
+        for (const auto& [name, target] : model.targets) {
+            const auto type = string_of(target, "type");
+            const auto* paths = target.find("paths");
+            if (paths == nullptr || (type != "STATIC_LIBRARY" && type != "SHARED_LIBRARY")) {
+                continue;
+            }
+            const path declared{string_of(*paths, "source")};
+            const auto dir = (declared.is_absolute() ? declared : model.source / declared).lexically_normal();
+            const auto relative = dir.lexically_relative(sources.lexically_normal());
+            if (relative.empty() || *relative.begin() == "..") {
+                continue;
+            }
+            for (const auto& artifact : array_of(target, "artifacts")) {
+                const path file{string_of(artifact, "path")};
+                const auto built = (file.is_absolute() ? file : build_dir / file).lexically_normal();
+                if (!fs::exists(built)) {
+                    continue; // nothing needed it
+                }
+                if (type == "SHARED_LIBRARY") {
+                    out.shared.push_back(name);
+                    break;
+                }
+                out.archives.push_back(built);
+            }
+        }
+        return out;
+    });
 }
 
 Result<BuildStep> build_step(const path& build_dir, const std::map<std::string, Usage>& usages) {

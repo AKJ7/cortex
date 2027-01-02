@@ -1,0 +1,41 @@
+# Libraries without a CMake project, in an index: `morse` is a few C files and `rot13` a header. The index
+# keeps a CMakeLists.txt for each, its overlay. Run these in order; the first line stands for the
+# upstream projects' websites. (41-library-index explains the index, 43-index-drafts the import.)
+#
+#   python3 -m http.server 8000 --bind 127.0.0.1 --directory upstream &
+#   cx index init target/index
+#   cx index import vcpkg ports morse rot13 --index target/index    # notes: both need an overlay
+#   cx index overlay morse --index target/index                     # proposes the command that fits
+#   cx index overlay rot13 --header-only --index target/index
+#
+# Now a mistake, one source file instead of `--sources 'src/*.c'`:
+#
+#   cx index overlay morse --sources src/encode.c --index target/index
+#   cx index check morse --index target/index       # fails: morse_code (used in encode.c) is undefined
+#
+# Add src/table.c below src/encode.c in target/index/overlays/morse/1.0.0/CMakeLists.txt, then:
+#
+#   cx index overlay morse --index target/index     # without a shape: updates the checksum in the entry
+#   cx index check --all --jobs 2 --index target/index      # logs in target/index-check/
+#   cx index check --all --resume --index target/index      # skips both: nothing has changed
+#   cx index check --all --isolated --index target/index    # in a container (Linux, Podman or Docker)
+#
+# Upstream's 1.1.0 can decode, in a new source file. The bump names it, since the overlay doesn't list it:
+#
+#   cx index bump morse --index target/index
+#
+# Add src/decode.c to target/index/overlays/morse/1.1.0/CMakeLists.txt, then:
+#
+#   cx index overlay morse --index target/index
+#   cx index check --all --resume --index target/index      # only morse 1.1.0 is checked
+#   cx run -- "cx 42"       # -.-. -..- / ....- ..--- = CX 42 (rot13: PK 42)
+#   kill %1                 # stops the server
+[package]
+name = "index_overlays"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+[dependencies]
+morse = { version = "^1.1", registry = "demo" } # 1.0 can't decode
+rot13 = { version = "^1", registry = "demo" }

@@ -1,0 +1,11 @@
+{
+  "name": "morse",
+  "version": "1.0.0",
+  "description": "Text in Morse code",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

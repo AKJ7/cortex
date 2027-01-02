@@ -89,13 +89,17 @@ Don't write such entries by hand; these commands maintain a seed index:
   upstream's releases every night, and publish the signed index on GitHub Pages (secret `CX_INDEX_KEY`).
 - `cx index import vcpkg <vcpkg>/ports <port>... --index ./my-index` (or `conan
   <conan-center-index>/recipes <recipe>...`) drafts entries and prints what it couldn't translate: read those
-  notes and fix the entry.
+  notes and fix the entry. `--with-dependencies` also imports what the index lacks for it.
+- `cx index overlay <pkg> --header-only | --sources '<glob>' [--include <dir>] | --subdirectory <dir>` writes the
+  CMakeLists.txt of a library without one; without a shape it updates the checksums after an edit, or proposes a shape.
 - `cx index lint --index ./my-index` finds what is missing or wrong in entries without building them.
 - `cx index revise <pkg>@<version> --index ./my-index` copies a published entry as its next `revision`; make a
   repair (options, targets, overlay) there, never in the published entry. `cx.lock` keeps the old one until `cx update`.
 - `cx index archives --index ./my-index` finds upstream archives that changed or are gone.
 - `cx index check <pkg>... --index ./my-index` builds versions as a user would; in CI, `--changed-since origin/main`
-  instead of names takes what the branch changes.
+  instead of names takes what the branch changes. "Undefined symbols" means that the overlay misses a source file
+  (or the entry needs `link-all = false # why`). `--jobs N` with logs in `target/index-check/`, `--resume` to skip what
+  passed, and `--isolated` (Podman or Docker, Linux) to find dependencies that only your machine has.
 - `cx index bump <pkg>... --index ./my-index` adds upstream's newest release, checked; `--all` for every package.
 - `cx index site ./my-index ./public` writes a website for it; `--outside <DIR>` adds the libraries of Conan,
   vcpkg and xmake checkouts to its search.

@@ -431,6 +431,11 @@ worker can, including its token, and use its network. Run it as its own user in
 a virtual machine or container that holds nothing else, never next to the
 server. Its token can record build results, and nothing more.
 
+On Linux, add `--isolated`: each package is then built in a
+[container](registries.md#maintaining-an-index-of-upstream-libraries) without a network, which sees neither
+the token nor the worker's files. That is one more wall, not a replacement for the machine of its own: a
+container shares the kernel with its host.
+
 ### Package owners
 
 In a larger company, asking the administrator for a token change for every

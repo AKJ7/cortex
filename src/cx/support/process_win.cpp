@@ -224,6 +224,8 @@ std::optional<std::filesystem::path> find_program(const std::string& name) {
     return std::nullopt;
 }
 
+std::optional<std::pair<unsigned, unsigned>> user_and_group() { return std::nullopt; }
+
 Result<std::filesystem::path> current_executable() {
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {

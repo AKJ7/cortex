@@ -93,8 +93,13 @@ add_library(cx_core STATIC
     src/cx/commands/discover.cpp
     src/cx/commands/dist.cpp
     src/cx/commands/hygiene.cpp
+    src/cx/commands/index_batch.cpp
+    src/cx/commands/index_check.cpp
+    src/cx/commands/index_container.cpp
+    src/cx/commands/index_files.cpp
     src/cx/commands/index_init.cpp
     src/cx/commands/index_lint.cpp
+    src/cx/commands/index_overlay.cpp
     src/cx/commands/index_tools.cpp
     src/cx/commands/inspect.cpp
     src/cx/commands/policy.cpp
@@ -116,6 +121,7 @@ add_library(cx_core STATIC
     src/cx/fetch/git.cpp
     src/cx/fetch/http.cpp
     src/cx/fetch/patch.cpp
+    src/cx/formats/ar.cpp
     src/cx/formats/archive.cpp
     src/cx/formats/deflate.cpp
     src/cx/formats/diff.cpp
@@ -146,6 +152,7 @@ add_library(cx_core STATIC
     src/cx/registry/file_list.cpp
     src/cx/registry/index.cpp
     src/cx/registry/index_import.cpp
+    src/cx/registry/source_scan.cpp
     src/cx/registry/outside.cpp
     src/cx/registry/owners.cpp
     src/cx/registry/provider.cpp

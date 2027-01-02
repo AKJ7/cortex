@@ -134,6 +134,23 @@ Result<void> request(const std::filesystem::path& build_dir);
 Result<std::map<std::string, Usage>> read(const std::filesystem::path& build_dir,
                                           const std::vector<std::string>& packages);
 
+/** @brief The libraries of one project in a build tree. */
+struct BuiltLibraries {
+    /** Static libraries that were built, absolute. */
+    std::vector<std::filesystem::path> archives;
+    /** The names of targets that were built as shared libraries. */
+    std::vector<std::string> shared;
+};
+
+/**
+ * @brief Finds the libraries that a project's own CMake files declare and that are built.
+ *
+ * @param build_dir The configured build directory, for which request() was called before
+ * @param sources The project's directory
+ * @return The libraries, or an error when the reply is missing
+ */
+Result<BuiltLibraries> libraries_of(const std::filesystem::path& build_dir, const std::filesystem::path& sources);
+
 /** @brief What Ninja runs to build what CMake builds for the dependencies. */
 struct BuildStep {
     /** The probes CMake has something to build for (a library of the dependency, an external project). */

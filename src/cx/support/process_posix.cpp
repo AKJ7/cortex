@@ -210,6 +210,8 @@ std::optional<std::filesystem::path> find_program_in(const std::string& name,
     return std::nullopt;
 }
 
+std::optional<std::pair<unsigned, unsigned>> user_and_group() { return std::pair{::getuid(), ::getgid()}; }
+
 Result<std::filesystem::path> current_executable() {
 #if defined(__APPLE__)
     std::uint32_t size = 0;

@@ -215,6 +215,7 @@ url = "https://github.com/fmtlib/fmt/releases/download/11.1.4/fmt-11.1.4.zip"
 strip-prefix = "fmt-11.1.4"
 homepage = "https://fmt.dev"    # shown on the index's website
 header = "fmt/format.h"         # what `cx index check` includes; only needed when the name doesn't tell
+link-all = false                # don't link every object in that check; say why in a comment
 targets = ["fmt::fmt"]
 options = { FMT_TEST = "OFF", FMT_DOC = "OFF" }
 ```
@@ -311,6 +312,7 @@ $ cx index init                                     # start the repository, with
 $ cx index import vcpkg ~/src/vcpkg fmt spdlog      # draft entries from vcpkg ports
 $ cx index import conan ~/src/conan-center-index zlib --version 1.3.1
 $ cx index lint                                     # find what is missing or wrong in the entries
+$ cx index overlay lodepng --sources lodepng.cpp    # a CMakeLists.txt for a library without one
 $ cx index check fmt spdlog@1.15.0                  # build them the way users will
 $ cx index bump fmt                                 # add upstream's newest release
 $ cx index revise fmt@11.1.4                        # repair a published entry in a copy of it
@@ -320,7 +322,7 @@ $ cx index sign --key index.key                     # then sign the changed file
 **`cx index init [DIR]`** writes `config.toml`, a README, `CODEOWNERS` and GitHub
 workflows for the index's repository:
 
-- `check.yml` builds what a pull request changes, on Linux, macOS and Windows.
+- `check.yml` builds what a pull request changes, on Linux (with `--isolated`), macOS and Windows.
 - `bump.yml` looks for upstream's releases every night, and opens a pull request
   for each package that has one.
 - `publish.yml` signs the index after a push to `main`, with the key in the
@@ -343,6 +345,16 @@ a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
 - Dependencies get the version of the port in the same checkout (`^1.3.1`), or
   the recipe's own requirement. Ports that only stand for a library of the
   system (`opengl`) aren't listed.
+- What the recipe leaves out, cx looks for in the sources: the `targets` that
+  their CMake project declares, the `header` that programs include, and a
+  `cmake_minimum_required` that CMake 4 refuses (the entry then gets the option
+  `CMAKE_POLICY_VERSION_MINIMUM = "3.5"`). What is clear goes into the entry,
+  and the output says so. If several targets or headers fit, a note lists them.
+- A license file with the exact words of a common license is suggested in a note,
+  for a port that names none. cx never sets it by itself: a file may say that
+  only a part of the library is under that license.
+- With `--with-dependencies`, the dependencies that the index lacks are imported
+  too, each before the packages that need it.
 - What depends on a condition, on a feature or on something computed is left
   out and becomes a note: printed, and written above the entry as a `# TODO:`
   comment. Features are never mapped automatically, because a vcpkg feature
@@ -351,10 +363,25 @@ a ConanCenter recipe (`conandata.yml` and `conanfile.py`) without running it:
 **`cx index lint`** reads the entries without building anything. It wants a `description`, an SPDX
 `license`, `targets` (for plain CMake packages) and `published` in each, and reports archives of branches,
 dependencies the index doesn't have, two spellings of one name (`my-lib` and `my_lib`), overlay files that
-don't match their checksum, and `# TODO:` lines. With `--changed-since <REF>` it looks at what the branch
+don't match their checksum, `link-all = false` without a comment that says why, and `# TODO:` lines. With `--changed-since <REF>` it looks at what the branch
 adds or changes, and refuses changes to versions that were published already. Only `yanked`, `platforms`,
-`description`, `license`, `homepage` and `header` can change; anything else needs a
+`description`, `license`, `homepage`, `header` and `link-all` can change; anything else needs a
 [new revision](#repairing-a-published-entry).
+
+**`cx index overlay`** writes a CMakeLists.txt for a library whose sources have none that cx can use, into
+`overlays/<name>/<version>/`, with its checksum and target in the entry. It has three shapes:
+
+```console
+$ cx index overlay utfcpp --header-only                                  # only headers
+$ cx index overlay lz4 --sources 'lib/*.c' --include lib                 # a static library of these sources
+$ cx index overlay zstd --subdirectory build/cmake                       # upstream's project isn't at the top
+```
+
+`--include` names the directories with headers (default: `include`, else the top), and `--threads` and `--math`
+link the system's libraries for them. The sources are listed by name, not as a glob, so a new release can't add
+one unseen; `cx index bump` names the files that are new. The file is a start: edit it, then run `cx index overlay
+<NAME>` without a shape to bring the checksums up to date. For an entry without an overlay, that prints the command
+that fits the sources.
 
 **`cx index check`** makes a small program that depends on exactly this version
 and includes one of its headers, and builds it in the `debug` and `release`
@@ -372,9 +399,51 @@ ok = true
 checked = "2026-12-29T10:00:00Z"
 ```
 
+A static library links even when one of its source files is missing, as long as the program uses nothing from
+it. So `cx index check` also links every object of a library whose CMakeLists.txt is in the overlay, and names the
+symbols that nothing defines and the files that use them. `--link-all` does it for every package. Some libraries
+leave a symbol for their users to define; their entries say so, and why:
+
+```toml
+link-all = false # the program defines vApplicationMallocFailedHook()
+```
+
+A package with dependencies is also linked into a program that lists the same dependencies itself, as many
+projects do.
+
 `--feature-sets` also builds a package that has features without its default ones, and with all of them.
 `--all` checks the newest version of every package, and `--shard 2/4` only the second quarter, so that
 several machines can share the work.
+
+`--jobs 4` checks four packages at once. Their output goes to `target/index-check/<name>-<version>.log`, and the
+terminal shows one line for each. With `--resume`, packages that passed before on this machine are skipped, as long
+as nothing that could change the result is different: the entry, its overlay, its dependencies' entries, the
+compiler, cx, the profiles and the options. So an interrupted run goes on where it stopped, and after a fix only
+what it touches is built again:
+
+```console
+$ cx index check --all --jobs 4 --resume
+    Skipping 212 packages that passed and haven't changed
+    Checking reef v1.0.0 on linux-x86_64
+      Passed reef v1.0.0 on linux-x86_64 (4 s)
+    Finished 1 passed, 0 failed, 212 skipped
+```
+
+What passed is remembered in `<cache>/index-checks/`. `checks.toml` isn't used for this: it is for people, and
+doesn't record what a result depended on.
+
+`--isolated` builds in a container, with Podman or Docker, on Linux. The container has compilers, CMake, Ninja and
+the programs that builds commonly run, but no libraries, and no network. So it finds what a machine with many
+packages installed hides: a dependency that is missing in the entry, and a CMake project that downloads something.
+For the latter, cx names the line:
+
+```console
+$ cx index check --isolated --all
+```
+
+The archives are downloaded before the container starts. The first use builds the image, which takes a few
+minutes; its base is pinned by its digest. `--image` uses another image, which needs a C library at least as new as
+the one your cx was built with. Like any container, it is no protection against somebody who attacks the kernel.
 
 `--changed-since <REF>` checks what the current branch adds or changes compared
 with another branch or commit, instead of the packages you name. Yanked
@@ -388,7 +457,8 @@ changed ones instead.
 archive comes from GitHub or GitLab, else by asking for the next patch, minor
 and major versions at the archive's URL. Pre-releases don't count. The new
 entry is the newest one with another URL, checksum and `strip-prefix`; overlay
-files are copied. `--all` looks at every package with an upstream archive. It is checked before it stays: if it doesn't build, the index
+files are copied. When the overlay's CMakeLists.txt lists sources and the release has new ones next to them, a
+note names them. `--all` looks at every package with an upstream archive. It is checked before it stays: if it doesn't build, the index
 is left as it was (`--no-check` keeps it). `--version` names a release itself.
 
 **`cx index site <DIR> <OUT>`** writes a website of plain files: a page per
@@ -430,6 +500,10 @@ vcpkg = false                   # the package named `args` there is another libr
 
 [`examples/41-library-index`](https://github.com/AKJ7/cortex/tree/master/examples/41-library-index)
 goes through these commands with a small library, on your machine only.
+[`examples/43-index-drafts`](https://github.com/AKJ7/cortex/tree/master/examples/43-index-drafts)
+imports a library and its dependency from ports that say little, and
+[`examples/44-index-overlays`](https://github.com/AKJ7/cortex/tree/master/examples/44-index-overlays)
+writes overlays for two libraries without a CMake project.
 
 ### Search
 

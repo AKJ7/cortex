@@ -34,7 +34,8 @@ configure it also makes `compile_commands.json` at the project root point
 there: a symbolic link, or a copy on Windows, where links need a privilege.
 Open the project in the editor after the first `cx build` (or `cx check`)
 and includes of dependencies resolve. Step-by-step setups for CLion and VS Code
-are in [CLion and VS Code](ides.md).
+are in [CLion and VS Code](ides.md), which also describes the
+[VS Code extension](ides.md#the-cx-extension) for cx.
 
 - **It follows the last build:** `cx build --release`, another profile or
   `--target` moves it to that build tree. It's written before compiling, so

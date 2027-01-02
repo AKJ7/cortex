@@ -1,0 +1,11 @@
+{
+  "name": "rot13",
+  "version": "1.0.0",
+  "description": "The Caesar cipher that undoes itself",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

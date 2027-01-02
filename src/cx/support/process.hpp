@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cx::process {
@@ -159,6 +160,13 @@ std::vector<std::filesystem::path> path_directories();
  * @return "2.39", or nullopt where there is no glibc or it can't be told
  */
 std::optional<std::string> glibc_version();
+
+/**
+ * @brief The user and group cx runs as, for containers that should write files as them.
+ *
+ * @return Their numbers, or nullopt on Windows
+ */
+std::optional<std::pair<unsigned, unsigned>> user_and_group();
 
 /// The absolute path of the running program, with symbolic links resolved (for
 /// `cx self update`, which replaces it).

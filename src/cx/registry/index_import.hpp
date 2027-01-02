@@ -15,8 +15,11 @@
 #include "cx/support/error.hpp"
 
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -36,11 +39,16 @@ struct Recipe {
     std::vector<std::filesystem::path> patches;
     /** Files the recipe lays over the sources, and where (relative, with `/`). */
     std::vector<std::pair<std::filesystem::path, std::string>> files;
+    /** The port or recipe that each dependency of the entry comes from, by the dependency's name. */
+    std::map<std::string, std::string> origins = {};
     /** The port only wraps a library of the system (`opengl`), so an index has nothing to list. */
     bool system = false;
     /** What wasn't translated, and why. */
     std::vector<std::string> notes;
 };
+
+/** The note about a port without a license, which `cx index import` replaces when it finds the license's text. */
+inline constexpr std::string_view kNoLicenseNote = "vcpkg.json: the port names no license; set `license`";
 
 /**
  * @brief Reads one port of a vcpkg checkout.
@@ -61,6 +69,20 @@ Result<Recipe> from_vcpkg_port(const std::filesystem::path& ports_dir, const std
  */
 Result<Recipe> from_conan_recipe(const std::filesystem::path& recipes_dir, const std::string& recipe,
                                  const std::optional<std::string>& version = std::nullopt);
+
+/** @brief Reads the recipe of a port or recipe name, as from_vcpkg_port() and from_conan_recipe() do. */
+using RecipeReader = std::function<Result<Recipe>(const std::string&)>;
+
+/**
+ * @brief The dependencies that an index lacks for some recipes, each after those that it needs itself.
+ *
+ * @param names The ports or recipes, which are part of the result only when others need them
+ * @param read Reads one; a recipe that can't be read is listed, but not what it needs
+ * @param has Whether the index has a package (or doesn't need it), by its name in the index
+ * @return The ports or recipes to import, in the order to do it
+ */
+std::vector<std::string> missing_dependencies(const std::vector<std::string>& names, const RecipeReader& read,
+                                              const std::function<bool(const std::string&)>& has);
 
 /**
  * @brief A Conan requirement (`1.2.11`, `[>=1.2.11 <2]`) as cx writes it.

@@ -3,13 +3,13 @@
  *
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
- * @brief `cx index import`, `check`, `bump`, `archives` and `site`; index_init.cpp has `init`, index_lint.cpp
- * `lint`.
+ * @brief `cx index import`, `bump`, `revise`, `archives` and `site`, and the worker of a `cx-registry`; the other
+ * index_*.cpp files have the rest.
  */
 #include "cx/commands/index_tools.hpp"
 
-#include "cx/buildsys/provision.hpp"
 #include "cx/commands/audit.hpp"
+#include "cx/commands/index_files.hpp"
 #include "cx/commands/discover.hpp"
 #include "cx/config/config.hpp"
 #include "cx/fetch/http.hpp"
@@ -22,8 +22,8 @@
 #include "cx/registry/checks.hpp"
 #include "cx/registry/search.hpp"
 #include "cx/registry/site.hpp"
+#include "cx/registry/source_scan.hpp"
 #include "cx/support/fs.hpp"
-#include "cx/support/lock.hpp"
 #include "cx/support/process.hpp"
 #include "cx/support/term.hpp"
 #include "cx/support/time.hpp"
@@ -35,7 +35,6 @@
 #include <format>
 #include <map>
 #include <print>
-#include <random>
 #include <ranges>
 #include <set>
 #include <system_error>
@@ -50,98 +49,6 @@ using std::filesystem::path;
 
 /// How many versions bump() tries when it can only guess URLs.
 constexpr int kMaxProbes = 50;
-
-/// A new directory in the system's temporary directory, removed with everything in it at the end.
-class TempDir {
-public:
-    static Result<TempDir> create() {
-        std::error_code ec;
-        const auto base = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
-        if (ec) {
-            return fail("could not find the temporary directory: {}", ec.message());
-        }
-        std::random_device random;
-        auto dir = base / std::format("cx-index-{:08x}{:08x}", random(), random());
-        return fs::create_directories(dir).transform([&] { return TempDir{std::move(dir)}; });
-    }
-    TempDir(TempDir&& other) noexcept : dir_{std::exchange(other.dir_, {})} {}
-    TempDir& operator=(TempDir&&) = delete;
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-    ~TempDir() {
-        if (!dir_.empty()) {
-            (void)fs::remove_all(dir_);
-        }
-    }
-
-    [[nodiscard]] const path& dir() const { return dir_; }
-
-private:
-    explicit TempDir(path dir) : dir_{std::move(dir)} {}
-    path dir_;
-};
-
-std::string lower(std::string_view text) {
-    std::string out;
-    for (const char c : text) {
-        out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return out;
-}
-
-/// Every revision of every version in a package's file, none when the index doesn't have it.
-Result<std::vector<IndexVersion>> revisions_of(const path& index, const std::string& name) {
-    const auto file = index / registry::index_path(name);
-    if (!fs::exists(file)) {
-        return std::vector<IndexVersion>{};
-    }
-    return fs::read_file(file).and_then(
-        [&](const std::string& text) { return registry::parse_index_file(text, name, file.string()); });
-}
-
-/// The same with one entry per version: the revision cx uses.
-Result<std::vector<IndexVersion>> versions_of(const path& index, const std::string& name) {
-    return revisions_of(index, name).transform(registry::current_revisions);
-}
-
-path overlay_dir(const path& index, const std::string& name, const IndexVersion& entry) {
-    return index / "overlays" / package_file_name(name) / registry::revision_label(entry);
-}
-
-/// Appends an entry (with `notes` above it) to a package's file and writes its overlay files.
-Result<void> add_entry(const path& index, const std::string& name, const IndexVersion& entry,
-                       const std::map<std::string, std::string>& overlay, const std::vector<std::string>& notes) {
-    for (const auto& [file, text] : overlay) {
-        if (auto written = fs::write_file(overlay_dir(index, name, entry) / file, text); !written) {
-            return written;
-        }
-    }
-    const auto file = index / registry::index_path(name);
-    return (fs::exists(file) ? fs::read_file(file) : Result<std::string>{""})
-        .and_then([&](std::string text) {
-            if (!text.empty()) {
-                text += text.ends_with("\n\n") ? "" : (text.ends_with('\n') ? "\n" : "\n\n");
-            }
-            for (const auto& note : notes) {
-                std::string line = note;
-                std::ranges::replace_if(line, [](char c) { return static_cast<unsigned char>(c) < 0x20; }, ' ');
-                text += "# TODO: " + line + "\n";
-            }
-            text += registry::serialize_index_version(entry);
-            return fs::write_file(file, text);
-        })
-        .and_then([&] { return registry::update_search_file(index, name); });
-}
-
-Result<std::string> download(const std::string& url) {
-    term::status("Downloading", "{}", url);
-    return http::get({.url = url}).and_then([&](http::Response response) -> Result<std::string> {
-        if (!response.ok()) {
-            return fail_kind(ErrorKind::Network, "`{}` answered HTTP {}", url, response.status);
-        }
-        return std::move(response.body);
-    });
-}
 
 /// The recipe's archive from the first URL that serves it with the recorded hash.
 Result<std::pair<std::string, std::string>> download_recipe(const registry::Recipe& recipe) {
@@ -233,85 +140,6 @@ Result<std::map<std::string, std::string>> make_overlay(const registry::Recipe& 
     return out;
 }
 
-/// The headers below `dir`, relative to it; only its own files when not `recursive`.
-std::vector<std::string> headers_in(const path& dir, bool recursive) {
-    static constexpr std::array kExtensions{".h", ".hh", ".hpp", ".hxx"};
-    std::vector<std::string> out;
-    if (const auto files = fs::list_files(dir, recursive)) {
-        for (const auto& file : *files) {
-            if (std::ranges::contains(kExtensions, file.extension().string())) {
-                if (const auto relative = fs::relative(file, dir)) {
-                    out.push_back(relative->generic_string());
-                }
-            }
-        }
-    }
-    return out;
-}
-
-/// `.cx/config.toml` of the check's project: the registry, whose index is signed by `keys`.
-std::string consumer_config(const std::string& url, const std::vector<std::string>& keys) {
-    std::string list;
-    for (const auto& key : keys) {
-        list += (list.empty() ? "" : ", ") + toml::quote(key);
-    }
-    return std::format("[registries.index-check]\nindex = {}\nkeys = [{}]\n", toml::quote(url), list);
-}
-
-/// The registry URL a check uses for the index: another one than its users', so that the
-/// check has a cache of its own, which it can empty.
-Result<std::string> check_url(const CheckOptions& options) {
-    if (options.registry) {
-        return *options.registry + (options.registry->ends_with('/') ? "." : "/.");
-    }
-    return fs::absolute(options.index).transform([](const path& dir) {
-        auto text = dir.generic_string();
-        while (text.size() > 1 && text.ends_with('/')) {
-            text.pop_back();
-        }
-        return text + "/.";
-    });
-}
-
-/** The features a build of the check asks for, as the rest of its dependency's table. */
-struct FeatureSet {
-    std::string_view label;
-    std::string keys;
-};
-
-/// The feature sets to build: the default ones, and with `feature_sets` also none and all of them.
-std::vector<FeatureSet> feature_sets(const CheckOptions& options, const IndexVersion& entry) {
-    std::vector<FeatureSet> out{{.label = "its default features", .keys = ""}};
-    std::string all;
-    for (const auto& [feature, _] : entry.features) {
-        if (feature != "default") {
-            all += (all.empty() ? "" : ", ") + toml::quote(feature);
-        }
-    }
-    if (options.feature_sets && !all.empty()) {
-        out.push_back({.label = "no features", .keys = ", default-features = false"});
-        out.push_back({.label = "all features", .keys = std::format(", features = [{}]", all)});
-    }
-    return out;
-}
-
-/// The program that uses the package.
-Result<void> write_consumer(const path& dir, const CheckOptions& options, const IndexVersion& entry,
-                            const std::optional<std::string>& header, const FeatureSet& features) {
-    const bool c = entry.language == "c";
-    const int standard = std::max(c ? 11 : 17, entry.public_standard().value_or(0));
-    const auto manifest =
-        std::format("[package]\nname = \"cx-index-check\"\nversion = \"0.0.0\"\nlanguage = \"{}\"\nstandard = {}\n\n"
-                    "[dependencies]\n{} = {{ version = \"={}\", registry = \"index-check\"{} }}\n",
-                    c ? "c" : "c++", standard, toml::format_key(options.name), options.version,
-                    features.keys);
-    const auto source =
-        (header ? std::format("#include <{}>\n\n", *header) : std::string{}) + "int main(void) { return 0; }\n";
-    return fs::write_file(dir / "cx.toml", manifest).and_then([&] {
-        return fs::write_file(dir / "src" / (c ? "main.c" : "main.cpp"), source);
-    });
-}
-
 /// Upstream's version text in an entry.
 std::string upstream_text(const IndexVersion& entry) {
     return entry.upstream_version.empty() ? entry.version.to_string() : entry.upstream_version;
@@ -379,6 +207,44 @@ Result<std::optional<std::string>> find_newer(const std::string& name, const Ind
         });
 }
 
+/// The sources that upstream added to a directory whose files an overlay's CMakeLists.txt lists. Only what the
+/// old release didn't have: the list may leave files out on purpose.
+Result<std::vector<std::string>> new_sources(const IndexVersion& before, const std::string& archive,
+                                             const IndexVersion& after, const std::string& cmake) {
+    std::set<std::pair<path, std::string>> places;
+    for (const auto& file : listed_sources(cmake)) {
+        places.emplace(path{file}.parent_path(), path{file}.extension().string());
+    }
+    std::vector<std::string> out;
+    if (places.empty()) {
+        return out;
+    }
+    auto temp = TempDir::create();
+    if (!temp) {
+        return forward_error(temp);
+    }
+    auto unpacked = registry::unpack_archive(archive, temp->dir() / "new", after)
+                        .and_then([&] { return download(*before.url); })
+                        .and_then([&](const std::string& bytes) {
+                            return registry::unpack_archive(bytes, temp->dir() / "old", before);
+                        });
+    if (!unpacked) {
+        return forward_error(unpacked);
+    }
+    for (const auto& [dir, extension] : places) {
+        const auto files = fs::list_files(temp->dir() / "new" / dir, false);
+        if (!files) {
+            continue; // the directory is gone, which the build says
+        }
+        for (const auto& file : *files) {
+            if (file.extension() == extension && !fs::exists(temp->dir() / "old" / dir / file.filename())) {
+                out.push_back((dir / file.filename()).generic_string());
+            }
+        }
+    }
+    return out;
+}
+
 /// The overlay of an entry for the version after it: the same files, with `package.version` moved on.
 Result<std::map<std::string, std::string>> next_overlay(const path& index, const std::string& name,
                                                         const IndexVersion& entry, const Version& version) {
@@ -397,6 +263,74 @@ Result<std::map<std::string, std::string>> next_overlay(const path& index, const
         out.emplace(file, std::move(*text));
     }
     return out;
+}
+
+} // namespace
+
+namespace {
+
+std::string quoted_list(const std::vector<std::string>& items) {
+    std::string out;
+    for (const auto& item : items) {
+        out += (out.empty() ? "`" : ", `") + item + "`";
+    }
+    return out;
+}
+
+/// Completes a draft with what the sources say: a value where one clearly fits, else a note with the
+/// candidates. Returns what was found, for people.
+std::string complete_entry(IndexVersion& entry, const std::string& name, const path& sources,
+                           std::vector<std::string>& notes) {
+    std::string found;
+    const auto add = [&](std::string text) { found += (found.empty() ? "" : ", ") + std::move(text); };
+    const auto cmake = registry::scan_cmake(sources, name);
+    if (entry.cx_package) {
+        // Its cx.toml says all of it.
+    } else if (!cmake.project) {
+        notes.push_back(std::format("{}, so the entry needs an overlay with one: `cx index overlay {}` proposes how",
+                                    kNoCMakeNote, name));
+    } else {
+        if (entry.targets.empty() && cmake.clear) {
+            const auto& target = cmake.targets.front();
+            entry.targets = {target.name};
+            add(std::format("target `{}` ({}:{})", target.name, target.file, target.line));
+        } else if (entry.targets.empty() && !cmake.targets.empty()) {
+            constexpr std::size_t kMost = 8;
+            std::vector<std::string> names;
+            for (const auto& target : cmake.targets | std::views::take(kMost)) {
+                names.push_back(target.name);
+            }
+            notes.push_back(std::format("several targets fit: {}; set `targets`", quoted_list(names)));
+        } else if (entry.targets.empty()) {
+            notes.push_back(std::format("{}; set `targets` if cx's guess doesn't link", kNoTargetNote));
+        }
+        constexpr std::string_view kPolicy = "CMAKE_POLICY_VERSION_MINIMUM";
+        if (cmake.old_minimum && entry.options.try_emplace(std::string{kPolicy}, "3.5").second) {
+            add(std::format("`{} = \"3.5\"`, because CMakeLists.txt:{} asks for CMake {}", kPolicy,
+                            cmake.old_minimum->second, cmake.old_minimum->first));
+        }
+    }
+    if (!entry.header) {
+        const auto header = registry::find_header(sources, name);
+        if (header.header) {
+            add(std::format("header `{}`", *header.header));
+        } else if (!header.candidates.empty()) {
+            notes.push_back(std::format("cx can't tell which header programs include: {}; set `header`",
+                                        quoted_list(header.candidates)));
+        } else {
+            notes.emplace_back("the sources have no header that programs could include; set `header`, to `\"\"` if there "
+                               "is none");
+        }
+    }
+    if (!entry.license) {
+        if (const auto license = registry::find_license(sources)) {
+            std::erase(notes, registry::kNoLicenseNote); // this one says more
+            notes.push_back(std::format("`{}` is the text of `{}`; if nothing else applies to the library, set "
+                                        "`license = \"{}\"`",
+                                        license->first, license->second, license->second));
+        }
+    }
+    return found;
 }
 
 } // namespace
@@ -439,10 +373,7 @@ Result<Imported> import(const path& index, const registry::Recipe& recipe, bool 
     for (const auto& [file, text] : *overlay) {
         entry.overlay[file] = "sha256:" + sha256_hex(text);
     }
-    if (!fs::exists(sources / "CMakeLists.txt") && !entry.overlay.contains("CMakeLists.txt")) {
-        notes.emplace_back("the sources have no top-level CMakeLists.txt; the entry needs an overlay with one, or "
-                           "with a cx.toml");
-    }
+    const auto found = complete_entry(entry, recipe.name, sources, notes);
     for (const auto& note : notes) {
         term::note(std::format("{} v{}: {}", recipe.name, entry.version, note));
     }
@@ -452,166 +383,11 @@ Result<Imported> import(const path& index, const registry::Recipe& recipe, bool 
     }
     return add_entry(index, recipe.name, entry, *overlay, notes).transform([&] {
         term::status("Added", "{} v{} to the index", recipe.name, entry.version);
+        if (!found.empty()) {
+            term::status("Found", "{}", found);
+        }
         return Imported::Added;
     });
-}
-
-std::optional<std::string> main_header(const std::vector<std::string>& files, std::string_view name) {
-    const auto plain = [](std::string_view text) {
-        std::string out;
-        for (const char c : lower(text)) {
-            if (std::isalnum(static_cast<unsigned char>(c)) != 0) {
-                out += c;
-            }
-        }
-        return out;
-    };
-    std::set<std::string> names{plain(package_base_name(name))};
-    const auto base = *names.begin();
-    if (base.starts_with("lib") && base.size() > 3) {
-        names.insert(base.substr(3)); // libpng -> png.h
-    }
-    if (const auto end = base.find_last_not_of("0123456789"); end != std::string::npos && end + 1 < base.size()) {
-        names.insert(base.substr(0, end + 1)); // catch2 -> catch.hpp
-    }
-    std::vector<std::string> top;
-    std::optional<std::string> nested;
-    for (const auto& file : files) {
-        const path p{file};
-        const bool named = names.contains(plain(p.stem().string()));
-        const auto depth = std::ranges::count(file, '/');
-        if (named && depth == 0) {
-            return file; // <zlib.h>
-        }
-        if (named && depth == 1 && !nested) {
-            nested = file; // <spdlog/spdlog.h>
-        }
-        if (depth == 0) {
-            top.push_back(file);
-        }
-    }
-    if (nested) {
-        return nested;
-    }
-    return top.size() == 1 ? std::optional{top.front()} : std::nullopt;
-}
-
-Result<bool> check(const CheckOptions& options) {
-    const auto platform = options.target.value_or(std::string{provision::host_platform().value_or("unknown")});
-    auto self = process::current_executable();
-    auto temp = TempDir::create();
-    auto url = check_url(options);
-    if (!self || !temp || !url) {
-        return std::unexpected(!self ? self.error() : !temp ? temp.error() : url.error());
-    }
-    // The archive and overlay are fetched and checked anew, and nothing stays in the cache.
-    std::vector<signing::PublicKey> keys;
-    for (const auto& text : options.keys) {
-        auto key = signing::parse_public_key(text);
-        if (!key) {
-            return forward_error(key);
-        }
-        keys.push_back(*key);
-    }
-    auto index = registry::Index::open(*url, "index-check", {}, std::move(keys));
-    if (!index) {
-        return forward_error(index);
-    }
-    // Checks of the same index share this cache, so another cx that runs one has to finish first.
-    auto lock = FileLock::acquire(index->cache_directory().string() + ".check.lock", "the cache of `cx index check`");
-    if (!lock) {
-        return forward_error(lock);
-    }
-    if (auto emptied = fs::remove_all(index->cache_directory()); !emptied) {
-        return forward_error(emptied);
-    }
-    auto versions = options.registry ? index->versions(options.name).transform([](const auto* list) { return *list; })
-                                     : versions_of(options.index, options.name);
-    if (!versions) {
-        return forward_error(versions);
-    }
-    const auto entry = std::ranges::find(*versions, options.version, &IndexVersion::version);
-    if (entry == versions->end()) {
-        return fail("`{}` {} is not in the index `{}`", options.name, options.version,
-                    options.registry.value_or(options.index.string()));
-    }
-    term::status("Checking", "{} v{} on {}", options.name, options.version, platform);
-    std::optional<std::string> header = options.header ? options.header : entry->header;
-    auto sources = index->fetch(options.name, *entry);
-    if (!sources && options.registry && sources.error().kind() == ErrorKind::Network) {
-        return forward_error(sources); // says nothing about the package
-    }
-    if (sources && !header) {
-        header = main_header(headers_in(*sources / "include", true), options.name);
-        if (!header) {
-            header = main_header(headers_in(*sources, false), options.name);
-        }
-        if (!header) {
-            term::note(
-                std::format("cx can't tell which header of `{}` to include, so the check only links it; name one "
-                            "with `header` in its entry, or with `--header`",
-                            options.name));
-        }
-    }
-    if (header && header->empty()) {
-        header.reset();
-    }
-    const auto dir = temp->dir() / "check";
-    if (auto written = fs::write_file(dir / ".cx" / "config.toml", consumer_config(*url, options.keys)); !written) {
-        return forward_error(written);
-    }
-    std::vector<std::pair<std::string, std::string>> env{{"CX_REGISTRY_INDEX_CHECK", *url},
-                                                         {"CX_ARTIFACT_CACHE", "false"},
-                                                         {"CX_ARTIFACT_STORE", ""},
-                                                         {"CX_VENDOR", ""}};
-    for (const auto& variable : options.hidden_variables) {
-        env.emplace_back(variable, "");
-    }
-    bool ok = sources.has_value();
-    if (!ok) {
-        term::warn(sources.error().message());
-    }
-    const auto sets = feature_sets(options, *entry);
-    for (const auto& set : sets) {
-        if (!ok) {
-            break;
-        }
-        if (auto written = write_consumer(dir, options, *entry, header, set); !written) {
-            return forward_error(written);
-        }
-        if (sets.size() > 1) {
-            term::status("Checking", "{} v{} with {}", options.name, options.version, set.label);
-        }
-        for (const auto& profile : options.profiles) {
-            if (!ok) {
-                break;
-            }
-            std::vector<std::string> argv{self->string(), "build", "--profile", profile};
-            if (options.target) {
-                argv.insert(argv.end(), {"--target", *options.target});
-            }
-            auto built = process::run(argv, {.cwd = dir, .stdout_to_stderr = true, .env = env});
-            if (!built) {
-                return forward_error(built);
-            }
-            ok = built->ok();
-        }
-    }
-    (void)fs::remove_all(index->cache_directory());
-    if (options.record && !options.registry) {
-        auto recorded = registry::record_check(options.index, {.name = options.name,
-                                                               .version = options.version.to_string(),
-                                                               .platform = platform,
-                                                               .ok = ok,
-                                                               .checked = time::now()});
-        if (!recorded) {
-            return forward_error(recorded);
-        }
-    }
-    if (ok) {
-        term::status("Passed", "{} v{} on {}", options.name, options.version, platform);
-    }
-    return ok;
 }
 
 Result<std::map<std::string, std::vector<IndexVersion>>> versions_at(const path& index, const std::string& since) {
@@ -802,7 +578,7 @@ Result<std::size_t> check_pending(const WorkerOptions& options) {
     if (!proven->ok()) {
         return fail_kind(ErrorKind::Build, "this machine can't build an empty program, so it can't check packages");
     }
-    const auto platform = options.target.value_or(std::string{provision::host_platform().value_or("unknown")});
+    const auto platform = check_platform(options.target);
     const auto pending_url =
         std::format("{}/v1/checks/pending?platform={}", *index->api(), registry::url_encode(platform));
     const auto send = [&](http::Request request) -> Result<http::Response> {
@@ -846,6 +622,8 @@ Result<std::size_t> check_pending(const WorkerOptions& options) {
                                        .version = subject.version,
                                        .profiles = options.profiles,
                                        .target = options.target,
+                                       .isolated = options.isolated,
+                                       .image = options.image,
                                        .hidden_variables = secrets});
                 if (!ok) {
                     term::warn(std::format("`{}` {} could not be checked: {}", subject.name, subject.version,
@@ -1102,6 +880,18 @@ Result<std::optional<Version>> bump(const BumpOptions& options) {
     if (!overlay->empty()) {
         term::note(std::format("the overlay of `{}` {} was copied from {}; check that it still fits", name, *version,
                                latest.version));
+        if (const auto cmake = overlay->find("CMakeLists.txt"); cmake != overlay->end()) {
+            const auto added_files = new_sources(latest, *archive, entry, cmake->second);
+            if (!added_files) {
+                term::warn(std::format("cx couldn't compare the sources of `{}` with the last release's: {}", name,
+                                       added_files.error().message()));
+            } else if (!added_files->empty()) {
+                term::warn(std::format("`{}` {} has new source files next to those that its overlay lists: {}; add "
+                                       "them to `{}` if the library needs them, and run `cx index overlay {}`",
+                                       name, *version, quoted_list(*added_files),
+                                       (overlay_dir(options.index, name, entry) / "CMakeLists.txt").string(), name));
+            }
+        }
     }
     term::status("Added", "{} v{} (was v{})", name, *version, latest.version);
     return *version;
