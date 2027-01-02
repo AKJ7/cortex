@@ -41,6 +41,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace cx::index_tools {
 namespace {
@@ -207,15 +208,17 @@ public:
         if (auto made = fs::create_directories(options_.logs); !made) {
             return made;
         }
-        {
-            std::vector<std::jthread> threads;
-            for (std::size_t i = 0; i < jobs; ++i) {
-                threads.emplace_back([&] {
-                    for (auto at = next_++; at < checks.size(); at = next_++) {
-                        one(checks[at]);
-                    }
-                });
-            }
+        // std::thread, not std::jthread: Apple's libc++ only has jthread behind -fexperimental-library.
+        std::vector<std::thread> threads;
+        for (std::size_t i = 0; i < jobs; ++i) {
+            threads.emplace_back([&] {
+                for (auto at = next_++; at < checks.size(); at = next_++) {
+                    one(checks[at]);
+                }
+            });
+        }
+        for (auto& thread : threads) {
+            thread.join();
         }
         return problem_ ? Result<void>{std::unexpected(std::move(*problem_))} : Result<void>{};
     }

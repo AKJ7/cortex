@@ -23,12 +23,9 @@ namespace {
 
 using std::filesystem::path;
 
-/// What the recipe is based on, for messages. The recipe pins it by its digest: update both together, with
-/// `docker pull ubuntu:<version>` and its `Digest:` line.
-constexpr std::string_view kBase = "ubuntu:26.04";
-
 // Perl, Python, make and the rest are programs that upstream's builds run (openssl needs Perl and make). A
-// library must not be added here: packages would then build only where it is installed.
+// library must not be added here: packages would then build only where it is installed. The base is pinned by its
+// digest; kBase names it in messages.
 constexpr std::string_view kRecipe =
     R"(FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update \
@@ -48,11 +45,17 @@ std::string trim(std::string_view text) {
                : std::string{text.substr(first, text.find_last_not_of(" \t\r\n") + 1 - first)};
 }
 
+#ifdef __linux__ // what only open_container() uses
+/// What the recipe is based on, for messages. The recipe pins it by its digest: update both together, with
+/// `docker pull ubuntu:<version>` and its `Digest:` line.
+constexpr std::string_view kBase = "ubuntu:26.04";
+
 /// Runs a container tool quietly and returns what it prints, nullopt when it fails.
 std::optional<std::string> ask(std::vector<std::string> argv) {
     const auto out = process::run(argv, {.capture_stdout = true, .silence_stderr = true});
     return out && out->ok() ? std::optional{trim(out->stdout_text)} : std::nullopt;
 }
+#endif
 
 } // namespace
 

@@ -1628,16 +1628,23 @@ step "build backends: the Ninja backend with MSVC on Windows"
     fi
     rm -rf nb-msvc && cp -R "$EXAMPLES" nb-msvc && cd nb-msvc && rm -rf ./*/target ./*/cx.lock
     export CX_BUILD_BACKEND=ninja CC=cl CXX=cl
-    expect_eq "$(cd 01-hello && "$CX" -q run -- Ada 2>/dev/null)" "Hello, Ada!"
-    (cd 02-library && "$CX" -q test >/dev/null 2>&1) || fail "02-library: cx test failed with MSVC and Ninja"
-    expect_eq "$(cd 09-shared-library && "$CX" -q run 2>/dev/null)" "|(3, 4)| = 5"
-    (cd 09-shared-library && "$CX" -q test >/dev/null 2>&1) || fail "09-shared-library: cx test failed with MSVC"
+    # run_in DIR CMD...: CMD's output; its stderr only when it fails, since nobody can try it out on CI's machine.
+    run_in() {
+        local status=0
+        (cd "$1" && shift && "$@" 2>"$WORK/run_in.err") || status=$?
+        [[ "$status" == 0 ]] || { echo "exit status $status of $*:"; cat "$WORK/run_in.err"; } >&2
+        return "$status"
+    }
+    expect_eq "$(run_in 01-hello "$CX" -q run -- Ada)" "Hello, Ada!"
+    run_in 02-library "$CX" -q test >/dev/null || fail "02-library: cx test failed with MSVC and Ninja"
+    expect_eq "$(run_in 09-shared-library "$CX" -q run)" "|(3, 4)| = 5"
+    run_in 09-shared-library "$CX" -q test >/dev/null || fail "09-shared-library: cx test failed with MSVC"
     [[ -f 01-hello/target/debug/cx-ninja/build.ninja ]] || fail "01-hello didn't use the Ninja backend"
     # The static runtime through a toolchain file, as cx's own releases are built: cl gets its flags and
     # link.exe doesn't, and the program needs none of the Visual C++ redistributable's DLLs.
     echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)' > static-runtime.cmake
     export CMAKE_TOOLCHAIN_FILE=../static-runtime.cmake
-    expect_eq "$(cd 01-hello && "$CX" -q run --release -- Ada 2>/dev/null)" "Hello, Ada!"
+    expect_eq "$(run_in 01-hello "$CX" -q run --release -- Ada)" "Hello, Ada!"
     exe="$(find 01-hello/target/release -maxdepth 1 -name '*.exe')"
     [[ -n "$exe" ]] || fail "01-hello built no program in target/release"
     if grep -qaiE 'msvcp140|vcruntime140' "$exe"; then fail "$exe needs the Visual C++ runtime's DLLs"; fi

@@ -1,7 +1,5 @@
 <p align="center"><img src="docs/assets/banner.png" alt="cortex: the package manager and build tool for C and C++" width="864"></p>
 
-<p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
-
 <p align="center"><sub>A real recording with an empty cache: nlohmann/json is fetched from GitHub and built in seconds
 (<code>scripts/record-demo.py</code>).</sub></p>
 
@@ -10,16 +8,7 @@ Cargo and uv. You describe a package in `cx.toml`. `cx` fetches and pins its
 dependencies, and builds it: with a Ninja build it writes itself, or through a
 generated CMake project where CMake is needed.
 
-```console
-$ cx new hello
-     Created binary (application) `hello` package
-$ cd hello
-$ cx run
-   Compiling hello v0.1.0 (/home/me/hello)
-    Finished `debug` profile [unoptimized + debuginfo] in 1.08s
-     Running `target/debug/hello`
-Hello, world!
-```
+<p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
 
 **Documentation:** [The cx Book](https://akj7.github.io/cortex/) (sources in
 [docs/](docs/src/introduction.md), built with Doxygen: `cx doc --open`, or

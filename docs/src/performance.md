@@ -13,14 +13,14 @@ warm cache. Each measurement has a budget, and CI fails when one is over it:
 | --- | --- | --- |
 | `cx --version` | 10 ms | 2 ms |
 | `cx metadata`, 30 packages | 40 ms | 9 ms |
-| `cx build`, nothing to do, 50 files | 30 ms | 15 ms |
-| the same, CMake | 100 ms | 35 ms |
-| `cx build`, nothing to do, 30 packages | 60 ms | 16 ms |
+| `cx build`, nothing to do, 50 files | 30 ms | 7 ms |
+| the same, CMake | 100 ms | 22 ms |
+| `cx build`, nothing to do, 30 packages | 60 ms | 17 ms |
 | `cx run`, nothing to do, 50 files | 40 ms | 8 ms |
 | `cx lock` without a `cx.lock`, 30 packages | 40 ms | 7 ms |
-| `cx build`, one of 50 files changed | 250 ms | 67 ms |
-| `cx new` and the first `cx build` | 2.5 s | 0.80 s |
-| the same, CMake | 4.0 s | 1.06 s |
+| `cx build`, one of 50 files changed | 250 ms | 68 ms |
+| `cx new` and the first `cx build` | 2.5 s | 0.84 s |
+| the same, CMake | 4.0 s | 1.00 s |
 
 The *50 files* are one small program in 50 sources; the *30 packages* are a
 program with 30 dependencies from a registry, which also need each other. *CMake*
@@ -54,10 +54,9 @@ packages weren't measured.
 ## How it was measured
 
 A release build of cx on a laptop with an Intel Core Ultra 5 226V and Linux, with
-GCC 15.2, CMake 4.2.3, Ninja 1.13.2 and Cargo 1.98.0. Times are medians. The two
-tables come from separate runs, and the short times vary by several milliseconds
-from run to run: a build of the 50 files with nothing to do took 15 ms in one and
-8 ms in the other. Compare the columns of one table, not times from different
+GCC 15.2, CMake 4.2.3, Ninja 1.13.2 and Cargo 1.98.0. Times are medians. The
+budgets' times are cx 1.8.0's; the comparison with other tools is from an earlier
+version. The short times vary by several milliseconds from run to run. Compare the columns of one table, not times from different
 tables or machines.
 
 ## Measuring it yourself

@@ -271,13 +271,23 @@ Result<Toolchain> resolve_toolchain(const Manifest& root, const config::Config& 
     }
     // CMake would read this variable itself, but the Ninja backend has to know that there is a file whose
     // flags it must ask CMake for; otherwise only the dependencies CMake builds would get them.
-    if (const char* env = std::getenv("CMAKE_TOOLCHAIN_FILE"); !out.toolchain_file && env != nullptr && *env != '\0') {
+    if (const char* env = std::getenv("CMAKE_TOOLCHAIN_FILE"); env != nullptr && *env != '\0') {
         std::error_code ec;
-        const auto file = std::filesystem::absolute(env, ec);
-        if (ec || !fs::exists(file)) {
-            return fail("`CMAKE_TOOLCHAIN_FILE` names a file that doesn't exist: `{}`", env);
+        const std::filesystem::path given{env};
+        const auto file = std::filesystem::absolute(given, ec);
+        const bool found = !ec && fs::exists(file);
+        if (!out.toolchain_file) {
+            if (!found) {
+                return fail("`CMAKE_TOOLCHAIN_FILE` names a file that doesn't exist: `{}`", given.string());
+            }
+            out.toolchain_file = file;
         }
-        out.toolchain_file = file;
+        // CMake 4.5 reads the variable again in the projects of its compiler checks, which are in other directories.
+        if (found && given.is_relative()) {
+            if (auto set = process::set_environment("CMAKE_TOOLCHAIN_FILE", file.generic_string()); !set) {
+                return forward_error(set);
+            }
+        }
     }
     // CC and CXX in the environment win. They are passed explicitly too, because CMake
     // ignores them once a build directory has a compiler.

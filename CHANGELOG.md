@@ -7,6 +7,8 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2027-01-02
+
 ### Added
 
 - **`cx index check` links what it checks.** It links every object of a library
@@ -61,6 +63,9 @@ All notable changes to cx are listed here. The format follows
 - **Workspaces on Windows, from any spelling of their path.** Started in `c:\ws` instead of `C:\ws`, as VS Code
   does, or through a short name such as `RUNNER~1`, cx said that the workspace's `members` doesn't list the
   package.
+
+- **A relative path in `CMAKE_TOOLCHAIN_FILE`** works with CMake 4.5, which looked for the file in the wrong
+  directory when it checked the compiler.
 
 ## [1.7.0] - 2026-12-29
 
@@ -1357,7 +1362,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/AKJ7/cortex/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/AKJ7/cortex/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0
