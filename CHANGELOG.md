@@ -7,6 +7,13 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Two builds of one project at once** no longer break each other, for example
+  a coding agent's and your own. The second one waits for the first
+  (`Blocking waiting for another build in ...`). See
+  [Several builds at once](docs/src/output.md#several-builds-at-once).
+
 ## [1.7.0] - 2026-12-29
 
 ### Added

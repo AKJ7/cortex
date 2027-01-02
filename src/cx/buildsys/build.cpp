@@ -12,6 +12,7 @@
 #include "cx/buildsys/cmake_external.hpp"
 #include "cx/formats/json.hpp"
 
+#include "cx/buildsys/build_lock.hpp"
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/build_script.hpp"
@@ -1594,6 +1595,8 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
     std::optional<NinjaPlan> ninja_plan;
     // `[target.<...>.build]`: freestanding code, a linker script, images.
     firmware::Settings firmware_settings;
+    // From the first write below target/ to the end of the build; downloads don't need it.
+    std::optional<BuildLock> lock;
     return (workspace ? Result<void>{} : check_buildable(manifest))
         .and_then([&] {
             auto resolving = options.resolve;
@@ -1612,6 +1615,11 @@ Result<BuildResult> build(const Manifest &manifest, const BuildOptions &options)
             if (auto applied = apply_profile_standard(resolution, profile); !applied) {
                 return forward_error(applied);
             }
+            auto locked = BuildLock::acquire(manifest.target_dir());
+            if (!locked) {
+                return forward_error(locked);
+            }
+            lock.emplace(std::move(*locked));
             // Build scripts first: what they report joins the packages' settings for both backends.
             note_build_scripts(resolution);
             phase_start = Clock::now();

@@ -4533,6 +4533,48 @@ step "cache: cx cache info, gc and clean; cx clean --gc; cache.auto-gc"
 )
 cd "$WORK"
 
+step "builds of one project wait for each other, but not for themselves or for cx run's program"
+(
+    cd "$WORK"
+    rm -rf locked
+    "$CX" -q new locked --vcs none
+    cd locked
+    mkdir -p tests
+    for i in 1 2 3; do
+        printf 'int f%s() { return 0; }\n' "$i" > "src/f$i.cpp"
+        printf 'int main() { return 0; }\n' > "tests/t$i.cpp"
+    done
+    "$CX" -q lock
+    for round in 1 2 3; do
+        rm -rf target
+        pids=()
+        "$CX" -q build 2> build.log & pids+=($!)
+        "$CX" -q build --tests 2> tests.log & pids+=($!)
+        "$CX" -q check --all-targets 2> check.log & pids+=($!)
+        for pid in "${pids[@]}"; do
+            wait "$pid" || fail "round $round: one of three builds at once failed: $(cat build.log tests.log check.log)"
+        done
+    done
+    if command -v flock >/dev/null; then
+        for command in build check; do
+            flock target/cx/build.lock sleep 2 &
+            sleep 0.5
+            out="$("$CX" $command 2>&1)" || fail "cx $command failed after waiting: $out"
+            expect_contains "$out" "Blocking waiting for another build in"
+            wait
+        done
+        # A program that cx run started doesn't hold the lock, and its own cx takes it.
+        printf '#include <cstdlib>\nint main() { return std::system("flock -n target/cx/build.lock true") != 0 || (std::getenv("CX_BUILD_LOCK") && *std::getenv("CX_BUILD_LOCK")); }\n' > src/main.cpp
+        "$CX" -q run || fail "cx run's program runs with the build lock"
+    fi
+    # cx started by a build of the same project, which would wait for itself.
+    if command -v flock >/dev/null && command -v timeout >/dev/null; then
+        lock="$PWD/target/cx/build.lock"
+        flock "$lock" timeout 60 env CX_BUILD_LOCK="$lock" "$CX" -q build || fail "cx inside a build waits for that build"
+    fi
+)
+cd "$WORK"
+
 step "cx check: syntax-only, incremental, with the same diagnostics as a build"
 (
     cd "$WORK"
