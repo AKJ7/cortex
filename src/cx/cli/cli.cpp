@@ -8,6 +8,7 @@
 #include "cx/cli/cli.hpp"
 
 #include "cx/buildsys/build.hpp"
+#include "cx/buildsys/build_lock.hpp"
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/build_script.hpp"
@@ -4418,6 +4419,11 @@ Result<int> cmd_check(const Matches& m) {
                 }
                 for (const auto& p : result.packages) {
                     roots.emplace_back(p.manifest.root, p.manifest.name);
+                }
+                // Again: build() gave it back, and the check reads and writes the build tree too.
+                auto lock = BuildLock::acquire(root.target_dir());
+                if (!lock) {
+                    return forward_error(lock);
                 }
                 std::size_t failed = 0;
                 std::size_t checked = 0;

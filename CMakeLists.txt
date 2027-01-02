@@ -52,6 +52,7 @@ include(cmake/Dependencies.cmake)
 add_library(cx_core STATIC
     src/cx/buildsys/artifact_store.cpp
     src/cx/buildsys/build.cpp
+    src/cx/buildsys/build_lock.cpp
     src/cx/buildsys/build_model.cpp
     src/cx/buildsys/build_script.cpp
     src/cx/buildsys/build_output.cpp
