@@ -646,6 +646,7 @@ void vcpkg_dependencies(Recipe& recipe, const json::Value& manifest, const path&
             note(std::format("`{}` is listed twice; only the first is in the entry", *port));
             continue;
         }
+        recipe.origins[dep.name] = *port;
         recipe.entry.dependencies.push_back(std::move(dep));
     }
 }
@@ -820,6 +821,7 @@ private:
             note(std::format("`{}` has no cx equivalent; it was left out", reference));
             return;
         }
+        recipe_.origins[*name] = reference.substr(0, slash);
         recipe_.entry.dependencies.push_back({.name = *name, .requirement = *requirement});
     }
 
@@ -974,7 +976,7 @@ Result<Recipe> from_vcpkg_port(const path& ports_dir, const std::string& port) {
     if (const auto license = member(*manifest, "license")) {
         set_license(recipe, *license);
     } else {
-        recipe.notes.emplace_back("vcpkg.json: the port names no license; set `license`");
+        recipe.notes.emplace_back(kNoLicenseNote);
     }
     if (const auto supports = member(*manifest, "supports")) {
         if (const auto platform = importer::vcpkg_platform(*supports)) {
@@ -1000,10 +1002,37 @@ Result<Recipe> from_vcpkg_port(const path& ports_dir, const std::string& port) {
     if (recipe.entry.targets.empty()) {
         recipe.entry.targets = importer::known_targets(port);
     }
-    if (recipe.entry.targets.empty()) {
-        recipe.notes.emplace_back("no CMake target is known; set `targets` if cx's guess doesn't link");
-    }
     return recipe;
+}
+
+std::vector<std::string> missing_dependencies(const std::vector<std::string>& names, const RecipeReader& read,
+                                              const std::function<bool(const std::string&)>& has) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    // Depth first, a package after its dependencies. `seen` also ends a cycle.
+    const std::function<void(const std::string&, bool)> visit = [&](const std::string& name, bool wanted) {
+        if (!seen.insert(name).second) {
+            return;
+        }
+        if (const auto recipe = read(name)) {
+            if (recipe->system) {
+                return; // a library of the system isn't listed
+            }
+            for (const auto& dep : recipe->entry.dependencies) {
+                const auto origin = recipe->origins.find(dep.name);
+                if (!has(dep.name) && origin != recipe->origins.end()) {
+                    visit(origin->second, true);
+                }
+            }
+        }
+        if (wanted) {
+            out.push_back(name);
+        }
+    };
+    for (const auto& name : names) {
+        visit(name, false);
+    }
+    return out;
 }
 
 std::optional<std::string> conan_requirement(std::string_view text) {
@@ -1074,9 +1103,6 @@ Result<Recipe> from_conan_recipe(const path& recipes_dir, const std::string& nam
     }
     if (recipe.entry.targets.empty()) {
         recipe.entry.targets = importer::known_targets(name);
-    }
-    if (recipe.entry.targets.empty()) {
-        recipe.notes.emplace_back("no CMake target is known; set `targets` if cx's guess doesn't link");
     }
     return recipe;
 }

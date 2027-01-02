@@ -153,6 +153,23 @@ TEST_CASE("toolchain: CMAKE_TOOLCHAIN_FILE in the environment") {
         REQUIRE_OK(none);
         CHECK_EQ(none->toolchain_file, std::optional{from_env});
     }
+    // CMake runs in other directories, so what it inherits has to be absolute. (On Windows, a path on another
+    // drive can't be relative.)
+    const auto cwd = fs::current_path();
+    REQUIRE_OK(cwd);
+    if (cwd->root_name() == from_env.root_name()) {
+        const auto relative = fs::relative(from_env, *cwd);
+        REQUIRE_OK(relative);
+        REQUIRE(relative->is_relative());
+        const Unset file{"CMAKE_TOOLCHAIN_FILE", relative->string().c_str()};
+        const auto host = resolve_toolchain(*m, config::Config{}, std::nullopt);
+        REQUIRE_OK(host);
+        REQUIRE(host->toolchain_file.has_value());
+        CHECK(host->toolchain_file->is_absolute());
+        const char* inherited = std::getenv("CMAKE_TOOLCHAIN_FILE");
+        REQUIRE(inherited != nullptr);
+        CHECK_EQ(std::filesystem::path{inherited}, *host->toolchain_file);
+    }
     const Unset missing{"CMAKE_TOOLCHAIN_FILE", "no-such-file.cmake"};
     const auto failed = resolve_toolchain(*m, config::Config{}, std::nullopt);
     REQUIRE(!failed);

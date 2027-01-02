@@ -7,6 +7,7 @@
  */
 #include "cx/buildsys/build_script.hpp"
 
+#include "cx/buildsys/build_lock.hpp"
 #include "cx/buildsys/cmake_external.hpp"
 #include "cx/buildsys/provision.hpp"
 #include "cx/config/config.hpp"
@@ -583,7 +584,7 @@ private:
         Env env = passed;
         env.insert(env.end(), base.begin(), base.end());
         for (const char* name : {"PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE",
-                                 "LC_NUMERIC", "LC_TIME", "LC_MONETARY"
+                                 "LC_NUMERIC", "LC_TIME", "LC_MONETARY", kBuildLockVariable.data()
 #ifdef _WIN32
                                  ,
                                  "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"

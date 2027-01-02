@@ -4,13 +4,14 @@
  * @copyright Copyright (C) 2026 AKJ7. Licensed under the Apache License 2.0.
  *
  * @brief Maintaining an index of upstream libraries: `cx index init`, `import`, `lint`, `check`, `bump`,
- * `archives` and `site`.
+ * `overlay`, `archives` and `site`.
  *
  * They work on a local index directory (a checkout of the index's repository). Entries point at
  * upstream's archives, so these commands are what downloads them, hashes them and tries them out.
  */
 #pragma once
 
+#include "cx/formats/ar.hpp"
 #include "cx/project/cfg.hpp"
 #include "cx/registry/index.hpp"
 #include "cx/registry/index_import.hpp"
@@ -66,8 +67,14 @@ struct CheckOptions {
     std::optional<std::string> header = std::nullopt;
     /** Also build without the default features, and with all of them, when the version has features. */
     bool feature_sets = false;
-    /** Write the result into the index's `checks.toml`. */
-    bool record = false;
+    /** Also link every object of the package's libraries; otherwise only with an overlay's own CMakeLists.txt. */
+    bool link_all = false;
+    /** Build in a container without a network or other libraries. */
+    bool isolated = false;
+    /** The container's image; nullopt is cx's own. */
+    std::optional<std::string> image = std::nullopt;
+    /** Build jobs of the cx that builds the program; nullopt leaves it to the configuration. */
+    std::optional<std::size_t> build_jobs = std::nullopt;
     /** Variables with secrets, which the build doesn't get. */
     std::vector<std::string> hidden_variables = {};
 };
@@ -76,12 +83,170 @@ struct CheckOptions {
  * @brief Builds a version the way a user would: as a dependency of a small program that includes a header.
  *
  * Nothing of it comes from a cache, so its archive is downloaded (and checked) again. The program is built
- * by another cx process, in a temporary directory.
+ * by another cx process, in a temporary directory with a registry cache of its own, so that several checks can
+ * run at the same time. It then links every object of the package's libraries (see `link_all`), and once more
+ * with the package's dependencies listed next to it, as many projects do.
  *
  * @param options What to build
  * @return Whether every profile built, or an error when the check itself couldn't run
  */
 Result<bool> check(const CheckOptions& options);
+
+/**
+ * @brief The name of the platform a check is for.
+ *
+ * @param target `--target`; nullopt is the host
+ * @return The target, or `provision::host_platform()`'s name
+ */
+std::string check_platform(const std::optional<std::string>& target);
+
+/** @brief A symbol that no object or library defines. */
+struct UndefinedSymbol {
+    std::string name;
+    /** The source files that use it, as far as the linker says. */
+    std::vector<std::string> users;
+
+    friend bool operator==(const UndefinedSymbol&, const UndefinedSymbol&) = default;
+};
+
+/**
+ * @brief Finds the undefined symbols in what a linker printed: GNU ld, lld, Apple's and MSVC's.
+ *
+ * @param output The output
+ * @return The symbols in its order; empty when it says something else
+ */
+std::vector<UndefinedSymbol> undefined_symbols(std::string_view output);
+
+/**
+ * @brief One symbol for each object in static libraries, which makes a linker take all of them.
+ *
+ * A symbol that several objects define doesn't tell them apart, so an object with nothing else is left out.
+ * So is one with a `main` function, which would clash with the program's.
+ *
+ * @param libraries The symbol indexes of the libraries
+ * @return The symbols
+ */
+std::vector<std::string> pulling_symbols(const std::vector<std::vector<ar::Symbol>>& libraries);
+
+/** @brief What a check's result depends on, besides the index. */
+struct CheckSetup {
+    /** The compilers with their versions, or the container's image. */
+    std::string compiler;
+    std::string platform;
+    std::string cx_version;
+};
+
+/**
+ * @brief A hash over everything that could change a check's result.
+ *
+ * It covers the version's entry and its overlay files as they are on disk. Of the packages it depends on, directly
+ * or not, it covers every version, because a new one may be chosen.
+ *
+ * @param options What is checked
+ * @param setup Where
+ * @return The hash, or an error when a part of it can't be read: then the package has to be checked
+ */
+Result<std::string> check_fingerprint(const CheckOptions& options, const CheckSetup& setup);
+
+/** @brief What check_all() does. */
+struct BatchOptions {
+    /** In order. All are of one index directory. */
+    std::vector<CheckOptions> checks;
+    /** Packages at once. */
+    std::size_t jobs = 1;
+    /** Skip what passed before, when nothing that could change the result is different. */
+    bool resume = false;
+    /** Write the results into the index's `checks.toml`. */
+    bool record = false;
+    /** Where the output goes with more than one job. */
+    std::filesystem::path logs = {};
+};
+
+/** @brief How check_all() went. */
+struct BatchResult {
+    std::size_t passed = 0;
+    std::size_t skipped = 0;
+    /** What failed, as messages name it: "`fmt` 11.1.4 for aarch64-linux-gnu". */
+    std::vector<std::string> failed;
+};
+
+/**
+ * @brief Checks versions of an index directory, several at once if asked, and remembers those that pass.
+ *
+ * @param options What to check
+ * @return The results, or an error when a check couldn't run (with one job) or a result can't be written
+ */
+Result<BatchResult> check_all(const BatchOptions& options);
+
+/** @brief The shapes of `cx index overlay`. */
+enum class OverlayShape {
+    /** Headers only: an INTERFACE library. */
+    HeaderOnly,
+    /** A static library of listed sources. */
+    Sources,
+    /** Upstream's own CMake project, in a subdirectory. */
+    Subdirectory,
+};
+
+/** @brief What an overlay's CMakeLists.txt is made of. */
+struct OverlayPlan {
+    OverlayShape shape = OverlayShape::HeaderOnly;
+    /** The target, without its namespace. */
+    std::string target;
+    /** Whether it is C, and has C++ sources. */
+    bool c = false;
+    bool cxx = true;
+    /** Source files and include directories, relative to the sources, with `/`. */
+    std::vector<std::string> sources = {};
+    std::vector<std::string> includes = {};
+    std::string subdirectory = {};
+    bool threads = false;
+    bool math = false;
+};
+
+/**
+ * @brief The CMakeLists.txt of an overlay.
+ *
+ * @param plan What it is made of
+ * @return The text
+ */
+std::string overlay_text(const OverlayPlan& plan);
+
+/** @brief What `cx index overlay` does. */
+struct OverlayOptions {
+    std::filesystem::path index;
+    std::string name;
+    /** The version; nullopt is the newest. */
+    std::optional<std::string> version = std::nullopt;
+    bool header_only = false;
+    /** Globs of source files. */
+    std::vector<std::string> sources = {};
+    std::vector<std::string> includes = {};
+    std::optional<std::string> subdirectory = std::nullopt;
+    bool threads = false;
+    bool math = false;
+    /** The branch or commit whose entries are published; nullopt finds the repository's default branch. */
+    std::optional<std::string> since = std::nullopt;
+};
+
+/**
+ * @brief Writes the CMakeLists.txt of an entry's overlay, with its checksum and target in the entry.
+ *
+ * Without a shape, it brings the entry's checksums up to date with an overlay that is there, or else looks at
+ * the sources and proposes a command.
+ *
+ * @param options The package and the shape
+ * @return Nothing, or an error for a published entry, or when the sources don't fit the shape
+ */
+Result<void> overlay(const OverlayOptions& options);
+
+/**
+ * @brief The source files that an overlay's CMakeLists.txt names, relative to the sources.
+ *
+ * @param text The CMakeLists.txt
+ * @return The files, sorted
+ */
+std::vector<std::string> listed_sources(std::string_view text);
 
 /** @brief A version of a package. */
 struct Subject {
@@ -188,6 +353,9 @@ struct WorkerOptions {
     std::vector<std::string> profiles = {"debug", "release"};
     /** `--target`. */
     std::optional<std::string> target = std::nullopt;
+    /** As in CheckOptions. */
+    bool isolated = false;
+    std::optional<std::string> image = std::nullopt;
     /** Ask again after this many seconds, forever; nullopt stops when nothing is left. */
     std::optional<std::int64_t> every = std::nullopt;
 };
@@ -226,15 +394,6 @@ std::map<std::string, std::string> repository_files();
  * @return Nothing, or an error when one of the files exists
  */
 Result<void> init(const std::filesystem::path& dir);
-
-/**
- * @brief The header a test program can include: the one named after the package, or the only one there is.
- *
- * @param files The package's headers, relative to an include directory, with `/`
- * @param name The package's name
- * @return The header, or nullopt when none stands out
- */
-std::optional<std::string> main_header(const std::vector<std::string>& files, std::string_view name);
 
 /** @brief How the URL of an archive names its version. */
 struct UpstreamPattern {

@@ -179,8 +179,10 @@ $ cx clean --gc                    # in a project: stale target/ directories
   `scripts` ([single-file programs](scripts.md)), `patched`
   ([patched dependencies](dependencies.md#patching-a-dependency)), `conan`
   (Conan's home for [Conan dependencies](dependencies.md#conan), one entry),
-  `std-modules` and `runs` (the builds and prebuilt binaries of
-  [`cx x`](installing.md#running-a-tool-without-installing-it)).
+  `std-modules`, `runs` (the builds and prebuilt binaries of
+  [`cx x`](installing.md#running-a-tool-without-installing-it)) and
+  `index-checks` (what [`cx index check --resume`](registries.md#maintaining-an-index-of-upstream-libraries)
+  skips).
 - **Several cx processes** can share the cache. Only one at a time fetches a
   git repository or unpacks a package; the others wait
   (`Blocking waiting for the git cache of ...`) and use what it got. `gc` and

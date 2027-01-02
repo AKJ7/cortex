@@ -1,7 +1,5 @@
 <p align="center"><img src="docs/assets/banner.png" alt="cortex: the package manager and build tool for C and C++" width="864"></p>
 
-<p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
-
 <p align="center"><sub>A real recording with an empty cache: nlohmann/json is fetched from GitHub and built in seconds
 (<code>scripts/record-demo.py</code>).</sub></p>
 
@@ -10,16 +8,7 @@ Cargo and uv. You describe a package in `cx.toml`. `cx` fetches and pins its
 dependencies, and builds it: with a Ninja build it writes itself, or through a
 generated CMake project where CMake is needed.
 
-```console
-$ cx new hello
-     Created binary (application) `hello` package
-$ cd hello
-$ cx run
-   Compiling hello v0.1.0 (/home/me/hello)
-    Finished `debug` profile [unoptimized + debuginfo] in 1.08s
-     Running `target/debug/hello`
-Hello, world!
-```
+<p align="center"><img src="docs/assets/demo.gif" alt="cx new, cx add nlohmann_json and cx run, from an empty cache"></p>
 
 **Documentation:** [The cx Book](https://akj7.github.io/cortex/) (sources in
 [docs/](docs/src/introduction.md), built with Doxygen: `cx doc --open`, or
@@ -111,6 +100,11 @@ Hello, world!
   an SBOM and install scripts), `cx publish --binaries` puts them next to the
   package in a registry, and `cx x tool@1` runs a registry package's program
   without installing it (prebuilt when there is one).
+- [A public index](docs/src/registries.md#the-public-index), used when no
+  registry is configured, and `cx index` to maintain one like it: entries
+  drafted from vcpkg ports and Conan recipes, a CMakeLists.txt for libraries
+  without one, checks that build and link each package (several at once, in a
+  container without a network), upstream's new releases, and a website.
 - Ed25519-signed registry indexes, dependency-confusion protection,
   `cx audit` against advisory databases and a `[policy]` of allowed
   licenses, sources and packages, `cx verify`, and `cx sbom` (CycloneDX or
@@ -172,6 +166,10 @@ Hello, world!
 - Editors work out of the box: after a build, `compile_commands.json` at the
   project root points at the build's, for clangd and other language servers
   ([CLion and VS Code setup](docs/src/ides.md)).
+- A VS Code extension, [vscode-cortex](https://github.com/AKJ7/vscode-cortex):
+  building, tests, debugging, `cx check` on save and completion in `cx.toml`,
+  without `tasks.json` or `launch.json`. It is a preview, not yet on the
+  Marketplace.
 - `cx search`, `cx info` and `cx outdated` to find packages and newer
   versions, and `cx upgrade` to raise the requirements in `cx.toml` to them.
 - Linux, macOS and Windows: MSVC is found without a Developer Prompt, and
@@ -193,8 +191,12 @@ benchmark baselines, a dependency policy with a reproducible build, a project
 template, a CMake project fed by `cx cmake-provider`, inspection commands and
 `[package.metadata]`, Conan and xmake packages, `import std`, the Ninja
 backend, firmware, a static musl program, `[lints]`, constraints, overrides,
-`cx upgrade` and resolving as of a date, a build script in C++, and resources
-shipped with `cx dist`, and C and C++ with standards and flags of their own). Each `cx.toml` starts with the commands to try.
+`cx upgrade` and resolving as of a date, a build script in C++, resources
+shipped with `cx dist`, scoped packages, a Windows program built with MinGW-w64,
+`cx fetch` for offline builds, C and C++ with standards and flags of their own,
+error messages with fixes, a team's registry, and an index of upstream libraries
+with its drafts, overlays and checks). Each `cx.toml` starts with the commands to
+try; [examples/README.md](examples/README.md) says what each one shows.
 
 ## Installing cx
 
@@ -292,6 +294,9 @@ dependencies, and the version in `cx.toml`.
 | `cx sbom [--format spdx]` | Write a software bill of materials (CycloneDX or SPDX JSON) |
 | `cx semver-check` | Compare the public API with the last published version, and check the version bump |
 | `cx index keygen/sign/search/pubkey` | Sign a static registry index (Ed25519), and write its `search.toml` |
+| `cx index init/import/overlay/lint` | Start an index of upstream libraries, draft its entries, write a CMakeLists.txt for a library without one, and find mistakes |
+| `cx index check [--jobs N] [--resume] [--isolated]` | Build and link an index's packages as a user would |
+| `cx index bump/revise/archives/site` | Add upstream's new releases, repair a published entry, check the archives, and write the index's website |
 | `cx fmt [--check]` / `cx lint` | clang-format and clang-tidy over the package's own files |
 | `cx doc [--open] [--no-deps]` | API reference of the package and its dependencies (Doxygen), in `target/doc/` |
 | `cx metadata` | The resolved graph, targets and build paths as JSON, for IDEs |
@@ -488,10 +493,12 @@ CI, and troubleshooting. Copy them into `~/.claude/skills/` (or a project's
 
 ## Status
 
-Not there yet:
+Good to know:
 
-- a public registry (`cx-registry` is for small teams), and a public
-  advisory database for `cx audit`.
+- The [public index](https://github.com/AKJ7/cx-index) is young. A library it
+  lacks can be proposed with a pull request, or used from git, vcpkg, Conan or
+  xmake.
+- The public advisory database for `cx audit` is still empty.
 - Windows has seen the least use of the three platforms, though CI tests it
   like the others.
 

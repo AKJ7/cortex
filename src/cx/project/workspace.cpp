@@ -173,7 +173,14 @@ Result<Workspace> load_workspace(const path& root) {
         .transform_error(with_kind(ErrorKind::Manifest));
 }
 
-Result<Project> find_project(const path& cwd) {
+Result<Project> find_project(const path& start) {
+    // Spelled as load_manifest() spells the roots it is compared with: on Windows, one directory has several names
+    // (`c:\ws` and `C:\ws`, or a short name such as `RUNNER~1`), and VS Code starts programs in `c:\`.
+    auto resolved = fs::weakly_canonical(start);
+    if (!resolved) {
+        return forward_error(resolved);
+    }
+    const auto& cwd = *resolved;
     const auto package_root = find_project_root(cwd);
     if (!package_root) {
         return fail_kind(ErrorKind::Manifest, "could not find `{}` in `{}` or any parent directory", kManifestName,

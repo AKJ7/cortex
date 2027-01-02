@@ -8,6 +8,7 @@
 #include "cx/cli/cli.hpp"
 
 #include "cx/buildsys/build.hpp"
+#include "cx/buildsys/build_lock.hpp"
 #include "cx/buildsys/build_model.hpp"
 #include "cx/buildsys/build_output.hpp"
 #include "cx/buildsys/build_script.hpp"
@@ -3379,7 +3380,10 @@ Result<int> why_setting(const Matches& m, const Context& ctx) {
                                                 .compilers = lint_compilers(toolchain->cxx),
                                                 .deny_warnings_flag = build.deny_warnings};
             if (const auto file = m.value("source")) {
-                auto absolute = fs::current_path().transform([&](const path& cwd) { return cwd / *file; });
+                // The directory as the packages' roots are spelled, see find_project().
+                auto absolute = fs::current_path().and_then(fs::weakly_canonical).transform([&](const path& cwd) {
+                    return cwd / *file;
+                });
                 if (!absolute) {
                     return forward_error(absolute);
                 }
@@ -3692,7 +3696,8 @@ Result<std::vector<path>> index_files(const path& dir) {
     std::filesystem::recursive_directory_iterator it{dir, ec};
     for (; !ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec)) {
         const auto name = it->path().filename().string();
-        if (it->is_directory(ec) && name.starts_with('.')) {
+        // `target/` has the logs of `cx index check --jobs`.
+        if (it->is_directory(ec) && (name.starts_with('.') || it->path() == dir / "target")) {
             it.disable_recursion_pending();
             continue;
         }
@@ -3769,29 +3774,46 @@ Result<path> index_dir(const Matches& m) {
 Result<int> index_import(const Matches& m) {
     const auto kind = *m.positional(0);
     const path from{*m.positional(1)};
-    const auto& names = m.trailing();
     const auto version = m.value("version");
     if (kind != "vcpkg" && kind != "conan") {
         return fail_kind(ErrorKind::Usage, "cx can't import from `{}`; use `vcpkg` or `conan`", kind);
     }
-    if (names.empty()) {
+    if (m.trailing().empty()) {
         return fail_kind(ErrorKind::Usage, "name the {} to import: `cx index import {} {} <NAME>...`",
                          kind == "vcpkg" ? "ports" : "recipes", kind, from.string());
     }
-    if (version && (kind == "vcpkg" || names.size() != 1)) {
+    if (version && (kind == "vcpkg" || m.trailing().size() != 1)) {
         return fail_kind(ErrorKind::Usage, "{}",
                          kind == "vcpkg" ? "a vcpkg port has one version, so `--version` doesn't apply; check out the "
                                            "vcpkg commit with the version you want"
                                          : "`--version` needs exactly one recipe");
     }
     return index_dir(m).and_then([&](const path& index) -> Result<int> {
+        const auto requested = m.trailing();
+        const auto read = [&](const std::string& name) {
+            // `--version` is the named recipe's, not that of what it depends on.
+            return kind == "vcpkg" ? registry::from_vcpkg_port(from, name)
+                                   : registry::from_conan_recipe(
+                                         from, name, name == requested.front() ? version : std::nullopt);
+        };
+        const auto missing = registry::missing_dependencies(requested, read, [&](const std::string& name) {
+            return fs::exists(index / registry::index_path(name));
+        });
+        auto names = requested;
+        if (m.flag("with-dependencies")) {
+            // Those that others need first, also among the named ones.
+            names = missing;
+            for (const auto& name : requested) {
+                if (!std::ranges::contains(names, name)) {
+                    names.push_back(name);
+                }
+            }
+        }
         std::size_t failed = 0;
         for (const auto& name : names) {
-            auto done = (kind == "vcpkg" ? registry::from_vcpkg_port(from, name)
-                                         : registry::from_conan_recipe(from, name, version))
-                            .and_then([&](const registry::Recipe& recipe) {
-                                return index_tools::import(index, recipe, m.flag("dry-run"));
-                            });
+            auto done = read(name).and_then([&](const registry::Recipe& recipe) {
+                return index_tools::import(index, recipe, m.flag("dry-run"));
+            });
             if (done) {
                 continue;
             }
@@ -3800,6 +3822,17 @@ Result<int> index_import(const Matches& m) {
             }
             term::warn(std::format("`{}` was not imported: {}", name, done.error().message()));
             ++failed;
+        }
+        std::string list;
+        for (const auto& name : missing) {
+            if (!std::ranges::contains(names, name)) {
+                list += " " + name;
+            }
+        }
+        if (!list.empty()) {
+            term::note(std::format("the index lacks dependencies of these packages; import them in this order, or use "
+                                   "`--with-dependencies`:{}",
+                                   list));
         }
         if (failed > 0) {
             return fail("{} of {} packages could not be imported", failed, names.size());
@@ -3812,17 +3845,19 @@ Result<int> index_import(const Matches& m) {
 Result<int> index_check_pending(const Matches& m) {
     if (!m.trailing().empty() || m.value("index") || m.value("header") || m.flag("record") ||
         m.value("changed-since") || m.flag("all") || m.flag("dependents") || m.value("shard") ||
-        m.flag("feature-sets")) {
+        m.flag("feature-sets") || m.flag("link-all") || m.flag("resume") || m.value("jobs")) {
         return fail_kind(ErrorKind::Usage,
                          "`--pending` takes its packages from the registry, so it only goes with `--registry`, "
-                         "`--every`, `--profile` and `--target`");
+                         "`--every`, `--profile`, `--target`, `--isolated` and `--image`");
     }
     const auto targets = m.values("target");
     if (targets.size() > 1) {
         return fail_kind(ErrorKind::Usage, "`--pending` checks one target; run one cx per target");
     }
     index_tools::WorkerOptions options{.registry = m.value("registry"),
-                                       .target = targets.empty() ? std::nullopt : std::optional{targets.front()}};
+                                       .target = targets.empty() ? std::nullopt : std::optional{targets.front()},
+                                       .isolated = m.flag("isolated"),
+                                       .image = m.value("image")};
     if (const auto profiles = m.values("profile"); !profiles.empty()) {
         options.profiles = profiles;
     }
@@ -3837,6 +3872,13 @@ Result<int> index_check_pending(const Matches& m) {
         term::status("Finished", "{} version{} checked", count, count == 1 ? "" : "s");
         return 0;
     });
+}
+
+/// A whole number from 1.
+std::optional<std::size_t> parse_count(std::string_view text) {
+    std::size_t out = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
+    return ec == std::errc{} && end == text.data() + text.size() && out > 0 ? std::optional{out} : std::nullopt;
 }
 
 /// `--shard K/N`: K and N, with 1 <= K <= N.
@@ -3874,6 +3916,9 @@ Result<std::vector<index_tools::Subject>> index_subjects(const Matches& m) {
 
 /// `cx index check <NAME[@VERSION]>...`: the version, else the newest.
 Result<int> index_check(const Matches& m) {
+    if (m.value("image") && !m.flag("isolated")) {
+        return fail_kind(ErrorKind::Usage, "`--image` needs `--isolated`");
+    }
     if (m.flag("pending")) {
         return index_check_pending(m);
     }
@@ -3925,14 +3970,30 @@ Result<int> index_check(const Matches& m) {
             return 0;
         }
     }
+    index_tools::BatchOptions batch{.checks = {},
+                                    .resume = m.flag("resume"),
+                                    .record = m.flag("record"),
+                                    .logs = path{"target"} / "index-check"};
+    if (const auto jobs = m.value("jobs")) {
+        const auto number = parse_count(*jobs);
+        if (!number) {
+            return fail_kind(ErrorKind::Usage, "`--jobs` needs a number of packages from 1, not `{}`", *jobs);
+        }
+        batch.jobs = *number;
+    }
+    // Set by the cx that runs several of these at once.
+    std::optional<std::size_t> build_jobs;
+    if (const char* share = std::getenv("CX_INDEX_CHECK_BUILD_JOBS"); share != nullptr) {
+        build_jobs = parse_count(share);
+    }
     return index_dir(m).and_then([&](const path& index) -> Result<int> {
-        std::vector<std::string> failed;
         for (const auto& spec : specs) {
             const auto at = spec.find('@');
             const auto name = spec.substr(0, at);
             index_tools::CheckOptions options{
                 .index = index, .name = name, .version = {}, .header = m.value("header"),
-                .feature_sets = m.flag("feature-sets"), .record = m.flag("record")};
+                .feature_sets = m.flag("feature-sets"), .link_all = m.flag("link-all"),
+                .isolated = m.flag("isolated"), .image = m.value("image"), .build_jobs = build_jobs};
             if (!is_valid_package_name(name)) {
                 return fail("invalid package name `{}`: {}", name, package_name_rule(name));
             }
@@ -3965,19 +4026,20 @@ Result<int> index_check(const Matches& m) {
             }
             for (const auto& target : targets) {
                 options.target = target.empty() ? std::nullopt : std::optional{target};
-                auto ok = index_tools::check(options);
-                if (!ok) {
-                    return forward_error(ok);
-                }
-                if (!*ok) {
-                    failed.push_back(std::format("`{}` {}{}", name, options.version,
-                                                 options.target ? " for " + *options.target : ""));
-                }
+                batch.checks.push_back(options);
             }
         }
-        if (!failed.empty()) {
+        auto result = index_tools::check_all(batch);
+        if (!result) {
+            return forward_error(result);
+        }
+        if (batch.checks.size() > 1 || result->skipped > 0) {
+            term::status("Finished", "{} passed, {} failed, {} skipped", result->passed, result->failed.size(),
+                         result->skipped);
+        }
+        if (!result->failed.empty()) {
             std::string list;
-            for (const auto& item : failed) {
+            for (const auto& item : result->failed) {
                 list += (list.empty() ? "" : ", ") + item;
             }
             return fail_kind(ErrorKind::Build, "the check failed for {}", list);
@@ -4099,6 +4161,25 @@ Result<int> cmd_index(const Matches& m) {
                                            at == std::string::npos ? std::nullopt : std::optional{spec.substr(at + 1)});
             })
             .transform([](int) { return 0; });
+    }
+    if (action == "overlay") {
+        const auto spec = *m.positional(0);
+        const auto at = spec.find('@');
+        return index_dir(m)
+            .and_then([&](const path& index) {
+                return index_tools::overlay(
+                    {.index = index,
+                     .name = spec.substr(0, at),
+                     .version = at == std::string::npos ? std::nullopt : std::optional{spec.substr(at + 1)},
+                     .header_only = m.flag("header-only"),
+                     .sources = m.values("sources"),
+                     .includes = m.values("include"),
+                     .subdirectory = m.value("subdirectory"),
+                     .threads = m.flag("threads"),
+                     .math = m.flag("math"),
+                     .since = m.value("changed-since")});
+            })
+            .transform([] { return 0; });
     }
     if (action == "archives") {
         return index_archives(m);
@@ -4341,6 +4422,11 @@ Result<int> cmd_check(const Matches& m) {
                 }
                 for (const auto& p : result.packages) {
                     roots.emplace_back(p.manifest.root, p.manifest.name);
+                }
+                // Again: build() gave it back, and the check reads and writes the build tree too.
+                auto lock = BuildLock::acquire(root.target_dir());
+                if (!lock) {
+                    return forward_error(lock);
                 }
                 std::size_t failed = 0;
                 std::size_t checked = 0;
@@ -7416,10 +7502,10 @@ const std::vector<Entry>& commands() {
     const Option kCacheKind = choices(
         {"kind", 0, "KIND",
          "Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan, "
-         "std-modules or runs (repeatable)",
+         "std-modules, runs or index-checks (repeatable)",
          true},
         {"registry", "index", "git", "artifacts", "tools", "toolchains", "install", "scripts", "patched", "conan",
-         "std-modules", "runs"});
+         "std-modules", "runs", "index-checks"});
     const Option kDryRun{"dry-run", 0, "", "Show what would be removed, and remove nothing"};
     const Positional kOwnerPackage{"NAME", "The package", true};
     const Positional kOwner{"OWNER", "A user, or `team:<name>`", true};
@@ -7897,6 +7983,7 @@ const std::vector<Entry>& commands() {
                                        Complete::Dir)},
                            {kIndexDir,
                             {"version", 0, "VERSION", "The recipe's version (Conan; default: the newest)"},
+                            {"with-dependencies", 0, "", "Also import the dependencies that the index lacks, first"},
                             {"dry-run", 0, "", "Print the entries instead of adding them"}},
                            "The ports or recipes"},
                           Complete::None),
@@ -7915,6 +8002,11 @@ const std::vector<Entry>& commands() {
                  {"all", 0, "", "Check the newest version of every package"},
                  {"shard", 0, "K/N", "Only check the K-th of N parts, to spread the work over machines"},
                  {"feature-sets", 0, "", "Also build with no features and with all of them"},
+                 {"link-all", 0, "", "Link every object, also of packages that upstream's own CMake builds"},
+                 {"jobs", 'j', "N", "Check this many packages at once (default: 1); their output goes to log files"},
+                 {"resume", 0, "", "Skip what passed before, if nothing that could change the result is different"},
+                 {"isolated", 0, "", "Build in a container without a network or other libraries (Linux)"},
+                 {"image", 0, "NAME", "With `--isolated`: use this image instead of cx's own"},
                  {"pending", 0, "", "Check what a `cx-registry` has no result for, and send it the results"},
                  {"registry", 0, "NAME", "The registry of `--pending` (default: the default one)"},
                  {"every", 0, "TIME", "With `--pending`: look for new versions this often (`5m`), forever"}},
@@ -7929,6 +8021,19 @@ const std::vector<Entry>& commands() {
             "Copy a published entry as its next revision, to repair it there",
             {{"PACKAGE", "The package, as `NAME` (its newest version) or `NAME@VERSION`", true}},
             {kIndexDir},
+            std::nullopt},
+           {"overlay",
+            "Write the CMakeLists.txt of an entry's overlay, or bring its checksums up to date",
+            {{"PACKAGE", "The package, as `NAME` (its newest version) or `NAME@VERSION`", true}},
+            {kIndexDir,
+             {"header-only", 0, "", "The library is headers only"},
+             {"sources", 0, "GLOB", "Compile these sources of the archive, such as `src/*.c` (repeatable)", true},
+             {"include", 0, "DIR", "Where the headers are (repeatable; default: `include`, else the top)", true},
+             {"subdirectory", 0, "DIR", "Upstream's CMake project is in this directory"},
+             {"threads", 0, "", "Link the system's thread library"},
+             {"math", 0, "", "Link the system's math library (`m`)"},
+             {"changed-since", 0, "REF",
+              "Entries of this branch or commit are published (default: the repository's default branch)"}},
             std::nullopt},
            {"archives",
             "Download upstream's archives, and report those that changed or are gone",

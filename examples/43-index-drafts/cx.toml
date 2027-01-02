@@ -1,0 +1,28 @@
+# What `cx index import` finds out by itself. The ports in ports/ say little, as many do: no license, no
+# target names, and `palette` needs `hue`, which the index lacks. cx looks in the sources for the rest.
+# 41-library-index shows the whole way of a package into an index; run these in order, too. The
+# first line stands for the upstream projects' websites.
+#
+#   python3 -m http.server 8000 --bind 127.0.0.1 --directory upstream &
+#   cx index init target/index
+#   cx index import vcpkg ports palette --with-dependencies --index target/index    # hue first, then palette
+#   cat target/index/3/h/hue target/index/pa/le/palette
+#
+# The entries have the `targets` of the CMake projects, and hue's asks for a CMake so old that CMake 4
+# refuses it, so its entry sets CMAKE_POLICY_VERSION_MINIMUM. The license is only a suggestion, in a
+# `# TODO:` line: look at the sources, then replace that line with `license = "MIT"` below [[version]].
+#
+#   cx index check --all --link-all --index target/index    # also links every object of upstream's libraries
+#   cx run -- 3                                             # #ff0000, #00ff00, #0000ff
+#   kill %1                                                 # stops the server
+[package]
+name = "index_drafts"
+version = "0.1.0"
+language = "c++"
+standard = 23
+
+# The program only calls palette, which calls hue. Listing both is fine, in any order: cx links hue after
+# palette. `cx index check` tries that as well, for every package with dependencies.
+[dependencies]
+hue = { version = "^1", registry = "demo" }
+palette = { version = "^2", registry = "demo" }

@@ -110,6 +110,11 @@ struct IndexVersion {
     std::optional<std::string> url = std::nullopt;
     /** `header`: what `cx index check`'s program includes, when the package's name doesn't tell. */
     std::optional<std::string> header = std::nullopt;
+    /**
+     * `link-all`: false when a program can't link every object of the package's libraries, so that `cx index
+     * check` doesn't try. Only for the check: resolution ignores it.
+     */
+    std::optional<bool> link_all = std::nullopt;
     /// `strip-prefix`: the archive's top directory, which becomes the package root ("" for
     /// none). Unset: the archive's single top directory, as in archives cx makes.
     std::optional<std::string> strip_prefix = std::nullopt;
@@ -220,9 +225,11 @@ public:
     /// With `keys`, every index file must carry a valid `<file>.sig` by one of them.
     /// `mirror`: where to download from instead; nullopt takes the registry's configured
     /// mirror, if `url` is the configured index URL of the registry `name`.
+    /// `caches`: the directory that holds the registries' caches; nullopt is registry_caches().
     static Result<Index> open(const std::string& url, std::optional<std::string> name = std::nullopt,
                               TokenSource token = {}, std::vector<signing::PublicKey> keys = {},
-                              std::optional<IndexMirror> mirror = std::nullopt);
+                              std::optional<IndexMirror> mirror = std::nullopt,
+                              const std::optional<std::filesystem::path>& caches = std::nullopt);
 
     /// The index of a vendor directory (see vendor.hpp) that stands in for the
     /// registry at `url`: same source id, no network, sources already unpacked.
@@ -454,6 +461,15 @@ Result<void> unpack_archive(std::string_view bytes, const std::filesystem::path&
 /// The local path of a file:// URL ("file:///C:/x" is "C:/x" on Windows); nullopt for
 /// anything else.
 std::optional<std::filesystem::path> file_url_path(std::string_view url);
+
+/**
+ * @brief The directory that holds the registries' caches: `<cache>/registry`.
+ *
+ * `CX_REGISTRY_CACHE` moves it, for `cx index check`: each check gives the cx it starts an empty one.
+ *
+ * @return The directory, or an error when cx has no cache directory
+ */
+Result<std::filesystem::path> registry_caches();
 
 /// Path of a package file inside the index ("fm/t/fmt" style, like crates.io).
 std::string index_path(std::string_view name);

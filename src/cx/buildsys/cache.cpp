@@ -190,13 +190,15 @@ std::string_view to_string(Kind kind) {
     case Kind::Conan: return "conan";
     case Kind::StdModules: return "std-modules";
     case Kind::Runs: return "runs";
+    case Kind::IndexChecks: return "index-checks";
     }
     return "registry";
 }
 
 std::vector<Kind> all_kinds() {
     return {Kind::Registry, Kind::Index,   Kind::Git,     Kind::Artifacts, Kind::Tools,      Kind::Toolchains,
-            Kind::Install,  Kind::Scripts, Kind::Patched, Kind::Conan,     Kind::StdModules, Kind::Runs};
+            Kind::Install,  Kind::Scripts, Kind::Patched, Kind::Conan,     Kind::StdModules, Kind::Runs,
+            Kind::IndexChecks};
 }
 
 Result<Kind> parse_kind(std::string_view text) {
@@ -206,7 +208,7 @@ Result<Kind> parse_kind(std::string_view text) {
         }
     }
     return fail("unknown cache kind `{}` (expected registry, index, git, artifacts, tools, toolchains, install, "
-                "scripts, patched, conan, std-modules or runs)",
+                "scripts, patched, conan, std-modules, runs or index-checks)",
                 text);
 }
 
@@ -317,6 +319,10 @@ Result<std::vector<Entry>> scan(const path& cache, const std::set<std::string>& 
     for (const auto& p : children(cache / "runs")) {
         add(Kind::Runs, p);
     }
+    // `cx index check`: one small file per version that passed.
+    for (const auto& p : children(cache / "index-checks")) {
+        add(Kind::IndexChecks, p);
+    }
     // Conan's home, one entry: Conan manages what's inside.
     if (fs::is_directory(cache / "conan")) {
         add(Kind::Conan, cache / "conan");
@@ -350,7 +356,8 @@ std::vector<const Entry*> select(const std::vector<Entry>& entries, const GcOpti
     auto kinds = options.kinds;
     if (kinds.empty()) {
         kinds = {Kind::Registry, Kind::Git,     Kind::Artifacts, Kind::Tools,      Kind::Toolchains,
-                 Kind::Install,  Kind::Scripts, Kind::Patched,   Kind::StdModules, Kind::Runs};
+                 Kind::Install,  Kind::Scripts, Kind::Patched,   Kind::StdModules, Kind::Runs,
+                 Kind::IndexChecks};
     }
     const auto kept = [&](const Entry& e) {
         if (e.kind == Kind::Registry) {

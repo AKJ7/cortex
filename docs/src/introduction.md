@@ -77,9 +77,8 @@ the existing C and C++ ecosystem is usable from day one.
 ## Status
 
 cx runs on Linux, macOS and Windows (MSVC, clang-cl and MinGW-w64), and all
-three are tested in CI. Windows has seen the least use so far. Not there yet:
+three are tested in CI. Windows has seen the least use so far. Also good to know:
 
-- a public registry: [`cx-registry`](publishing.md#running-a-registry-cx-registry)
-  is meant for small teams, and a seed index of existing libraries is only
-  planned (cx already reads [upstream archives](registries.md#upstream-archives-and-overlays))
-- a public advisory database for [`cx audit`](security.md)
+- the [public index](registries.md#the-public-index) is young: a library it lacks can be
+  proposed with a pull request, or used from [git, vcpkg, Conan or xmake](dependencies.md)
+- the public advisory database for [`cx audit`](security.md) is still empty

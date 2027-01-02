@@ -1419,6 +1419,16 @@ step "build backends: build.backend = \"ninja\" builds without CMake's configure
     [[ -f 06-plain/target/debug/cx-ninja/cmake-deps/build/CMakeCache.txt ]] || fail "06-plain didn't use the Ninja backend"
     (cd 06-plain && CX_BUILD_BACKEND=cmake "$CX" -q build >/dev/null 2>&1) || fail "06-plain: the CMake build failed"
     same_flags 06-plain/target/debug/build 06-plain/target/debug/cx-ninja
+    # A package that uses another one, both used by the program: the used library comes last, also when its
+    # name is first and the program calls only the other.
+    mkdir -p link-order/{base,user,app/src}
+    printf 'cmake_minimum_required(VERSION 3.20)\nproject(base C)\nadd_library(base STATIC base.c)\n' > link-order/base/CMakeLists.txt
+    printf 'int base(void) { return 7; }\n' > link-order/base/base.c
+    printf 'cmake_minimum_required(VERSION 3.20)\nproject(user C)\nadd_library(user STATIC user.c)\ntarget_link_libraries(user PRIVATE base)\n' > link-order/user/CMakeLists.txt
+    printf 'int base(void);\nint user(void) { return base(); }\n' > link-order/user/user.c
+    printf '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbase = { path = "../base", targets = ["base"] }\nuser = { path = "../user", targets = ["user"] }\n' > link-order/app/cx.toml
+    printf '#include <cstdio>\nextern "C" int user(void);\nint main() { std::printf("%%d\\n", user()); }\n' > link-order/app/src/main.cpp
+    expect_eq "$(cd link-order/app && CX_BUILD_BACKEND=ninja "$CX" -q run 2>/dev/null)" "7"
     # A system dependency too (CMake finds it in the dependencies' project)...
     expect_eq "$(cd 06-cmake-interop && CX_BUILD_BACKEND=auto "$CX" -q run 2>/dev/null | sed -n 1p)" \
         "$(cd 06-cmake-interop && CX_BUILD_BACKEND=cmake "$CX" -q run 2>/dev/null | sed -n 1p)"
@@ -1618,16 +1628,23 @@ step "build backends: the Ninja backend with MSVC on Windows"
     fi
     rm -rf nb-msvc && cp -R "$EXAMPLES" nb-msvc && cd nb-msvc && rm -rf ./*/target ./*/cx.lock
     export CX_BUILD_BACKEND=ninja CC=cl CXX=cl
-    expect_eq "$(cd 01-hello && "$CX" -q run -- Ada 2>/dev/null)" "Hello, Ada!"
-    (cd 02-library && "$CX" -q test >/dev/null 2>&1) || fail "02-library: cx test failed with MSVC and Ninja"
-    expect_eq "$(cd 09-shared-library && "$CX" -q run 2>/dev/null)" "|(3, 4)| = 5"
-    (cd 09-shared-library && "$CX" -q test >/dev/null 2>&1) || fail "09-shared-library: cx test failed with MSVC"
+    # run_in DIR CMD...: CMD's output; its stderr only when it fails, since nobody can try it out on CI's machine.
+    run_in() {
+        local status=0
+        (cd "$1" && shift && "$@" 2>"$WORK/run_in.err") || status=$?
+        [[ "$status" == 0 ]] || { echo "exit status $status of $*:"; cat "$WORK/run_in.err"; } >&2
+        return "$status"
+    }
+    expect_eq "$(run_in 01-hello "$CX" -q run -- Ada)" "Hello, Ada!"
+    run_in 02-library "$CX" -q test >/dev/null || fail "02-library: cx test failed with MSVC and Ninja"
+    expect_eq "$(run_in 09-shared-library "$CX" -q run)" "|(3, 4)| = 5"
+    run_in 09-shared-library "$CX" -q test >/dev/null || fail "09-shared-library: cx test failed with MSVC"
     [[ -f 01-hello/target/debug/cx-ninja/build.ninja ]] || fail "01-hello didn't use the Ninja backend"
     # The static runtime through a toolchain file, as cx's own releases are built: cl gets its flags and
     # link.exe doesn't, and the program needs none of the Visual C++ redistributable's DLLs.
     echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)' > static-runtime.cmake
     export CMAKE_TOOLCHAIN_FILE=../static-runtime.cmake
-    expect_eq "$(cd 01-hello && "$CX" -q run --release -- Ada 2>/dev/null)" "Hello, Ada!"
+    expect_eq "$(run_in 01-hello "$CX" -q run --release -- Ada)" "Hello, Ada!"
     exe="$(find 01-hello/target/release -maxdepth 1 -name '*.exe')"
     [[ -n "$exe" ]] || fail "01-hello built no program in target/release"
     if grep -qaiE 'msvcp140|vcruntime140' "$exe"; then fail "$exe needs the Visual C++ runtime's DLLs"; fi
@@ -2502,12 +2519,164 @@ cd "$WORK/waveapp"
 expect_contains "$("$CX" add ripple 2>&1)" "is only known to build on"
 )
 
+step "cx index: drafts that are finished, overlays, objects that don't link, and checks that run at once and resume"
+(
+mkdir -p "$WORK/reef-index" "$INDEX/upstream"
+cd "$WORK/reef-index"
+echo 'dl = "archives/{name}-{version}.tar.gz"' > config.toml
+MIT='Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.'
+# pack NAME VERSION: upstream's archive of $WORK/stage/NAME-VERSION.
+pack() { tar -czf "$INDEX/upstream/$1-$2.tar.gz" -C "$WORK/stage" "$1-$2"; }
+# port NAME VERSION [DEPENDENCIES]: a vcpkg port of it, without a license, options or a usage file.
+port() {
+    mkdir -p "$WORK/reef-ports/$1"
+    printf '{"name": "%s", "version": "%s", "description": "A test", "dependencies": [%s]}\n' "$1" "$2" "${3:-}" \
+        > "$WORK/reef-ports/$1/vcpkg.json"
+    printf 'vcpkg_download_distfile(ARCHIVE URLS "http://127.0.0.1:%s/upstream/%s-%s.tar.gz" FILENAME a.tar.gz SHA512 %s)\nvcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")\n' \
+        "$PORT" "$1" "$2" "$("$PYTHON" -I -c 'import hashlib, sys; print(hashlib.sha512(open(sys.argv[1], "rb").read()).hexdigest())' "$INDEX/upstream/$1-$2.tar.gz")" \
+        > "$WORK/reef-ports/$1/portfile.cmake"
+}
+# kelp: a CMake project with a library and a tool, which needs moss. Neither port says what they're called.
+dir="$WORK/stage/moss-1.0.0"
+mkdir -p "$dir/include/moss"
+printf '#pragma once\ninline int moss() { return 3; }\n' > "$dir/include/moss/moss.h"
+printf 'cmake_minimum_required(VERSION 2.8)\nproject(moss CXX)\nadd_library(moss_headers INTERFACE)\nadd_library(moss::headers ALIAS moss_headers)\ntarget_include_directories(moss_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)\n' > "$dir/CMakeLists.txt"
+printf 'MIT License\n\nCopyright (c) 2020 Somebody\n\n%s\n' "$MIT" > "$dir/LICENSE"
+pack moss 1.0.0
+port moss 1.0.0
+dir="$WORK/stage/kelp-2.0.0"
+mkdir -p "$dir/include" "$dir/tests"
+printf '#pragma once\nint kelp();\n' > "$dir/include/forest.h"
+printf '#include <moss/moss.h>\n#include "forest.h"\nint kelp() { return moss(); }\n' > "$dir/kelp.cpp"
+printf 'cmake_minimum_required(VERSION 3.16)\nproject(kelp CXX)\nadd_library(kelpcore kelp.cpp)\ntarget_include_directories(kelpcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)\ntarget_link_libraries(kelpcore PUBLIC moss::headers)\nadd_library(kelp::kelp ALIAS kelpcore)\n' > "$dir/CMakeLists.txt"
+printf 'add_library(kelp_test_helper helper.cpp)\n' > "$dir/tests/CMakeLists.txt"
+printf '%s\n\nIt may not be used at sea.\n' "$MIT" > "$dir/LICENSE" # not the MIT license any more
+pack kelp 2.0.0
+port kelp 2.0.0 '"moss"'
+out="$("$CX" index import vcpkg "$WORK/reef-ports" kelp --with-dependencies 2>&1)" || fail "the import failed: $out"
+expect_contains "$(cat ke/lp/kelp)" 'targets = ["kelp::kelp"]'
+[[ "$(cat ke/lp/kelp)" != *'license = "MIT'* ]] || fail "a changed license was taken for the MIT license"
+expect_contains "$(cat mo/ss/moss)" 'targets = ["moss::headers"]'
+expect_contains "$(cat mo/ss/moss)" 'license = "MIT"'
+expect_contains "$(cat mo/ss/moss)" 'CMAKE_POLICY_VERSION_MINIMUM = "3.5"'
+# reef: no build system at all.
+dir="$WORK/stage/reef-1.0.0"
+mkdir -p "$dir/include" "$dir/src"
+printf '#pragma once\nint reef(void);\n' > "$dir/include/reef.h"
+printf 'int coral(void);\nint reef(void) { return coral(); }\n' > "$dir/src/reef.c"
+printf 'int coral(void) { return 5; }\n' > "$dir/src/coral.c"
+pack reef 1.0.0
+mkdir -p re/ef
+printf '[[version]]\nversion = "1.0.0"\ndescription = "A reef"\nlicense = "MIT"\nlanguage = "c"\nbuild = "cmake"\nurl = "http://127.0.0.1:%s/upstream/reef-1.0.0.tar.gz"\nstrip-prefix = "reef-1.0.0"\nchecksum = "sha256:%s"\n' \
+    "$PORT" "$(sha256 "$INDEX/upstream/reef-1.0.0.tar.gz")" > re/ef/reef
+git init -q -b main && git add config.toml && git commit -qm "Nothing is published" && git branch empty
+expect_contains "$("$CX" index overlay reef --changed-since empty 2>&1)" "cx index overlay reef --sources 'src/*.c' --include include"
+code=0; "$CX" index overlay reef --header-only --sources 'src/*.c' >/dev/null 2>&1 || code=$?
+expect_eq "$code" 2
+# The header compiles without coral.c, and so does a program that uses nothing. Linking every object finds it.
+"$CX" -q index overlay reef --sources src/reef.c --changed-since empty
+expect_contains "$(cat re/ef/reef)" 'targets = ["reef::reef"]'
+if out="$("$CX" index check reef --profile debug 2>&1)"; then fail "a library without one of its sources passed: $out"; fi
+if [[ -z "$WINDOWS" ]]; then expect_contains "$out" "coral (used in reef.c"; else expect_contains "$out" "coral"; fi
+expect_contains "$out" "overlays/reef/1.0.0/CMakeLists.txt"
+# An entry can say that its users define the rest. lint wants to know why.
+cp re/ef/reef "$WORK/reef.entry"
+edit 's/^(targets = .*)/$1\nlink-all = false/' re/ef/reef
+"$CX" -q index check reef --profile debug || fail "link-all = false was ignored"
+if out="$("$CX" index lint 2>&1)"; then fail "link-all = false passed without a reason"; fi
+expect_contains "$out" "no-reason: \`reef\` sets \`link-all\`"
+edit 's/^(link-all = .*)/$1 # the program grows its own coral/' re/ef/reef
+[[ "$("$CX" index lint 2>&1)" != *"no-reason"* ]] || fail "the reason was not seen"
+cp "$WORK/reef.entry" re/ef/reef
+# After an edit, the same command brings the checksum up to date. cx never replaces the file itself.
+if out="$("$CX" index overlay reef --sources 'src/*.c' --changed-since empty 2>&1)"; then fail "an overlay was replaced"; fi
+expect_contains "$out" "cx doesn't replace it"
+edit 's#src/reef.c#src/reef.c src/coral.c#' overlays/reef/1.0.0/CMakeLists.txt
+if out="$("$CX" index check reef --profile debug 2>&1)"; then fail "an overlay with another checksum passed"; fi
+"$CX" -q index overlay reef --changed-since empty
+"$CX" -q index check reef --profile debug 2>"$WORK/reef.log" || fail "the finished overlay failed: $(cat "$WORK/reef.log")"
+git add . && git commit -qm "Publish"
+if out="$("$CX" index overlay reef --changed-since main 2>&1)"; then fail "a published entry was changed"; fi
+expect_contains "$out" "cx index revise reef@1.0.0"
+# Several at once: each has a log, one failure doesn't stop the others, and --resume checks only what is left.
+cp overlays/reef/1.0.0/CMakeLists.txt "$WORK/reef.cmake"
+edit 's# src/coral.c##' overlays/reef/1.0.0/CMakeLists.txt
+"$CX" -q index overlay reef --changed-since empty
+code=0; out="$("$CX" index check --all --jobs 2 --profile debug --record 2>&1)" || code=$?
+expect_eq "$code" 6
+expect_contains "$out" "Passed kelp v2.0.0"
+expect_contains "$out" "Failed reef v1.0.0"
+expect_contains "$out" "2 passed, 1 failed"
+expect_contains "$(cat target/index-check/reef-1.0.0.log)" "coral"
+expect_contains "$(cat checks.toml)" "ok = false"
+cp "$WORK/reef.cmake" overlays/reef/1.0.0/CMakeLists.txt
+"$CX" -q index overlay reef --changed-since empty
+expect_contains "$("$CX" index check reef --resume --profile debug 2>&1)" "0 passed, 0 failed, 1 skipped" # as it was
+echo "# repaired" >> overlays/reef/1.0.0/CMakeLists.txt
+"$CX" -q index overlay reef --changed-since empty
+out="$("$CX" index check --all --resume --profile debug 2>&1)" || fail "the resumed check failed: $out"
+expect_contains "$out" "1 passed, 0 failed, 2 skipped"
+# A change of a dependency counts as one of its dependents'.
+edit 's/^description = .*/description = "Another test"/' mo/ss/moss
+out="$("$CX" index check --all --resume --jobs 3 --profile debug 2>&1)" || fail "the resumed check failed: $out"
+expect_contains "$out" "2 passed, 0 failed, 1 skipped"
+expect_contains "$("$CX" cache info 2>&1)" "index-checks"
+# --isolated, with a Podman that runs cx here: what matters is what it is asked. The real one is only used in CI.
+if [[ "$(uname -s)" == Linux ]]; then
+    mkdir -p "$WORK/podman-bin"
+    cat > "$WORK/podman-bin/podman" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$PODMAN_LOG"
+case "$1" in
+info) exit 0 ;;
+image) echo sha256:0123 ;;
+run)
+    shift
+    while [[ "$1" == --* ]]; do
+        case "$1" in
+        --env=*) export "${1#--env=}" ;;
+        --workdir=*) cd "${1#--workdir=}" ;;
+        --mount=*target=/usr/local/bin/cx,readonly) cx="${1#*source=}"; cx="${cx%%,*}" ;;
+        esac
+        shift
+    done
+    shift
+    exec "$cx" "$@"
+    ;;
+*) exit 1 ;;
+esac
+SH
+    chmod +x "$WORK/podman-bin/podman"
+    export PODMAN_LOG="$WORK/podman.log"
+    out="$(PATH="$WORK/podman-bin:$PATH" "$CX" index check kelp --isolated --profile debug 2>&1)" || fail "the isolated check failed: $out"
+    expect_contains "$out" "Passed kelp v2.0.0"
+    expect_contains "$(cat "$PODMAN_LOG")" "--network=none"
+    expect_contains "$(cat "$PODMAN_LOG")" "--env=CX_OFFLINE=1"
+    # A build that downloads something itself: the message says which line of the package does.
+    dir="$WORK/stage/drift-1.0.0"
+    mkdir -p "$dir"
+    printf 'int drift();\n' > "$dir/drift.h"
+    printf 'cmake_minimum_required(VERSION 3.16)\nproject(drift CXX)\nexecute_process(COMMAND ${CMAKE_COMMAND} -E echo "Could not resolve host: example.invalid")\nmessage(FATAL_ERROR "no sources")\n' > "$dir/CMakeLists.txt"
+    pack drift 1.0.0
+    mkdir -p dr/if
+    printf '[[version]]\nversion = "1.0.0"\nbuild = "cmake"\nurl = "http://127.0.0.1:%s/upstream/drift-1.0.0.tar.gz"\nstrip-prefix = "drift-1.0.0"\nchecksum = "sha256:%s"\n' \
+        "$PORT" "$(sha256 "$INDEX/upstream/drift-1.0.0.tar.gz")" > dr/if/drift
+    if out="$(PATH="$WORK/podman-bin:$PATH" "$CX" index check drift --isolated --profile debug 2>&1)"; then fail "a build without its download passed"; fi
+    expect_contains "$out" "CMakeLists.txt:4"
+fi
+)
+
 step "cx index init: a repository whose workflows check what changed and propose upstream's releases"
 (
 cd "$WORK"
 "$CX" -q index init idx
 if out="$("$CX" index init idx 2>&1)"; then fail "an index was overwritten"; fi
 expect_contains "$out" "never overwrites"
+grep -qxF -- '* -text' idx/.gitattributes || fail "git may change the line endings of an index's overlays"
 git init -q --bare idx-origin.git
 cd idx
 git init -q -b main && git add . && git commit -qm "Start the index" && git push -q ../idx-origin.git main
@@ -2705,7 +2874,7 @@ step "examples: every project in examples/ builds and does what its cx.toml says
 (
     cp -R "$EXAMPLES" "$WORK/examples"
     cd "$WORK/examples"
-    rm -rf ./*/target ./*/cx.lock
+    rm -rf ./*/target ./*/build ./*/cx.lock # left by somebody who built them in place
     # run_in DIR CMD...: CMD's output; its stderr only when it fails.
     run_in() {
         local status=0
@@ -3094,6 +3263,57 @@ step "examples: every project in examples/ builds and does what its cx.toml says
         expect_contains "$("$CX" owner list durations --registry team)" "bob"
         stop_registry
     ) || fail "42-team-registry failed"
+    # Ports that say little: the targets, the old CMake minimum and the missing dependency come from the sources.
+    (
+        cd 43-index-drafts
+        start_server "$PWD/upstream"
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/hue/portfile.cmake
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/palette/portfile.cmake
+        "$CX" -q index init target/index
+        "$CX" -q index import vcpkg ports palette --with-dependencies --index target/index
+        expect_contains "$(cat target/index/3/h/hue)" 'targets = ["hue::hue"]'
+        expect_contains "$(cat target/index/3/h/hue)" 'CMAKE_POLICY_VERSION_MINIMUM = "3.5"'
+        expect_contains "$(cat target/index/3/h/hue)" 'set `license = "MIT"`'
+        expect_contains "$(cat target/index/pa/le/palette)" 'targets = ["palette::palette"]'
+        out="$("$CX" index check --all --link-all --index target/index 2>&1)" || fail "43-index-drafts: the check failed: $out"
+        expect_contains "$out" "2 passed, 0 failed"
+        for backend in auto cmake; do
+            expect_eq "$(CX_BUILD_BACKEND="$backend" "$CX" -q run -- 3 2>/dev/null)" $'#ff0000\n#00ff00\n#0000ff'
+        done
+        stop_server
+    ) || fail "43-index-drafts failed"
+    # Overlays: one that misses a source file, checks at once and resumed, and a release with a new file.
+    (
+        cd 44-index-overlays
+        export CX_HOME="$WORK/overlays-example-home" # nothing has passed there yet
+        start_server "$PWD/upstream"
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/morse/portfile.cmake
+        edit "s/127\.0\.0\.1:8000/127.0.0.1:$PORT/" ports/rot13/portfile.cmake
+        "$CX" -q index init target/index
+        "$CX" -q index import vcpkg ports morse rot13 --index target/index
+        expect_contains "$("$CX" index overlay morse --index target/index 2>&1)" "--sources 'src/*.c' --include include"
+        "$CX" -q index overlay rot13 --header-only --index target/index
+        "$CX" -q index overlay morse --sources src/encode.c --index target/index
+        if out="$("$CX" index check morse --index target/index 2>&1)"; then
+            fail "44-index-overlays: morse passed without table.c"
+        fi
+        expect_contains "$out" "morse_code"
+        edit 's#src/encode\.c#src/encode.c\n    src/table.c#' target/index/overlays/morse/1.0.0/CMakeLists.txt
+        "$CX" -q index overlay morse --index target/index
+        out="$("$CX" index check --all --jobs 2 --index target/index 2>&1)" || fail "44-index-overlays: the check failed: $out"
+        expect_contains "$out" "2 passed, 0 failed"
+        [[ -f target/index-check/morse-1.0.0.log ]] || fail "44-index-overlays: morse has no log"
+        expect_contains "$("$CX" index check --all --resume --index target/index 2>&1)" "0 passed, 0 failed, 2 skipped"
+        out="$("$CX" index bump morse --index target/index 2>&1)" || fail "44-index-overlays: the bump failed: $out"
+        expect_contains "$out" "Added morse v1.1.0"
+        expect_contains "$out" "src/decode.c"
+        edit 's#src/encode\.c#src/decode.c\n    src/encode.c#' target/index/overlays/morse/1.1.0/CMakeLists.txt
+        "$CX" -q index overlay morse --index target/index
+        out="$("$CX" index check --all --resume --index target/index 2>&1)" || fail "44-index-overlays: the check failed: $out"
+        expect_contains "$out" "1 passed, 0 failed, 1 skipped"
+        expect_eq "$("$CX" -q run -- "cx 42" 2>/dev/null)" "-.-. -..- / ....- ..--- = CX 42 (rot13: PK 42)"
+        stop_server
+    ) || fail "44-index-overlays failed"
     [[ -z "$EXAMPLES_FAILED" ]]
 )
 cd "$WORK"
@@ -4146,6 +4366,15 @@ EOF
     cd apps/tool
     expect_eq "$("$CX" -q run 2>/dev/null)" "tool 1.1.0"
     [[ ! -e cx.lock && ! -e target ]] || fail "a command in a member wrote its own cx.lock or target/"
+    # Windows: started in `c:\...`, as VS Code does. A shell would correct the drive letter, so Python starts cx.
+    if [[ -n "$WINDOWS" ]]; then
+        for dir in "$WORK/ws" "$WORK/ws/apps/tool"; do
+            "$PYTHON" -I -c 'import subprocess, sys
+d = sys.argv[2].replace("/", "\\")
+sys.exit(subprocess.run([sys.argv[1], "metadata"], cwd=d[0].lower() + d[1:], stdout=subprocess.DEVNULL).returncode)' \
+                "$(cygpath -m "$CX")" "$dir" || fail "cx doesn't find the workspace from a lower-case drive letter in $dir"
+        done
+    fi
     # An excluded package is on its own.
     cd ../scratch
     "$CX" -q build 2>/dev/null
@@ -4530,6 +4759,48 @@ step "cache: cx cache info, gc and clean; cx clean --gc; cache.auto-gc"
     # (The empty lock files in git/locks/ stay: another cx may be waiting for one.)
     [[ -z "$(find "$CX_HOME/git/db" "$CX_HOME/git/checkouts" -mindepth 1 -maxdepth 1 2>/dev/null)" ]] ||
         fail "cx cache clean kept git entries"
+)
+cd "$WORK"
+
+step "builds of one project wait for each other, but not for themselves or for cx run's program"
+(
+    cd "$WORK"
+    rm -rf locked
+    "$CX" -q new locked --vcs none
+    cd locked
+    mkdir -p tests
+    for i in 1 2 3; do
+        printf 'int f%s() { return 0; }\n' "$i" > "src/f$i.cpp"
+        printf 'int main() { return 0; }\n' > "tests/t$i.cpp"
+    done
+    "$CX" -q lock
+    for round in 1 2 3; do
+        rm -rf target
+        pids=()
+        "$CX" -q build 2> build.log & pids+=($!)
+        "$CX" -q build --tests 2> tests.log & pids+=($!)
+        "$CX" -q check --all-targets 2> check.log & pids+=($!)
+        for pid in "${pids[@]}"; do
+            wait "$pid" || fail "round $round: one of three builds at once failed: $(cat build.log tests.log check.log)"
+        done
+    done
+    if command -v flock >/dev/null; then
+        for command in build check; do
+            flock target/cx/build.lock sleep 2 &
+            sleep 0.5
+            out="$("$CX" $command 2>&1)" || fail "cx $command failed after waiting: $out"
+            expect_contains "$out" "Blocking waiting for another build in"
+            wait
+        done
+        # A program that cx run started doesn't hold the lock, and its own cx takes it.
+        printf '#include <cstdlib>\nint main() { return std::system("flock -n target/cx/build.lock true") != 0 || (std::getenv("CX_BUILD_LOCK") && *std::getenv("CX_BUILD_LOCK")); }\n' > src/main.cpp
+        "$CX" -q run || fail "cx run's program runs with the build lock"
+    fi
+    # cx started by a build of the same project, which would wait for itself.
+    if command -v flock >/dev/null && command -v timeout >/dev/null; then
+        lock="$PWD/target/cx/build.lock"
+        flock "$lock" timeout 60 env CX_BUILD_LOCK="$lock" "$CX" -q build || fail "cx inside a build waits for that build"
+    fi
 )
 cd "$WORK"
 

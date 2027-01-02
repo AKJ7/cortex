@@ -691,7 +691,7 @@ Remove entries that weren't used for a while (never what this project's cx.lock 
 | --- | --- |
 | `--max-age <AGE>` | Remove what wasn't used for this long, e.g. 30d (default: 90d) |
 | `--max-size <SIZE>` | Then remove the least recently used until this much is left, e.g. 10GiB |
-| `--kind <KIND>` | Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan, std-modules or runs (repeatable) |
+| `--kind <KIND>` | Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan, std-modules, runs or index-checks (repeatable) |
 | `--dry-run` | Show what would be removed, and remove nothing |
 
 ### cx cache clean
@@ -704,7 +704,7 @@ Remove every cache entry (or every one of the given kinds)
 
 | Option | Description |
 | --- | --- |
-| `--kind <KIND>` | Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan, std-modules or runs (repeatable) |
+| `--kind <KIND>` | Only this kind: registry, index, git, artifacts, tools, toolchains, install, scripts, patched, conan, std-modules, runs or index-checks (repeatable) |
 | `--dry-run` | Show what would be removed, and remove nothing |
 
 ## cx add
@@ -1219,6 +1219,7 @@ See [Signed indexes](../security.md#signed-indexes), [Search](../registries.md#s
 | `cx index check` | Build versions as a user would, with nothing from the cache |
 | `cx index lint` | Check entries without building them: fields, overlays, dependencies, and that published versions stay |
 | `cx index revise` | Copy a published entry as its next revision, to repair it there |
+| `cx index overlay` | Write the CMakeLists.txt of an entry's overlay, or bring its checksums up to date |
 | `cx index archives` | Download upstream's archives, and report those that changed or are gone |
 | `cx index bump` | Add upstream's newest releases of packages |
 | `cx index site` | Write the index's website: a page per package, index.json and a feed of new versions |
@@ -1309,6 +1310,13 @@ against the recorded hash, applies the port's patches (the changed files become 
 overlay) and appends the entry to the index. What it can't translate faithfully is printed and
 written above the entry as `# TODO:` comments. Versions the index has already are skipped.
 
+The recipe doesn't say everything, so cx looks in the sources for the rest: the targets that their
+CMake project makes, the header that programs include, a CMake minimum that CMake 4 refuses, and the
+license. It writes down what is clear and lists the candidates of what isn't.
+
+`--with-dependencies` also imports the dependencies that the index lacks, and theirs, before the
+packages that need them.
+
 **Arguments:**
 
 | Argument | Description |
@@ -1323,6 +1331,7 @@ written above the entry as `# TODO:` comments. Versions the index has already ar
 | --- | --- |
 | `--index <DIR>` | The index directory (default: .) |
 | `--version <VERSION>` | The recipe's version (Conan; default: the newest) |
+| `--with-dependencies` | Also import the dependencies that the index lacks, first |
 | `--dry-run` | Print the entries instead of adding them |
 
 ### cx index check
@@ -1335,6 +1344,21 @@ Builds each version as a dependency of a small generated program that includes o
 in the debug and release profiles. The archive is downloaded again and nothing comes from a cache.
 It fails with exit code 6 when a version doesn't build.
 
+A library links without one of its source files as long as nobody calls what is missing. So for
+packages whose CMakeLists.txt is the index's own, cx also links every object of their libraries, and names the
+symbols that nothing defines. `--link-all` does that for the others too. An entry whose users have to
+define a symbol says `link-all = false`, with a comment why. A package with dependencies is also linked
+into a program that lists those dependencies itself.
+
+`--jobs <N>` checks that many packages at once; each one's output goes to a file in
+`target/index-check/`. `--resume` skips what passed before on this machine, unless the entry, its
+overlay, a dependency, the compiler, cx or the options have changed since.
+
+`--isolated` builds in a container without a network, where only compilers and build tools are
+installed (Linux, with Podman or Docker). It finds dependencies that the entry forgot because this
+machine has them, and builds that download something. The first use makes the image; `--image` names
+another one.
+
 `--changed-since <REF>` takes what the current branch of the index's git repository adds or changes, for
 CI on pull requests; with `--dependents`, it builds the newest versions of the packages that depend on
 those instead. `--all` takes the newest version of every package. `--shard 2/4` builds the second
@@ -1345,7 +1369,8 @@ without its default features and with all its features.
 `--pending` is the worker of a [`cx-registry`](../publishing.md#building-what-is-published):
 it asks the registry which versions have no result for this platform, builds them, and sends the
 results. **It runs the build scripts of packages other people published, so run it in a machine or
-container that holds nothing else.**
+container that holds nothing else.** `--isolated` keeps them from the network and from your files, but a
+container is not a security boundary to rely on alone.
 
 **Arguments:**
 
@@ -1367,6 +1392,11 @@ container that holds nothing else.**
 | `--all` | Check the newest version of every package |
 | `--shard <K/N>` | Only check the K-th of N parts, to spread the work over machines |
 | `--feature-sets` | Also build with no features and with all of them |
+| `--link-all` | Link every object, also of packages that upstream's own CMake builds |
+| `-j, --jobs <N>` | Check this many packages at once (default: 1); their output goes to log files |
+| `--resume` | Skip what passed before, if nothing that could change the result is different |
+| `--isolated` | Build in a container without a network or other libraries (Linux) |
+| `--image <NAME>` | With `--isolated`: use this image instead of cx's own |
 | `--pending` | Check what a `cx-registry` has no result for, and send it the results |
 | `--registry <NAME>` | The registry of `--pending` (default: the default one) |
 | `--every <TIME>` | With `--pending`: look for new versions this often (`5m`), forever |
@@ -1380,7 +1410,8 @@ Check entries without building them: fields, overlays, dependencies, and that pu
 Prints what is wrong, each with the rule's name, and fails if anything is: a missing `description`,
 `license`, `targets` or `published`; a license that isn't SPDX; an archive of a branch; a dependency the
 index doesn't have; two spellings of one name; an overlay file that is missing or changed; and
-`# TODO:` lines that `cx index import` left; and a revision of a version that is there twice.
+`# TODO:` lines that `cx index import` left; `link-all = false` without a comment that says why; and a
+revision of a version that is there twice.
 
 With `--changed-since <REF>`, it looks at what the current branch adds or changes, and at the versions
 that were there already: they can be yanked, but not changed or removed, because projects have them in
@@ -1416,6 +1447,45 @@ take it; projects that have the version in their `cx.lock` keep what they have u
 | --- | --- |
 | `--index <DIR>` | The index directory (default: .) |
 
+### cx index overlay
+
+Write the CMakeLists.txt of an entry's overlay, or bring its checksums up to date
+
+**Usage:** `cx index overlay [OPTIONS] <PACKAGE>`
+
+For a library whose sources have no CMake project that cx can use. One of three shapes says what to
+write into `overlays/<name>/<version>/CMakeLists.txt`:
+
+- `--header-only`: the library has only headers.
+- `--sources <GLOB>`: a static library of these sources. The files are listed by name, so that a new
+  release can't add one unseen.
+- `--subdirectory <DIR>`: upstream's CMake project is there, not at the top.
+
+The entry gets the file's checksum and the target. cx never replaces a file that exists.
+
+Without a shape, the command brings the entry's checksums up to date after you have edited its overlay;
+for an entry without an overlay, it prints the command that fits the sources. An entry that is
+published can't change: make a revision of it first (`cx index revise`).
+
+**Arguments:**
+
+| Argument | Description |
+| --- | --- |
+| `<PACKAGE>` | The package, as `NAME` (its newest version) or `NAME@VERSION` |
+
+**Options:**
+
+| Option | Description |
+| --- | --- |
+| `--index <DIR>` | The index directory (default: .) |
+| `--header-only` | The library is headers only |
+| `--sources <GLOB>` | Compile these sources of the archive, such as `src/*.c` (repeatable) |
+| `--include <DIR>` | Where the headers are (repeatable; default: `include`, else the top) |
+| `--subdirectory <DIR>` | Upstream's CMake project is in this directory |
+| `--threads` | Link the system's thread library |
+| `--math` | Link the system's math library (`m`) |
+| `--changed-since <REF>` | Entries of this branch or commit are published (default: the repository's default branch) |
+
 ### cx index archives
 
 Download upstream's archives, and report those that changed or are gone
@@ -1445,6 +1515,9 @@ Finds upstream's newer releases: from the repository's tags for archives on GitH
 by trying the next versions in the archive's URL. The newest entry is copied with the new URL,
 checksum and overlay, and checked like `cx index check`; when that fails, the index stays as it was.
 `--all` goes through every package that has an upstream archive.
+
+When an overlay lists its sources and the new release has more files in the same directories, a note
+names them.
 
 **Arguments:**
 

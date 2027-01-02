@@ -22,6 +22,24 @@ progress line instead of the build tool's output:
 The output passes through unchanged when stderr isn't a terminal (CI logs, a
 pipe), with `--verbose`, with `--quiet`, or with `TERM=dumb`.
 
+## Several builds at once
+
+Only one cx at a time builds or checks in a project's `target/` directory, for
+example when a coding agent builds while you do. Another one says that it
+waits, and goes on when the first is done:
+
+```
+    Blocking waiting for another build in `/home/me/app/target`
+```
+
+- **Running programs don't block:** `cx run` and `cx test` hold `target/` only
+  while they build, not while your program or the tests run.
+- **All profiles share the lock,** because they share files in `target/cx/`.
+- **Generators and build scripts** may run cx in the same project: it
+  doesn't wait for the build that started it. It sees this from `CX_BUILD_LOCK`,
+  which cx sets for what it starts during a build.
+- **`cx clean` doesn't wait.** Don't clean while something builds.
+
 ## Errors in files
 
 An error about a file you wrote shows the place, below the `error:` line, and

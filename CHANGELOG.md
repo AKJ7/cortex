@@ -7,6 +7,66 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2027-01-02
+
+### Added
+
+- **`cx index check` links what it checks.** It links every object of a library
+  whose CMakeLists.txt is in the index's overlay, so a source file that is missing
+  there is found before a user finds it; `--link-all` does that for every package,
+  and `link-all = false` in an entry turns it off. Packages with dependencies are
+  also linked next to them. See
+  [Maintaining an index](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **Checking many packages.** `cx index check --jobs N` checks several at once,
+  with a log file for each, and `--resume` skips those that passed and haven't
+  changed.
+
+- **`cx index check --isolated`** builds in a container without a network and
+  without the machine's libraries (Linux, with Podman or Docker), which finds
+  forgotten dependencies and builds that download something. New index
+  repositories (`cx index init`) use it in their Linux job.
+
+- **`cx index overlay`** writes the CMakeLists.txt of a library that has none:
+  headers only, a list of sources, or upstream's project in a subdirectory. It
+  also updates an entry's checksums after an edit. `cx index bump` names source
+  files of a new release that an overlay doesn't list.
+
+- **`cx index import` finishes more of a draft.** It finds the CMake targets, the
+  header and an old CMake minimum in the sources, suggests the license, and
+  imports missing dependencies with `--with-dependencies`.
+
+### Fixed
+
+- **Undefined references with two packages where one uses the other.** The Ninja
+  backend put a static library that several CMake dependencies share before some
+  of its users, so `sqlite3` next to `sqlitecpp`, or `freetype` next to
+  `harfbuzz`, didn't link. See
+  [Build backends](docs/src/toolchains.md#build-backends).
+
+- **Two builds of one project at once** no longer break each other, for example
+  a coding agent's and your own. The second one waits for the first
+  (`Blocking waiting for another build in ...`). See
+  [Several builds at once](docs/src/output.md#several-builds-at-once).
+
+- **macOS: packages with several weak frameworks link.** The Ninja backend kept
+  `-weak_framework` only for the first one of a CMake dependency such as `sdl3`, and the
+  linker took the next name for a file.
+
+- **`cx index check` and SDL 2 on Windows.** The test program's `main` has parameters, which
+  SDL's header needs there.
+
+- **Overlays on Windows.** `cx index init` writes a `.gitattributes` that keeps git from
+  changing line endings, which made overlay files fail their checksum. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
+- **Workspaces on Windows, from any spelling of their path.** Started in `c:\ws` instead of `C:\ws`, as VS Code
+  does, or through a short name such as `RUNNER~1`, cx said that the workspace's `members` doesn't list the
+  package.
+
+- **A relative path in `CMAKE_TOOLCHAIN_FILE`** works with CMake 4.5, which looked for the file in the wrong
+  directory when it checked the compiler.
+
 ## [1.7.0] - 2026-12-29
 
 ### Added
@@ -1302,7 +1362,8 @@ The first release.
   error that says which compilers work. Building cx needs Clang 19 or newer
   (Clang 18 only with libc++).
 
-[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/AKJ7/cortex/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/AKJ7/cortex/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/AKJ7/cortex/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/AKJ7/cortex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AKJ7/cortex/compare/v1.4.0...v1.5.0

@@ -179,5 +179,6 @@ directory has small, complete projects, one feature each: a library with tests
 and benchmarks, a C package, a workspace, features, plain CMake and system
 dependencies, code generation, profiles, a shared library, platform-specific
 dependencies, C++20 modules, C and C++ with standards and flags of their own,
-and dependencies from git, vcpkg and Autotools.
+dependencies from git, vcpkg and Autotools, a team's registry, and an index of
+upstream libraries.
 Each `cx.toml` starts with the commands to try.

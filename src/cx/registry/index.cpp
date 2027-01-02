@@ -201,6 +201,9 @@ Result<IndexVersion> parse_version(const toml::Value& entry, const std::string& 
     out.homepage = text("homepage");
     out.links = text("links");
     out.header = text("header");
+    if (const auto* link_all = entry.find("link-all"); link_all != nullptr && link_all->is_bool()) {
+        out.link_all = link_all->as_bool();
+    }
     out.cx_version = text("cx-version");
     if (const auto published = text("published")) {
         auto seconds = time::parse_rfc3339(*published);
@@ -497,6 +500,9 @@ std::string serialize_index_version(const IndexVersion& v) {
     if (v.header) {
         out += std::format("header = {}\n", toml::quote(*v.header));
     }
+    if (v.link_all) {
+        out += std::format("link-all = {}\n", *v.link_all);
+    }
     if (v.strip_prefix) {
         out += std::format("strip-prefix = {}\n", toml::quote(*v.strip_prefix));
     }
@@ -590,8 +596,16 @@ Result<std::string> registry_url(const std::optional<std::string>& name) {
     return config::current().registry_url(name);
 }
 
+Result<std::filesystem::path> registry_caches() {
+    if (const char* moved = std::getenv("CX_REGISTRY_CACHE"); moved != nullptr && *moved != '\0') {
+        return std::filesystem::path{moved};
+    }
+    return fs::cache_dir().transform([](const std::filesystem::path& cache) { return cache / "registry"; });
+}
+
 Result<Index> Index::open(const std::string& url, std::optional<std::string> name, TokenSource token,
-                          std::vector<signing::PublicKey> keys, std::optional<IndexMirror> mirror) {
+                          std::vector<signing::PublicKey> keys, std::optional<IndexMirror> mirror,
+                          const std::optional<std::filesystem::path>& caches) {
     Index index;
     index.url_ = url;
     index.name_ = std::move(name);
@@ -644,12 +658,12 @@ Result<Index> Index::open(const std::string& url, std::optional<std::string> nam
         index.base_ = index.upstream_base_;
         index.root_ = index.upstream_root_;
     }
-    auto cache = fs::cache_dir();
+    auto cache = caches ? Result<std::filesystem::path>{*caches} : registry_caches();
     if (!cache) {
         return forward_error(cache);
     }
     // Keyed by the index URL, not the mirror: switching a mirror on or off keeps the cache.
-    index.cache_ = *cache / "registry" / fs::hex(fs::fnv1a(url)).substr(0, 12);
+    index.cache_ = *cache / fs::hex(fs::fnv1a(url)).substr(0, 12);
 
     // From the disk cache if possible: a locked build should not need the network.
     return index.load_config(true).transform([&] { return std::move(index); });

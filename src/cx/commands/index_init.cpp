@@ -30,6 +30,14 @@ constexpr std::string_view kIgnore = R"file(# Made from the entries when the ind
 *.sig
 /public/
 /site/
+# The output of `cx index check --jobs`.
+/target/
+)file";
+
+constexpr std::string_view kAttributes =
+    R"file(# The index has the checksum of every overlay file, so git must not change line endings at a checkout, as it does
+# on Windows by default.
+* -text
 )file";
 
 constexpr std::string_view kOwners =
@@ -54,7 +62,15 @@ cx index check <NAME>                            # builds it as a user would
 ```
 
 Read the entry, take care of its `# TODO:` lines, and open a pull request. It is built on Linux, macOS and
-Windows.
+Windows. When `cx index check` finds something only on GitHub, build it as GitHub does, without what is installed
+on your machine: `cx index check <NAME> --isolated` (it needs Podman or Docker).
+
+A library without a CMake project gets one in `overlays/<NAME>/<VERSION>/CMakeLists.txt`:
+
+```sh
+cx index overlay <NAME> --sources 'src/*.c'      # or --header-only, or --subdirectory <DIR>
+cx index overlay <NAME>                          # after editing it: updates the entry's checksums
+```
 
 ## Repairing an entry
 
@@ -91,7 +107,8 @@ keys = ["ed25519:..."]
 constexpr std::string_view kCheck = R"file(name: check
 
 # Builds the versions a change adds, the way a user would. It runs upstream's build scripts, so it has no
-# secrets and can't write to the repository.
+# secrets and can't write to the repository. On Linux it builds in a container without a network, so that what
+# the runner has installed doesn't hide a missing dependency.
 on:
   pull_request:
   workflow_dispatch: # bump.yml starts it: a pull request made by a workflow starts none itself
@@ -104,7 +121,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            isolated: --isolated
+          - os: macos-latest
+          - os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -112,7 +133,9 @@ jobs:
           fetch-depth: 0
       - uses: AKJ7/cortex/setup-cx@v1
       - run: cx index lint --changed-since origin/${{ github.event.repository.default_branch }}
-      - run: cx index check --changed-since origin/${{ github.event.repository.default_branch }} --feature-sets
+      - run: >-
+          cx index check --changed-since origin/${{ github.event.repository.default_branch }} --feature-sets
+          ${{ matrix.isolated }}
 )file";
 
 constexpr std::string_view kBump = R"file(name: bump
@@ -230,6 +253,7 @@ std::map<std::string, std::string> repository_files() {
             {".github/workflows/bump.yml", std::string{kBump}},
             {".github/workflows/check.yml", std::string{kCheck}},
             {".github/workflows/publish.yml", std::string{kPublish}},
+            {".gitattributes", std::string{kAttributes}},
             {".gitignore", std::string{kIgnore}},
             {"README.md", std::string{kReadme}},
             {"config.toml", std::string{kConfig}}};

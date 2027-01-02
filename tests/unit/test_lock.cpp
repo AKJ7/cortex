@@ -7,11 +7,13 @@
  */
 #include "test.hpp"
 
+#include "cx/buildsys/build_lock.hpp"
 #include "cx/support/fs.hpp"
 #include "cx/support/lock.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <optional>
@@ -64,6 +66,31 @@ TEST_CASE("lock: the second one waits for the first") {
     REQUIRE_OK(again);
     CHECK(!again->waited());
     (void)fs::remove_all(dir);
+}
+
+TEST_CASE("lock: a build's target directory, and cx inside that build") {
+    const auto target = scratch();
+    const auto variable = [] {
+        const char* value = std::getenv(std::string{kBuildLockVariable}.c_str());
+        return std::string{value == nullptr ? "" : value};
+    };
+    const auto file = (target / "cx" / "build.lock").string();
+    {
+        const auto outer = BuildLock::acquire(target);
+        REQUIRE_OK(outer);
+        CHECK_EQ(variable(), file);
+        {
+            // A program of the build inherits the variable, so this must not wait.
+            const auto inner = BuildLock::acquire(target);
+            CHECK_OK(inner);
+        }
+        CHECK_EQ(variable(), file); // the inner one doesn't end the outer one's
+    }
+    CHECK_EQ(variable(), "");
+    const auto again = FileLock::acquire(file, "the test");
+    REQUIRE_OK(again);
+    CHECK(!again->waited());
+    (void)fs::remove_all(target);
 }
 
 TEST_CASE("fs: write_file from several threads leaves one whole file") {

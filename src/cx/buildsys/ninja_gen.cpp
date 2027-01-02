@@ -115,6 +115,15 @@ void add_unique(std::vector<T>& list, const T& item) {
     }
 }
 
+/// Appends `more` to a link line. What both have stays only in `more`: a static library must come after
+/// everything that uses it, and `more` is in an order that links. Repeats within `more` stay, since
+/// static libraries that use each other need them.
+template <typename T>
+void append_link_order(std::vector<T>& line, const std::vector<T>& more) {
+    std::erase_if(line, [&](const T& item) { return std::ranges::contains(more, item); });
+    line.insert(line.end(), more.begin(), more.end());
+}
+
 /// A precompiled header of one target, as CMake's `target_precompile_headers` builds it.
 struct Pch {
     /** The language whose sources use it (the package's). */
@@ -1892,24 +1901,28 @@ private:
             add_packages(t->get());
             uses_std = uses_std || t->get().settings.import_std.has_value();
         }
+        std::vector<path> external_libraries;
+        // Whole items: two packages' `-framework A` and `-framework B` both keep their `-framework`.
+        auto items = cmake_external::link_items(libs);
         for (const auto& package : packages) {
             const auto it = s_.external_packages.find(package);
             if (it == s_.external_packages.end()) {
                 continue;
             }
-            for (const auto& lib : it->second.libraries) {
-                add_unique(inputs, lib);
-            }
-            // Whole items: two packages' `-framework A` and `-framework B` both keep their `-framework`.
+            append_link_order(external_libraries, it->second.libraries);
+            std::vector<std::vector<std::string>> package_items;
             for (const auto& item : cmake_external::link_items(it->second.link_items)) {
-                const auto present = std::ranges::contains(cmake_external::link_items(libs), item);
-                if (!present) {
-                    libs.insert(libs.end(), item.begin(), item.end());
-                }
+                add_unique(package_items, item);
             }
+            append_link_order(items, package_items);
             if (!s_.cmake_build.empty()) {
                 add_unique(order_only, path{"cx_cmake_dependencies"});
             }
+        }
+        inputs.insert(inputs.end(), external_libraries.begin(), external_libraries.end());
+        libs.clear();
+        for (const auto& item : items) {
+            libs.insert(libs.end(), item.begin(), item.end());
         }
         if (uses_std && s_.std_module) {
             for (const auto& object : s_.std_module->objects) {

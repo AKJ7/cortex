@@ -293,6 +293,9 @@ backend = "auto"     # "auto" (the default), "ninja" or "cmake"
   managed cross targets (`gcc@15` with `--target aarch64-linux-gnu`, Clang
   with musl sysroots) and the bare-metal presets don't: cx applies their
   `cmake-defines` itself.
+- **Link order:** a static library comes after everything that uses it, also when
+  several dependencies share it. So `sqlite3` and `sqlitecpp`, which uses it, can
+  both be in `[dependencies]`, in any order.
 - **What only CMake builds** (`auto` falls back): packages with a
   `build.cmake` script or `build = "cmake"`, `cx install --lib` (CMake's
   package files), CUDA's `separable-compilation`, fuzzing with a compiler

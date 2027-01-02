@@ -1,0 +1,11 @@
+{
+  "name": "hue",
+  "version": "1.0.0",
+  "description": "Colors of the color wheel",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

@@ -17,6 +17,7 @@
 #include "cx/registry/index_import.hpp"
 #include "cx/registry/outside.hpp"
 #include "cx/registry/site.hpp"
+#include "cx/registry/source_scan.hpp"
 #include "cx/support/fs.hpp"
 
 #include <algorithm>
@@ -287,7 +288,7 @@ TEST_CASE("index bump: tags and URLs") {
 }
 
 TEST_CASE("index check: the header to include") {
-    using index_tools::main_header;
+    using registry::main_header;
     const auto header = [](const std::vector<std::string>& files, std::string_view name) {
         return main_header(files, name).value_or("");
     };
@@ -321,6 +322,8 @@ TEST_CASE("index lint: fields, dependencies, names and overlays") {
     CHECK_EQ(rules("beta", "[[version]]\nversion = \"1.0.0\"\nbuild = \"cmake\"\n"),
              std::string{"no-description no-license no-targets no-published bad-checksum"});
     CHECK_EQ(rules("beta", "# TODO: look at this\n" + good), std::string{"todo"});
+    CHECK_EQ(rules("beta", good + "link-all = false\n"), std::string{"no-reason"});
+    CHECK_EQ(rules("beta", good + "link-all = false # the program defines its storage\n"), std::string{});
     CHECK_EQ(rules("al-pha", good), std::string{"similar-name"});
     CHECK_EQ(rules("beta", good + "url = \"https://github.com/a/b/archive/refs/heads/main.tar.gz\"\n"),
              std::string{"moving-archive"});
