@@ -295,7 +295,7 @@ std::vector<FeatureSet> feature_sets(const CheckOptions& options, const IndexVer
     return out;
 }
 
-/// The program that uses the package.
+/// The program that uses the package. Its main has parameters, as SDL 2 needs: on Windows, its header renames main.
 Result<void> write_consumer(const path& dir, const CheckOptions& options, const IndexVersion& entry,
                             const std::optional<std::string>& header, const FeatureSet& features) {
     const bool c = entry.language == "c";
@@ -306,7 +306,7 @@ Result<void> write_consumer(const path& dir, const CheckOptions& options, const 
                     c ? "c" : "c++", standard, toml::format_key(options.name), options.version,
                     features.keys);
     const auto source =
-        (header ? std::format("#include <{}>\n\n", *header) : std::string{}) + "int main(void) { return 0; }\n";
+        (header ? std::format("#include <{}>\n\n", *header) : std::string{}) + "int main(int argc, char** argv) {\n    (void)argc;\n    (void)argv;\n    return 0;\n}\n";
     return fs::write_file(dir / "cx.toml", manifest).and_then([&] {
         return fs::write_file(dir / "src" / (c ? "main.c" : "main.cpp"), source);
     });

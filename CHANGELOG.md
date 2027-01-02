@@ -7,6 +7,17 @@ All notable changes to cx are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: packages with several weak frameworks link.** The Ninja backend kept
+  `-weak_framework` only for the first one of a CMake dependency such as `sdl3`, and the
+  linker took the next name for a file.
+- **`cx index check` and SDL 2 on Windows.** The test program's `main` has parameters, which
+  SDL's header needs there.
+- **Overlays on Windows.** `cx index init` writes a `.gitattributes` that keeps git from
+  changing line endings, which made overlay files fail their checksum. See
+  [Maintaining an index of upstream libraries](docs/src/registries.md#maintaining-an-index-of-upstream-libraries).
+
 ## [1.7.0] - 2026-12-29
 
 ### Added
