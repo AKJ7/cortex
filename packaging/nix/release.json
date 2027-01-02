@@ -1,21 +1,21 @@
 {
-  "version": "1.7.0",
+  "version": "1.8.0",
   "assets": {
     "linux-aarch64": {
-      "url": "https://github.com/AKJ7/cortex/releases/download/v1.7.0/cx-1.7.0-linux-aarch64.tar.gz",
-      "sha256": "1f7672ef2e7ec41194dcb4142180654463fbc1f606db9668842af39f8ca01f25"
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.8.0/cx-1.8.0-linux-aarch64.tar.gz",
+      "sha256": "2f86677ae75e1dc5f8ead92e9a6a4c1d42f59d9d56a978d452644810aea98ca0"
     },
     "linux-x86_64": {
-      "url": "https://github.com/AKJ7/cortex/releases/download/v1.7.0/cx-1.7.0-linux-x86_64.tar.gz",
-      "sha256": "046cfcba7a5272735ae069708410521efb8f6db720e5c01c530c9993574ccf12"
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.8.0/cx-1.8.0-linux-x86_64.tar.gz",
+      "sha256": "7afe3ecc82bee064b3dbc94aca6b142ca1deaa21a13a210c0b654ca7c66e740f"
     },
     "macos-aarch64": {
-      "url": "https://github.com/AKJ7/cortex/releases/download/v1.7.0/cx-1.7.0-macos-aarch64.tar.gz",
-      "sha256": "cb2ed3ec4083c42e71f5a27c01e36384631f9ce90ae183e7f330265b888d08b3"
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.8.0/cx-1.8.0-macos-aarch64.tar.gz",
+      "sha256": "e1f671b865be012a10c2005d75d5e8cc8938dd8014fbca31ff5224709fa06ef3"
     },
     "macos-x86_64": {
-      "url": "https://github.com/AKJ7/cortex/releases/download/v1.7.0/cx-1.7.0-macos-x86_64.tar.gz",
-      "sha256": "9ed0db217d5e47e4a45bbc0f840f02a9130bd0795b9633abb2cf05d046b3a004"
+      "url": "https://github.com/AKJ7/cortex/releases/download/v1.8.0/cx-1.8.0-macos-x86_64.tar.gz",
+      "sha256": "4d21d02fdaf1a3346c8b91b390e27441a0802fb2f8d56eab9078b054b787525a"
     }
   }
 }
